@@ -1,0 +1,225 @@
+{
+  "description": "minimal_edits(old, new) + to_utf8: the edits turning old into new, ascending; start / end are code point offsets into old, start_utf8 / end_utf8 the same in UTF-8 bytes; old[start:end] is replaced by text. Lines are compared with their terminators, then each changed hunk is trimmed to the characters that differ (never between \\r and \\n).",
+  "cases": [
+    {
+      "id": "equal",
+      "input": {
+        "old": "a\nb\n",
+        "new": "a\nb\n"
+      },
+      "expected": []
+    },
+    {
+      "id": "one_char_in_a_line",
+      "input": {
+        "old": "a\nb\nc\n",
+        "new": "a\nB\nc\n"
+      },
+      "expected": [
+        {
+          "start": 2,
+          "end": 3,
+          "text": "B",
+          "start_utf8": 2,
+          "end_utf8": 3
+        }
+      ]
+    },
+    {
+      "id": "inside_a_line",
+      "description": "a formatter removing spaces: only the changed characters",
+      "input": {
+        "old": "def f( a ):\n    return a\n",
+        "new": "def f(a):\n    return a\n"
+      },
+      "expected": [
+        {
+          "start": 6,
+          "end": 9,
+          "text": "a",
+          "start_utf8": 6,
+          "end_utf8": 9
+        }
+      ]
+    },
+    {
+      "id": "sorted_imports_and_spacing",
+      "description": "a moved line is a deletion plus an insertion; separate hunks stay separate",
+      "input": {
+        "old": "import b\nimport a\n\nx=1\n",
+        "new": "import a\nimport b\n\nx = 1\n"
+      },
+      "expected": [
+        {
+          "start": 0,
+          "end": 9,
+          "text": "",
+          "start_utf8": 0,
+          "end_utf8": 9
+        },
+        {
+          "start": 18,
+          "end": 18,
+          "text": "import b\n",
+          "start_utf8": 18,
+          "end_utf8": 18
+        },
+        {
+          "start": 20,
+          "end": 21,
+          "text": " = ",
+          "start_utf8": 20,
+          "end_utf8": 21
+        }
+      ]
+    },
+    {
+      "id": "final_newline_added",
+      "input": {
+        "old": "abc",
+        "new": "abc\n"
+      },
+      "expected": [
+        {
+          "start": 3,
+          "end": 3,
+          "text": "\n",
+          "start_utf8": 3,
+          "end_utf8": 3
+        }
+      ]
+    },
+    {
+      "id": "from_empty",
+      "input": {
+        "old": "",
+        "new": "x\n"
+      },
+      "expected": [
+        {
+          "start": 0,
+          "end": 0,
+          "text": "x\n",
+          "start_utf8": 0,
+          "end_utf8": 0
+        }
+      ]
+    },
+    {
+      "id": "to_empty",
+      "input": {
+        "old": "x\n",
+        "new": ""
+      },
+      "expected": [
+        {
+          "start": 0,
+          "end": 2,
+          "text": "",
+          "start_utf8": 0,
+          "end_utf8": 2
+        }
+      ]
+    },
+    {
+      "id": "non_ascii",
+      "description": "UTF-8 offsets count bytes: żółć are 2 bytes each",
+      "input": {
+        "old": "zażółć\n",
+        "new": "zażółć gęślą\n"
+      },
+      "expected": [
+        {
+          "start": 6,
+          "end": 6,
+          "text": " gęślą",
+          "start_utf8": 10,
+          "end_utf8": 10
+        }
+      ]
+    },
+    {
+      "id": "astral",
+      "description": "a code point outside the BMP is one offset, four UTF-8 bytes",
+      "input": {
+        "old": "😀x\n",
+        "new": "😀y\n"
+      },
+      "expected": [
+        {
+          "start": 1,
+          "end": 2,
+          "text": "y",
+          "start_utf8": 4,
+          "end_utf8": 5
+        }
+      ]
+    },
+    {
+      "id": "crlf_to_lf",
+      "description": "the kept tail must not start between \\r and \\n",
+      "input": {
+        "old": "a\r\nb\r\n",
+        "new": "a\nb\n"
+      },
+      "expected": [
+        {
+          "start": 1,
+          "end": 6,
+          "text": "\nb\n",
+          "start_utf8": 1,
+          "end_utf8": 6
+        }
+      ]
+    },
+    {
+      "id": "lone_cr_to_crlf",
+      "description": "the common prefix must not end right after a \\r that becomes part of \\r\\n",
+      "input": {
+        "old": "x\rY",
+        "new": "x\r\nY"
+      },
+      "expected": [
+        {
+          "start": 1,
+          "end": 2,
+          "text": "\r\n",
+          "start_utf8": 1,
+          "end_utf8": 2
+        }
+      ]
+    },
+    {
+      "id": "crlf_line_changed",
+      "input": {
+        "old": "a\r\nbb\r\nc\r\n",
+        "new": "a\r\nb\r\nc\r\n"
+      },
+      "expected": [
+        {
+          "start": 4,
+          "end": 5,
+          "text": "",
+          "start_utf8": 4,
+          "end_utf8": 5
+        }
+      ]
+    },
+    {
+      "id": "lines_appended",
+      "input": {
+        "old": "a\n",
+        "new": "a\nb\nc\n"
+      },
+      "expected": [
+        {
+          "start": 2,
+          "end": 2,
+          "text": "b\nc\n",
+          "start_utf8": 2,
+          "end_utf8": 2
+        }
+      ]
+    }
+  ]
+}

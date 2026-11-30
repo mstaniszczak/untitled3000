@@ -24,12 +24,16 @@ disabled, reloaded or uninstalled — ``ctx.subscriptions`` holds it.
 **Threads**: every method here must be called on the GUI thread (where commands and event
 handlers run). Do slow work with :meth:`PluginContext.run_async`; its callbacks come back
 on the GUI thread.
+
+**Versions**: 1.1.0 added save participants (:meth:`PluginContext.on_will_save`,
+:class:`WillSave`) and :meth:`View.set_text`. A plugin that also supports older editors
+checks ``hasattr(ctx, "on_will_save")`` (or :data:`VERSION`) before using them.
 """
 
 from __future__ import annotations
 
 import abc
-from collections.abc import Callable, Coroutine, Iterable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Iterator, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -52,15 +56,18 @@ __all__ = [
     "PluginContext",
     "QuickItem",
     "Region",
+    "SaveParticipant",
+    "SaveReason",
     "Settings",
     "Subscriptions",
     "Task",
     "View",
+    "WillSave",
     "Window",
     "command",
 ]
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 """API version (semver): a new major number = a breaking change for plugins."""
 
 type CommandKind = Literal["application", "window", "text"]
@@ -68,6 +75,7 @@ type EventName = Literal[
     "file_opened", "file_saved", "file_closed", "view_activated", "settings_changed"
 ]
 type HighlightStyle = Literal["box", "underline", "squiggle", "fill", "text"]
+type SaveReason = Literal["manual", "auto", "close"]
 
 EVENTS: tuple[str, ...] = (
     "file_opened",  # a file (or a new untitled tab) was opened: event.view, event.path
@@ -121,6 +129,33 @@ class Event:
     view: View | None = None
     path: Path | None = None
     keys: frozenset[str] = field(default_factory=frozenset)
+
+
+@dataclass(frozen=True, slots=True)
+class WillSave:
+    """What a save participant gets (see :meth:`PluginContext.on_will_save`).
+
+    ``text`` is the text to be written: the buffer's text, or the previous participant's
+    result; ``path`` is the file being written (the new one for *Save As*); ``syntax`` the
+    view's syntax id. ``reason``: ``"manual"`` (the user saved: *File: Save*, *Save All*,
+    *Save As* …), ``"auto"`` (the editor saves on its own: before a debug session, for
+    Claude Code …) or ``"close"`` (saving while closing a tab or the window — the editor
+    waits for the participants, so be quick). ``project_root``: the window's open folder
+    (None: no project) — where tools look for their configuration.
+
+    Added in API 1.1.0."""
+
+    view: View
+    path: Path
+    text: str
+    syntax: str
+    reason: SaveReason
+    project_root: Path | None = None
+
+
+type SaveParticipant = Callable[[WillSave], Awaitable[str | None] | str | None]
+"""``participant(save) -> new text | None``, or an awaitable of it (see
+:meth:`PluginContext.on_will_save`)."""
 
 
 # -- the context of a command run ---------------------------------------------------------------
@@ -223,6 +258,18 @@ class View(abc.ABC):
     @abc.abstractmethod
     def edit(self) -> AbstractContextManager[None]:
         """``with view.edit(): …`` — the changes inside are one undo step."""
+
+    @abc.abstractmethod
+    def set_text(self, text: str, *, minimal: bool = True) -> bool:
+        """Make the whole text ``text`` in **one undo step** (e.g. a formatter's output).
+
+        ``minimal`` (default): only the parts that differ are replaced — the texts are
+        compared by lines, each changed block trimmed to the characters that differ — so
+        carets, selections, folds and the scroll position outside them stay where they
+        were. ``minimal=False`` replaces the whole text (carets move to its start). Line
+        endings are taken as given. Returns False when the text already was ``text``.
+
+        Added in API 1.1.0."""
 
     # decorations: keyed by your own names; a plugin's decorations vanish when it is disabled
     @abc.abstractmethod
@@ -466,6 +513,41 @@ class PluginContext(abc.ABC):
     def on_dispose(self, fn: Callable[[], None]) -> Disposable:
         """Run ``fn`` when the plugin stops."""
         return self.subscriptions.add(fn)
+
+    @abc.abstractmethod
+    def on_will_save(
+        self,
+        participant: SaveParticipant,
+        *,
+        order: int = 100,
+        languages: Sequence[str] | None = None,
+        timeout: float | None = None,
+    ) -> Disposable:
+        """Register a **save participant**: ``participant(save: WillSave)`` runs before a
+        file is written and returns the new full text (or None: no change) — e.g. a
+        formatter. Added to the plugin's subscriptions; added in API 1.1.0.
+
+        * It is called on the GUI thread. Return the text (or None) directly for quick
+          work; for anything slow return an **awaitable** (e.g. a coroutine — run a tool
+          with ``asyncio.create_subprocess_exec``): it runs on the editor's asyncio loop,
+          not the GUI thread, so it must not call this API — read what you need from
+          ``save`` first.
+        * The participants that apply run **one after another**, each getting the previous
+          one's text: plugins named in the setting ``plugins.save_order`` first (in that
+          order), then by ascending ``order`` (ties: plugin name, then registration).
+          ``languages``: syntax ids to run for (``["python"]``; None = every file).
+        * ``timeout`` (seconds; None = the setting ``plugins.save_participant_timeout_ms``,
+          default 5 s) and the save's overall budget (``plugins.save_budget_ms``; closing
+          ``plugins.save_close_budget_ms``): a participant that takes longer is cancelled
+          (its coroutine gets ``CancelledError`` — stop your subprocess) and **skipped**.
+          So is one that raises (the exception's first argument is shown in the status
+          bar, the traceback goes to the Plugins log) or returns something else than a
+          string or None. **The file is always saved.**
+        * Its result is not applied when the user typed while the participants ran (the
+          current text is saved as it is). Otherwise the final text is applied as a
+          minimal edit in one undo step (see :meth:`View.set_text`), with the file's line
+          endings when it uses one kind, and then written.
+        """
 
 
 # -- module-level command decorator ---------------------------------------------------------

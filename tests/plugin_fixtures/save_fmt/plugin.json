@@ -1,0 +1,20 @@
+{
+  // a plugin with save participants (API 1.1.0) and View.set_text (tests/ui/test_save_participants.py)
+  "name": "save_fmt",
+  "display_name": "Save Formatter",
+  "version": "1.0.0",
+  "description": "Test fixture: an isort-like and a black-like save participant, a format command.",
+  "entry": "main:activate",
+  "min_editor_version": "0.3.0.dev0",
+  "activation": ["on_startup"],
+  "contributes": {
+    "commands": [
+      {
+        "id": "save_fmt.format_file",
+        "title": "Save Formatter: Format File",
+        "kind": "text",
+        "description": "Format the active file like on save (one undo step)."
+      }
+    ]
+  }
+}

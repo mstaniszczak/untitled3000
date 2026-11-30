@@ -1,0 +1,140 @@
+{
+  "description": "The install spec typed into 'Plugins: Install from URL…': <url> [path:<dir>] [tag:<t> | branch:<b> | <tag>] [prefix:<p>], or <url>#<dir> …. Result: {url, path, ref, kind, tag_prefix} (path \"\" = the repository root, ref / kind null = the newest version tag) or {error: code}. The tag prefix defaults to the folder's last component + '/'; a tag given without the prefix gets it.",
+  "cases": [
+    {
+      "id": "url_only",
+      "input": {"text": "https://github.com/someone/plugin"},
+      "expected": {"url": "https://github.com/someone/plugin", "path": "", "ref": null, "kind": null, "tag_prefix": ""}
+    },
+    {
+      "id": "url_and_bare_tag",
+      "input": {"text": "  https://x/y   v1.2.0 "},
+      "expected": {"url": "https://x/y", "path": "", "ref": "v1.2.0", "kind": "tag", "tag_prefix": ""}
+    },
+    {
+      "id": "url_and_tag_option",
+      "input": {"text": "https://x/y tag:v1"},
+      "expected": {"url": "https://x/y", "path": "", "ref": "v1", "kind": "tag", "tag_prefix": ""}
+    },
+    {
+      "id": "url_and_branch",
+      "input": {"text": "https://x/y branch:feature/new"},
+      "expected": {"url": "https://x/y", "path": "", "ref": "feature/new", "kind": "branch", "tag_prefix": ""}
+    },
+    {
+      "id": "empty_tag_option_means_newest",
+      "input": {"text": "https://x/y tag:"},
+      "expected": {"url": "https://x/y", "path": "", "ref": null, "kind": null, "tag_prefix": ""}
+    },
+    {
+      "id": "local_windows_path",
+      "input": {"text": "D:\\work\\my-plugin"},
+      "expected": {"url": "D:\\work\\my-plugin", "path": "", "ref": null, "kind": null, "tag_prefix": ""}
+    },
+    {
+      "id": "path_option",
+      "input": {"text": "https://github.com/mstaniszczak/untitled3000-plugins path:vim"},
+      "expected": {"url": "https://github.com/mstaniszczak/untitled3000-plugins", "path": "vim", "ref": null, "kind": null, "tag_prefix": "vim/"}
+    },
+    {
+      "id": "hash_form",
+      "input": {"text": "https://github.com/mstaniszczak/untitled3000-plugins#black_format"},
+      "expected": {"url": "https://github.com/mstaniszczak/untitled3000-plugins", "path": "black_format", "ref": null, "kind": null, "tag_prefix": "black_format/"}
+    },
+    {
+      "id": "hash_form_with_short_tag",
+      "input": {"text": "https://github.com/mstaniszczak/untitled3000-plugins#vim tag:v0.1.0"},
+      "expected": {"url": "https://github.com/mstaniszczak/untitled3000-plugins", "path": "vim", "ref": "vim/v0.1.0", "kind": "tag", "tag_prefix": "vim/"}
+    },
+    {
+      "id": "full_tag_is_kept",
+      "input": {"text": "https://x/repo path:vim tag:vim/v0.1.0"},
+      "expected": {"url": "https://x/repo", "path": "vim", "ref": "vim/v0.1.0", "kind": "tag", "tag_prefix": "vim/"}
+    },
+    {
+      "id": "bare_tag_gets_prefix",
+      "input": {"text": "https://x/repo#vim v0.2.0"},
+      "expected": {"url": "https://x/repo", "path": "vim", "ref": "vim/v0.2.0", "kind": "tag", "tag_prefix": "vim/"}
+    },
+    {
+      "id": "branch_has_no_prefix",
+      "input": {"text": "https://x/repo path:vim branch:main"},
+      "expected": {"url": "https://x/repo", "path": "vim", "ref": "main", "kind": "branch", "tag_prefix": "vim/"}
+    },
+    {
+      "id": "nested_folder_prefix_is_last_component",
+      "input": {"text": "https://x/repo path:plugins/vim/"},
+      "expected": {"url": "https://x/repo", "path": "plugins/vim", "ref": null, "kind": null, "tag_prefix": "vim/"}
+    },
+    {
+      "id": "folder_is_normalised",
+      "input": {"text": "https://x/repo#/plugins\\.\\black_format/"},
+      "expected": {"url": "https://x/repo", "path": "plugins/black_format", "ref": null, "kind": null, "tag_prefix": "black_format/"}
+    },
+    {
+      "id": "explicit_prefix",
+      "input": {"text": "https://x/repo#black_format prefix:black-format/ tag:v0.1.0"},
+      "expected": {"url": "https://x/repo", "path": "black_format", "ref": "black-format/v0.1.0", "kind": "tag", "tag_prefix": "black-format/"}
+    },
+    {
+      "id": "explicit_empty_prefix_means_plain_tags",
+      "input": {"text": "https://x/repo path:vim prefix: v1.0.0"},
+      "expected": {"url": "https://x/repo", "path": "vim", "ref": "v1.0.0", "kind": "tag", "tag_prefix": ""}
+    },
+    {
+      "id": "options_in_any_order",
+      "input": {"text": "https://x/repo tag:v2.0.0 path:isort_format"},
+      "expected": {"url": "https://x/repo", "path": "isort_format", "ref": "isort_format/v2.0.0", "kind": "tag", "tag_prefix": "isort_format/"}
+    },
+    {
+      "id": "empty",
+      "input": {"text": "   "},
+      "expected": {"error": "empty"}
+    },
+    {
+      "id": "hash_without_url",
+      "input": {"text": "#vim"},
+      "expected": {"error": "empty"}
+    },
+    {
+      "id": "empty_hash_folder",
+      "input": {"text": "https://x/repo#"},
+      "expected": {"error": "empty_path"}
+    },
+    {
+      "id": "empty_path_option",
+      "input": {"text": "https://x/repo path:/"},
+      "expected": {"error": "empty_path"}
+    },
+    {
+      "id": "parent_folder_refused",
+      "input": {"text": "https://x/repo path:../secret"},
+      "expected": {"error": "bad_path"}
+    },
+    {
+      "id": "drive_refused",
+      "input": {"text": "https://x/repo path:C:/plugins"},
+      "expected": {"error": "bad_path"}
+    },
+    {
+      "id": "folder_given_twice",
+      "input": {"text": "https://x/repo#vim path:vim"},
+      "expected": {"error": "duplicate_path"}
+    },
+    {
+      "id": "tag_and_branch",
+      "input": {"text": "https://x/repo tag:v1.0.0 branch:main"},
+      "expected": {"error": "duplicate_ref"}
+    },
+    {
+      "id": "two_bare_tags",
+      "input": {"text": "https://x/repo v1.0.0 v1.1.0"},
+      "expected": {"error": "duplicate_ref"}
+    },
+    {
+      "id": "unknown_option",
+      "input": {"text": "https://x/repo dir:vim"},
+      "expected": {"error": "unknown_option"}
+    }
+  ]
+}

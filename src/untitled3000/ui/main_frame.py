@@ -58,9 +58,11 @@ from untitled3000.ui.sidebar import DEFAULT_IGNORED
 from untitled3000.ui.tabs import EditorTabs
 
 if TYPE_CHECKING:
+    from untitled3000.api import SaveReason
     from untitled3000.ui.micropython.bridge import DeviceBridge
     from untitled3000.ui.micropython.files import DeviceFilesPane
     from untitled3000.ui.micropython.repl import ReplPane
+    from untitled3000.ui.plugins.save_run import SaveRun, Skipped
 
 log = logging.getLogger(__name__)
 
@@ -104,6 +106,8 @@ class MainFrame(wx.Frame):
         self._status_set_at = 0.0  # time.monotonic() of the last status message
         self._status_action: tuple[str, Callable[[], object]] | None = None  # clickable message
         self._closing = False
+        self._save_runs: dict[int, SaveRun] = {}  # buffer id -> save participants running
+        self._close_deadline: float | None = None  # time.monotonic(): saves while closing
         self._bulk = False  # True while adding/removing many tabs at once
         self._preview_view: EditorView | None = None  # Goto Anything preview tab
         self.lazy = LazyTabs(self)  # restored tabs built on first activation (lazy_tabs.py)
@@ -1129,11 +1133,32 @@ class MainFrame(wx.Frame):
             self.minimap.sync()
 
     # -- saving -------------------------------------------------------------------------------
-    def save_view(self, view: EditorView, *, save_as: bool = False, sync: bool = False) -> bool:
+    def save_view(
+        self,
+        view: EditorView,
+        *,
+        save_as: bool = False,
+        sync: bool = False,
+        reason: SaveReason = "manual",
+    ) -> bool:
         """Save a view. Async by default; ``sync`` writes on the GUI thread (used when closing).
+
+        Plugins' save participants (``ctx.on_will_save``) run first when any apply to the
+        file (``reason`` is what they are told: ``"manual"`` / ``"auto"`` / ``"close"``):
+        an async save writes when they are done; a ``sync`` save waits for them at most the
+        close budget (``plugins.save_close_budget_ms``), the window painting but taking no
+        input. Without participants nothing changes and nothing waits.
 
         Returns False if the user cancelled the Save As dialog or a sync save failed.
         """
+        bid = view.buffer.id
+        pending = self._save_runs.get(bid)
+        if pending is not None:  # a save of this view is waiting for its participants
+            if not sync:
+                self.set_status_message(f"Still saving {view.buffer.display_name}…")
+                return True
+            pending.cancel()  # this save (closing …) takes over
+            self._save_runs.pop(bid, None)
         path = view.buffer.path
         if save_as or path is None:
             chosen = self._ask_save_path(view)
@@ -1152,6 +1177,91 @@ class MainFrame(wx.Frame):
             if answer != wx.YES:
                 return False
         self._apply_save_edits(view)
+        counter = view.change_counter
+        notes: list[str] = []
+
+        def participants_done(text: str) -> None:
+            if self._save_runs.get(bid) is run:
+                del self._save_runs[bid]
+            if not view:
+                return
+            skipped = run.skipped if run is not None else []
+            notes.append(self._apply_participants(view, before, counter, text, skipped))
+            if not sync:
+                self._write_view(view, target, note=notes[0])
+
+        syntax = view.buffer.syntax
+        if syntax == "plain" and target != view.buffer.path:  # first save as .py …
+            syntax = detect_syntax(target, self.app.settings.get("files.associations") or {})
+        run = self.app.plugins.will_save(
+            view,
+            path=target,
+            reason=reason,
+            project_root=self.project_root,
+            on_done=participants_done,
+            closing=sync,
+            syntax=syntax,
+        )
+        if run is None:  # no participant applies: the plain save, no extra work
+            return self._write_view(view, target, sync=sync)
+        before = view.get_text()  # the snapshot the participants work on
+        if sync:
+            self._run_participants_blocking(run, before)
+            if not view:
+                return False
+            return self._write_view(view, target, sync=True, note=notes[0] if notes else "")
+        self._save_runs[bid] = run
+        run.start(before)
+        if not run.done:
+            self.set_status_message(f"Saving {target.name}…", timeout=0)
+        return True
+
+    def _run_participants_blocking(self, run: SaveRun, text: str) -> None:
+        """Run ``run`` to the end, at most its budget (and the close deadline): events are
+        processed meanwhile (painting, the participants' results) but user input is not."""
+        now = time.monotonic()
+        if self._close_deadline is not None:
+            run.budget_s = min(run.budget_s, max(0.0, self._close_deadline - now))
+        deadline = now + run.budget_s + 0.2  # the run's own timers normally end it first
+        run.start(text)
+        if run.done:
+            return
+        self.set_status_message("Running save participants…", timeout=0)
+        disabler = wx.WindowDisabler()
+        busy = wx.BusyCursor()
+        try:
+            while not run.done:
+                if time.monotonic() >= deadline:
+                    run.finish_now("timed out (saving had to finish)")
+                    break
+                run.check_timeout()  # wx timers need a running event loop
+                self.app.dispatcher.run_pending()  # the participants' results
+                if not run.done:
+                    wx.YieldIfNeeded()  # painting (inside the main loop)
+                    time.sleep(0.005)
+        finally:
+            del busy
+            del disabler
+
+    def _apply_participants(
+        self, view: EditorView, before: str, counter: int, text: str, skipped: list[Skipped]
+    ) -> str:
+        """Put the participants' final ``text`` into the buffer (a minimal edit, one undo
+        step) unless the user changed it meanwhile; returns a note for the status bar."""
+        parts = [f"{s.plugin} skipped: {s.why}" for s in skipped]
+        if view.change_counter != counter:
+            if text != before:
+                parts.insert(0, "the text changed while the save participants ran, saved as is")
+        else:
+            from untitled3000.core.minimal_edit import match_line_endings
+
+            view.replace_all_text(match_line_endings(before, text))
+        return "; ".join(parts)
+
+    def _write_view(
+        self, view: EditorView, target: Path, *, sync: bool = False, note: str = ""
+    ) -> bool:
+        """Write the view's current text to ``target`` (the second half of :meth:`save_view`)."""
         text = view.get_text()
         snapshot = view.change_counter
         fmt = view.buffer.fmt
@@ -1183,7 +1293,12 @@ class MainFrame(wx.Frame):
                     self.configure_view(view)
             self._update_tab(view)
             self._update_status()
-            self.set_status_message(f"Saved {target.name}")
+            if note:
+                self.set_status_message(
+                    f"⚠ Saved {target.name} — {note} (Plugins: Show Log)", timeout=10
+                )
+            else:
+                self.set_status_message(f"Saved {target.name}")
             self.app.bus.emit(BufferSaved(view.buffer.id, str(target)))
             self.lsp.saved(view)
             self.git.saved(view)
@@ -1292,7 +1407,13 @@ class MainFrame(wx.Frame):
         if answer == "cancel":
             return False
         if answer == "save":
-            return all(self.save_view(v, sync=True) for v in views)
+            # one deadline for the save participants of all these files
+            budget = self.app.plugins.save_limits().close_budget_s
+            self._close_deadline = time.monotonic() + budget
+            try:
+                return all(self.save_view(v, sync=True, reason="close") for v in views)
+            finally:
+                self._close_deadline = None
         return True
 
     def _on_page_close(self, page: wx.Window) -> None:
@@ -1347,6 +1468,9 @@ class MainFrame(wx.Frame):
         self.app.remember_window(self)
         self.workspace.start_autosave(0)
         self._closing = True
+        for run in self._save_runs.values():  # async saves still waiting for participants:
+            run.cancel()  # hot exit keeps their text in the session (no hot exit: saved above)
+        self._save_runs.clear()
         if self._status_timer is not None and self._status_timer.IsRunning():
             self._status_timer.Stop()
         for s in self._subs:

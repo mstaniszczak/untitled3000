@@ -1,0 +1,78 @@
+{
+  "description": "The version tags of one plugin among a repository's tags: a tag counts when it starts with the plugin's tag_prefix and the rest is a semantic version (v1.2.3 / 1.2.3); with an empty prefix only plain version tags count. Result: {tags: the plugin's version tags newest first (pre-releases included; two spellings of one version: the first listed is kept), newest: the newest release tag, newest_pre: the newest tag including pre-releases (null when none)}.",
+  "cases": [
+    {
+      "id": "monorepo_prefix_filters_other_plugins",
+      "input": {
+        "prefix": "vim/",
+        "tags": ["black_format/v0.3.0", "vim/v0.1.0", "isort_format/v0.1.0", "vim/v0.2.0", "vim/v0.10.0-rc.1", "v9.9.9"]
+      },
+      "expected": {
+        "tags": ["vim/v0.10.0-rc.1", "vim/v0.2.0", "vim/v0.1.0"],
+        "newest": "vim/v0.2.0",
+        "newest_pre": "vim/v0.10.0-rc.1"
+      }
+    },
+    {
+      "id": "plain_tags_without_prefix",
+      "input": {
+        "prefix": "",
+        "tags": ["latest", "v1.2.0", "vim/v5.0.0", "v1.10.0", "1.9.9", "release-2024"]
+      },
+      "expected": {
+        "tags": ["v1.10.0", "1.9.9", "v1.2.0"],
+        "newest": "v1.10.0",
+        "newest_pre": "v1.10.0"
+      }
+    },
+    {
+      "id": "prefix_is_exact",
+      "description": "vim/ does not match vimish/ or Vim/",
+      "input": {
+        "prefix": "vim/",
+        "tags": ["vimish/v3.0.0", "Vim/v2.0.0", "vim/1.0.0"]
+      },
+      "expected": {
+        "tags": ["vim/1.0.0"],
+        "newest": "vim/1.0.0",
+        "newest_pre": "vim/1.0.0"
+      }
+    },
+    {
+      "id": "two_spellings_first_wins",
+      "input": {
+        "prefix": "a/",
+        "tags": ["a/1.0.0", "a/v1.0.0", "a/v0.9.0"]
+      },
+      "expected": {
+        "tags": ["a/1.0.0", "a/v0.9.0"],
+        "newest": "a/1.0.0",
+        "newest_pre": "a/1.0.0"
+      }
+    },
+    {
+      "id": "only_prereleases",
+      "input": {
+        "prefix": "x/",
+        "tags": ["x/v1.0.0-beta.2", "x/v1.0.0-beta.10", "x/nightly"]
+      },
+      "expected": {
+        "tags": ["x/v1.0.0-beta.10", "x/v1.0.0-beta.2"],
+        "newest": null,
+        "newest_pre": "x/v1.0.0-beta.10"
+      }
+    },
+    {
+      "id": "no_tags_of_the_plugin",
+      "input": {
+        "prefix": "vim/",
+        "tags": ["black_format/v0.1.0", "v1.0.0"]
+      },
+      "expected": {
+        "tags": [],
+        "newest": null,
+        "newest_pre": null
+      }
+    }
+  ]
+}

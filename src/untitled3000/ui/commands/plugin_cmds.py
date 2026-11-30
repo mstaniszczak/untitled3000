@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 from untitled3000.core.commands import CommandContext, CommandSet
 
 if TYPE_CHECKING:
+    from untitled3000.services.plugin_manager import UpdateInfo
     from untitled3000.ui.plugins.host import PluginHost, PluginRecord
 
 commands = CommandSet(owner="builtin")
@@ -34,19 +35,30 @@ def open_folder(path: object) -> None:
 
 
 def _describe(rec: PluginRecord, host: PluginHost) -> str:
+    """``version · <source> · pinned · update: … · state`` for the plugin lists (source:
+    repository, folder, tag — :func:`~untitled3000.core.plugin_source.source_label`)."""
+    from untitled3000.core.plugin_source import source_label
+
     parts = [rec.version or "?", "built-in" if rec.builtin else ""]
     entry = host.store.get(rec.name) if not rec.builtin else None
     if entry is not None:
-        if entry.ref:
-            parts.append(f"{entry.ref_kind} {entry.ref}")
-        if entry.repo_url:
-            parts.append(entry.repo_url)
+        parts.append(
+            source_label(entry.repo_url, entry.subdir, entry.ref, entry.ref_kind, entry.tag_prefix)
+        )
+        if entry.pinned:
+            parts.append("pinned")
     mgr = host._manager
     upd = mgr.updates.get(rec.name) if mgr is not None else None
     if upd is not None:
-        parts.append(f"update: {upd.latest}")
+        parts.append(f"update: {_ref_text(upd.latest, upd.tag_prefix)}")
     parts.append(_STATE.get(rec.state, rec.state))
     return " · ".join(p for p in parts if p)
+
+
+def _ref_text(ref: str, prefix: str) -> str:
+    from untitled3000.core.plugin_source import short_tag
+
+    return short_tag(ref, prefix)
 
 
 def _pick(
@@ -80,50 +92,104 @@ def _named(ctx: CommandContext, name: str) -> PluginRecord | None:
 # -- the manager ------------------------------------------------------------------------------
 @commands.command("plugins.install_from_url", title="Plugins: Install from URL…")
 def install_from_url(
-    ctx: CommandContext, url: str | None = None, ref: str | None = None, branch: str | None = None
+    ctx: CommandContext,
+    url: str | None = None,
+    ref: str | None = None,
+    branch: str | None = None,
+    path: str | None = None,
+    prefix: str | None = None,
 ) -> None:
     """Install a plugin from a git repository: at its newest version tag (`v1.2.3`) unless
-    you give a tag (`ref`) or a `branch`; type `<url> <tag>` or `<url> branch:<name>` in the
-    prompt. Without git, GitHub / GitLab repositories (and `.zip` URLs) are downloaded as an
-    archive. The plugin is checked before it is enabled; nothing is left behind on failure."""
-    from untitled3000.services.plugin_manager import parse_install_spec
+    you give a tag (`ref`) or a `branch`. A plugin in a folder of a repository of several
+    plugins (a monorepo): `path` = the folder, its version tags are `<folder>/v1.2.3`
+    (another `prefix` if needed). In the prompt type `<url>`, `<url> <tag>`,
+    `<url> branch:<name>`, `<url> path:<folder> [tag:<tag>]` or `<url>#<folder>`. Without
+    git, GitHub / GitLab repositories (and `.zip` URLs) are downloaded as an archive. The
+    plugin is checked before it is enabled; nothing is left behind on failure."""
+    from untitled3000.core.plugin_source import (
+        SpecError,
+        default_prefix,
+        full_tag,
+        normalize_subdir,
+        parse_spec,
+    )
 
-    kind = None
-    if url is None:
+    text = url
+    if text is None:
         from untitled3000.ui import dialogs
 
         def check(text: str) -> str:
-            return "" if text.strip() else "Type the URL of the plugin's git repository"
+            try:
+                parse_spec(text)
+            except SpecError as e:
+                msg = str(e)
+                return msg[:1].upper() + msg[1:]
+            return ""
 
         text = dialogs.ask_name(
             ctx.window,
             "Plugin repository (git URL or local path); optionally a tag after a space, "
-            "or branch:<name>.\nPlugins run with the editor's full rights — install only "
-            "code you trust.",
+            "or branch:<name>.\nA plugin in a folder of a repository of several plugins: "
+            "<url>#<folder> or <url> path:<folder> [tag:<tag>].\nPlugins run with the "
+            "editor's full rights — install only code you trust.",
             "https://github.com/",
             check,
         )
         if text is None:
             return
-        url, ref, kind = parse_install_spec(text)
-    elif branch:
-        ref, kind = branch, "branch"
+    try:
+        spec = parse_spec(text)  # the arguments path / prefix / ref / branch win over it
+        subdir = normalize_subdir(path) if path is not None else spec.subdir
+    except SpecError as e:
+        ctx.window.show_error(f"Install from URL: {e}")
+        return
+    if prefix is None:
+        prefix = spec.tag_prefix if path is None else default_prefix(subdir)
+    to_ref, kind = spec.ref, spec.kind
+    if branch:
+        to_ref, kind = branch, "branch"
     elif ref:
-        kind = "tag"
-    _host(ctx).manager.install(url, ref=ref, kind=kind)
+        to_ref, kind = full_tag(ref, prefix), "tag"
+    _host(ctx).manager.install(spec.url, ref=to_ref, kind=kind, subdir=subdir, tag_prefix=prefix)
 
 
 @commands.command("plugins.list", title="Plugins: Manage Installed Plugins")
 def list_plugins(ctx: CommandContext) -> None:
-    """List the built-in and installed plugins (version, pinned tag / branch, source URL,
-    state); choosing one offers enable / disable, update, reload, uninstall and open
-    folder."""
-    _pick(
-        ctx,
-        _records(ctx),
-        lambda rec: _actions(ctx, rec),
-        "Plugins (built-in and installed)…",
-        "No plugins",
+    """List the built-in and installed plugins (version, source: repository, folder and tag,
+    pinned, a known update, state); choosing one offers enable / disable, update, choose
+    version, pin / unpin, reload, uninstall and open folder. The first entry updates all
+    plugins with a known update (or checks for updates)."""
+    from untitled3000.ui.palette import QuickItem
+
+    host = _host(ctx)
+    records = _records(ctx)
+    frame = ctx.window
+    items: list[QuickItem] = []
+    if any(not r.builtin for r in records):
+        n = len(host.manager.updates)
+        if n:
+            items.append(
+                QuickItem(
+                    f"Update all ({n})",
+                    "install every update found (pinned plugins stay)",
+                    lambda: frame.run_command("plugins.update_all"),
+                )
+            )
+        else:
+            items.append(
+                QuickItem(
+                    "Check for Updates",
+                    "ask the plugins' repositories for newer versions",
+                    lambda: frame.run_command("plugins.check_updates"),
+                )
+            )
+    if not records and not items:
+        frame.set_status_message("No plugins")
+        return
+    for r in records:
+        items.append(QuickItem(r.title, _describe(r, host), lambda r=r: _actions(ctx, r)))
+    frame.quick_panel().show(
+        items, lambda it: it.payload(), placeholder="Plugins (built-in and installed)…"
     )
 
 
@@ -146,12 +212,40 @@ def _actions(ctx: CommandContext, rec: PluginRecord) -> None:
                 lambda: frame.run_command("plugins.reload", {"name": rec.name}),
             )
         )
-    if not rec.builtin:
+    entry = host.store.get(rec.name) if not rec.builtin else None
+    if entry is not None and entry.repo_url:
         upd = host.manager.updates.get(rec.name)
-        hint = f"to {upd.latest}" if upd else "newest tag / branch tip"
+        hint = f"to {_ref_text(upd.latest, upd.tag_prefix)}" if upd else "newest tag / branch tip"
+        if entry.pinned:
+            hint += " (unpins it)"
         acts.append(
             ("Update", hint, lambda: frame.run_command("plugins.update", {"name": rec.name}))
         )
+        acts.append(
+            (
+                "Choose Version…",
+                "update, downgrade or pin to one of its version tags",
+                lambda: frame.run_command("plugins.choose_version", {"name": rec.name}),
+            )
+        )
+        if entry.pinned:
+            acts.append(
+                (
+                    "Unpin",
+                    "offer its updates again",
+                    lambda: frame.run_command("plugins.unpin", {"name": rec.name}),
+                )
+            )
+        else:
+            here = _ref_text(entry.ref, entry.tag_prefix) or rec.version
+            acts.append(
+                (
+                    f"Pin at {here}",
+                    "no update notices, skipped by Update all and auto update",
+                    lambda: frame.run_command("plugins.pin", {"name": rec.name}),
+                )
+            )
+    if not rec.builtin:
         acts.append(
             ("Uninstall", "", lambda: frame.run_command("plugins.uninstall", {"name": rec.name}))
         )
@@ -228,13 +322,11 @@ def uninstall(ctx: CommandContext, name: str | None = None) -> None:
 
 @commands.command("plugins.update", title="Plugins: Update Plugins…")
 def update(ctx: CommandContext, name: str | None = None) -> None:
-    """Update a plugin to its newest version tag (or its branch's newest commit); `name`
-    `"*"` = every update the last check found. Without a name: pick from those updates
-    ("Update all" first), or check now when none is known."""
-    from untitled3000.ui.palette import QuickItem
-
-    host = _host(ctx)
-    mgr = host.manager
+    """Update a plugin to its newest version tag (or its branch's newest commit); updating
+    a pinned plugin unpins it. `name` `"*"` = every update the last check found. Without a
+    name: the list of updates (*Plugins: Show Plugin Updates*), or check now when none is
+    known."""
+    mgr = _host(ctx).manager
     if name == "*":
         if mgr.updates:
             mgr.update(sorted(mgr.updates))
@@ -245,13 +337,195 @@ def update(ctx: CommandContext, name: str | None = None) -> None:
         if _named(ctx, name) is not None:
             mgr.update([name])
         return
+    show_updates(ctx)
+
+
+def open_link(url: str) -> None:
+    """Open a web page in the browser (module-level so tests can replace it)."""
+    import wx
+
+    wx.LaunchDefaultBrowser(url)
+
+
+def _update_text(u: UpdateInfo) -> str:
+    if u.kind == "branch":
+        return f"{u.current} → {u.latest} (branch)"
+    return f"{_ref_text(u.current, u.tag_prefix)} → {_ref_text(u.latest, u.tag_prefix)}"
+
+
+@commands.command("plugins.show_updates", title="Plugins: Show Plugin Updates")
+def show_updates(ctx: CommandContext) -> None:
+    """The list of plugin updates found by the last check, `old → new` with each plugin's
+    CHANGELOG (GitHub / GitLab repositories): *Update all* first; choosing a plugin offers
+    update, open CHANGELOG and choose version. Checks now when no update is known. The
+    update notice in the status bar opens this list."""
+    from untitled3000.ui.palette import QuickItem
+
+    host = _host(ctx)
+    mgr = host.manager
+    frame = ctx.window
     if not mgr.updates:
-        mgr.check_updates()
+
+        def after() -> None:
+            if mgr.updates and frame:
+                show_updates(ctx)
+
+        mgr.check_updates(then=after)
         return
     ups = sorted(mgr.updates.values(), key=lambda u: u.name)
-    items = [QuickItem(f"Update all ({len(ups)})", "", [u.name for u in ups])]
-    items += [QuickItem(u.name, f"{u.current} → {u.latest}", [u.name]) for u in ups]
-    ctx.window.quick_panel().show(items, lambda it: mgr.update(it.payload), placeholder="Update…")
+    items = [
+        QuickItem(
+            f"Update all ({len(ups)})",
+            "",
+            lambda: mgr.update([u.name for u in ups]),
+            detail="install every update below (each is checked before it replaces the old)",
+        )
+    ]
+    for u in ups:
+        rec = host.records.get(u.name)
+        title = rec.title if rec is not None else u.name
+        items.append(
+            QuickItem(
+                title,
+                _update_text(u),
+                lambda u=u, title=title: _update_actions(ctx, u, title),
+                detail=f"CHANGELOG: {u.changelog}" if u.changelog else "no CHANGELOG link",
+            )
+        )
+    frame.quick_panel().show(
+        items, lambda it: it.payload(), placeholder="Plugin updates (old → new)…"
+    )
+
+
+def _update_actions(ctx: CommandContext, u: UpdateInfo, title: str) -> None:
+    from untitled3000.ui.palette import QuickItem
+
+    frame = ctx.window
+    mgr = _host(ctx).manager
+    target = _ref_text(u.latest, u.tag_prefix) if u.kind == "tag" else "the branch's tip"
+    acts: list[QuickItem] = [
+        QuickItem(f"Update to {target}", _update_text(u), lambda: mgr.update([u.name]))
+    ]
+    if u.changelog:
+        changelog = u.changelog
+        acts.append(
+            QuickItem("Open CHANGELOG", "in the browser", lambda: open_link(changelog), changelog)
+        )
+    acts.append(
+        QuickItem(
+            "Choose Version…",
+            "another version, or pin it",
+            lambda: frame.run_command("plugins.choose_version", {"name": u.name}),
+        )
+    )
+    frame.quick_panel().show(acts, lambda it: it.payload(), placeholder=f"{title}: …")
+
+
+@commands.command("plugins.update_all", title="Plugins: Update All Plugins")
+def update_all(ctx: CommandContext) -> None:
+    """Update every installed plugin that has a newer version — the updates the last check
+    found, or a check right now first. Pinned plugins stay at their version."""
+    _host(ctx).manager.update_all()
+
+
+def _installed(ctx: CommandContext, *, pinned: bool | None = None) -> list[PluginRecord]:
+    """User plugins installed from a URL (only the pinned / unpinned ones with ``pinned``)."""
+    store = _host(ctx).store
+    out = []
+    for r in _records(ctx):
+        e = store.get(r.name) if not r.builtin else None
+        if e is not None and e.repo_url and (pinned is None or e.pinned == pinned):
+            out.append(r)
+    return out
+
+
+@commands.command("plugins.choose_version", title="Plugins: Choose Plugin Version…")
+def choose_version(ctx: CommandContext, name: str | None = None, tag: str | None = None) -> None:
+    """Install another version of a plugin: pick one of its version tags (newest first,
+    pre-releases included) to update or downgrade. A version other than the newest also
+    **pins** the plugin there (no update notices; *Plugins: Unpin Plugin…* releases it);
+    the newest unpins it. `tag`: install that tag (`v1.2.0`, or the full `vim/v1.2.0`) without
+    asking."""
+    if name is None:
+        _pick(
+            ctx,
+            _installed(ctx),
+            lambda r: choose_version(ctx, r.name, tag),
+            "Choose the version of plugin…",
+            "No plugins installed from a URL",
+        )
+        return
+    rec = _named(ctx, name)
+    if rec is None:
+        return
+    host = _host(ctx)
+    entry = host.store.get(name)
+    if entry is None or not entry.repo_url:
+        ctx.window.show_error(f"{rec.title} was not installed from a URL")
+        return
+    mgr = host.manager
+    frame = ctx.window
+
+    def offer(tags: list[str]) -> None:
+        from untitled3000.core.plugin_source import full_tag, newest_tag, tag_version
+        from untitled3000.ui.palette import QuickItem
+
+        newest = newest_tag(tags, entry.tag_prefix)
+        if tag is not None:
+            wanted = full_tag(tag, entry.tag_prefix)
+            if wanted not in tags:
+                frame.show_error(f"{rec.title} has no version tag {wanted}")
+                return
+            mgr.set_version(name, wanted, newest=newest)
+            return
+        if not tags:
+            frame.set_status_message(f"{rec.title}: no version tags in its repository")
+            return
+        items = []
+        for t in tags:
+            notes = []
+            if t == entry.ref:
+                notes.append("installed" + (", pinned" if entry.pinned else ""))
+            if t == newest:
+                notes.append("newest")
+            else:
+                v = tag_version(t, entry.tag_prefix)
+                if v is not None and v.is_prerelease:
+                    notes.append("pre-release")
+                notes.append("pins it here")
+            items.append(QuickItem(_ref_text(t, entry.tag_prefix), " · ".join(notes), t))
+        frame.quick_panel().show(
+            items,
+            lambda it: mgr.set_version(name, it.payload, newest=newest),
+            placeholder=f"{rec.title}: install version…",
+        )
+
+    mgr.versions(name, offer)
+
+
+@commands.command("plugins.pin", title="Plugins: Pin Plugin Version…")
+def pin(ctx: CommandContext, name: str | None = None) -> None:
+    """Keep a plugin at its installed version: no update notices, and *Update all* and
+    `plugins.auto_update` leave it alone (you can still update it or choose a version)."""
+    if name is None:
+        recs = _installed(ctx, pinned=False)
+        _pick(ctx, recs, lambda r: pin(ctx, r.name), "Pin plugin…", "No plugins to pin")
+        return
+    rec = _named(ctx, name)
+    if rec is not None and _host(ctx).manager.pin(name, True) is not None:
+        ctx.window.set_status_message(f"Pinned {rec.title} at {rec.version}")
+
+
+@commands.command("plugins.unpin", title="Plugins: Unpin Plugin…")
+def unpin(ctx: CommandContext, name: str | None = None) -> None:
+    """Release a pinned plugin: its updates are offered again (the next check)."""
+    if name is None:
+        recs = _installed(ctx, pinned=True)
+        _pick(ctx, recs, lambda r: unpin(ctx, r.name), "Unpin plugin…", "No pinned plugins")
+        return
+    rec = _named(ctx, name)
+    if rec is not None and _host(ctx).manager.pin(name, False) is not None:
+        ctx.window.set_status_message(f"Unpinned {rec.title}; its updates are offered again")
 
 
 @commands.command("plugins.check_updates", title="Plugins: Check for Updates")

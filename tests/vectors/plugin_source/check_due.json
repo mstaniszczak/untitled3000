@@ -1,0 +1,14 @@
+{
+  "description": "The periodic plugin update check may run: never checked (last null), the interval (plugins.check_interval_hours; at least 1, default 12 when not a number) has passed, or the last check lies in the future (the clock was changed). Times in seconds.",
+  "cases": [
+    {"id": "never_checked", "input": {"last": null, "now": 1000, "interval_hours": 12}, "expected": true},
+    {"id": "not_yet", "input": {"last": 0, "now": 43199, "interval_hours": 12}, "expected": false},
+    {"id": "exactly_due", "input": {"last": 0, "now": 43200, "interval_hours": 12}, "expected": true},
+    {"id": "fractional_hours", "input": {"last": 0, "now": 5400, "interval_hours": 1.5}, "expected": true},
+    {"id": "minimum_one_hour", "input": {"last": 0, "now": 3599, "interval_hours": 0.01}, "expected": false},
+    {"id": "minimum_one_hour_passed", "input": {"last": 0, "now": 3600, "interval_hours": 0}, "expected": true},
+    {"id": "not_a_number_uses_default", "input": {"last": 0, "now": 43199, "interval_hours": "often"}, "expected": false},
+    {"id": "null_uses_default", "input": {"last": 0, "now": 43200, "interval_hours": null}, "expected": true},
+    {"id": "clock_went_back", "input": {"last": 5000, "now": 100, "interval_hours": 12}, "expected": true}
+  ]
+}

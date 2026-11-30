@@ -348,7 +348,7 @@ class EditorTools:
                 finish(True)
 
         state["sub"] = app.bus.on(BufferSaved, saved, owner="claude-bridge")
-        if not self.frame.save_view(view):
+        if not self.frame.save_view(view, reason="auto"):
             finish(False)
             return
         wx.CallLater(int(SAVE_TIMEOUT * 1000), lambda: finish(False))

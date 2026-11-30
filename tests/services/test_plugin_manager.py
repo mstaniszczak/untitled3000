@@ -1,15 +1,25 @@
-"""Plugin manager service against local bare repositories (file:// URLs — no network)."""
+"""Plugin manager service against local bare repositories (file:// URLs — no network; the
+real plugins repository only with ``U3K_TEST_NETWORK_PLUGINS=1``)."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import os
 from collections.abc import Coroutine, Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
-from tests.plugin_helpers import GIT, PluginRepo, copy_fixture, isolated_git_env, zip_of
+from tests.plugin_helpers import (
+    GIT,
+    MonoRepo,
+    PluginRepo,
+    copy_fixture,
+    isolated_git_env,
+    sh,
+    zip_of,
+)
 
 from untitled3000.core.plugin_store import InstalledPlugin
 from untitled3000.services import plugin_manager as pm
@@ -291,11 +301,6 @@ def test_url_helpers() -> None:
     assert pm.tags_api_url("https://gitlab.com/g/proj") == (
         "https://gitlab.com/api/v4/projects/g%2Fproj/repository/tags?per_page=100"
     )
-    assert pm.parse_install_spec("https://x/y") == ("https://x/y", None, None)
-    assert pm.parse_install_spec(" https://x/y  v1.2.0 ") == ("https://x/y", "v1.2.0", "tag")
-    assert pm.parse_install_spec("https://x/y tag:v1") == ("https://x/y", "v1", "tag")
-    assert pm.parse_install_spec("https://x/y branch:dev") == ("https://x/y", "dev", "branch")
-    assert pm.parse_install_spec("") == ("", None, None)
 
 
 def test_cleanup_staging(plugins_dir: Path) -> None:
@@ -304,3 +309,214 @@ def test_cleanup_staging(plugins_dir: Path) -> None:
     (plugins_dir / "keep").mkdir()
     pm.cleanup_staging(plugins_dir)
     assert leftovers(plugins_dir) == ["keep"]
+
+
+# -- monorepo plugins: a folder per plugin, per-plugin tags <plugin>/vX.Y.Z -------------------
+@pytest.fixture
+def mono(tmp_path: Path) -> MonoRepo:
+    r = MonoRepo(tmp_path / "remote")
+    r.publish("sample_tools", "1.0.0")
+    r.publish("boom", "1.0.0")
+    r.publish("sample_tools", "1.1.0")
+    r.publish("boom", "2.0.0")  # another plugin's newer tags never count
+    r.publish("sample_tools", "2.0.0-rc.1")
+    return r
+
+
+def test_monorepo_install_takes_the_plugins_newest_tag(
+    manager: PluginManager, mono: MonoRepo, plugins_dir: Path
+) -> None:
+    res = run(manager.install(mono.url, subdir="sample_tools"))
+    e = res.entry
+    assert (e.name, e.ref, e.ref_kind, e.version, e.source) == (
+        "sample_tools",
+        "sample_tools/v1.1.0",
+        "tag",
+        "1.1.0",
+        "git",
+    )
+    assert (e.subdir, e.tag_prefix) == ("sample_tools", "sample_tools/")
+    tagged = sh(mono.work, "rev-parse", "sample_tools/v1.1.0^{commit}").strip()
+    assert e.commit == tagged
+    # the plugin's folder is moved up: plugins/<name>/plugin.json, nothing else of the repo
+    folder = plugins_dir / "sample_tools"
+    assert leftovers(plugins_dir) == ["sample_tools"]
+    assert sorted(p.name for p in folder.iterdir()) == ["helpers.py", "main.py", "plugin.json"]
+    assert version_in(folder) == "1.1.0"
+
+
+def test_monorepo_explicit_tag_nested_folder_and_prefix(
+    manager: PluginManager, tmp_path: Path, plugins_dir: Path
+) -> None:
+    r = MonoRepo(tmp_path / "remote")
+    r.publish("sample_tools", "1.0.0", folder="plugins/sample_tools")
+    r.publish("sample_tools", "1.1.0", folder="plugins/sample_tools", tag="st-v{version}")
+    res = run(manager.install(r.url, subdir="plugins/sample_tools", ref="sample_tools/v1.0.0"))
+    assert (res.entry.ref, res.manifest.version, res.entry.subdir) == (
+        "sample_tools/v1.0.0",
+        "1.0.0",
+        "plugins/sample_tools",
+    )
+    assert (plugins_dir / "sample_tools" / "plugin.json").is_file()
+    # an own prefix (prefix:st-) for tags that are not <folder>/…
+    res = run(
+        manager.install(
+            r.url, subdir="plugins/sample_tools", tag_prefix="st-", replace_existing=True
+        )
+    )
+    assert (res.entry.ref, res.entry.tag_prefix, res.manifest.version) == (
+        "st-v1.1.0",
+        "st-",
+        "1.1.0",
+    )
+    assert leftovers(plugins_dir) == ["sample_tools"]
+
+
+def test_monorepo_check_update_downgrade_and_versions(
+    manager: PluginManager, mono: MonoRepo, plugins_dir: Path
+) -> None:
+    entry = run(manager.install(mono.url, subdir="sample_tools")).entry
+    assert run(manager.check(entry)) is None
+    mono.publish("boom", "5.0.0")
+    assert run(manager.check(entry)) is None  # boom/v5.0.0 is not ours
+    new_helpers = "def greet(g, n):\n    return 'v1.2'\n"
+    mono.publish("sample_tools", "1.2.0", edit={"helpers.py": new_helpers})
+    info = run(manager.check(entry))
+    assert info is not None
+    assert (info.current, info.latest, info.kind, info.tag_prefix) == (
+        "sample_tools/v1.1.0",
+        "sample_tools/v1.2.0",
+        "tag",
+        "sample_tools/",
+    )
+    assert info.changelog is None  # a local repository has no web page
+    res = run(manager.update(entry, info.latest))
+    assert res.entry.ref == "sample_tools/v1.2.0" and res.entry.subdir == "sample_tools"
+    assert "v1.2" in (plugins_dir / "sample_tools" / "helpers.py").read_text(encoding="utf-8")
+    assert leftovers(plugins_dir) == ["sample_tools"]
+    assert run(manager.versions(res.entry)) == [
+        "sample_tools/v2.0.0-rc.1",
+        "sample_tools/v1.2.0",
+        "sample_tools/v1.1.0",
+        "sample_tools/v1.0.0",
+    ]
+    # downgrade + pin; a later update keeps the pin unless told otherwise
+    old = run(manager.update(res.entry, "sample_tools/v1.0.0", pinned=True))
+    assert (old.entry.ref, old.manifest.version, old.entry.pinned) == (
+        "sample_tools/v1.0.0",
+        "1.0.0",
+        True,
+    )
+    again = run(manager.update(old.entry))
+    assert again.entry.ref == "sample_tools/v1.2.0" and again.entry.pinned
+
+
+def test_monorepo_folder_must_be_named_after_its_plugin(
+    manager: PluginManager, tmp_path: Path, plugins_dir: Path
+) -> None:
+    r = MonoRepo(tmp_path / "remote")
+    r.publish("sample_tools", "1.0.0", folder="other")
+    with pytest.raises(PluginInstallError, match="must be named after its plugin"):
+        run(manager.install(r.url, subdir="other"))
+    with pytest.raises(PluginInstallError, match="no folder 'nope'"):
+        run(manager.install(r.url, subdir="nope", ref="other/v1.0.0"))
+    with pytest.raises(PluginInstallError, match=r"no version tags \(nope/v1\.2\.3\)"):
+        run(manager.install(r.url, subdir="nope"))
+    assert leftovers(plugins_dir) == []
+
+
+def test_monorepo_branch_install_compares_commits(
+    manager: PluginManager, mono: MonoRepo, plugins_dir: Path
+) -> None:
+    entry = run(manager.install(mono.url, subdir="sample_tools", ref="main", kind="branch")).entry
+    assert entry.commit and not (plugins_dir / "sample_tools" / ".git").exists()
+    assert run(manager.check(entry)) is None
+    mono.publish("sample_tools", "1.5.0", tag=None)
+    info = run(manager.check(entry))
+    assert info is not None and info.kind == "branch" and info.current == entry.commit[:10]
+    res = run(manager.update(entry))
+    assert res.manifest.version == "1.5.0" and res.entry.commit != entry.commit
+
+
+def test_monorepo_zip_fallback_without_git(plugins_dir: Path, tmp_path: Path) -> None:
+    work = tmp_path / "mono"
+    copy_fixture("sample_tools", work / "sample_tools", version="1.1.0")
+    copy_fixture("boom", work / "boom", version="3.0.0")
+    (work / "README.md").write_text("# plugins\n", encoding="utf-8")
+    fetched: list[str] = []
+
+    def fetch(url: str) -> bytes:
+        fetched.append(url)
+        if "api.github.com" in url:
+            names = ["boom/v3.0.0", "sample_tools/v1.1.0", "sample_tools/v1.0.0", "v9.0.0"]
+            return json.dumps([{"name": n} for n in names]).encode()
+        return zip_of(work, top="plugins-sample_tools-v1.1.0")
+
+    no_git = GitRunner(str(tmp_path / "no-such-git.exe"))
+    mgr = PluginManager(plugins_dir, no_git, editor_version="0.0.1", fetch=fetch)
+    res = run(mgr.install("https://github.com/someone/plugins", subdir="sample_tools"))
+    assert fetched == [
+        "https://api.github.com/repos/someone/plugins/tags?per_page=100",
+        "https://github.com/someone/plugins/archive/refs/tags/sample_tools%2Fv1.1.0.zip",
+    ]
+    e = res.entry
+    assert (e.source, e.ref, e.subdir, e.tag_prefix, e.commit) == (
+        "zip",
+        "sample_tools/v1.1.0",
+        "sample_tools",
+        "sample_tools/",
+        "",
+    )
+    assert leftovers(plugins_dir) == ["sample_tools"]
+    assert not (plugins_dir / "sample_tools" / "README.md").exists()
+    assert run(mgr.check(e)) is None
+    assert run(mgr.versions(e)) == ["sample_tools/v1.1.0", "sample_tools/v1.0.0"]
+
+
+def test_api_tags_follow_pages(plugins_dir: Path) -> None:
+    fetched: list[str] = []
+
+    def fetch(url: str) -> bytes:
+        fetched.append(url)
+        n = 100 if "&page=" not in url else 3
+        return json.dumps([{"name": f"p/v1.{len(fetched)}.{i}"} for i in range(n)]).encode()
+
+    mgr = PluginManager(plugins_dir, GitRunner("nope"), editor_version="0.0.1", fetch=fetch)
+    tags = run(mgr.api_tags("https://github.com/a/b"))
+    assert len(tags) == 103
+    assert fetched == [
+        "https://api.github.com/repos/a/b/tags?per_page=100",
+        "https://api.github.com/repos/a/b/tags?per_page=100&page=2",
+    ]
+
+
+# -- the real plugins repository (opt-in: U3K_TEST_NETWORK_PLUGINS=1) --------------------------
+REAL_REPO = "https://github.com/mstaniszczak/untitled3000-plugins"
+
+
+def _network() -> None:
+    if os.environ.get("U3K_TEST_NETWORK_PLUGINS") != "1":
+        pytest.skip("set U3K_TEST_NETWORK_PLUGINS=1 to install from the real plugins repository")
+
+
+def test_real_monorepo_install_with_git(plugins_dir: Path) -> None:
+    _network()
+    mgr = PluginManager(plugins_dir, GitRunner(), editor_version="99.0.0")
+    res = run(mgr.install(REAL_REPO, subdir="vim"))
+    assert res.entry.ref.startswith("vim/v") and res.entry.tag_prefix == "vim/"
+    assert (plugins_dir / "vim" / "plugin.json").is_file()
+    assert leftovers(plugins_dir) == ["vim"]
+    assert "vim/v0.1.0" in run(mgr.versions(res.entry))
+    assert run(mgr.check(res.entry)) is None
+    old = run(mgr.update(res.entry, "vim/v0.1.0"))
+    assert old.entry.ref == "vim/v0.1.0" and version_in(plugins_dir / "vim") == "0.1.0"
+
+
+def test_real_monorepo_zip_fallback(plugins_dir: Path, tmp_path: Path) -> None:
+    _network()
+    no_git = GitRunner(str(tmp_path / "no-such-git.exe"))
+    mgr = PluginManager(plugins_dir, no_git, editor_version="99.0.0")
+    res = run(mgr.install(REAL_REPO, subdir="black_format", ref="black_format/v0.1.0"))
+    assert res.entry.source == "zip" and res.manifest.name == "black_format"
+    assert leftovers(plugins_dir) == ["black_format"]
+    assert "black_format/v0.1.0" in run(mgr.versions(res.entry))

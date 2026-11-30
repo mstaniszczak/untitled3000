@@ -851,7 +851,11 @@ class DebugBridge:
             )
         if self.setting("save_before_start", True):
             for v in frame.views():
-                if v.dirty and v.buffer.path is not None and not frame.save_view(v, sync=True):
+                if (
+                    v.dirty
+                    and v.buffer.path is not None
+                    and not frame.save_view(v, sync=True, reason="auto")
+                ):
                     return
         if no_debug:
             config = dataclasses.replace(config, extra={**config.extra, "noDebug": True})

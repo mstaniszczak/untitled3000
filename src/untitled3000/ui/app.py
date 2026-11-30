@@ -138,6 +138,12 @@ class WxDispatcher:
     def is_gui_thread(self) -> bool:
         return threading.get_ident() == self._gui_thread
 
+    def run_pending(self) -> None:
+        """Run the queued callbacks now (GUI thread): for code that must wait for a
+        background result without returning to the event loop (a save while closing)."""
+        while self.queue.drain():
+            pass
+
 
 class Application:
     def __init__(self, paths: AppPaths) -> None:

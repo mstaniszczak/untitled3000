@@ -26,6 +26,7 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import inspect
+import itertools
 import logging
 import sys
 import types
@@ -60,9 +61,12 @@ from untitled3000.ui.plugins.log import PluginLog
 
 if TYPE_CHECKING:
     from untitled3000 import api
+    from untitled3000.api import SaveReason
+    from untitled3000.core.save_participants import SaveLimits
     from untitled3000.ui.app import Application
     from untitled3000.ui.editor.view import EditorView
     from untitled3000.ui.plugins.manager import PluginManagerUI
+    from untitled3000.ui.plugins.save_run import SaveRun, Skipped, WillSaveEntry
     from untitled3000.ui.plugins.wx_api import PluginRuntime
 
 log = logging.getLogger(__name__)
@@ -124,6 +128,8 @@ class PluginHost:
         self.log = PluginLog()
         self._handlers: dict[str, list[tuple[PluginRuntime, Callable[[api.Event], None]]]] = {}
         self._bus: list[Disposable] = []
+        self._will_save: list[WillSaveEntry] = []
+        self._will_save_seq = itertools.count()
         self.started = False
         self._manager: PluginManagerUI | None = None
 
@@ -164,6 +170,7 @@ class PluginHost:
 
     def _after_startup(self) -> None:
         self._activate_startup()
+        self.manager.start_periodic()  # plugins.check_interval_hours while the editor runs
         if bool(self.app.settings.get("plugins.check_updates", True)):
             delay = float(self.app.settings.get("plugins.check_updates_delay_s", 20))
             self.app.dispatcher.call_later(max(0.0, delay), self._background_check)
@@ -182,6 +189,8 @@ class PluginHost:
                 self._activate_syntax(view.buffer.syntax)
 
     def shutdown(self) -> None:
+        if self._manager is not None:
+            self._manager.stop_periodic()
         for rec in list(self.records.values()):
             if rec.state == "active":
                 self.deactivate(rec.name)
@@ -566,6 +575,106 @@ class PluginHost:
 
     def _on_settings(self, ev: SettingsChanged) -> None:
         self._emit("settings_changed", keys=ev.keys)
+
+    # == save participants (API 1.1.0) ===========================================================
+    def add_will_save(
+        self,
+        rt: PluginRuntime,
+        fn: Callable[[api.WillSave], Any],
+        *,
+        order: int,
+        languages: Any,
+        timeout: float | None,
+    ) -> Disposable:
+        """``ctx.on_will_save``: validate and register a participant."""
+        if not callable(fn):
+            raise TypeError("a save participant must be a function")
+        if isinstance(order, bool) or not isinstance(order, int):
+            raise TypeError(f"order must be an int, not {type(order).__name__}")
+        langs: tuple[str, ...] | None = None
+        if languages is not None:
+            if isinstance(languages, str) or not all(isinstance(x, str) for x in languages):
+                raise TypeError('languages must be a list of syntax ids, e.g. ["python"]')
+            langs = tuple(languages)
+        if timeout is not None and (
+            isinstance(timeout, bool) or not isinstance(timeout, int | float) or timeout <= 0
+        ):
+            raise ValueError("timeout must be a positive number of seconds (or None)")
+        from untitled3000.core.save_participants import ParticipantSpec
+        from untitled3000.ui.plugins.save_run import WillSaveEntry
+
+        spec = ParticipantSpec(rt.name, order, langs, next(self._will_save_seq))
+        entry = WillSaveEntry(rt, fn, spec, float(timeout) if timeout is not None else None)
+        self._will_save.append(entry)
+
+        def remove() -> None:
+            if entry in self._will_save:
+                self._will_save.remove(entry)
+
+        return Disposable(remove)
+
+    def save_participants(self, syntax: str) -> list[WillSaveEntry]:
+        """The participants for a file of ``syntax``, in run order (cheap when none)."""
+        if not self._will_save:
+            return []
+        from untitled3000.core.save_participants import parse_save_order, run_order
+
+        live = [e for e in self._will_save if e.alive]
+        order = parse_save_order(self.app.settings.get("plugins.save_order"))
+        return run_order(live, lambda e: e.spec, syntax, order)
+
+    def save_limits(self) -> SaveLimits:
+        from untitled3000.core.save_participants import save_limits
+
+        get = self.app.settings.get
+        return save_limits(
+            get("plugins.save_participant_timeout_ms"),
+            get("plugins.save_budget_ms"),
+            get("plugins.save_close_budget_ms"),
+        )
+
+    def will_save(
+        self,
+        ed: EditorView,
+        *,
+        path: Path,
+        reason: SaveReason,
+        project_root: Path | None,
+        on_done: Callable[[str], None],
+        closing: bool = False,
+        syntax: str | None = None,
+    ) -> SaveRun | None:
+        """A :class:`SaveRun` (not started) for saving ``ed`` to ``path``; None when no
+        participant applies — the save then goes on exactly as without plugins.
+        ``closing``: the save must finish before the editor goes on: the close budget.
+        ``syntax``: the file's syntax when it differs from the view's (a first save)."""
+        syntax = syntax or ed.buffer.syntax
+        entries = self.save_participants(syntax)
+        if not entries:
+            return None
+        from untitled3000.api import WillSave
+        from untitled3000.ui.plugins.save_run import SaveRun
+
+        limits = self.save_limits()
+
+        def make_save(entry: WillSaveEntry, text: str) -> api.WillSave:
+            return WillSave(entry.runtime.view(ed), path, text, syntax, reason, project_root)
+
+        budget = min(limits.close_budget_s, limits.budget_s) if closing else limits.budget_s
+        return SaveRun(
+            entries,
+            make_save,
+            runtime=self.app.runtime,
+            dispatcher=self.app.dispatcher,
+            default_timeout_s=limits.timeout_s,
+            budget_s=budget,
+            on_done=on_done,
+            on_skip=self._save_skipped,
+        )
+
+    def _save_skipped(self, entry: WillSaveEntry, skipped: Skipped) -> None:
+        level = "error" if skipped.exc is not None else "warning"
+        self.log.write(entry.plugin, level, f"save participant skipped: {skipped.why}", skipped.exc)
 
     # == errors ==================================================================================
     def report(self, rec: PluginRecord, message: str, exc: BaseException | None = None) -> None:

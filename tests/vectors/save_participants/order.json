@@ -1,0 +1,265 @@
+{
+  "description": "run_order(participants, syntax, save_order): the participants whose languages include syntax (null = every syntax), in run order: plugins named in save_order first, in that list's order; then the rest by ascending order, ties by plugin name; within a plugin, by registration seq. expected = the seq values in run order.",
+  "cases": [
+    {
+      "id": "by_order",
+      "input": {
+        "participants": [
+          {
+            "plugin": "black_format",
+            "order": 20,
+            "languages": [
+              "python"
+            ],
+            "seq": 1
+          },
+          {
+            "plugin": "isort_format",
+            "order": 10,
+            "languages": [
+              "python"
+            ],
+            "seq": 2
+          }
+        ],
+        "syntax": "python",
+        "save_order": []
+      },
+      "expected": [
+        2,
+        1
+      ]
+    },
+    {
+      "id": "languages_filter",
+      "input": {
+        "participants": [
+          {
+            "plugin": "black_format",
+            "order": 20,
+            "languages": [
+              "python"
+            ],
+            "seq": 1
+          },
+          {
+            "plugin": "prettier",
+            "order": 10,
+            "languages": [
+              "javascript",
+              "json"
+            ],
+            "seq": 2
+          },
+          {
+            "plugin": "trailing",
+            "order": 100,
+            "languages": null,
+            "seq": 3
+          }
+        ],
+        "syntax": "python",
+        "save_order": []
+      },
+      "expected": [
+        1,
+        3
+      ]
+    },
+    {
+      "id": "tie_by_plugin_name",
+      "input": {
+        "participants": [
+          {
+            "plugin": "zeta",
+            "order": 50,
+            "languages": null,
+            "seq": 1
+          },
+          {
+            "plugin": "alpha",
+            "order": 50,
+            "languages": null,
+            "seq": 2
+          },
+          {
+            "plugin": "mid",
+            "order": 50,
+            "languages": null,
+            "seq": 3
+          }
+        ],
+        "syntax": "plain",
+        "save_order": []
+      },
+      "expected": [
+        2,
+        3,
+        1
+      ]
+    },
+    {
+      "id": "same_plugin_by_order_then_registration",
+      "input": {
+        "participants": [
+          {
+            "plugin": "p",
+            "order": 100,
+            "languages": null,
+            "seq": 1
+          },
+          {
+            "plugin": "p",
+            "order": 100,
+            "languages": null,
+            "seq": 2
+          },
+          {
+            "plugin": "p",
+            "order": 5,
+            "languages": null,
+            "seq": 3
+          }
+        ],
+        "syntax": "plain",
+        "save_order": []
+      },
+      "expected": [
+        3,
+        1,
+        2
+      ]
+    },
+    {
+      "id": "save_order_overrides",
+      "description": "the user runs black before isort",
+      "input": {
+        "participants": [
+          {
+            "plugin": "black_format",
+            "order": 20,
+            "languages": [
+              "python"
+            ],
+            "seq": 1
+          },
+          {
+            "plugin": "isort_format",
+            "order": 10,
+            "languages": [
+              "python"
+            ],
+            "seq": 2
+          }
+        ],
+        "syntax": "python",
+        "save_order": [
+          "black_format",
+          "isort_format"
+        ]
+      },
+      "expected": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": "save_order_listed_first",
+      "description": "a listed plugin runs before every unlisted one, whatever its order",
+      "input": {
+        "participants": [
+          {
+            "plugin": "a",
+            "order": 1,
+            "languages": null,
+            "seq": 1
+          },
+          {
+            "plugin": "b",
+            "order": 500,
+            "languages": null,
+            "seq": 2
+          },
+          {
+            "plugin": "c",
+            "order": 50,
+            "languages": null,
+            "seq": 3
+          }
+        ],
+        "syntax": "plain",
+        "save_order": [
+          "b"
+        ]
+      },
+      "expected": [
+        2,
+        1,
+        3
+      ]
+    },
+    {
+      "id": "save_order_unknown_names",
+      "input": {
+        "participants": [
+          {
+            "plugin": "a",
+            "order": 30,
+            "languages": null,
+            "seq": 1
+          },
+          {
+            "plugin": "b",
+            "order": 20,
+            "languages": null,
+            "seq": 2
+          }
+        ],
+        "syntax": "plain",
+        "save_order": [
+          "nope",
+          "a"
+        ]
+      },
+      "expected": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": "none_apply",
+      "input": {
+        "participants": [
+          {
+            "plugin": "a",
+            "order": 1,
+            "languages": [
+              "rust"
+            ],
+            "seq": 1
+          }
+        ],
+        "syntax": "python",
+        "save_order": []
+      },
+      "expected": []
+    },
+    {
+      "id": "empty_languages_list",
+      "description": "an empty list matches no syntax",
+      "input": {
+        "participants": [
+          {
+            "plugin": "a",
+            "order": 1,
+            "languages": [],
+            "seq": 1
+          }
+        ],
+        "syntax": "python",
+        "save_order": []
+      },
+      "expected": []
+    }
+  ]
+}

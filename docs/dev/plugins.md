@@ -14,8 +14,11 @@ on every OS (pass `encoding=` anyway; `locale.getencoding()` still names the ANS
 Design: [ARCHITECTURE.md §10](../../ARCHITECTURE.md). Code: `src/untitled3000/api/`
 (the contract), `ui/plugins/host.py` (loading, activation, isolation),
 `ui/plugins/wx_api.py` (the API implementation), `ui/plugins/decor.py` (decorations),
+`ui/plugins/save_run.py` + `core/save_participants.py` + `core/minimal_edit.py` (save
+participants),
 `services/plugin_manager.py` + `ui/plugins/manager.py` (install / update),
-`core/plugin_manifest.py`, `core/plugin_store.py`, `core/semver.py`,
+`core/plugin_manifest.py`, `core/plugin_store.py`, `core/plugin_source.py` (install spec,
+per-plugin tags), `core/semver.py`,
 `core/plugin_imports.py`.
 
 ## A minimal plugin
@@ -109,14 +112,20 @@ A command listed in the manifest must be **implemented** at activation (with
 `when` win. A command registered at activation but *not* in the manifest becomes a normal
 command of yours (visible only after activation).
 
-## The API (`untitled3000.api`, `VERSION = "1.0.0"`)
+## The API (`untitled3000.api`, `VERSION = "1.1.0"`)
 
-The module docstrings are the reference; the overview:
+The module docstrings are the reference; the overview. **1.1.0** (editor 0.3.0) added save
+participants (`ctx.on_will_save`, `WillSave`) and `View.set_text`; a plugin that also runs
+on older editors checks `hasattr(ctx, "on_will_save")` first (or sets
+`"min_editor_version": "0.3.0"`). What changed in which version: the
+[changelog](../../CHANGELOG.md) (*Plugin API* entries).
 
 **`PluginContext`** (`ctx`) — `name`, `version`, `path` (your folder), `subscriptions`,
 `commands`, `events`, `settings`, `log`, `window` (active window or None),
 `command(id, *, title, kind, when, description)` (decorator),
-`run_async(work, *, on_done, on_error) -> Task`, `on_dispose(fn)`.
+`run_async(work, *, on_done, on_error) -> Task`, `on_dispose(fn)`,
+`on_will_save(participant, *, order=100, languages=None, timeout=None) -> Disposable`
+(1.1.0, [below](#save-participants-api-110)).
 
 **`CommandContext`** (first argument of a command) — `window: Window | None`,
 `view: View | None` (always set for `kind="text"`), `source` (`"palette"`, `"key"`,
@@ -148,14 +157,18 @@ loaded), `new_file(text="", *, title=None, syntax=None) -> View`,
 **`View`** — `id`, `path`, `syntax`, `is_dirty`, `is_alive`; `text()`,
 `substr(region)`, `length()`, `line_count()`, `line_of(pos)`, `line_region(line)`;
 `selections() -> [Region]` (main first), `set_selections(regions, main=0)`;
-`insert(pos, text)`, `replace(region, text)`, `edit()` (context manager: one undo step);
+`insert(pos, text)`, `replace(region, text)`, `edit()` (context manager: one undo step),
+`set_text(text, *, minimal=True) -> bool` (1.1.0: the whole text in one undo step, only
+the differing parts replaced — carets, selections, folds and scroll stay);
 decorations `highlight(key, regions, *, style="box"|"underline"|"squiggle"|"fill"|"text",
 color=None)`, `mark_lines(key, lines, *, color=None)`, `annotate(key, line, text)`,
 `clear_decorations(key=None)`.
 
 **Values** — `Region(a, b)` (`begin`, `end`, `empty`, `len()`), `QuickItem(text, hint,
 payload)`, `Event`, `Disposable`, `Task` (`cancel()`, `done`), `Logger`
-(`debug/info/warning/error/exception`).
+(`debug/info/warning/error/exception`), `WillSave(view, path, text, syntax, reason,
+project_root)` (1.1.0), the types `SaveReason` (`"manual"` / `"auto"` / `"close"`) and
+`SaveParticipant`.
 
 ### Rules worth knowing
 
@@ -189,6 +202,98 @@ payload)`, `Event`, `Disposable`, `Task` (`cancel()`, `done`), `Logger`
 - **Disposal**: everything registered through `ctx` (commands, handlers, `on_dispose`
   callbacks, tasks, decorations) is undone on disable / reload / uninstall / exit. Module
   globals survive only until then — the modules are removed from `sys.modules`.
+
+### Save participants (API 1.1.0)
+
+`ctx.on_will_save(participant, *, order=100, languages=None, timeout=None)` registers a
+function that may change a file's text **just before it is written** — a formatter, an
+import sorter. `participant(save: api.WillSave)` returns the **new full text**, or `None`
+for "no change"; for anything slow it returns an **awaitable** (a coroutine) instead.
+
+```python
+import asyncio
+import sys
+
+from untitled3000 import api
+
+
+class FormatError(Exception):
+    """FormatError(message, detail): the editor shows the message, the log gets both."""
+
+
+def activate(ctx: api.PluginContext) -> None:
+    def sort_imports(save: api.WillSave):
+        if not ctx.settings.get_own("on_save", True):
+            return None                       # no change
+        # read everything you need here, on the GUI thread …
+        text, path, root = save.text, save.path, save.project_root
+        cwd = str(root or path.parent)
+
+        async def run() -> str:               # … the coroutine runs on the editor's loop
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable, "-m", "isort", "--filename", str(path), "-",
+                cwd=cwd,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            try:
+                out, err = await proc.communicate(text.encode("utf-8"))
+            except asyncio.CancelledError:    # timed out: the editor cancels us
+                proc.kill()
+                raise
+            if proc.returncode != 0:
+                raise FormatError("isort failed", err.decode("utf-8", "replace"))
+            return out.decode("utf-8")
+
+        return run()
+
+    ctx.on_will_save(sort_imports, order=10, languages=["python"], timeout=5.0)
+```
+
+(A real plugin runs the *project's* tool, not the editor's Python — see the
+`isort_format` / `black_format` plugins.)
+
+- **Order**: the participants that apply to the file run **one after another**, each
+  getting the previous one's text (`save.text`). Plugins listed in the user's
+  `plugins.save_order` go first, in that order; then ascending `order` (isort 10 before
+  black 20), ties by plugin name, then registration order. `languages` = syntax ids
+  (`["python"]`; None = every file).
+- **Threads**: the participant itself is called on the GUI thread — return quickly. A
+  coroutine runs on the editor's asyncio loop, **not** the GUI thread: it must not call the
+  API (`save.view` included); copy what you need from `save` before.
+- **Time**: `timeout` (seconds; None = `plugins.save_participant_timeout_ms`, 5 s), capped
+  by what is left of the save's budget (`plugins.save_budget_ms`, 10 s; while closing
+  `plugins.save_close_budget_ms`, 5 s). A coroutine that takes longer is **cancelled**
+  (`CancelledError` — kill your subprocess) and skipped. A participant that blocks the GUI
+  thread cannot be interrupted: do slow work in the coroutine.
+- **Failures** skip only that participant: an exception (its first argument, if a string,
+  is shown in the status bar; the traceback goes to the Plugins log) or a result that is
+  not a `str` / `None`. **The file is always saved** — with the text of the participants
+  that succeeded.
+- **The result**: if the user typed while the participants ran, their result is dropped and
+  the buffer is saved as it is. Otherwise the editor converts the final text to the
+  file's line endings (when the file uses one kind — a tool printing `\r\n` on Windows does
+  not rewrite every line), applies it as a **minimal edit in one undo step** (carets,
+  selections, folds, scroll kept) and writes the file. Return the *whole* text, never a
+  diff.
+- **`save.reason`**: `"manual"` (the user saved), `"auto"` (the editor saved on its own:
+  before a debug session, for Claude Code), `"close"` (saving while a tab or the window
+  closes — the editor waits for you, so a plugin may skip slow work then).
+  `save.path` is the file being written (the new name for *Save As*), `save.syntax` its
+  syntax (a first save of an untitled tab as `x.py` is already `"python"`),
+  `save.project_root` the window's folder (where tools find their configuration).
+- Hot exit (closing the window with unsaved tabs kept in the session) writes no files, so
+  no participant runs then.
+
+For a manual command (*Format File*), apply your result with
+`view.set_text(new_text)` — the same minimal edit, one undo step:
+
+```python
+@ctx.command("my_fmt.format_file", kind="text")
+def format_file(c: api.CommandContext) -> None:
+    c.view.set_text(my_format(c.view.text()))
+```
 
 ## Imports (v1)
 
@@ -226,6 +331,41 @@ not a pre-release (`v2.0.0-rc.1` is only taken when asked for explicitly), and t
 check compares tags — so release by bumping `version`, committing and pushing a new tag.
 GitHub / GitLab repositories also work for users without git (archive download).
 
+### Several plugins in one repository (monorepo)
+
+One repository can hold many plugins — ours,
+[untitled3000-plugins](https://github.com/mstaniszczak/untitled3000-plugins), does:
+
+```
+untitled3000-plugins/
+  README.md
+  black_format/          ← one folder per plugin, named exactly like its "name"
+    plugin.json
+    main.py
+    README.md
+    CHANGELOG.md         ← linked from the editor's update list
+  vim/
+    plugin.json
+    …
+```
+
+- **Per-plugin tags** `<folder>/vX.Y.Z` (`black_format/v0.2.0`, `vim/v0.1.0`): each plugin
+  is released on its own; the editor looks only at the tags with its prefix (default: the
+  folder's last component + `/`; a deeper folder `plugins/vim` still uses `vim/…`). Users
+  who need another prefix type `prefix:<p>`.
+- Users install with `<repo-url>#<folder>` (or `<repo-url> path:<folder>`), optionally with
+  `tag:vX.Y.Z` / `branch:<name>`. The editor makes a separate minimal clone per plugin
+  (`--filter=blob:none --depth 1` at the plugin's tag, sparse checkout of the folder) and
+  installs **the folder's contents** as `plugins/<name>/` — exactly what a single-plugin
+  repository would give, so the plugin's code needs nothing special. Files outside the
+  folder (the repository's README, other plugins, shared tooling) are not installed, so
+  a plugin must not import from sibling folders.
+- The folder name must equal the manifest's `name` (install fails otherwise).
+- Keep a `CHANGELOG.md` in the plugin's folder: the update list links to
+  `<repo>/blob/<new tag>/<folder>/CHANGELOG.md` on GitHub / GitLab.
+- Release: bump `version` in the plugin's `plugin.json`, stamp its CHANGELOG, commit, then
+  an annotated tag `<folder>/vX.Y.Z` matching that version, and push the tag.
+
 ## How the host works (editor internals)
 
 - `PluginHost.start()` (from `__main__`, after the built-in commands): reads
@@ -243,6 +383,22 @@ GitHub / GitLab repositories also work for users without git (archive download).
   deactivation purges those modules so a reload re-imports from disk.
 - `PluginRuntime.guard` wraps every call into plugin code; `report()` writes the Plugins
   log and shows one status message per plugin until it is reloaded / re-enabled.
+- Save participants: `PluginHost.add_will_save` keeps the registrations
+  (`WillSaveEntry`: runtime, function, `ParticipantSpec`, timeout);
+  `MainFrame.save_view` asks `PluginHost.will_save(...)` for a `SaveRun` (None when no
+  participant applies — the save then runs exactly the old code path). The run
+  (`ui/plugins/save_run.py`, no wx) calls each participant on the GUI thread, runs an
+  awaitable through `run_async` (results via the dispatcher) and enforces its timeout with
+  `dispatcher.call_later`; ordering and timeouts are the pure `core/save_participants.py`.
+  When it ends, the frame applies the text with `EditorView.replace_all_text`
+  (`core/minimal_edit.py`: line diff → trimmed hunks → UTF-8 replacements, applied from
+  the end in one undo group) unless `change_counter` moved, then writes (`_write_view`).
+  An async save keeps its run in `MainFrame._save_runs` (a second Ctrl+S waits; a sync
+  save or closing the window cancels it). A **sync** save (`_confirm_discard` while
+  closing, Save before a rename / debug run, Save with Encoding) waits in
+  `_run_participants_blocking`: a `wx.WindowDisabler` + busy cursor, polling
+  `SaveRun.check_timeout()` and `WxDispatcher.run_pending()` and yielding for paint, at
+  most `plugins.save_close_budget_ms` for all files of one close (`_close_deadline`).
 - Decorations: `ui/plugins/decor.py` (indicator pool 16-23, annotation style offset + 7;
   `ui/forge/decor.py` calls `reapply` after painting review threads). The number registry
   is in `ui/editor/styling.py`.

@@ -2,22 +2,34 @@
 runtime and applies the results on the GUI thread (record in ``plugins.json``, load /
 unload through the :class:`~.host.PluginHost`, status bar, Plugins log).
 
-Updates are **never silent**: the background check ends in one status-bar notice
-"N plugins have updates — click to update" (``plugins.update``); only the setting
-``plugins.auto_update`` makes it install them right away, and the status bar still says so.
+Updates are **never silent**: a background check (after the start, then every
+``plugins.check_interval_hours`` while the editor runs) ends in one status-bar notice
+"N plugins have updates — click …"; the click opens the list of updates ``old → new`` with
+each plugin's CHANGELOG (``plugins.show_updates``). Only the setting ``plugins.auto_update``
+makes it install them right away, and the status bar still says so. Pinned plugins are
+never checked.
 """
 
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Callable, Coroutine
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from untitled3000.core.async_bridge import run_async
+from untitled3000.core.plugin_source import (
+    DEFAULT_CHECK_INTERVAL_HOURS,
+    check_due,
+    is_newer_tag,
+    short_tag,
+)
 from untitled3000.core.plugin_store import InstalledPlugin, RefKind
 from untitled3000.services.plugin_manager import InstallResult, PluginManager, UpdateInfo
 
 if TYPE_CHECKING:
+    from untitled3000.core.async_bridge import Cancellable
     from untitled3000.ui.editor.view import EditorView
     from untitled3000.ui.main_frame import MainFrame
     from untitled3000.ui.plugins.host import PluginHost
@@ -27,6 +39,8 @@ log = logging.getLogger(__name__)
 
 MANAGER = "plugin-manager"  # "plugin" name of the manager's own Plugins log entries
 LOG_TITLE = "Plugins Log"
+TICK_S = 600.0  # the periodic update check looks this often whether a check is due
+NOTICE_TIMEOUT_S = 300.0  # the clickable update notice stays this long (or until replaced)
 
 
 class PluginManagerUI:
@@ -36,6 +50,9 @@ class PluginManagerUI:
         self.updates: dict[str, UpdateInfo] = {}
         self.busy: set[str] = set()  # plugin names (or URLs) with an operation running
         self._service: PluginManager | None = None
+        self.last_check: float | None = None  # time.time() of the last update check
+        self._notified: set[tuple[str, str]] = set()  # (name, latest) announced already
+        self._ticker: Cancellable | None = None
 
     @property
     def service(self) -> PluginManager:
@@ -97,15 +114,19 @@ class PluginManagerUI:
         *,
         ref: str | None = None,
         kind: RefKind | None = None,
+        subdir: str = "",
+        tag_prefix: str | None = None,
         then: Callable[[InstallResult], None] | None = None,
     ) -> bool:
-        self._status(f"Installing a plugin from {url}…", timeout=0)
+        where = f"{url}#{subdir}" if subdir else url
+        self._status(f"Installing a plugin from {where}…", timeout=0)
 
         def done(result: InstallResult) -> None:
             rec = self.host.add_user_plugin(result.entry)
             for w in result.warnings:
                 self.host.log.write(result.entry.name, "warning", w)
-            pinned = f"{result.entry.ref_kind} {result.entry.ref}" if result.entry.ref else "zip"
+            e = result.entry
+            pinned = f"{e.ref_kind} {short_tag(e.ref, e.tag_prefix)}" if e.ref else "zip"
             note = " — warnings in Plugins: Show Log" if result.warnings else ""
             if rec.state in ("inactive", "active"):
                 self._status(f"Installed {rec.title} {rec.version} ({pinned}){note}", timeout=8)
@@ -114,11 +135,21 @@ class PluginManagerUI:
             if then is not None:
                 then(result)
 
-        return self._run(url, self.service.install(url, ref=ref, kind=kind), done, "Plugin install")
+        coro = self.service.install(url, ref=ref, kind=kind, subdir=subdir, tag_prefix=tag_prefix)
+        return self._run(where, coro, done, "Plugin install")
 
     # -- update ----------------------------------------------------------------------------
     def update(self, names: list[str], *, then: Callable[[], None] | None = None) -> None:
+        """Update ``names`` to the version the last check found (else the newest tag / the
+        branch's tip). Updating a pinned plugin by hand unpins it."""
         pending = set(names)
+
+        def one_done(name: str) -> None:
+            pending.discard(name)
+            if not pending and then is not None:
+                then()
+
+        started = False
         for name in names:
             entry = self.host.store.get(name)
             if entry is None or not entry.repo_url:
@@ -127,32 +158,116 @@ class PluginManagerUI:
                 continue
             info = self.updates.get(name)
             to_ref = info.latest if info is not None and info.kind == "tag" else None
-
-            def done(result: InstallResult, name: str = name, old: InstalledPlugin = entry) -> None:
-                self.updates.pop(name, None)
-                rec = self.host.add_user_plugin(result.entry)
-                for w in result.warnings:
-                    self.host.log.write(name, "warning", w)
-                self.host.log.write(name, "info", f"updated {old.ref} → {result.entry.ref}")
-                self._status(f"Updated {rec.title} to {result.entry.ref or rec.version}", 8)
+            if self._move(entry, to_ref, None, pinned=False, then=one_done):
+                started = True
+            else:
                 pending.discard(name)
-                if not pending and then is not None:
-                    then()
+        if not started and then is not None:
+            then()
 
-            if not self._run(name, self.service.update(entry, to_ref), done, f"Update of {name}"):
-                pending.discard(name)
+    def update_all(self, *, then: Callable[[], None] | None = None) -> None:
+        """Update every plugin with a known update; none known → check first, then update
+        what was found (pinned plugins are never part of it)."""
+        if self.updates:
+            self.update(sorted(self.updates), then=then)
+        else:
+            self.check_updates(install=True, then=then)
+
+    def set_version(
+        self, name: str, tag: str, *, newest: str | None, then: Callable[[], None] | None = None
+    ) -> bool:
+        """Install ``tag`` of plugin ``name`` (update or downgrade). Any version but the
+        ``newest`` pins the plugin there (no update notices); the newest unpins it."""
+        entry = self.host.store.get(name)
+        if entry is None or not entry.repo_url:
+            self._error(f"{name} has no source URL to choose a version from")
+            return False
+        pinned = newest is None or tag != newest
+
+        def done(_: str) -> None:
+            if then is not None:
+                then()
+
+        return self._move(entry, tag, "tag", pinned=pinned, then=done)
+
+    def _move(
+        self,
+        entry: InstalledPlugin,
+        to_ref: str | None,
+        kind: RefKind | None,
+        *,
+        pinned: bool | None,
+        then: Callable[[str], None] | None,
+    ) -> bool:
+        name = entry.name
+
+        def done(result: InstallResult) -> None:
+            self.updates.pop(name, None)
+            rec = self.host.add_user_plugin(result.entry)
+            for w in result.warnings:
+                self.host.log.write(name, "warning", w)
+            new = result.entry
+            self.host.log.write(name, "info", f"installed {entry.ref or '?'} → {new.ref}")
+            shown = short_tag(new.ref, new.tag_prefix) if new.ref else rec.version
+            pin = " (pinned)" if new.pinned else ""
+            older = new.ref_kind == "tag" and is_newer_tag(entry.ref, new.ref, new.tag_prefix)
+            verb = "Downgraded" if older else "Updated"
+            self._status(f"{verb} {rec.title} to {shown}{pin}", 8)
+            if then is not None:
+                then(name)
+
+        coro = self.service.update(entry, to_ref, kind=kind, pinned=pinned)
+        return self._run(name, coro, done, f"Update of {name}")
+
+    def versions(self, name: str, then: Callable[[list[str]], None]) -> bool:
+        """The version tags of plugin ``name`` (newest first) to ``then`` (GUI thread)."""
+        entry = self.host.store.get(name)
+        if entry is None or not entry.repo_url:
+            self._error(f"{name} has no source URL to choose a version from")
+            return False
+        self._status(f"Reading the versions of {name}…", timeout=0)
+
+        def done(tags: list[str]) -> None:
+            self._status("")
+            then(tags)
+
+        return self._run(name, self.service.versions(entry), done, f"Versions of {name}")
+
+    def pin(self, name: str, pinned: bool) -> InstalledPlugin | None:
+        """Hold ``name`` at its version (no update notices, skipped by Update all and
+        ``plugins.auto_update``) or release it."""
+        entry = self.host.store.get(name)
+        if entry is None or entry.builtin:
+            self._error(f"{name}: not an installed plugin")
+            return None
+        entry = replace(entry, pinned=pinned)
+        self.host.store.put(entry)
+        self.host.store.save()
+        if pinned:
+            self.updates.pop(name, None)
+        return entry
 
     # -- update check ------------------------------------------------------------------------
-    def check_updates(self, *, quiet: bool = False, then: Callable[[], None] | None = None) -> None:
-        entries = [p for p in self.host.store.user_plugins() if p.repo_url]
+    def check_updates(
+        self,
+        *,
+        quiet: bool = False,
+        install: bool = False,
+        then: Callable[[], None] | None = None,
+    ) -> None:
+        """Ask the plugins' repositories for updates (pinned plugins are skipped). Found
+        updates are offered with one status-bar notice; installed right away with
+        ``install`` (Update all) or the setting ``plugins.auto_update``."""
+        entries = [p for p in self.host.store.user_plugins() if p.repo_url and not p.pinned]
         if not entries:
             if not quiet:
-                self._status("No plugins installed from a URL — nothing to check")
+                self._status("No plugins to check (installed from a URL and not pinned)")
             if then is not None:
                 then()
             return
         if not quiet:
             self._status("Checking plugins for updates…", timeout=0)
+        self.last_check = time.time()
 
         def done(result: tuple[list[UpdateInfo], list[tuple[str, str]]]) -> None:
             updates, errors = result
@@ -161,13 +276,13 @@ class PluginManagerUI:
                 self.host.log.write(name, "warning", f"update check failed: {err}")
             for u in updates:
                 self.host.log.write(u.name, "info", f"update available: {u.current} → {u.latest}")
-            if updates and bool(self.app.settings.get("plugins.auto_update", False)):
-                names = ", ".join(f"{u.name} {u.latest}" for u in updates)
+            if updates and (install or bool(self.app.settings.get("plugins.auto_update", False))):
+                names = ", ".join(f"{u.name} {_short_latest(u)}" for u in updates)
                 self._status(f"Updating plugins: {names}…", timeout=0)
                 self.update([u.name for u in updates], then=then)
                 return
             if updates:
-                self.notify_updates()
+                self.notify_updates(force=not quiet)
             elif not quiet:
                 failed = f" ({len(errors)} could not be checked)" if errors else ""
                 self._status(f"All plugins are up to date{failed}")
@@ -176,19 +291,58 @@ class PluginManagerUI:
 
         self._run("<check>", self.service.check_all(entries), done, "Plugin update check")
 
-    def notify_updates(self) -> None:
-        """The one notice: "N plugins have updates", clicking it runs ``plugins.update``."""
+    def notify_updates(self, *, force: bool = True) -> None:
+        """The one notice "N plugins have updates — click to see them"; clicking it opens
+        the list of updates (``plugins.show_updates``). Without ``force`` (background
+        checks) only when the check found something not announced before."""
         n = len(self.updates)
         if not n:
+            return
+        found = {(u.name, u.latest) for u in self.updates.values()}
+        if not force and found <= self._notified:
             return
         frame = self._frame()
         if frame is None:
             return
+        self._notified |= found
         what = "1 plugin has an update" if n == 1 else f"{n} plugins have updates"
         frame.set_status_action(
-            f"{what} — click here or run Plugins: Update Plugins",
-            lambda: frame.run_command("plugins.update", {"name": "*"}, "menu"),
+            f"{what} — click here to see what changed and update",
+            lambda: frame.run_command("plugins.show_updates", None, "menu"),
+            timeout=NOTICE_TIMEOUT_S,
         )
+
+    # -- periodic check ----------------------------------------------------------------------
+    def start_periodic(self) -> None:
+        """Check for updates every ``plugins.check_interval_hours`` while the editor runs
+        (a timer looks every :data:`TICK_S` seconds whether a check is due; the check itself
+        runs on the async runtime)."""
+        self.stop_periodic()
+        self._ticker = self.app.dispatcher.call_later(TICK_S, self._on_tick)
+
+    def stop_periodic(self) -> None:
+        if self._ticker is not None:
+            self._ticker.cancel()
+            self._ticker = None
+
+    def _on_tick(self) -> None:
+        self.tick()
+
+    def tick(self, now: float | None = None) -> bool:
+        """One look of the periodic check (and the next one scheduled); True when a check
+        was started."""
+        if self._ticker is not None:
+            self._ticker = self.app.dispatcher.call_later(TICK_S, self._on_tick)
+        settings = self.app.settings
+        if not bool(settings.get("plugins.check_updates", True)) or "<check>" in self.busy:
+            return False
+        if not any(p.repo_url and not p.pinned for p in self.host.store.user_plugins()):
+            return False
+        interval = settings.get("plugins.check_interval_hours", DEFAULT_CHECK_INTERVAL_HOURS)
+        if not check_due(self.last_check, time.time() if now is None else now, interval):
+            return False
+        self.check_updates(quiet=True)
+        return True
 
     # -- uninstall ---------------------------------------------------------------------------
     def uninstall(self, name: str, *, then: Callable[[], None] | None = None) -> bool:
@@ -239,6 +393,10 @@ class PluginManagerUI:
 
         listeners.append(follow)
         return view
+
+
+def _short_latest(u: UpdateInfo) -> str:
+    return short_tag(u.latest, u.tag_prefix) if u.kind == "tag" else u.latest
 
 
 def _set_log_text(view: EditorView, text: str) -> None:

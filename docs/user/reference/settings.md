@@ -339,9 +339,14 @@ Defaults from `src/untitled3000/data/default_settings.jsonc`. Put overrides in y
 
 | Key | Default | Description |
 |---|---|---|
-| `plugins.check_updates` | `true` | *plugin manager --- (plugins installed from git repositories, pinned to a version tag; see docs/user/plugins.md).* after startup, ask the installed plugins' repositories for newer version tags in the background (git ls-remote; nothing is downloaded); updates are offered, never installed silently |
-| `plugins.check_updates_delay_s` | `20` | *plugin manager --- (plugins installed from git repositories, pinned to a version tag; see docs/user/plugins.md).* seconds after startup before that background check runs |
+| `plugins.check_updates` | `true` | *plugin manager --- (plugins installed from git repositories, pinned to a version tag; see docs/user/plugins.md).* after startup and then every plugins.check_interval_hours while the editor runs, ask the installed plugins' repositories for newer version tags in the background (git ls-remote; nothing is downloaded; pinned plugins are skipped); updates are offered with one clickable status bar notice, never installed silently |
+| `plugins.check_updates_delay_s` | `20` | *plugin manager --- (plugins installed from git repositories, pinned to a version tag; see docs/user/plugins.md).* seconds after startup before the first background check runs |
+| `plugins.check_interval_hours` | `12` | *plugin manager --- (plugins installed from git repositories, pinned to a version tag; see docs/user/plugins.md).* how often the background check runs again while the editor stays open, in hours (the minimum is 1) |
 | `plugins.auto_update` | `false` | *plugin manager --- (plugins installed from git repositories, pinned to a version tag; see docs/user/plugins.md).* install the updates the check finds right away (the status bar still says what was updated); false = only offer them ("Plugins: Update Plugins") |
+| `plugins.save_participant_timeout_ms` | `5000` | *save participants --- (plugins that change a file just before it is saved, e.g. a formatter; see docs/user/plugins.md).* how long one save participant may take, in milliseconds, unless the plugin sets its own timeout; a slower one is skipped (the file is saved without its changes, the status bar says so) |
+| `plugins.save_budget_ms` | `10000` | *save participants --- (plugins that change a file just before it is saved, e.g. a formatter; see docs/user/plugins.md).* all save participants of one save together, in milliseconds; the ones that don't get a turn in time are skipped — the file is always saved |
+| `plugins.save_close_budget_ms` | `5000` | *save participants --- (plugins that change a file just before it is saved, e.g. a formatter; see docs/user/plugins.md).* the same for saves that must finish before the editor goes on (closing a tab or the window, Save before a rename or a debug session): the editor waits at most this long, painting but not taking input |
+| `plugins.save_order` | `[]` | *save participants --- (plugins that change a file just before it is saved, e.g. a formatter; see docs/user/plugins.md).* plugin names whose save participants run first, in this order (e.g. ["isort_format", "black_format"]); the others follow in the order the plugins ask for |
 
 ## `updates`
 

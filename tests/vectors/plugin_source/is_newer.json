@@ -1,0 +1,13 @@
+{
+  "description": "candidate is a higher version of the plugin than current, both full tag names with the plugin's prefix; false when either is not a version tag of the plugin.",
+  "cases": [
+    {"id": "monorepo_newer", "input": {"candidate": "vim/v0.2.0", "current": "vim/v0.1.0", "prefix": "vim/"}, "expected": true},
+    {"id": "monorepo_numeric_order", "input": {"candidate": "vim/v0.10.0", "current": "vim/v0.9.0", "prefix": "vim/"}, "expected": true},
+    {"id": "monorepo_older", "input": {"candidate": "vim/v0.1.0", "current": "vim/v0.2.0", "prefix": "vim/"}, "expected": false},
+    {"id": "same", "input": {"candidate": "vim/v0.1.0", "current": "vim/0.1.0", "prefix": "vim/"}, "expected": false},
+    {"id": "release_after_its_rc", "input": {"candidate": "vim/v1.0.0", "current": "vim/v1.0.0-rc.1", "prefix": "vim/"}, "expected": true},
+    {"id": "other_plugin_never_newer", "input": {"candidate": "black_format/v9.0.0", "current": "vim/v0.1.0", "prefix": "vim/"}, "expected": false},
+    {"id": "plain_tags", "input": {"candidate": "v1.1.0", "current": "v1.0.0", "prefix": ""}, "expected": true},
+    {"id": "prefixed_tag_without_prefix", "input": {"candidate": "vim/v2.0.0", "current": "v1.0.0", "prefix": ""}, "expected": false}
+  ]
+}

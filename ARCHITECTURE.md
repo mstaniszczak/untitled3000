@@ -496,6 +496,14 @@ these, because it does not deliver notifications across the WSL 9P bridge or net
   lint test).
 - Isolation: every plugin call is wrapped; errors go to a "Plugins" log panel. Plugins run
   in-process (trusted, it's my editor); no sandbox.
+- Save participants (API 1.1.0, `ctx.on_will_save`): before a file is written the
+  participants that apply to its syntax run one after another (order: `plugins.save_order`,
+  then `order`, plugin name); each may return the new full text, synchronously or as a
+  coroutine on the async loop. Per-participant timeout + an overall budget; a failure or
+  timeout skips the participant, the save always happens; a buffer edited meanwhile is
+  saved as it is; otherwise the result is applied as a minimal edit in one undo step
+  (`core/minimal_edit.py`). No participants = the unchanged save path. Saves that must
+  finish first (closing) wait at most `plugins.save_close_budget_ms` with input disabled.
 
 ### Plugin manager (designed 2026-11-28 — minimal, git as the mechanism, no marketplace)
 
@@ -513,6 +521,18 @@ these, because it does not deliver notifications across the WSL 9P bridge or net
   any working tree — compare with the pinned tag (semver). **Never update silently**: a
   notification "N plugins have updates" + an *Update* action (fetch + checkout of the new
   tag, reload the plugin). Auto-update only as an explicit opt-in setting.
+- **Monorepo plugins** (0.3.0): a plugin in a folder of a repository of several plugins,
+  versioned by per-plugin tags `<folder>/vX.Y.Z` (install spec `<url>#<folder>` /
+  `<url> path:<folder>`, pure parser `core/plugin_source.py`). Install = a separate clone
+  per plugin (`--filter=blob:none --no-checkout --depth 1 --branch <tag>`, sparse checkout
+  of the folder) into staging; the folder is validated and **moved up** to
+  `plugins/<name>/`, so the host sees the same layout for every plugin. Checks and updates
+  filter tags by the plugin's prefix. `plugins.json` adds `subdir`, `tag_prefix`, `commit`,
+  `pinned` (written only when set).
+- **Versions** (0.3.0): *Choose Version* (update / downgrade to any version tag; any but the
+  newest pins), pin / unpin (no notices, skipped by *Update all* / auto update), *Update
+  all*; a periodic check every `plugins.check_interval_hours` while the editor runs; the
+  clickable notice opens the list `old → new` with CHANGELOG links.
 - **Uninstall**: deactivate, remove the directory (to the Recycle Bin), drop the entry.
 - **Dependencies (v1)**: a plugin may import **only the standard library +
   `untitled3000.api`** — the same rule as built-in plugins (import lint at load time warns).

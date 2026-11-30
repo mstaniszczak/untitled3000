@@ -113,6 +113,58 @@ class PluginRepo:
         return sh(self.work, "rev-parse", "HEAD").strip()
 
 
+class MonoRepo:
+    """A bare **monorepo** of several plugins (one folder each, ``README.md`` at the root)
+    plus a work tree that publishes to it with per-plugin tags ``<plugin>/v<version>``."""
+
+    def __init__(self, root: Path, name: str = "plugins") -> None:
+        self.bare = root / f"{name}.git"
+        self.work = root / f"{name}-work"
+        self.bare.mkdir(parents=True)
+        sh(self.bare, "init", "-q", "--bare", "-b", "main")
+        self.work.mkdir(parents=True)
+        sh(self.work, "init", "-q", "-b", "main")
+        for key, value in (
+            ("core.autocrlf", "false"),
+            ("commit.gpgsign", "false"),
+            ("tag.gpgsign", "false"),
+        ):
+            sh(self.work, "config", key, value)
+        sh(self.work, "remote", "add", "origin", str(self.bare))
+        (self.work / "README.md").write_text("# plugins\n", encoding="utf-8")
+
+    @property
+    def url(self) -> str:
+        return self.bare.as_uri()
+
+    def publish(
+        self,
+        fixture: str,
+        version: str,
+        *,
+        folder: str | None = None,
+        tag: str | None = "{name}/v{version}",
+        edit: dict[str, str] | None = None,
+        **manifest: object,
+    ) -> str:
+        """Put fixture ``fixture`` at ``version`` into ``folder`` (default: its name), commit
+        on main, tag it (``{name}`` = the folder's last component), push."""
+        folder = folder or fixture
+        dest = self.work / folder
+        copy_fixture(fixture, dest, version=version, **manifest)
+        for rel, text in (edit or {}).items():
+            (dest / rel).write_text(text, encoding="utf-8")
+        sh(self.work, "add", "-A")
+        sh(self.work, "commit", "-q", "--allow-empty", "-m", f"{folder} {version}")
+        refs = ["main"]
+        if tag:
+            name = tag.format(name=Path(folder).name, version=version)
+            sh(self.work, "tag", "-a", "-m", name, name)  # annotated, like real releases
+            refs.append(f"refs/tags/{name}")
+        sh(self.work, "push", "-q", "-f", "origin", *refs)
+        return sh(self.work, "rev-parse", "HEAD").strip()
+
+
 def zip_of(folder: Path, top: str | None = "repo-1.0.0") -> bytes:
     """A zip of ``folder`` like GitHub's archives (one top folder) or flat (``top=None``)."""
     buf = io.BytesIO()

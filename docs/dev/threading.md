@@ -44,6 +44,12 @@ run_async(app.runtime, app.dispatcher, work(), on_done=done, on_error=failed)
 Feature code must not call `wx.CallAfter` directly for background results — use the
 dispatcher (it can be replaced by `ManualDispatcher` in tests).
 
+`run_pending()` (`WxDispatcher` and `ManualDispatcher`) drains the queue right away. It is
+for the rare code that must wait for a background result *before returning* — a save
+while closing waits for the plugins' save participants (`MainFrame._run_participants_blocking`,
+bounded by `plugins.save_close_budget_ms`, with a `wx.WindowDisabler` so no user input
+arrives meanwhile). Everything else returns to the event loop and continues in a callback.
+
 ## Startup (skeleton first, progressive fill)
 
 The window must be usable before anything slow finishes — on `\\wsl.localhost` every stat

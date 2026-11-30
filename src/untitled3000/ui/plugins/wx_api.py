@@ -151,6 +151,11 @@ class WxView(api.View):
     def edit(self) -> AbstractContextManager[None]:
         return self.editor.undo_group()
 
+    def set_text(self, text: str, *, minimal: bool = True) -> bool:
+        if not isinstance(text, str):
+            raise TypeError(f"set_text needs a str, not {type(text).__name__}")
+        return self.editor.replace_all_text(text, minimal=minimal)
+
     # -- decorations ---------------------------------------------------------------------
     def highlight(
         self,
@@ -470,6 +475,19 @@ class PluginRuntime(api.PluginContext):
         if not fut.done():
             self._tasks.add(task)
         return task
+
+    def on_will_save(
+        self,
+        participant: api.SaveParticipant,
+        *,
+        order: int = 100,
+        languages: Sequence[str] | None = None,
+        timeout: float | None = None,
+    ) -> Disposable:
+        d = self.host.add_will_save(
+            self, participant, order=order, languages=languages, timeout=timeout
+        )
+        return self.subscriptions.add(d)
 
     # -- editor side -------------------------------------------------------------------------
     def guard(self, what: str, fn: Callable[..., Any], *args: Any) -> Any:

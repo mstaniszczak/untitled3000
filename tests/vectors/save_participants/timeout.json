@@ -1,0 +1,75 @@
+{
+  "description": "participant_timeout(own_s, default_s, budget_s, elapsed_s): seconds the next participant may take: own_s (null or <= 0 = default_s), at most budget_s - elapsed_s; 0 = no time left (the participant is skipped)",
+  "cases": [
+    {
+      "id": "default",
+      "input": {
+        "own_s": null,
+        "default_s": 5,
+        "budget_s": 10,
+        "elapsed_s": 0
+      },
+      "expected": 5
+    },
+    {
+      "id": "own",
+      "input": {
+        "own_s": 2,
+        "default_s": 5,
+        "budget_s": 10,
+        "elapsed_s": 0
+      },
+      "expected": 2
+    },
+    {
+      "id": "own_longer_than_default",
+      "input": {
+        "own_s": 8,
+        "default_s": 5,
+        "budget_s": 10,
+        "elapsed_s": 0
+      },
+      "expected": 8
+    },
+    {
+      "id": "zero_own_is_default",
+      "input": {
+        "own_s": 0,
+        "default_s": 5,
+        "budget_s": 10,
+        "elapsed_s": 0
+      },
+      "expected": 5
+    },
+    {
+      "id": "capped_by_budget",
+      "input": {
+        "own_s": null,
+        "default_s": 5,
+        "budget_s": 10,
+        "elapsed_s": 7.5
+      },
+      "expected": 2.5
+    },
+    {
+      "id": "budget_spent",
+      "input": {
+        "own_s": 1,
+        "default_s": 5,
+        "budget_s": 10,
+        "elapsed_s": 10
+      },
+      "expected": 0
+    },
+    {
+      "id": "budget_overrun",
+      "input": {
+        "own_s": 1,
+        "default_s": 5,
+        "budget_s": 5,
+        "elapsed_s": 6
+      },
+      "expected": 0
+    }
+  ]
+}

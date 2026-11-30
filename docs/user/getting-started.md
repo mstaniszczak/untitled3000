@@ -71,6 +71,9 @@ Every pane can be docked elsewhere, floated or hidden (see *Panes* below).
   [Editing → encodings](editing.md#encodings-and-line-endings).
 - Saving is atomic (temporary file + rename) unless `files.atomic_save` is off.
 - A tab with unsaved changes shows **●**. Closing it (or the window) asks to save.
+- Plugins can format a file as it is saved (e.g. black, isort) — in one undo step, and the
+  file is saved even when a formatter fails or is slow
+  ([Formatting on save](plugins.md#formatting-on-save-save-participants)).
 
 ### Tabs
 

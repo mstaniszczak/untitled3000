@@ -392,9 +392,15 @@
 
   "plugins": {
     // --- plugin manager --- (plugins installed from git repositories, pinned to a version tag; see docs/user/plugins.md)
-    "check_updates": true, // after startup, ask the installed plugins' repositories for newer version tags in the background (git ls-remote; nothing is downloaded); updates are offered, never installed silently
-    "check_updates_delay_s": 20, // seconds after startup before that background check runs
+    "check_updates": true, // after startup and then every plugins.check_interval_hours while the editor runs, ask the installed plugins' repositories for newer version tags in the background (git ls-remote; nothing is downloaded; pinned plugins are skipped); updates are offered with one clickable status bar notice, never installed silently
+    "check_updates_delay_s": 20, // seconds after startup before the first background check runs
+    "check_interval_hours": 12, // how often the background check runs again while the editor stays open, in hours (the minimum is 1)
     "auto_update": false, // install the updates the check finds right away (the status bar still says what was updated); false = only offer them ("Plugins: Update Plugins")
+    // --- save participants --- (plugins that change a file just before it is saved, e.g. a formatter; see docs/user/plugins.md)
+    "save_participant_timeout_ms": 5000, // how long one save participant may take, in milliseconds, unless the plugin sets its own timeout; a slower one is skipped (the file is saved without its changes, the status bar says so)
+    "save_budget_ms": 10000, // all save participants of one save together, in milliseconds; the ones that don't get a turn in time are skipped — the file is always saved
+    "save_close_budget_ms": 5000, // the same for saves that must finish before the editor goes on (closing a tab or the window, Save before a rename or a debug session): the editor waits at most this long, painting but not taking input
+    "save_order": [], // plugin names whose save participants run first, in this order (e.g. ["isort_format", "black_format"]); the others follow in the order the plugins ask for
   },
 
   "updates": {

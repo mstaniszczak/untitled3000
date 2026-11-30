@@ -459,6 +459,31 @@ class EditorView(stc.StyledTextCtrl):
         finally:
             self.EndUndoAction()
 
+    def replace_all_text(self, new: str, *, minimal: bool = True) -> bool:
+        """Make the text ``new`` in one undo step (save participants, ``View.set_text``).
+
+        ``minimal``: only the parts that differ are replaced (``core/minimal_edit``), from
+        the last to the first, so carets, selections, folds and the scroll position outside
+        them stay where they were; otherwise the whole text is replaced. False when the text
+        already is ``new``."""
+        from untitled3000.core.minimal_edit import minimal_edits, to_utf8
+
+        old = self.GetText()
+        if old == new:
+            return False
+        if minimal:
+            replacements = to_utf8(old, minimal_edits(old, new))
+        else:
+            replacements = [(0, self.GetLength(), new)]
+        x_offset = self.GetXOffset()
+        with self.undo_group():
+            for start, end, text in reversed(replacements):
+                self.SetTargetRange(start, end)
+                self.ReplaceTarget(text)
+        if self.GetXOffset() != x_offset:
+            self.SetXOffset(x_offset)
+        return True
+
     # -- events -----------------------------------------------------------------------------
     def _on_modified(self, evt: stc.StyledTextEvent) -> None:
         self.change_counter += 1

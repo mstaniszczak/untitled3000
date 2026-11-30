@@ -74,6 +74,9 @@ behaviour as plain data.
 | `positions` | `length`, `convert`, `advance`, `lines` | `core/positions.py`: UTF-8 / UTF-16 / code point columns |
 | `textpos` | `line_index`, `offset`, `position`, `advance`, `lsp`, `span` | `core/textpos.py`: (line, UTF-8 column) positions and offsets |
 | `plugin_manifest` | `parse`, `activation`, `compatible`, `menu` | `core/plugin_manifest.py`: validation and its messages |
+| `plugin_source` | `parse`, `versions`, `is_newer`, `label`, `changelog_url`, `check_due` | `core/plugin_source.py`: install spec, per-plugin version tags (monorepos), source labels and links, periodic update checks |
 | `find` | `find_all`, `next_match`, `replace` | `core/find.py`: regex / case / whole word, replacement groups |
 | `settings` | `parse`, `resolve`, `changed` | `core/settings.py`: layers default / plugins / user / project, per syntax |
 | `status_layout` | `fit_widths`, `measure_overhead` | `core/status_layout.py`: status bar widths that keep room for the message field (px) |
+| `minimal_edit` | `edits`, `line_endings` | `core/minimal_edit.py`: the smallest edits from one text to another (code points + UTF-8), a tool's line endings |
+| `save_participants` | `order`, `timeout`, `limits`, `save_order` | `core/save_participants.py`: which save participants run, in which order, with how much time |

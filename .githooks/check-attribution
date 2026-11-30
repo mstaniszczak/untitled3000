@@ -7,12 +7,14 @@
 # integrates it):
 #   Co-authored-by: …
 #   Claude-Session: …
-#   Signed-off-by: … anthropic / claude …   (a human's Signed-off-by passes)
-#   [🤖] Generated with [Claude Code] …        (tool footer)
+#   Signed-off-by: / Assisted-by: … anthropic / claude / openai / codex …   (a human's passes)
+#   any …-by: trailer with a noreply@anthropic.com / noreply@openai.com address
+#   [🤖] Generated with / by [Claude Code] / [OpenAI] Codex …                (tool footer)
+# The product names alone ("Claude Code", "Codex") in a subject or body are fine.
 # Prints the offending lines and exits 1; exits 0 when the text is clean.
 # Used by .githooks/commit-msg and by the history-guard workflow.
 
-pattern='^[[:space:]]*(co-authored-by:|claude-session:|signed-off-by:.*(anthropic|claude)|(🤖[[:space:]]*)?generated with \[?claude code)'
+pattern='^[[:space:]]*(co-authored-by:|claude-session:|(signed-off|assisted)-by:.*(anthropic|claude|openai|codex)|[a-z-]+-by:.*noreply@(anthropic|openai)\.com|(🤖[[:space:]]*)?generated (with|by) \[?(claude code|(openai )?codex))'
 
 if grep -inE "$pattern"; then
     exit 1

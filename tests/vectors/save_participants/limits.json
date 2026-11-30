@@ -1,0 +1,59 @@
+{
+  "description": "save_limits(timeout_ms, budget_ms, close_budget_ms) in seconds: missing / non-numeric / boolean values are the defaults (5000, 10000, 5000 ms), values below 100 ms are raised to 100 ms",
+  "cases": [
+    {
+      "id": "defaults",
+      "input": {
+        "timeout_ms": null,
+        "budget_ms": null,
+        "close_budget_ms": null
+      },
+      "expected": {
+        "timeout_s": 5,
+        "budget_s": 10,
+        "close_budget_s": 5
+      }
+    },
+    {
+      "id": "given",
+      "input": {
+        "timeout_ms": 2000,
+        "budget_ms": 3000,
+        "close_budget_ms": 1500
+      },
+      "expected": {
+        "timeout_s": 2,
+        "budget_s": 3,
+        "close_budget_s": 1.5
+      }
+    },
+    {
+      "id": "invalid",
+      "input": {
+        "timeout_ms": "fast",
+        "budget_ms": true,
+        "close_budget_ms": [
+          1
+        ]
+      },
+      "expected": {
+        "timeout_s": 5,
+        "budget_s": 10,
+        "close_budget_s": 5
+      }
+    },
+    {
+      "id": "too_small",
+      "input": {
+        "timeout_ms": 0,
+        "budget_ms": -5,
+        "close_budget_ms": 99.9
+      },
+      "expected": {
+        "timeout_s": 0.1,
+        "budget_s": 0.1,
+        "close_budget_s": 0.1
+      }
+    }
+  ]
+}

@@ -1,0 +1,49 @@
+{
+  "description": "parse_save_order(value): the setting plugins.save_order: the non-empty strings of a list, first occurrence kept; anything else is []",
+  "cases": [
+    {
+      "id": "list",
+      "input": {
+        "value": [
+          "isort_format",
+          "black_format"
+        ]
+      },
+      "expected": [
+        "isort_format",
+        "black_format"
+      ]
+    },
+    {
+      "id": "junk_and_duplicates",
+      "input": {
+        "value": [
+          "a",
+          1,
+          "",
+          null,
+          "b",
+          "a"
+        ]
+      },
+      "expected": [
+        "a",
+        "b"
+      ]
+    },
+    {
+      "id": "not_a_list",
+      "input": {
+        "value": "a,b"
+      },
+      "expected": []
+    },
+    {
+      "id": "null",
+      "input": {
+        "value": null
+      },
+      "expected": []
+    }
+  ]
+}

@@ -8,10 +8,75 @@ minor versions may still change settings, commands and the plugin API.
 
 ## [Unreleased]
 
+### Added
+- **Plugins can format a file as it is saved** (save participants): before a file is
+  written, the save participants of the installed plugins for that kind of file (e.g. isort,
+  then black) run one after another; the result is applied **in one undo step**, changing
+  only the lines that differ — carets, selections, folds and the scroll position stay. The
+  editor never waits on them while you work, and **the file is always saved**: a participant
+  that fails or takes longer than `plugins.save_participant_timeout_ms` (5 s) is skipped
+  (the status bar says so, details in *Plugins: Show Log*), all of them together get
+  `plugins.save_budget_ms` (10 s), and if you type meanwhile their result is dropped and the
+  file is saved as it is. Closing a tab or the window with *Save* (and *Save* before a
+  rename or a debug run) waits at most `plugins.save_close_budget_ms` (5 s) for all files,
+  then saves what it has and closes. `plugins.save_order` (a list of plugin names) runs
+  those plugins' participants first. Without such plugins saving is unchanged
+  ([Formatting on save](https://github.com/mstaniszczak/untitled3000/blob/main/docs/user/plugins.md#formatting-on-save-save-participants)).
+- **Plugin API 1.1.0** (`api.VERSION` `"1.0.0"` → `"1.1.0"`, additive; plugins for 1.0 run
+  unchanged). New:
+  - `PluginContext.on_will_save(participant, *, order: int = 100, languages:
+    Sequence[str] | None = None, timeout: float | None = None) -> Disposable` — register a
+    save participant (added to `ctx.subscriptions`). `participant(save: WillSave)` is
+    called on the GUI thread and returns the new full text, `None` (no change) or an
+    awaitable of either (run on the editor's asyncio loop, cancelled on timeout). Run order:
+    plugins in the setting `plugins.save_order` first, then ascending `order`, ties by
+    plugin name, then registration; `languages` = syntax ids (None: every file); `timeout`
+    in seconds (None: `plugins.save_participant_timeout_ms`). Invalid arguments raise
+    `TypeError` / `ValueError`.
+  - `WillSave(view: View, path: Path, text: str, syntax: str, reason: SaveReason,
+    project_root: Path | None = None)` — frozen dataclass; `SaveReason =
+    Literal["manual", "auto", "close"]`; `SaveParticipant` (the participant's type).
+  - `View.set_text(text: str, *, minimal: bool = True) -> bool` — replace the whole text in
+    one undo step; `minimal` replaces only the differing parts (a line diff trimmed to the
+    changed characters), keeping carets, selections, folds and scroll; False when the text
+    was already `text`.
+  `PluginContext` and `View` gained abstract methods: a test double that subclasses them
+  must implement `on_will_save` / `set_text`. Plugins supporting older editors check
+  `hasattr(ctx, "on_will_save")`.
+- Settings `plugins.save_participant_timeout_ms` (5000), `plugins.save_budget_ms` (10000),
+  `plugins.save_close_budget_ms` (5000), `plugins.save_order` (`[]`).
+- **Plugins from a repository of several plugins** (a monorepo, like
+  [untitled3000-plugins](https://github.com/mstaniszczak/untitled3000-plugins)):
+  *Plugins: Install from URL…* accepts `<url>#<folder>` and `<url> path:<folder>`
+  (with `tag:` / `branch:` as before; `prefix:` for unusual tag names). Each plugin has its
+  own version tags `<folder>/vX.Y.Z`; the editor fetches only that folder at that tag (a
+  minimal clone per plugin; without git the tag's zip archive) and installs it like any
+  other plugin. Updates and update checks look only at that plugin's tags.
+- **Choose a plugin's version** (*Plugins: Choose Plugin Version…*, also in *Manage
+  Installed Plugins*): its version tags, newest first, to update or downgrade; a version
+  other than the newest pins the plugin there. **Pin / unpin** a plugin (*Plugins: Pin
+  Plugin Version…*, *Plugins: Unpin Plugin…*): a pinned plugin gets no update notices and is
+  skipped by *Update all* and `plugins.auto_update`. **Plugins: Update All Plugins** (also
+  the first entry of *Manage Installed Plugins* when updates are known).
+- *Plugins: Manage Installed Plugins* shows each plugin's source as
+  `repository › folder @ tag`.
+- **Periodic plugin update checks**: besides the check after the start, again every
+  `plugins.check_interval_hours` (new setting, default 12, at least 1) while the editor
+  stays open, in the background. **The update notice is clickable** and opens the list of
+  updates `old → new` (*Plugins: Show Plugin Updates*) with a link to each plugin's
+  CHANGELOG on GitHub / GitLab, *Update all*, and per plugin update / open CHANGELOG / choose
+  version. A background check announces the same update only once.
+
 ### Changed
 - **macOS: a purple app icon plate**: the light lavender plate of the Dock and Finder icon
   nearly vanished on a light Dock and looked washed out. The plate is now a deep purple that
   matches the artwork, dark enough for the light purple monitor to stand out on it.
+- Clicking the plugin update notice (and *Plugins: Update Plugins…* without a plugin) opens
+  the list of updates instead of updating at once.
+- **`plugins.json`** (contract, additive): an installed plugin's record may have `subdir`
+  (its folder in a monorepo), `tag_prefix` (its tags are `<tag_prefix><version>`), `commit`
+  (the installed commit) and `pinned`; they are written only when set, so today's records
+  stay as they are. **Install spec**: the new forms above; today's forms are unchanged.
 
 ## [0.2.4] - 2026-11-30
 

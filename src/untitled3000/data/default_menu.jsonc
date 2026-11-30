@@ -272,6 +272,7 @@
     { "command": "plugins.list" },
     { "command": "plugins.install_from_url" },
     { "command": "plugins.check_updates" },
+    { "command": "plugins.update_all" },
     { "command": "plugins.show_log" },
   ]},
   { "caption": "&Help", "children": [

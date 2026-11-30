@@ -1,0 +1,30 @@
+{
+  "description": "The web page of a plugin's CHANGELOG.md at a tag or branch: GitHub <repo>/blob/<ref>/<dir>/CHANGELOG.md, GitLab <repo>/-/blob/<ref>/<dir>/CHANGELOG.md; null for other hosts and without a ref.",
+  "cases": [
+    {
+      "id": "github_monorepo",
+      "input": {"repo_url": "https://github.com/mstaniszczak/untitled3000-plugins", "subdir": "vim", "ref": "vim/v0.2.0"},
+      "expected": "https://github.com/mstaniszczak/untitled3000-plugins/blob/vim/v0.2.0/vim/CHANGELOG.md"
+    },
+    {
+      "id": "github_root_ssh",
+      "input": {"repo_url": "git@github.com:someone/plugin.git", "subdir": "", "ref": "v1.2.0"},
+      "expected": "https://github.com/someone/plugin/blob/v1.2.0/CHANGELOG.md"
+    },
+    {
+      "id": "gitlab_nested_group",
+      "input": {"repo_url": "https://gitlab.com/group/sub/repo.git", "subdir": "tools/fmt", "ref": "fmt/v1.0.0+build.5"},
+      "expected": "https://gitlab.com/group/sub/repo/-/blob/fmt/v1.0.0%2Bbuild.5/tools/fmt/CHANGELOG.md"
+    },
+    {
+      "id": "other_host",
+      "input": {"repo_url": "https://git.example.com/me/plugins", "subdir": "vim", "ref": "vim/v0.2.0"},
+      "expected": null
+    },
+    {
+      "id": "no_ref",
+      "input": {"repo_url": "https://github.com/someone/plugin", "subdir": "", "ref": ""},
+      "expected": null
+    }
+  ]
+}

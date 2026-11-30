@@ -1,0 +1,35 @@
+{
+  "description": "The source of an installed plugin as the plugin lists show it: 'repo › dir @ tag'. GitHub / GitLab repositories as host/owner/repo, other URLs without the scheme and '.git'; the tag without the plugin's prefix; '@ branch <name>' for a branch; no '@' without a ref (a zip archive).",
+  "cases": [
+    {
+      "id": "monorepo_plugin",
+      "input": {"repo_url": "https://github.com/mstaniszczak/untitled3000-plugins", "subdir": "vim", "ref": "vim/v0.1.0", "ref_kind": "tag", "tag_prefix": "vim/"},
+      "expected": "github.com/mstaniszczak/untitled3000-plugins › vim @ v0.1.0"
+    },
+    {
+      "id": "root_plugin",
+      "input": {"repo_url": "https://github.com/someone/plugin.git", "subdir": "", "ref": "v1.2.0", "ref_kind": "tag", "tag_prefix": ""},
+      "expected": "github.com/someone/plugin @ v1.2.0"
+    },
+    {
+      "id": "branch",
+      "input": {"repo_url": "git@gitlab.com:group/sub/repo.git", "subdir": "tools/fmt", "ref": "main", "ref_kind": "branch", "tag_prefix": "fmt/"},
+      "expected": "gitlab.com/group/sub/repo › tools/fmt @ branch main"
+    },
+    {
+      "id": "other_host",
+      "input": {"repo_url": "https://git.example.com/me/plugins.git/", "subdir": "a", "ref": "a/1.0.0", "ref_kind": "tag", "tag_prefix": "a/"},
+      "expected": "git.example.com/me/plugins › a @ 1.0.0"
+    },
+    {
+      "id": "local_file_url",
+      "input": {"repo_url": "file:///D:/work/plugins.git", "subdir": "", "ref": "v0.1.0", "ref_kind": "tag", "tag_prefix": ""},
+      "expected": "D:/work/plugins @ v0.1.0"
+    },
+    {
+      "id": "zip_without_ref",
+      "input": {"repo_url": "https://example.com/plugin-1.0.0.zip", "subdir": "", "ref": "", "ref_kind": "", "tag_prefix": ""},
+      "expected": "example.com/plugin-1.0.0.zip"
+    }
+  ]
+}

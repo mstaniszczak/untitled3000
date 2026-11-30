@@ -1,0 +1,61 @@
+{
+  "description": "match_line_endings(original, new): new with the line endings of original when original uses exactly one kind (\\n, \\r\\n or \\r); otherwise new unchanged",
+  "cases": [
+    {
+      "id": "crlf_output_for_lf_file",
+      "input": {
+        "original": "a\nb\n",
+        "new": "a\r\nb\r\nc\r\n"
+      },
+      "expected": "a\nb\nc\n"
+    },
+    {
+      "id": "lf_output_for_crlf_file",
+      "input": {
+        "original": "a\r\nb\r\n",
+        "new": "a\nb\n"
+      },
+      "expected": "a\r\nb\r\n"
+    },
+    {
+      "id": "mixed_output_for_crlf_file",
+      "input": {
+        "original": "a\r\nb\r\n",
+        "new": "a\nb\r\nc\r"
+      },
+      "expected": "a\r\nb\r\nc\r\n"
+    },
+    {
+      "id": "same_kind",
+      "input": {
+        "original": "a\r\n",
+        "new": "x\r\ny\r\n"
+      },
+      "expected": "x\r\ny\r\n"
+    },
+    {
+      "id": "mixed_original_keeps_output",
+      "input": {
+        "original": "a\r\nb\n",
+        "new": "x\r\ny\n"
+      },
+      "expected": "x\r\ny\n"
+    },
+    {
+      "id": "single_line_original_keeps_output",
+      "input": {
+        "original": "abc",
+        "new": "a\r\nb"
+      },
+      "expected": "a\r\nb"
+    },
+    {
+      "id": "output_without_line_ends",
+      "input": {
+        "original": "a\n",
+        "new": "abc"
+      },
+      "expected": "abc"
+    }
+  ]
+}

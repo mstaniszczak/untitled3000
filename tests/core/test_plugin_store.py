@@ -61,6 +61,37 @@ def test_corrupt_or_odd_files_never_raise(tmp_path: Path) -> None:
     assert (b.repo_url, b.ref_kind, b.source, b.enabled) == ("", "", "local", True)
 
 
+def test_monorepo_fields_are_optional(tmp_path: Path) -> None:
+    path = tmp_path / "plugins.json"
+    store = PluginStore(path)
+    store.put(InstalledPlugin("root", repo_url="https://x/root", ref="v1.0.0", ref_kind="tag"))
+    store.put(
+        InstalledPlugin(
+            "vim",
+            repo_url="https://github.com/me/plugins",
+            ref="vim/v0.1.0",
+            ref_kind="tag",
+            source="git",
+            subdir="vim",
+            tag_prefix="vim/",
+            commit="abc123",
+            pinned=True,
+        )
+    )
+    store.save()
+    data = json.loads(path.read_text(encoding="utf-8"))
+    # a plugin at a repository root is written exactly as before
+    assert not {"subdir", "tag_prefix", "commit", "pinned"} & set(data["root"])
+    assert data["vim"]["subdir"] == "vim" and data["vim"]["tag_prefix"] == "vim/"
+    assert data["vim"]["commit"] == "abc123" and data["vim"]["pinned"] is True
+    again = PluginStore(path).load()
+    assert again.get("vim") == store.get("vim")
+    assert again.get("root") == store.get("root")
+    path.write_text('{"x": {"repo_url": "u", "subdir": 5, "pinned": "yes"}}', encoding="utf-8")
+    x = PluginStore(path).load().get("x")
+    assert x is not None and (x.subdir, x.pinned) == ("", False)
+
+
 def test_remove(tmp_path: Path) -> None:
     store = PluginStore(tmp_path / "p.json")
     store.put(InstalledPlugin("x"))

@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 import wx
 
-from tests.plugin_helpers import GIT, PluginRepo, isolated_git_env
+from tests.plugin_helpers import GIT, MonoRepo, PluginRepo, isolated_git_env
 from tests.ui.conftest import pump
 from untitled3000.core.settings import parse_settings_object
 from untitled3000.ui.plugins import decor
@@ -90,6 +90,34 @@ def test_builtin_line_tools_is_lazy_and_sorts(host: Any, u3k: Any) -> None:
     assert view.GetSelectedText() == "z\ny\na"
     assert u3k.run_command("line_tools.reverse_lines")
     assert view.GetText() == "c\nb\na\ny\nz"
+
+
+def test_view_set_text_is_minimal_and_one_undo_step(host: Any, u3k: Any) -> None:
+    """API 1.1.0 ``View.set_text``: only the differing parts change; carets and selections
+    elsewhere stay; one undo step; ``minimal=False`` replaces everything."""
+    assert host.activate("line_tools")
+    rt = host.records["line_tools"].runtime
+    ed = u3k.new_file()
+    old = "import os\nimport abc\nx=1\nvalue = 2\n"
+    ed.SetText(old)
+    ed.EmptyUndoBuffer()
+    line3 = ed.PositionFromLine(3)
+    ed.set_selections([(line3 + 6, line3 + 6), (line3, line3 + 5)], 0)
+    view = rt.view(ed)
+    new = "import abc\nimport os\nx = 1\nvalue = 2\n"
+    assert view.set_text(new) is True
+    assert ed.GetText() == new
+    assert [ed.GetTextRange(a, c) for a, c in ed.selections()] == ["", "value"]
+    assert ed.GetCurrentPos() == ed.PositionFromLine(3) + 6
+    assert view.set_text(new) is False  # no change, nothing added to undo
+    ed.Undo()
+    assert ed.GetText() == old and not ed.CanUndo()
+    assert view.set_text("zażółć\n", minimal=False)
+    assert ed.GetText() == "zażółć\n"
+    ed.Undo()
+    assert ed.GetText() == old
+    with pytest.raises(TypeError):
+        view.set_text(b"bytes")
 
 
 def test_disable_and_enable_builtin(host: Any, u3k: Any) -> None:
@@ -182,6 +210,27 @@ def test_install_and_use_a_plugin(host: Any, u3k: Any, repo: PluginRepo, tmp_pat
     assert "sample_tools.insert_greeting" in reg and SAMPLE not in sys.modules
 
 
+def test_install_a_monorepo_plugin(host: Any, u3k: Any, tmp_path: Path) -> None:
+    mono = MonoRepo(tmp_path / "mono")
+    mono.publish("sample_tools", "1.0.0")
+    mono.publish("boom", "1.0.0")
+    assert u3k.run_command("plugins.install_from_url", {"url": f"{mono.url}#sample_tools"})
+    mgr = host.manager
+    assert pump(lambda: not mgr.busy, timeout=30), status(u3k)
+    entry = host.store.get("sample_tools")
+    assert entry is not None and (entry.ref, entry.subdir, entry.tag_prefix) == (
+        "sample_tools/v1.0.0",
+        "sample_tools",
+        "sample_tools/",
+    )
+    assert "boom" not in host.records
+    assert "Installed Sample Tools 1.0.0 (tag v1.0.0)" in status(u3k)
+    assert (host.records["sample_tools"].path / "plugin.json").is_file()
+    view = u3k.new_file()
+    assert u3k.run_command("sample_tools.insert_greeting")
+    assert view.GetText() == "Hello, world!"
+
+
 def test_update_notice_and_update(host: Any, u3k: Any, repo: PluginRepo) -> None:
     install(host, repo.url)
     view = u3k.new_file()
@@ -192,22 +241,182 @@ def test_update_notice_and_update(host: Any, u3k: Any, repo: PluginRepo) -> None
     mgr.check_updates()
     assert pump(lambda: not mgr.busy, timeout=30)
     assert list(mgr.updates) == ["sample_tools"] and mgr.updates["sample_tools"].latest == "v1.2.0"
-    # one notice, clicking it runs plugins.update (nothing was installed yet)
+    # one notice, clicking it opens the list of updates (nothing was installed yet)
     assert status(u3k).startswith("1 plugin has an update")
     assert host.store.get("sample_tools").ref == "v1.0.0"
     ran: list[str] = []
     u3k.app.registry.on_executed(lambda cid, args, ctx: ran.append(cid))
-    rect = u3k.status.GetFieldRect(0)
-    evt = wx.MouseEvent(wx.wxEVT_LEFT_UP)
-    evt.SetPosition(rect.GetTopLeft() + wx.Point(5, 5))
-    u3k._on_status_click(evt)
-    assert pump(lambda: "plugins.update" in ran), (status(u3k), u3k._status_action)
+    click_status(u3k)
+    assert pump(lambda: "plugins.show_updates" in ran), (status(u3k), u3k._status_action)
+    pick(u3k, "Update all (1)")
     assert pump(lambda: not mgr.busy and host.store.get("sample_tools").ref == "v1.2.0", timeout=30)
     assert host.records["sample_tools"].state == "active"  # was running: started again
     view.SetText("")
     assert u3k.run_command("sample_tools.insert_greeting")
     assert view.GetText() == "Hello v2 world"  # the new code
     assert mgr.updates == {}
+
+
+def panel_items(u3k: Any) -> list[Any]:
+    assert pump(lambda: u3k.palette is not None and u3k.palette.IsShown(), timeout=30)
+    return list(u3k.palette.items)
+
+
+def pick(u3k: Any, text: str) -> None:
+    """Choose the quick panel's item ``text`` (as Enter on it would)."""
+    items = panel_items(u3k)
+    item = next((it for it in items if it.text == text), None)
+    assert item is not None, [it.text for it in items]
+    cb = u3k.palette._on_select
+    u3k.palette.dismiss(accepted=True)
+    cb(item)
+
+
+def test_choose_version_pin_and_update_all(host: Any, u3k: Any, tmp_path: Path) -> None:
+    mono = MonoRepo(tmp_path / "mono")
+    mono.publish("sample_tools", "1.0.0")
+    mono.publish("boom", "4.0.0")
+    mono.publish("sample_tools", "1.1.0")
+    mgr = host.manager
+    install(host, f"{mono.url}", subdir="sample_tools")
+    store = host.store
+    assert store.get("sample_tools").ref == "sample_tools/v1.1.0"
+
+    # the version list: the plugin's tags only, newest first, without the prefix
+    assert u3k.run_command("plugins.choose_version", {"name": "sample_tools"})
+    items = panel_items(u3k)
+    assert [it.text for it in items] == ["v1.1.0", "v1.0.0"]
+    assert items[0].hint == "installed · newest"
+    assert "pins it here" in items[1].hint
+    pick(u3k, "v1.0.0")  # downgrade → pinned
+    assert pump(lambda: not mgr.busy and store.get("sample_tools").ref.endswith("v1.0.0"), 30)
+    assert store.get("sample_tools").pinned
+    assert "Downgraded Sample Tools to v1.0.0 (pinned)" in status(u3k)
+
+    # a pinned plugin is not checked, the list says so
+    done: list[bool] = []
+    mgr.check_updates(then=lambda: done.append(True))
+    assert pump(lambda: bool(done), timeout=30) and mgr.updates == {}
+    assert u3k.run_command("plugins.list")
+    items = panel_items(u3k)
+    assert items[0].text == "Check for Updates"
+    sample = next(it for it in items if it.text == "Sample Tools")
+    assert "sample_tools @ v1.0.0" in sample.hint and "pinned" in sample.hint
+    u3k.palette.dismiss()
+
+    # unpin → the update is found and offered; Update all installs it
+    assert u3k.run_command("plugins.unpin", {"name": "sample_tools"})
+    assert not store.get("sample_tools").pinned
+    done.clear()
+    mgr.check_updates(then=lambda: done.append(True))
+    assert pump(lambda: bool(done), timeout=30)
+    assert mgr.updates["sample_tools"].latest == "sample_tools/v1.1.0"
+    assert u3k.run_command("plugins.list")
+    assert panel_items(u3k)[0].text == "Update all (1)"
+    u3k.palette.dismiss()
+    assert u3k.run_command("plugins.update_all")
+    assert pump(lambda: not mgr.busy and store.get("sample_tools").ref.endswith("v1.1.0"), 30)
+    assert not store.get("sample_tools").pinned and mgr.updates == {}
+
+    # a tag as argument; the newest unpins again
+    assert u3k.run_command("plugins.choose_version", {"name": "sample_tools", "tag": "v1.0.0"})
+    assert pump(lambda: not mgr.busy and store.get("sample_tools").ref.endswith("v1.0.0"), 30)
+    assert store.get("sample_tools").pinned
+    assert u3k.run_command("plugins.choose_version", {"name": "sample_tools", "tag": "v1.1.0"})
+    assert pump(lambda: not mgr.busy and store.get("sample_tools").ref.endswith("v1.1.0"), 30)
+    assert not store.get("sample_tools").pinned
+    assert u3k.run_command("plugins.pin", {"name": "sample_tools"})
+    assert store.get("sample_tools").pinned
+    assert host.records["sample_tools"].state in ("inactive", "active")
+
+
+def test_update_all_checks_first(host: Any, u3k: Any, repo: PluginRepo) -> None:
+    install(host, repo.url)
+    repo.publish("1.0.1")
+    mgr = host.manager
+    assert mgr.updates == {}
+    assert u3k.run_command("plugins.update_all")
+    assert pump(lambda: not mgr.busy and host.store.get("sample_tools").ref == "v1.0.1", 30)
+
+
+def click_status(u3k: Any) -> None:
+    rect = u3k.status.GetFieldRect(0)
+    evt = wx.MouseEvent(wx.wxEVT_LEFT_UP)
+    evt.SetPosition(rect.GetTopLeft() + wx.Point(5, 5))
+    u3k._on_status_click(evt)
+
+
+def test_periodic_check_and_the_update_list(host: Any, u3k: Any, repo: PluginRepo) -> None:
+    install(host, repo.url)
+    repo.publish("1.1.0")
+    mgr = host.manager
+    assert mgr.last_check is None
+    assert mgr.tick(now=1000.0)  # never checked: due
+    assert pump(lambda: not mgr.busy, timeout=30)
+    assert mgr.updates["sample_tools"].latest == "v1.1.0"
+    assert status(u3k).startswith("1 plugin has an update")
+    last = mgr.last_check
+    assert last is not None
+    assert not mgr.tick(now=last + 60)  # not due yet (12 hours by default)
+    u3k.app.settings.set_layer(
+        "user", parse_settings_object({"plugins": {"check_interval_hours": 2}})
+    )
+    assert not mgr.tick(now=last + 2 * 3600 - 1)
+    u3k.set_status_message("something else")
+    assert mgr.tick(now=last + 2 * 3600)
+    assert pump(lambda: not mgr.busy, timeout=30)
+    assert status(u3k) == "something else"  # the same update is not announced twice
+    u3k.app.settings.set_layer("user", parse_settings_object({"plugins": {"check_updates": False}}))
+    assert not mgr.tick(now=last + 100 * 3600)  # switched off
+    mgr.notify_updates()
+
+    # the notice opens the list: Update all, then old → new per plugin
+    ran: list[str] = []
+    u3k.app.registry.on_executed(lambda cid, args, ctx: ran.append(cid))
+    click_status(u3k)
+    assert pump(lambda: "plugins.show_updates" in ran), (status(u3k), u3k._status_action)
+    items = panel_items(u3k)
+    assert [it.text for it in items] == ["Update all (1)", "Sample Tools"]
+    assert items[1].hint == "v1.0.0 → v1.1.0" and items[1].detail == "no CHANGELOG link"
+    pick(u3k, "Sample Tools")
+    assert [it.text for it in panel_items(u3k)] == ["Update to v1.1.0", "Choose Version…"]
+    pick(u3k, "Update to v1.1.0")
+    assert pump(lambda: not mgr.busy and host.store.get("sample_tools").ref == "v1.1.0", 30)
+    assert mgr.updates == {}
+
+
+def test_update_list_links_the_changelog(
+    host: Any, u3k: Any, repo: PluginRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from untitled3000.services.plugin_manager import UpdateInfo
+    from untitled3000.ui.commands import plugin_cmds
+
+    install(host, repo.url)
+    opened: list[str] = []
+    monkeypatch.setattr(plugin_cmds, "open_link", opened.append)
+    url = "https://github.com/me/plugins/blob/sample_tools/v1.1.0/sample_tools/CHANGELOG.md"
+    mgr = host.manager
+    mgr.updates = {
+        "sample_tools": UpdateInfo(
+            "sample_tools",
+            "sample_tools/v1.0.0",
+            "sample_tools/v1.1.0",
+            "tag",
+            tag_prefix="sample_tools/",
+            changelog=url,
+        )
+    }
+    assert u3k.run_command("plugins.show_updates")
+    items = panel_items(u3k)
+    assert items[1].hint == "v1.0.0 → v1.1.0" and items[1].detail == f"CHANGELOG: {url}"
+    pick(u3k, "Sample Tools")
+    assert [it.text for it in panel_items(u3k)] == [
+        "Update to v1.1.0",
+        "Open CHANGELOG",
+        "Choose Version…",
+    ]
+    pick(u3k, "Open CHANGELOG")
+    assert opened == [url]
 
 
 def test_auto_update_setting(host: Any, u3k: Any, repo: PluginRepo) -> None:

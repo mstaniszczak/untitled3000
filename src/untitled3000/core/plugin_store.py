@@ -1,8 +1,9 @@
 """The installed-plugins list: ``<user data>/plugins.json`` (ARCHITECTURE §10).
 
-``{name: {"repo_url", "ref", "ref_kind", "version", "enabled", "source", "installed"}}`` —
-one entry per user plugin (its code lives in ``<user data>/plugins/<name>/``), plus an entry
-``{"builtin": true, "enabled": false}`` for every built-in plugin the user disabled.
+``{name: {"repo_url", "ref", "ref_kind", "version", "enabled", "source", "installed",
+"subdir", "tag_prefix", "commit", "pinned"}}`` — one entry per user plugin (its code lives
+in ``<user data>/plugins/<name>/``), plus an entry ``{"builtin": true, "enabled": false}``
+for every built-in plugin the user disabled.
 
 * ``ref`` is what the install is pinned to: a tag (``ref_kind: "tag"``, the default — the
   newest semver tag at install time) or a branch (``"branch"``, only when asked for).
@@ -10,6 +11,14 @@ one entry per user plugin (its code lives in ``<user data>/plugins/<name>/``), p
 * ``source`` is how the code came: ``"git"`` (a clone; updates by fetch + checkout),
   ``"zip"`` (an archive download, used when git is missing) or ``"local"`` (put there by
   hand, e.g. while writing a plugin: no source URL, never updated).
+* ``subdir`` is the plugin's folder in a **monorepo** (``"vim"``; ``""`` = the repository
+  root) and ``tag_prefix`` the prefix of its version tags (``"vim/"`` for ``vim/v1.2.3``;
+  ``""`` = plain ``v1.2.3`` tags). Both empty = a plugin at the root of its own repository.
+  The plugin's files are always ``plugins/<name>/`` (a monorepo folder is moved up).
+* ``commit`` is the commit a git install was made from (branch update checks compare it
+  with the remote branch); ``pinned`` holds the plugin at its version: update checks,
+  *Update all* and ``plugins.auto_update`` skip it.
+* The four fields above are written only when set, so older records stay unchanged.
 
 Pure data + JSON (de)serialisation; the file is written atomically
 (:mod:`untitled3000.core.jsonstore`) and a corrupt file is moved aside, never crashing
@@ -43,6 +52,10 @@ class InstalledPlugin:
     source: Source = "local"
     builtin: bool = False
     installed: str = ""  # ISO date-time of the install / last update
+    subdir: str = ""  # folder of the plugin in a monorepo ("" = the repository root)
+    tag_prefix: str = ""  # its version tags are <tag_prefix><version>
+    commit: str = ""  # the commit installed (git installs)
+    pinned: bool = False  # held at this version: no update notices / auto updates
 
     @property
     def pinned_to_tag(self) -> bool:
@@ -54,7 +67,13 @@ class InstalledPlugin:
         if self.builtin:  # built-ins only record the user's choice
             return {"builtin": True, "enabled": self.enabled}
         d.pop("builtin")
+        for key in _OPTIONAL:  # written only when set: older records stay as they were
+            if not d[key]:
+                d.pop(key)
         return d
+
+
+_OPTIONAL = ("subdir", "tag_prefix", "commit", "pinned")
 
 
 def _from_json(name: str, obj: Any) -> InstalledPlugin | None:
@@ -77,6 +96,10 @@ def _from_json(name: str, obj: Any) -> InstalledPlugin | None:
         source=source if source in ("git", "zip", "local") else "local",  # type: ignore[arg-type]
         builtin=obj.get("builtin") is True,
         installed=s("installed"),
+        subdir=s("subdir"),
+        tag_prefix=s("tag_prefix"),
+        commit=s("commit"),
+        pinned=obj.get("pinned") is True,
     )
 
 

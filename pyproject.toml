@@ -1,6 +1,6 @@
 [project]
 name = "untitled3000"
-version = "0.2.4"
+version = "0.3.0.dev0"
 description = "Untitled 3000 - a fast, keyboard-driven code editor (Python + wxPython + Scintilla)"
 readme = "README.md"
 license = "MIT"

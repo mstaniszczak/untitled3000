@@ -123,7 +123,16 @@ def test_facts_of_a_document() -> None:
 def test_facts_of_an_empty_document() -> None:
     doc = from_texts("same\n", "same\n", context=3)
     facts = facts_of(doc, path="a", kind="commit", worktree=None, old_text=None, new_text=None)
-    assert facts.hunks == ()
+    assert facts.hunks == () and facts.others == ()
+
+
+def test_facts_of_carry_the_other_files_of_the_diff() -> None:
+    doc = from_texts("a\n", "b\n", context=3)
+    other = ra.FileTexts("src/b.py", "x = 1\n", None)
+    facts = facts_of(
+        doc, path="a", kind="agent", worktree=None, old_text="a\n", new_text="b\n", others=(other,)
+    )
+    assert facts.others == (other,)
 
 
 # -- merge -----------------------------------------------------------------------------------

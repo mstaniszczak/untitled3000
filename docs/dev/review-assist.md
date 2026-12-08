@@ -1,8 +1,9 @@
 # Review assist (0.9.0)
 
 > **Status:** the frame is built — the model, the provider registry, the per-hunk channel of
-> the diff tab and the page's rendering. Built-in providers: the reviewed state (below); the
-> semantic diff and the agent's review guide each add one.
+> the diff tab and the page's rendering. Built-in providers: the reviewed state (order 10,
+> below) and the semantic diff (order 20,
+> [below](#the-semantic-diff-provider-semantic-order-20)); the agent's review guide adds its own.
 > The message shapes, the provider contract and `review.enabled` are a contract: changes go
 > through the architect.
 
@@ -23,6 +24,8 @@ User guide: [review-assist](../user/review-assist.md). The diff view itself:
 | `services/review/providers.py` | GUI (registry) / loop (runs) | `AnnotationProvider` / `ActionProvider` protocols, `ProviderRegistry`, `run_provider` / `run_action` (timeouts, a failing provider isolated, cancellation passed through). No wx. |
 | `ui/diffview/annotations.py` | GUI | `AnnotationChannel`: one per diff tab, hangs on its `DiffController`: starts a run per document, merges, sends; routes `hunkAction`. No wx (tests drive it with a fake page / host). |
 | `ui/review_assist.py` | GUI | `install_providers(app, registry)`: where the built-in providers register. |
+| `core/semantic_diff/` | any | The semantic diff's analysis: `model` (`Options`, `Verdict`, `Move`), `python` (the `ast` analyzer), `whitespace` (the fallback), `registry` (language id → analyzer, `analyze`). Pure, no wx. |
+| `services/review/semantic.py` | loop (+ `to_thread`) | `SemanticProvider` (`semantic`, order 20): runs the analysis off the loop, caches it, turns verdicts into badges / folds. |
 | `App.review_providers` (`ui/app.py`) | GUI | The registry, made when the first diff tab asks (nothing at startup). |
 | `data/webview/diff/review.js` | page | `window.DiffReview`: annotations → escaped HTML strings (no DOM); `diff.js` places them. |
 
@@ -75,6 +78,7 @@ class DiffFacts:
     hunks: tuple[HunkFacts, ...]
     complete: bool = True      # False: hunks only (gaps)
     ignore_whitespace: bool = False
+    others: tuple[FileTexts, ...] = ()  # other files of the same diff (path, old_text, new_text), when the source has them
 
 @dataclass(frozen=True, slots=True)
 class HunkFacts:
@@ -226,6 +230,100 @@ attributes; no DOM, no HTML sink (guard in `test_page_files.py`).
   moved / rename in the accent colour), `.rv-folded`, `.rv-sum`, `.rv-notes`, `.rv-text`
   — theme variables only, both themes.
 
+## The semantic diff (provider `semantic`, order 20)
+
+User side: [review-assist](../user/review-assist.md#cosmetic-changes-renames-and-moved-code).
+Per hunk an analyzer gives at most one `Verdict` (`core/semantic_diff/model.py`):
+`cosmetic` (basis `ast` or `whitespace`), `imports` (import statements reordered), `rename`
+(`rename=(X, Y)`, `places`) or `moved` (`moves`: `Move(name, outgoing, line, path, hunk,
+context_kept)`). **The rule is strict equality, never a similarity score**: a false
+*cosmetic* hides a real change, so whatever the analyzer is not sure about gets no verdict.
+
+**Python** (`core/semantic_diff/python.py`). Both sides are parsed (`ast.parse`, CR LF / CR
+as LF, BOM dropped; the parser's warnings about the analysed code are silenced by file
+name). Each side is cut into *units* — the module and every `def` / `async def` / `class`,
+named by their path of `(kind, name, occurrence)`. A unit is its *header* (decorators,
+signature, bases) and its *elements* (body statements in a normalised form: positions
+dropped, nested definitions as placeholders, docstrings dropped only with
+`docstrings_are_cosmetic`, constants with their type; `import a, b` keeps its order, the
+names of one `from m import …` are a sorted set unless a name is bound twice or there is a
+`*`). The normalised form is a flat token tuple built iteratively (no recursion limit).
+
+- *Cosmetic*: the hunk's span (first to last changed line, the context between included;
+  for a side without lines, the elements spanning the insertion point) touches, per side,
+  its innermost unit and in every enclosing unit the element holding each line. Every
+  touched unit needs a counterpart with the same path; touched headers and the runs of
+  touched elements must be equal. So a cosmetic hunk is local: a real change elsewhere in the
+  same function does not make it non-cosmetic. Never cosmetic (nor any other verdict): added
+  / deleted files, a changed shebang or encoding line, a directive comment added / removed /
+  changed (`_DIRECTIVE`: `type:`, `noqa`, `pragma`, `pylint:`, `fmt:`, `isort:`, `mypy:`,
+  `pyright:`, `ruff:`, case-insensitive), comments that cannot be tokenized, and (with
+  `comments_are_cosmetic` false) any changed comment.
+- *Imports reordered*: a hunk that is not cosmetic but is equal once runs of consecutive
+  import statements are compared as sorted sets (`Options.import_runs`, internal; only when
+  no name is bound from two places and there is no `*`; `__future__` imports never join a
+  run). Not cosmetic: modules run in import order.
+- *Rename*: candidates from identifiers only in the removed / only in the added lines; holds
+  when, with `X` → `Y` on the old side, every definition the hunk changes is equal as a whole
+  (nested definitions too) and `Y` was not used there before. When the name is not bound
+  inside that definition (a global, builtin, attribute, keyword, annotation, decorator —
+  `_uses`), it must be a name of the file (`_global_rename`): defined in the old file
+  (definition, assignment, import alias) and `Y` in the new one, no `X` left in the new
+  file, no `Y` in the old one, not a builtin; an attribute, keyword-argument,
+  class-pattern or imported name is never a rename. Touched module-level code that uses `X`
+  follows the same rule.
+- *Moved*: definitions a hunk removes / adds whole (outermost), paired by their full
+  normalised form (name included) with one added / removed whole elsewhere in the file or
+  in `DiffFacts.others` (Python files, at most 50 files / 4 M characters; across files only
+  while comments are cosmetic). The hunk is *moved* when everything else it changes is blank
+  or comment lines. `Move.context_kept` (`_context_kept`) only when the parent scope is the
+  same, the definition is a statement of that scope's body on both sides, and none of the
+  statements it moved across (found through the old neighbour's equal statement on the new
+  side; not found or ambiguous: not kept) binds or reads its name when it runs (function and
+  lambda bodies left out). Across files never kept.
+- Fallback to the whitespace rule (indentation kept): a side that does not parse, a side over
+  `MAX_AST_CHARS` (120 000 characters, a constant: `ast.parse` holds the GIL for its whole
+  run — about 0.15 ms per 1000 characters here, so about 20 ms per side), an unknown side,
+  hunks that do not match the texts (a hunks-only document of other texts).
+
+**Whitespace rule** (`core/semantic_diff/whitespace.py`): a hunk whose removed and added
+lines have equal keys in order. A key (`line_key`): the leading whitespace kept for every
+language not in `registry.INDENT_FREE` (`json`, `javascript`, `css`, `cpp`, `sql`), trailing
+whitespace dropped, every inner run collapsed to one space (never removed: it can separate
+words). JSON only (`tight`): a space next to `{ } [ ] , :` outside strings is dropped, on a
+line without `//`, `/*`, `*/` and with balanced quotes (else the line keeps its spaces).
+Never for added / deleted files.
+
+**Other files** (`DiffFacts.others`): the Agent changes diff source (`ui/diffview/agent.py`)
+of a Python file reads, off the GUI thread at each load, the checkpoint and current texts of
+the other changed Python files of its checkpoint (`OTHER_FILES` 20, `OTHER_BYTES` 1 MB; a
+file whose checkpoint content is unknown is left out) into `Loaded.others`; the channel
+passes them to `facts_of`. Other sources leave it empty (moves within a file only).
+
+**Adding a language** (`core/semantic_diff/registry.py`): an analyzer is an object with
+`analyze(facts, options, *, cancel=None) -> tuple[Verdict, ...]` — pure, no I/O, calling
+`model.check(cancel)` between its steps, falling back to `whitespace_verdicts` itself for
+code it cannot read, reading `facts.others` if it relates files. Register it with
+`registry.register(language_id, analyzer)` (a `Disposable`; the id is a
+`core.syntax` syntax id). Add vectors under `tests/core/semantic_diff/`, **negative ones
+first** (changes that look cosmetic and are not). Nothing of this is in the plugin API; a
+language pack may contribute one later.
+
+**The provider** (`services/review/semantic.py`): `annotate` runs `analyze` in
+`asyncio.to_thread`; a cancelled run sets a flag the analysis checks, and its result is not
+cached. The cache (`CACHE_SIZE` 64 analyses, LRU, any thread) is keyed by the path, blake2b
+digests of both sides and of the other files, a digest of the hunks (lines and line
+numbers), the options and `files.associations`. Badges: `cosmetic` (tooltip: AST or
+whitespace basis) + `collapsed` "cosmetic: N lines" (N = the hunk's rows) when
+`review.collapse_cosmetic`; `imports` "imports reordered" (never folded); `rename` "looks
+like rename X → Y (N places)" (`fit` shortens the names, never the count); `moved` "moved
+to line N" / "moved from file.py:N", or "moved (scope or order changed)" when a move did not
+keep its context. No actions, no key. Settings are read on the GUI thread (`settings_of`)
+into an immutable `SemanticSettings` the provider holds; `ui/review_assist.install_semantic`
+replaces it when `review.comments_are_cosmetic`, `review.docstrings_are_cosmetic`,
+`review.collapse_cosmetic` or `files.associations` change, then calls
+`registry.changed("semantic")`.
+
 ## The Agent changes pane
 
 Not wired yet (it comes with the agent's review guide). The pane is a page of its own (`agent_changes.js`) listing
@@ -236,6 +334,14 @@ second protocol for the DIFF tab. The DIFF tab of an agent change (source kind `
 already gets the channel like every diff tab.
 
 ## Tests
+
+- `tests/core/semantic_diff/` — Python vectors (cosmetic, rename, moved, fallbacks, and the
+  negative vectors that must never be cosmetic), a mutation test over the editor's own
+  modules (a mutation that changes the tree is never cosmetic; a layout change is);
+  `tests/services/review/test_semantic_provider.py` — badges, folds, cache, cancellation,
+  settings, registration; `tests/ui/diffview/test_semantic_channel.py` — the real provider
+  through the channel (no window); `tests/ui/test_agent_diff_others.py` — the other files of an
+  agent change; GUI: `tests/ui/diffview/test_semantic_tab.py`.
 
 - `tests/core/test_review_annotations.py` — cleaning, tokens, facts, merge order / caps /
   bad entries / hostile text, wire form.

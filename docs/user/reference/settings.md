@@ -206,6 +206,9 @@ Defaults from `src/untitled3000/data/default_settings.jsonc`. Put overrides in y
 |---|---|---|
 | `review.warn_on_commit` | `true` | *review assist: labels, collapsed hunks, notes and the reviewed state on the hunks of the diff tabs.* after a commit, say in the status bar how many of the staged hunks were not marked reviewed (a warning only: the commit is never blocked) |
 | `review.enabled` | `true` | *review assist: labels, collapsed hunks, notes and the reviewed state on the hunks of the diff tabs.* work out the review assist's labels, collapsed hunks, notes and reviewed state for each diff tab (in the background, only while a diff tab is open) and show them on its hunks; false = none of it runs and the diff tabs show plain hunks |
+| `review.comments_are_cosmetic` | `true` | *semantic diff: which hunks change no code (Python: equal syntax trees; other files: equal ignoring whitespace).* a hunk that changes only comments (and formatting) is labelled cosmetic; false = a changed comment is a change worth reading |
+| `review.docstrings_are_cosmetic` | `false` | *semantic diff: which hunks change no code (Python: equal syntax trees; other files: equal ignoring whitespace).* a hunk that changes only docstrings (and formatting) is labelled cosmetic; other string literals never are |
+| `review.collapse_cosmetic` | `true` | *semantic diff: which hunks change no code (Python: equal syntax trees; other files: equal ignoring whitespace).* fold the lines of a cosmetic hunk into its header ("cosmetic: N lines"; Show lines unfolds it); false = only the label |
 
 ## `debug`
 

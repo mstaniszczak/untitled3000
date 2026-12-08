@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from untitled3000.core.diffview import mode_label, range_label, short_oid, stageable
 from untitled3000.core.gitdiff import FileDiff, build_patch, parse_diff
+from untitled3000.core.review.annotations import FileTexts
 from untitled3000.core.textfile import decode_bytes, looks_binary
 
 if TYPE_CHECKING:
@@ -96,6 +97,9 @@ class Loaded:
     patch_only: bool = False
     #: gap key → (lines loaded from the hunk above, from the hunk below); see ``diffdoc``
     expand: dict[int, tuple[int, int]] = field(default_factory=dict)
+    #: other files of the same change with both sides, for the review assist's providers
+    #: (``DiffFacts.others``: code moved across files); empty: none / unknown
+    others: tuple[FileTexts, ...] = ()
 
 
 class DiffSource(Protocol):

@@ -63,7 +63,57 @@ a reviewed hunk shows *✓ Reviewed* and **Mark unreviewed**.
 
 ## Cosmetic changes, renames and moved code
 
-*Coming in 0.9.0.*
+The **semantic diff** reads both sides of a file and labels the hunks that change no code,
+so you can pass over them, and the hunks that only rearrange code, so you know what to look
+for:
+
+- **cosmetic** — the hunk only changes formatting (spacing, line breaks, quotes, the
+  spelling of a number), comments, blank lines or the order of the names inside one
+  `from x import (a, b)`. For Python the code on both sides is parsed and compared: the
+  hunk is cosmetic only when the code it replaces and the code it puts in are *exactly* the
+  same program — any change of a name, an operator, a constant, a string, a default value,
+  a decorator or the order of statements is not cosmetic. A cosmetic hunk is **folded**
+  (*cosmetic: N lines*); **Show lines** unfolds it, and it never folds while the cursor is
+  inside it. A comment that tools read — `# type:`, `# noqa`, `# pragma`, `# pylint:`,
+  `# fmt:`, `# isort:`, `# mypy:`, `# pyright:`, `# ruff:` — is never cosmetic: adding,
+  removing or changing one changes what a type checker, linter, formatter or coverage does.
+- **imports reordered** — only the order of whole import statements changed. Not cosmetic
+  and not folded: a module runs when it is imported, so its side effects now run in another
+  order. `from __future__` imports never count as reordered.
+- **looks like rename X → Y (N places)** — the code is the same after replacing one name
+  with another. It is offered only for a name local to the changed function or class, or
+  a name defined in this file that is gone from the new version while the new name was
+  nowhere in the old one — never for an attribute (`o.get` → `o.pop`), a keyword argument,
+  an imported name, a builtin (`int` → `str`) or a decorator taken from elsewhere. *N*
+  counts the hunks of this file with that rename. It is a hint: no type information is used
+  and other files are not checked. Renamed hunks stay unfolded.
+- **moved from … / moved to …** — the hunk only removes (or adds) whole functions or classes
+  that appear unchanged elsewhere in the same file (*line N*), in the same scope, and
+  nothing they moved past uses their name. **moved (scope or order changed)** — the code is
+  equal, but it now sits in another class, function or file, or it moved past a same-name
+  definition or code that uses it (`x = f()` above its new place): check that it still
+  behaves the same. In the Agent changes review, definitions moved to or from another
+  changed Python file of the same change are found too. The tooltip names the definition
+  and the other place. Moved hunks stay unfolded.
+
+Files that are not Python, Python files that do not parse (a syntax error, Python 2, a
+template) and big Python files (over 120 000 characters — parsing them would make the
+editor stutter) get a simpler rule: a hunk is cosmetic when its lines differ only in
+trailing whitespace, in the *amount* of whitespace between words and — for languages where
+it does not matter (JSON, JavaScript / TypeScript, CSS, C / C++, SQL) — in indentation.
+Whitespace that separates two words is never ignored (`/tmp /foo` is not `/tmp/foo`); in
+JSON, spaces next to `{ } [ ] , :` outside strings are layout too. Its tooltip says the file
+was not read as code. An added or deleted file is never cosmetic, nor is a changed `#!` line
+or encoding declaration.
+
+Labels are **hints**, not a review: nothing is hidden for good, every folded hunk is one
+click away, and a hunk the analysis is not sure about gets no label at all. Settings
+(Preferences: Settings):
+
+- `"review.collapse_cosmetic": true` — fold cosmetic hunks (false: only the label);
+- `"review.comments_are_cosmetic": true` — false: a changed comment is not cosmetic;
+- `"review.docstrings_are_cosmetic": false` — true: a changed docstring is cosmetic (other
+  strings never are).
 
 ## The agent's review guide
 

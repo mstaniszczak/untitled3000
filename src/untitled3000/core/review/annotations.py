@@ -192,6 +192,16 @@ class HunkFacts:
 
 
 @dataclass(frozen=True, slots=True)
+class FileTexts:
+    """Another file of the same diff, as :attr:`DiffFacts.others` gives it: its path (named
+    like :attr:`DiffFacts.path`) and both sides (None: that side does not exist)."""
+
+    path: str
+    old_text: str | None
+    new_text: str | None
+
+
+@dataclass(frozen=True, slots=True)
 class DiffFacts:
     """What a provider knows about one diff (made off the GUI thread for each new document).
 
@@ -200,7 +210,9 @@ class DiffFacts:
     ``compare``, ``pr``, ``history``, ``agent`` …); ``worktree``: the file on disk (None:
     none); ``old_text`` / ``new_text``: the two sides (None: that side does not exist or is
     unknown); ``complete``: False when the document shows only the hunks (gaps);
-    ``ignore_whitespace``: the hunks were computed ignoring whitespace."""
+    ``ignore_whitespace``: the hunks were computed ignoring whitespace; ``others``: the
+    other files of the same diff with both sides, when the source has them at hand (a
+    multi-file change; empty: unknown) — e.g. for code moved from one file to another."""
 
     path: str
     kind: str
@@ -210,6 +222,7 @@ class DiffFacts:
     hunks: tuple[HunkFacts, ...]
     complete: bool = True
     ignore_whitespace: bool = False
+    others: tuple[FileTexts, ...] = ()
 
     def hunk(self, index: int) -> HunkFacts | None:
         return self.hunks[index] if 0 <= index < len(self.hunks) else None
@@ -224,6 +237,7 @@ def facts_of(
     old_text: str | None,
     new_text: str | None,
     ignore_whitespace: bool = False,
+    others: tuple[FileTexts, ...] = (),
 ) -> DiffFacts:
     """The :class:`DiffFacts` of ``doc`` (cost: the rows of its hunks)."""
     hunks: list[HunkFacts] = []
@@ -270,6 +284,7 @@ def facts_of(
         hunks=tuple(hunks),
         complete=doc.complete,
         ignore_whitespace=ignore_whitespace,
+        others=others,
     )
 
 

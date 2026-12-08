@@ -148,6 +148,7 @@ class AnnotationChannel:
             "old_text": loaded.old_text,
             "new_text": loaded.new_text,
             "ignore_whitespace": self.ctl.ignore_whitespace,
+            "others": loaded.others,
         }
 
         async def make() -> DiffFacts:

@@ -25,3 +25,30 @@ def install_providers(app: Any, registry: ProviderRegistry) -> None:
     from untitled3000.services.review.reviewed import ReviewedProvider
 
     registry.register(ReviewedProvider(app.review_state), order=10)
+    install_semantic(app, registry)
+
+
+def install_semantic(app: Any, registry: ProviderRegistry) -> None:
+    """The semantic diff (order 20). Its settings are read here, on the GUI thread, into an
+    immutable snapshot the provider reads off the GUI thread; a change of one of them
+    replaces the snapshot and runs the provider again in the open diff tabs."""
+    from untitled3000.services.review.semantic import (
+        ORDER,
+        SETTINGS,
+        SemanticProvider,
+        settings_of,
+    )
+
+    settings = app.settings
+    provider = SemanticProvider(settings_of(settings.get))
+    registry.register(provider, order=ORDER)
+
+    def on_settings(changed: set[str]) -> None:
+        if not any(k == s or k.startswith(s + ".") for k in changed for s in SETTINGS):
+            return
+        snapshot = settings_of(settings.get)
+        if snapshot != provider.settings:
+            provider.settings = snapshot
+            registry.changed(provider.id)
+
+    settings.subscribe(on_settings)  # as long as the application (like the registry)

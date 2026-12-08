@@ -14,6 +14,7 @@ import pytest
 
 from untitled3000.core import history_policy as hp
 from untitled3000.core.diffdoc import from_texts
+from untitled3000.core.gitdiff import FileDiff
 from untitled3000.core.review.annotations import DiffFacts, facts_of
 from untitled3000.core.review.state import MAX_MARKS, Mark, ReviewState, hunk_key
 from untitled3000.services.review import state_store as ss
@@ -475,4 +476,70 @@ def test_the_newer_time_wins_in_a_merge(tmp_path: Path) -> None:
     svc._schedule("p")
     svc.flush()
     assert s.load("p").get(k) == Mark(int(NOW) + 500, "newer")
+    svc.shutdown()
+
+
+# -- the commit warning: the same keys as the diff tab ------
+def _tab_facts(
+    root: Path, name: str, old: bytes, new: bytes, patch: bytes, fallback: str
+) -> tuple[FileDiff, DiffFacts]:
+    """The facts the diff tab makes of a staged file (its own decoding)."""
+    from untitled3000.core.diffdoc import from_hunks
+    from untitled3000.core.gitdiff import parse_diff
+    from untitled3000.ui.diffview.sources import decode_pair
+
+    fd = parse_diff(patch)[0]
+    old_text, new_text, enc = decode_pair(old, new, None, fallback)
+    doc = from_hunks(old_text, new_text, fd, encoding=enc)
+    facts = facts_of(
+        doc, path=name, kind="staged", worktree=root / name, old_text=old_text, new_text=new_text
+    )
+    return fd, facts
+
+
+@pytest.mark.parametrize(
+    ("label", "old", "new", "fallback"),
+    [
+        ("cp1250", b"a\n", "zażółć\n".encode("cp1250"), "cp1250"),
+        ("latin-1", b"a\n", "café\n".encode("latin-1"), "latin-1"),
+        ("bom", b"a\n", b"\xef\xbb\xbfcaf\xc3\xa9\n", "cp1250"),
+        ("utf-8", b"a\n", "café\n".encode(), "cp1250"),
+    ],
+)
+def test_the_commit_warning_decodes_like_the_diff_tab(
+    tmp_path: Path, label: str, old: bytes, new: bytes, fallback: str
+) -> None:
+    from untitled3000.services.review.reviewed import unreviewed_staged
+
+    patch = b"diff --git a/f.txt b/f.txt\n--- a/f.txt\n+++ b/f.txt\n@@ -1 +1 @@\n-a\n+" + new
+    fd, facts = _tab_facts(tmp_path, "f.txt", old, new, patch, fallback)
+    svc = service(tmp_path, tmp_path)
+
+    async def read_index(path: str) -> bytes | None:
+        return new
+
+    async def run() -> None:
+        await ReviewedProvider(svc).annotate(facts)
+        set_hunks(svc, facts, list(facts.hunks), True)  # marked in the diff tab
+        got = await unreviewed_staged(svc, [fd], tmp_path, read_index=read_index, fallback=fallback)
+        assert got == (0, 1), label
+
+    asyncio.run(run())
+    svc.shutdown()
+
+
+def test_the_commit_warning_skips_a_huge_diff_and_obeys_cancel(tmp_path: Path) -> None:
+    import threading as th
+
+    from untitled3000.core.gitdiff import parse_diff
+    from untitled3000.services.review.reviewed import unreviewed_staged
+
+    patch = b"diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n-a\n+" + b"b" * 100 + b"\n"
+    fds = parse_diff(patch)
+    svc = service(tmp_path, tmp_path)
+    assert asyncio.run(unreviewed_staged(svc, fds, tmp_path, max_bytes=50)) is None
+    assert asyncio.run(unreviewed_staged(svc, fds, tmp_path)) == (1, 1)
+    stop = th.Event()
+    stop.set()  # the worker stops at once: nothing counted
+    assert asyncio.run(unreviewed_staged(svc, fds, tmp_path, cancel=stop)) == (0, 0)
     svc.shutdown()

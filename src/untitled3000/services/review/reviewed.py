@@ -9,11 +9,14 @@ No wx. ``annotate`` / ``on_action`` run on the async loop; the commands call
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+import threading
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 
+from untitled3000.core.diffdoc import line_text
 from untitled3000.core.gitdiff import FileDiff
 from untitled3000.core.review.annotations import DiffFacts, HunkAction, HunkAnnotation, HunkFacts
+from untitled3000.core.textfile import decode_bytes
 from untitled3000.services.review.state_store import ReviewService
 
 PROVIDER_ID = "reviewed"
@@ -96,23 +99,54 @@ class ReviewedProvider:
         return "Hunk marked reviewed" if value else "Hunk marked unreviewed"
 
 
+#: a staged diff with more changed bytes than this is not checked (the commit warning)
+MAX_STAGED_BYTES = 5 * 1024 * 1024
+
+
 async def unreviewed_staged(
-    service: ReviewService, diffs: Sequence[FileDiff], repo_root: Path
-) -> tuple[int, int]:
+    service: ReviewService,
+    diffs: Sequence[FileDiff],
+    repo_root: Path,
+    *,
+    read_index: Callable[[str], Awaitable[bytes | None]] | None = None,
+    fallback: str = "system",
+    cancel: threading.Event | None = None,
+    max_bytes: int = MAX_STAGED_BYTES,
+) -> tuple[int, int] | None:
     """``(unreviewed, total)`` hunks of the staged diff ``diffs`` (``git diff --cached`` of
-    the repository at ``repo_root``), for the commit warning. The keys are the ones the diff
-    tab gives the same hunks (same ``-U3`` hunks, same texts, same project-relative path);
-    hashing runs on a worker thread and a project's state is loaded off the GUI thread."""
+    the repository at ``repo_root``), for the commit warning; None when the diff is bigger
+    than ``max_bytes`` (too large to check).
+
+    The keys are the ones the diff tab gives the same hunks: same hunks, same project-relative
+    path and the same decoding of the lines — a file with non-ASCII changed lines is decoded
+    with the encoding the diff tab would detect for it (``read_index(path)`` gives the staged
+    file's bytes; ``fallback`` is ``files.fallback_encoding``). Hashing runs on a worker
+    thread that stops when ``cancel`` is set; a project's state is loaded off the GUI
+    thread."""
+    if sum(len(ln.content) for fd in diffs for h in fd.hunks for ln in h.lines) > max_bytes:
+        return None
+    encodings: dict[str, str] = {}
+    for fd in diffs:
+        if fd.binary or read_index is None:
+            continue
+        if any(
+            not ln.content.isascii() for h in fd.hunks for ln in h.lines if ln.kind != " "
+        ):
+            data = await read_index(fd.path)
+            encodings[fd.path] = decode_bytes(data, fallback)[1] if data else "utf-8"
 
     def keys_of() -> dict[str, list[str]]:
         out: dict[str, list[str]] = {}
         for fd in diffs:
+            if cancel is not None and cancel.is_set():
+                break
             if fd.binary:
                 continue
+            enc = encodings.get(fd.path, "utf-8")
             project, rel = service.locate(repo_root.joinpath(*fd.path.split("/")), fd.path)
             for h in fd.hunks:
-                removed = [ln.text for ln in h.lines if ln.kind == "-"]
-                added = [ln.text for ln in h.lines if ln.kind == "+"]
+                removed = [line_text(ln, enc) for ln in h.lines if ln.kind == "-"]
+                added = [line_text(ln, enc) for ln in h.lines if ln.kind == "+"]
                 if removed or added:
                     out.setdefault(project, []).append(service.key_of(rel, removed, added))
         return out

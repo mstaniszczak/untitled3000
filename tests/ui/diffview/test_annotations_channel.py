@@ -17,6 +17,7 @@ import pytest
 from tests.fake_review import HOSTILE, FakeProvider
 from tests.ui.diffview.test_controller import FakeHost
 from untitled3000.core.async_bridge import AsyncRuntime, run_async
+from untitled3000.core.review import annotations as ra
 from untitled3000.core.review.annotations import Badge, DiffFacts, HunkAnnotation
 from untitled3000.services.review import ProviderRegistry
 from untitled3000.ui.diffview import sources
@@ -336,3 +337,18 @@ def test_facts_of_the_provider_are_frozen(runtime: AsyncRuntime) -> None:
     h.ctl.refresh(keep=False)
     h.init()
     assert seen and seen[0].hunks[1].removed_at == (30,)
+
+
+def test_action_texts_are_cleaned_like_annotations(runtime: AsyncRuntime) -> None:
+    p = FakeProvider()
+    h = Harness(runtime, p)
+    h.ctl.refresh(keep=False)
+    v = h.init()["version"]
+    msg = {"op": "hunkAction", "version": v, "hunk": 0, "provider": "fake", "action": "mark"}
+    p.action_error = "\u202eBad\u200b " + "x" * 400 + "\nsecond line"
+    h.ctl.on_message({**msg, "req": 1})
+    error = h.result(1)["error"]
+    assert error.startswith("Bad x") and error.endswith("…") and len(error) == ra.MAX_STATUS
+    p.action_error = "\u202e\u200b"
+    h.ctl.on_message({**msg, "req": 2})
+    assert h.result(2)["error"] == "The action failed"

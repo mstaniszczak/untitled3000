@@ -22,6 +22,7 @@ from typing import Protocol, runtime_checkable
 
 from untitled3000.core.disposable import Disposable
 from untitled3000.core.review.annotations import (
+    MAX_STATUS,
     DiffFacts,
     HunkAnnotation,
     HunkFacts,
@@ -176,4 +177,4 @@ async def run_action(
         message = await asyncio.wait_for(handler(action, hunk, key, facts), timeout)
     except TimeoutError:
         raise ValueError(f"{provider.id}: {action} took too long") from None
-    return clean_text(message, 200) or None if isinstance(message, str) else None
+    return clean_text(message, MAX_STATUS) or None if isinstance(message, str) else None

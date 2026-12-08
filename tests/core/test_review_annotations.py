@@ -44,6 +44,27 @@ def test_clean_text_removes_controls_and_bidi_and_collapses_whitespace() -> None
     assert clean_text("\ttab\tkept", 100, multiline=True) == "\ttab\tkept"
 
 
+def test_clean_text_removes_invisible_marks_and_lone_surrogates() -> None:
+    marks = [0x061C, 0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0x2060, 0xFEFF, 0xD800, 0xDC00]
+    text = "a" + "".join(chr(c) for c in marks) + "b"
+    assert clean_text(text, 100) == "ab"
+    sep = "one" + chr(0x2028) + "two" + chr(0x2029) + "three"
+    assert clean_text(sep, 100) == "one two three"
+    assert clean_text(sep, 100, multiline=True) == "one\ntwo\nthree"
+    smile = chr(0x1F600)
+    assert clean_text("x" + smile + smile, 100) == "x" + smile + smile  # a pair stays
+
+
+def test_caps_count_utf16_units_and_never_split_a_character() -> None:
+    smile = chr(0x1F600)  # two UTF-16 units
+    assert ra.utf16_len("a" + smile) == 3
+    assert ra.cut("ab" + smile, 4) == "ab" + smile  # 4 units: fits
+    assert ra.cut("ab" + smile + "c", 4) == "ab…"  # the pair does not fit before the "…"
+    assert ra.cut("a" + smile + "cd", 4) == "a" + smile + "…"
+    assert clean_text(smile * 30, ra.MAX_SHORT) == smile * 23 + "…"
+    assert ra.utf16_len(clean_text(smile * 30, ra.MAX_SHORT)) == ra.MAX_SHORT - 1
+
+
 def test_clean_text_caps_and_ignores_non_strings() -> None:
     assert clean_text("x" * 50, 10) == "x" * 9 + "…"
     assert len(clean_text("y" * 5000, ra.MAX_NOTE, multiline=True)) == ra.MAX_NOTE

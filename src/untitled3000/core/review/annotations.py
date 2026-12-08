@@ -41,11 +41,14 @@ from untitled3000.core.diffdoc import DiffDocument
 MAX_BADGES = 6
 MAX_NOTES = 20
 MAX_ACTIONS = 4
-#: characters: badge text and action label / tooltips / the collapsed summary / one note
+#: UTF-16 code units (what the page counts): badge text and action label / tooltips / the
+#: collapsed summary / one note
 MAX_SHORT = 48
 MAX_TOOLTIP = 300
 MAX_SUMMARY = 120
 MAX_NOTE = 4000
+#: an action's status message / error text (one line)
+MAX_STATUS = 200
 #: characters of note text in one diff (all hunks together); notes past it are dropped
 MAX_NOTE_TOTAL = 200_000
 #: note author kinds the page knows a label for; any other token is shown as it is
@@ -56,8 +59,24 @@ AUTHORS = ("agent",)
 _TOKEN = re.compile(r"[a-z0-9][a-z0-9_.-]{0,47}")
 # a content key (a hash, base64 or hex): what a provider may give to recognise a hunk
 _KEY = re.compile(r"[A-Za-z0-9_.:+/=-]{1,128}")
-# C0 / C1 controls except tab and newline, bidi embeddings / overrides / isolates, BOM
-_CONTROL = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\ufeff]")
+# removed from untrusted text (inclusive code point ranges): C0 / C1 controls except tab and
+# newline; ALM; zero-width space / non-joiner / joiner, LRM, RLM; bidi embeddings and
+# overrides; word joiner; bidi isolates; BOM; lone surrogates
+REMOVED = (
+    (0x00, 0x08),
+    (0x0B, 0x1F),
+    (0x7F, 0x9F),
+    (0x061C, 0x061C),
+    (0x200B, 0x200F),
+    (0x202A, 0x202E),
+    (0x2060, 0x2060),
+    (0x2066, 0x2069),
+    (0xFEFF, 0xFEFF),
+    (0xD800, 0xDFFF),
+)
+_CONTROL = re.compile("[" + "".join(f"{chr(a)}-{chr(b)}" for a, b in REMOVED) + "]")
+# line and paragraph separator: a line break (notes) / whitespace (one-line texts)
+_SEPARATORS = {0x2028: "\n", 0x2029: "\n"}
 
 
 def is_token(value: object) -> bool:
@@ -65,21 +84,41 @@ def is_token(value: object) -> bool:
     return isinstance(value, str) and _TOKEN.fullmatch(value) is not None
 
 
+def utf16_len(s: str) -> int:
+    """Length of ``s`` in UTF-16 code units (JavaScript's ``length``)."""
+    return len(s) + sum(1 for c in s if ord(c) > 0xFFFF)
+
+
+def cut(s: str, limit: int) -> str:
+    """``s`` cut to ``limit`` UTF-16 code units, the last one then ``…``, never inside a
+    character (``review.js`` cuts the same way: a text within the cap passes as it is)."""
+    if utf16_len(s) <= limit:
+        return s
+    out: list[str] = []
+    n = 0
+    for c in s:
+        w = 2 if ord(c) > 0xFFFF else 1
+        if n + w > limit - 1:
+            break
+        out.append(c)
+        n += w
+    return "".join(out) + "…"
+
+
 def clean_text(value: object, limit: int, *, multiline: bool = False) -> str:
-    """Untrusted text made safe to show: control and bidi characters removed, whitespace
-    runs collapsed to one space (``multiline``: line breaks kept, ``\\r\\n`` / ``\\r`` →
-    ``\\n``), cut to ``limit`` characters (the last one then is ``…``). Not a ``str``: ""."""
+    """Untrusted text made safe to show: control, invisible and bidi characters and lone
+    surrogates removed (:data:`REMOVED`), whitespace runs collapsed to one space
+    (``multiline``: line breaks kept; CR LF, CR, the line and the paragraph separator become
+    LF), cut to ``limit`` UTF-16 code units (:func:`cut`). Not a ``str``: ""."""
     if not isinstance(value, str):
         return ""
-    s = value.replace("\r\n", "\n").replace("\r", "\n")
+    s = value.replace("\r\n", "\n").replace("\r", "\n").translate(_SEPARATORS)
     s = _CONTROL.sub("", s)
     if multiline:
         s = "\n".join(line.rstrip() for line in s.split("\n")).strip("\n")
     else:
         s = " ".join(s.split())
-    if len(s) > limit:
-        s = s[: max(0, limit - 1)] + "…"
-    return s
+    return cut(s, limit)
 
 
 # -- what a provider returns ---------------------------------------------------------------------

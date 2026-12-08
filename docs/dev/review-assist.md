@@ -47,12 +47,17 @@ class HunkAnnotation:
   `AUTHORS`); other tokens are shown as they are.
 - `key`: `[A-Za-z0-9_.:+/=-]{1,128}` (a hash in hex or base64), else dropped.
 - **Untrusted text.** Every text may come from an agent. `clean_text` removes C0 / C1
-  controls (tab and newline kept in notes), bidi embeddings / overrides / isolates
-  (U+202A–U+202E, U+2066–U+2069) and the BOM, collapses whitespace (notes keep their line
-  breaks) and cuts to the cap with "…". Caps: badge text / action label 48, tooltips 300,
-  summary 120, a note 4000 characters; per hunk 6 badges, 20 notes, 4 actions; note text in
-  one diff 200 000 characters (more is dropped). The page escapes every text again — it
-  never becomes HTML.
+  controls (tab and newline kept in notes), invisible and direction marks (ALM U+061C,
+  U+200B–U+200F, word joiner U+2060), bidi embeddings / overrides / isolates
+  (U+202A–U+202E, U+2066–U+2069), the BOM and lone surrogates (`REMOVED`); the line and
+  paragraph separators (U+2028, U+2029) become a line break in notes and a space elsewhere;
+  whitespace is collapsed (notes keep their line breaks) and the text cut to the cap with
+  "…". Caps count **UTF-16 code units** (like JavaScript's `length`) and never split a
+  character (`cut`); review.js cleans and cuts the same way, so what the host sends passes
+  the page unchanged. Caps: badge text / action label 48, tooltips 300, summary 120, a note
+  4000, an action's status / error text 200 (`MAX_STATUS`); per hunk 6 badges, 20 notes,
+  4 actions; note text in one diff 200 000 characters (more is dropped). The page escapes
+  every text again — it never becomes HTML.
 
 **Facts** (what a provider gets, made off the GUI thread for each new document):
 

@@ -178,3 +178,55 @@ def test_open_key_prefers_the_content_key() -> None:
         " R.openKey(null, '')];"
     )
     assert got == ["k:abc", "h:@@ -1 +1 @@", "h:"]
+
+
+def test_texts_are_cleaned_and_cut_like_the_host_cuts() -> None:
+    smile = "\U0001f600"  # two UTF-16 units
+    marks = "\u061c\u200b\u200c\u200d\u200e\u200f\u2060\ufeff\u202e\u2066"
+    long_note = "n" * 3998 + smile  # 4000 units: within the cap, passes whole
+    data = [
+        ann(
+            badges=[
+                {"kind": "x", "text": "a" + marks + "b\u2028c"},
+                {"kind": "x", "text": "x" + smile * 30},  # 61 units: cut
+            ],
+            notes=[
+                {"author": "agent", "text": "one\u2028two\u2029three"},
+                {"author": "agent", "text": long_note},
+            ],
+        )
+    ]
+    got = run("return R.normalize(data, 1)[0];", data)
+    assert [b["text"] for b in got["badges"]] == ["ab c", "x" + smile * 23 + "…"]
+    assert [n["text"] for n in got["notes"]] == ["one\ntwo\nthree", long_note]
+    # lone surrogates (JSON escapes, as the host could never send them) are removed
+    lone = run(
+        'return R.normalize([{hunk: 0, badges: [{kind: "x", text: "a\\ud800b\\udc00c"}]}], 1)'
+        "[0].badges[0].text;"
+    )
+    assert lone == "abc"
+
+
+def test_the_python_and_the_page_caps_agree() -> None:
+    from untitled3000.core.review import annotations as ra
+
+    smile = "\U0001f600"
+    texts = ["plain " * 20, smile * 40, "a" + smile * 40, "ab" + smile * 23 + "c"]
+    host = [ra.clean_text(t, ra.MAX_SHORT) for t in texts]
+    page = run(
+        "return data.map(function (t) {"
+        " var a = R.normalize([{hunk: 0, badges: [{kind: 'x', text: t}]}], 1)[0];"
+        " return a.badges[0].text; });",
+        texts,
+    )
+    assert page == host
+    # what the host sent passes the page unchanged
+    assert (
+        run(
+            "return data.map(function (t) {"
+            " return R.normalize([{hunk: 0, badges: [{kind: 'x', text: t}]}], 1)[0].badges[0].text;"
+            " });",
+            host,
+        )
+        == host
+    )

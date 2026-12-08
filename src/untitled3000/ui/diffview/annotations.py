@@ -34,10 +34,12 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
 from untitled3000.core.review.annotations import (
+    MAX_STATUS,
     DiffFacts,
     HunkAnnotation,
     MergedHunk,
     clean,
+    clean_text,
     combine,
     facts_of,
     wire,
@@ -316,18 +318,20 @@ class AnnotationChannel:
         def done(message: str | None) -> None:
             self._busy.discard(busy)
             self._result(req, True)
-            if message:
-                self.ctl.host.status(message)
+            text = clean_text(message, MAX_STATUS)
+            if text:
+                self.ctl.host.status(text)
             again = self.registry.get(pid)
             if again is not None and not run.cancelled and run.facts is not None:
                 self._annotate(run, again)
 
         def failed(exc: BaseException) -> None:
             self._busy.discard(busy)
-            text = str(exc).strip() or type(exc).__name__
             if not isinstance(exc, ValueError):
                 log.warning("review annotations: %s of %s failed: %s", action, pid, exc)
-            self._fail(req, text.splitlines()[0][:300])
+            # the provider's text is untrusted like its annotations
+            first = (str(exc).strip() or type(exc).__name__).splitlines()[0]
+            self._fail(req, clean_text(first, MAX_STATUS) or "The action failed")
 
         self.submit(run_action(provider, action, hunk_facts, merged.key, facts), done, failed)
 

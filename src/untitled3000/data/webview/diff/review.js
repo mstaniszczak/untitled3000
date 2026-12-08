@@ -25,10 +25,46 @@
   var MAX_NOTES = 20;
   var MAX_ACTIONS = 4;
   var AUTHORS = { agent: "Agent" };
+  // removed from every text, as the host does (core/review/annotations.py REMOVED; tab and
+  // newline kept; surrogates: only lone ones are removed, below)
+  var REMOVED = [[0x00, 0x08], [0x0b, 0x1f], [0x7f, 0x9f], [0x61c, 0x61c], [0x200b, 0x200f], [0x202a, 0x202e], [0x2060, 0x2060], [0x2066, 0x2069], [0xfeff, 0xfeff]];
 
-  function str(v, max) {
+  function removed(c) {
+    for (var i = 0; i < REMOVED.length; i++) if (c >= REMOVED[i][0] && c <= REMOVED[i][1]) return true;
+    return false;
+  }
+
+  /** Untrusted text: invisible / bidi / control characters and lone surrogates removed, the
+   *  line and paragraph separators a newline (`multiline`) or a space. */
+  function clean(s, multiline) {
+    var out = "";
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charCodeAt(i);
+      if (c >= 0xd800 && c <= 0xdbff) {
+        var d = s.charCodeAt(i + 1);
+        if (d >= 0xdc00 && d <= 0xdfff) {
+          out += s.charAt(i) + s.charAt(i + 1);
+          i++;
+        }
+        continue;
+      }
+      if (c >= 0xdc00 && c <= 0xdfff) continue;
+      if (c === 0x2028 || c === 0x2029) out += multiline ? "\n" : " ";
+      else if (!removed(c)) out += s.charAt(i);
+    }
+    return out;
+  }
+
+  /** `v` cleaned and cut to `max` UTF-16 units like the host cuts (the last one "…", never
+   *  inside a surrogate pair): a text within the cap passes as it is. */
+  function str(v, max, multiline) {
     if (typeof v !== "string") return "";
-    return v.length > max ? v.slice(0, max - 1) + "…" : v;
+    var s = clean(v, !!multiline);
+    if (s.length <= max) return s;
+    var end = max - 1;
+    var c = s.charCodeAt(end - 1);
+    if (c >= 0xd800 && c <= 0xdbff) end--;
+    return s.slice(0, end) + "…";
   }
 
   function token(v) {
@@ -58,7 +94,7 @@
       if (text) out.badges.push({ kind: token(b.kind) || "info", text: text, tooltip: str(b.tooltip, MAX_TOOLTIP) });
     });
     list(a.notes, MAX_NOTES).forEach(function (n) {
-      var text = n && str(n.text, MAX_NOTE);
+      var text = n && str(n.text, MAX_NOTE, true);
       if (text) out.notes.push({ author: token(n.author) || "agent", text: text, outdated: n.outdated === true });
     });
     list(a.actions, MAX_ACTIONS).forEach(function (x) {

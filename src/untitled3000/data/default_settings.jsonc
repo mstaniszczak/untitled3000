@@ -212,6 +212,10 @@
   "review": {
     // --- review assist: labels, collapsed hunks, notes and the reviewed state on the hunks of the diff tabs ---
     "enabled": true, // work out the review assist's labels, collapsed hunks, notes and reviewed state for each diff tab (in the background, only while a diff tab is open) and show them on its hunks; false = none of it runs and the diff tabs show plain hunks
+    // --- semantic diff: which hunks change no code (Python: equal syntax trees; other files: equal ignoring whitespace) ---
+    "comments_are_cosmetic": true, // a hunk that changes only comments (and formatting) is labelled cosmetic; false = a changed comment is a change worth reading
+    "docstrings_are_cosmetic": false, // a hunk that changes only docstrings (and formatting) is labelled cosmetic; other string literals never are
+    "collapse_cosmetic": true, // fold the lines of a cosmetic hunk into its header ("cosmetic: N lines"; Show lines unfolds it); false = only the label
   },
 
   "debug": {

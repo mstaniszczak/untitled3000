@@ -22,6 +22,9 @@ minor versions may still change settings, commands and the plugin API.
   reviewed" status bar field (diff tab keys Ctrl+K Ctrl+M / Ctrl+Shift+M mark / unmark the hunk,
   Ctrl+K Ctrl+J / Ctrl+Shift+J go to the next / previous unreviewed one) and a non-blocking "N unreviewed hunks" note after a commit
   (setting `review.warn_on_commit`, default `true`).
+  Editor tabs also mark the hunks of their file (against `HEAD`) that are not reviewed: a dot
+  in the gutter and a bar on the minimap, new theme key `review_unreviewed`, new setting
+  `review.editor_marks` (default `true`).
 - **Review assist: semantic diff.** Hunks that change no code are labelled *cosmetic* and
   folded ("cosmetic: N lines", one click to show): for Python the two sides must be exactly
   the same program (formatting, ordinary comments, the order of names inside one

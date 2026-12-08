@@ -411,8 +411,8 @@ document is **not verified in a real interactive session**.
 | `ui/reviewed/subsystem.py` | The status field `review_state`, the context keys. |
 | `App.review_state` | The service, made on first use; a change posts `registry.changed("reviewed")`. |
 
-**Hunk key** (a contract): `sha256("u3k-review-hunk-v1 " + part(path) + "-" + n + " " +
-part(removed line)... + "+" + m + " " + part(added line)...)`, first 32 hex digits, where
+**Hunk key** (a contract): `sha256("u3k-review-hunk-v1\0" + part(path) + "-" + n + "\0" +
+part(removed line)... + "+" + m + "\0" + part(added line)...)`, first 32 hex digits, where
 `part(s)` = `len(utf8(s)) ":" utf8(s)` and `path` is relative to the deepest open project root
 (`/` separators, spelt as on disk) — the **git repository** containing the file, else the
 deepest open project root, else the source's own path; opening a sub-folder in another window
@@ -455,6 +455,53 @@ every folded hunk) and a status message; the second call acts (`AnnotationChanne
 reset by a new document). **Keys** (diff tab only, `diff_focus`): Ctrl+K Ctrl+M mark hunk,
 Ctrl+K Ctrl+Shift+M unmark, Ctrl+K Ctrl+J / Ctrl+K Ctrl+Shift+J next / previous unreviewed.
 
+**Editor marks** (`ui/git/review_marks.py`, `EditorReviewMarks`, one per window's `GitBridge`).
+An editor tab of a file that differs from HEAD shows a dot in the gutter and a bar on the
+minimap at the first line of each hunk not marked reviewed. Not on the keystroke path: the
+bridge calls `refresh(view, doc)` after the change gutter was painted (`_gutter_tick`), on
+save, when the repository status changed (`_on_repo_changed`), and `refresh_all(force=True)`
+runs when `registry.changed("reviewed")` fires (`App.review_providers.subscribe`, made on
+first use) or `review.enabled` / `review.editor_marks` change. The job (`run_async`, off the
+GUI thread): `git diff -U3 HEAD -- <file>` (the *file on disk*: a tab with unsaved edits,
+a large file, an untracked / ignored / unmerged file or one without a status entry shows no
+marks and runs no job) → `unreviewed_hunks` → the first changed line of each unreviewed hunk
+(`Hunk.first_change_line`). The result carries a generation number and the view's
+`change_counter`; a stale one is dropped. The key of a refresh is `(change_counter,
+base_key, HEAD oid)`: the same key is not recomputed.
+
+*Bounded work.* A window runs at most `MAX_JOBS` (4) `git diff` jobs at once (an
+`asyncio.Semaphore` inside the job); each document has one job (`GitDoc.review_job`, a new
+refresh cancels the old one); a burst is coalesced per document with
+`dispatcher.post_latest`. Each document caches `HunkCache` (the version key, the review
+project, every hunk's content key and first line): when marks change
+(`registry.changed("reviewed")`) the cache is asked which keys are unmarked
+(`unmarked_indices`: set lookups on the GUI thread) — no `git diff`, no hashing. A new diff
+runs only when the key changed. `hide()` forgets the key (so the same version shows again
+from the cache) and cancels the job; while the tab has unsaved edits it keeps the plugin
+column's width if only our dots needed it, so the text does not jump.
+
+*Known edge.* The editor diffs against HEAD, the diff tab's *working* diff compares the
+working tree with the index. A staged hunk next to an unstaged one can merge into one HEAD
+hunk whose changed lines (and so key) match neither tab's hunks: it shows as unreviewed
+until the staged part is committed or the rest is staged. Nothing handles
+this on purpose. Off (`review.editor_marks` false or
+`review.enabled` false): nothing is computed, existing marks are removed.
+
+`diff_hunk_keys` in `services/review/reviewed.py` is the **one** key computation: the commit
+warning (`unreviewed_staged`) and the editor (`unreviewed_hunks`) both call it, with the
+decoding of the diff tab (`read` gives the bytes of the diff's new side: the index for the
+staged diff, the working file for the editor). Do not hash hunks anywhere else.
+
+Look: the gutter dot is a cell of the plugin margin column with the owner
+`("untitled3000", "review")` (`ui/plugins/margins.py`: tooltip, edits move it with its line,
+styles per theme; there is no free marker number, and a margin text style in the git change
+margin would clash with that column's text), colour theme key `review_unreviewed`. The minimap
+bar is indicator 15 (`ui/editor/review_decor.py`): hidden in editors, a full box in the
+minimap (`ui/minimap.define_shared_decorations`). The column shows with `MARGIN_PLUGIN`'s
+width only while a tab has marks.
+
 **Tests.** `tests/core/test_review_state.py`, `tests/services/review/test_review_state_store.py`,
 `tests/ui/diffview/test_reviewed_channel.py` (real provider, no window); scenario GUI tests
-`tests/ui/diffview/test_reviewed_scenarios_ui.py` (CI).
+`tests/ui/diffview/test_reviewed_scenarios_ui.py` (CI); editor marks:
+`tests/services/review/test_editor_marks.py`, `tests/ui/test_review_marks.py` (no window),
+`tests/ui/test_editor_review_marks_ui.py` (scenario GUI tests, CI).

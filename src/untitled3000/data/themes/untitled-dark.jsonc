@@ -56,6 +56,7 @@
     "git_modified": "#1f6feb",
     "git_deleted": "#f85149",
     "git_blame": "#6e7681",
+    "review_unreviewed": "#e3b341",
     "git_tree_modified": "#e2c08d",
     "git_tree_added": "#81b88b",
     "git_tree_untracked": "#73c991",

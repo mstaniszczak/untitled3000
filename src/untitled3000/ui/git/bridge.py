@@ -58,6 +58,7 @@ if TYPE_CHECKING:
     from untitled3000.ui.git.hub import RepoHub, RepoState
     from untitled3000.ui.git.model import MarkerRuns
     from untitled3000.ui.git.pane import GitPane
+    from untitled3000.ui.git.review_marks import EditorReviewMarks
     from untitled3000.ui.main_frame import MainFrame
 
 log = logging.getLogger(__name__)
@@ -114,6 +115,13 @@ class GitDoc:
         self.blame_running = False
         self.blame_line: int | None = None  # line showing the annotation
         self.blame_stale = False  # the text changed: the annotation goes away
+        # unreviewed-hunk marks (ui/git/review_marks.py)
+        self.review_key: object = None  # what the marks shown / being computed belong to
+        self.review_gen = 0
+        self.review_shown = False
+        self.review_cache: Any = None  # HunkCache of the last git diff HEAD
+        self.review_job: Any = None  # its running job (a Future)
+        self.review_held = 0  # px of the plugin column kept while the tab has unsaved edits
 
 
 async def _in_thread[T](fn: Callable[..., T], *args: Any) -> T:
@@ -145,6 +153,7 @@ class GitBridge:
         self._marks: TreeMarks | None = None
         self._colours: dict[str, wx.Colour] = {}
         self._busy_shown = ""
+        self.review: EditorReviewMarks | None = None  # made in start(), off the startup path
         self.closed = False
         self.hub.listeners.append(self._on_repo_changed)
         self.app.dispatcher.call_later(START_DELAY, self.start)
@@ -160,6 +169,9 @@ class GitBridge:
             if self.closed or not self.frame:
                 return
             self.started = True
+            from untitled3000.ui.git.review_marks import EditorReviewMarks
+
+            self.review = EditorReviewMarks(self)
             self.apply_theme()
             self.project_changed()
             for view in self.frame.views():
@@ -187,6 +199,8 @@ class GitBridge:
         if self._poll_timer is not None:
             self._poll_timer.cancel()
             self._poll_timer = None
+        if self.review is not None:
+            self.review.close()
 
     def enabled(self) -> bool:
         return self.started and self.hub.enabled()
@@ -276,6 +290,8 @@ class GitBridge:
             doc.painted = None
             git_decor.show_conflicts(view, ())
             self._set_blame(view, doc, None)
+            if self.review is not None:
+                self.review.detach(view, doc)
         if self._blame_view is view:
             self._blame_view = None
 
@@ -297,6 +313,8 @@ class GitBridge:
             return
         st = doc.state
         self.hub.refresh(st)
+        if self.review is not None:
+            self.review.refresh(view, doc)
         entry = self.entry(st, doc.rel)
         if not doc.had_markers and has_conflict_markers(view.GetText()):
             doc.had_markers = True
@@ -389,6 +407,8 @@ class GitBridge:
             doc.changes, doc.conflicts = [], []
             git_decor.clear_gutter(view)
             doc.painted = None
+            if self.review is not None:
+                self.review.hide(view, doc)
             return
         text = view.GetText()
         counter = view.change_counter
@@ -419,6 +439,8 @@ class GitBridge:
                 git_decor.show_conflicts(view, conflicts)
             if conflicts:
                 doc.had_markers = True
+            if self.review is not None:
+                self.review.refresh(view, doc)
 
         def failed(exc: BaseException) -> None:
             doc.computing = False
@@ -431,6 +453,10 @@ class GitBridge:
             on_done=done,
             on_error=failed,
         )
+
+    def base_key(self, st: RepoState, rel: str) -> object:
+        """What the file's status says about it (the index version / HEAD it differs from)."""
+        return self._base_key(st, rel)
 
     def _base_key(self, st: RepoState, rel: str) -> object:
         status = st.status
@@ -608,6 +634,8 @@ class GitBridge:
         for view in self.views_of(st):
             doc: GitDoc = view.git_doc
             self._load_base(view, doc)
+            if self.review is not None:
+                self.review.refresh(view, doc)
             head = st.status.branch.oid if st.status is not None else None
             if doc.blame is not None and doc.blame_head != head:
                 doc.blame = None  # a commit / checkout changed what the lines belong to

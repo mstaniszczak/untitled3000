@@ -26,7 +26,7 @@ import wx.stc as stc
 from untitled3000.core.minimap_drag import MinimapGeometry
 from untitled3000.core.theme import Theme
 from untitled3000.ui.deferred import post_alive
-from untitled3000.ui.editor import decorations, git_decor, styling
+from untitled3000.ui.editor import decorations, git_decor, review_decor, styling
 from untitled3000.ui.fonts import mono_face
 
 if TYPE_CHECKING:
@@ -44,8 +44,9 @@ def define_shared_decorations(mm: stc.StyledTextCtrl, theme: Theme) -> None:
 
     Shown on purpose: the viewport (marker 20), find hits (indicator 9, a full box),
     errors / warnings (indicators 10 / 11, a thin bar under the text in the severity
-    colour) and merge-conflict blocks (markers 17-19 + 21, line backgrounds as in the
-    editor). Everything else — info / hint / "unnecessary" indicators, diagnostic / git /
+    colour), unreviewed hunks (indicator 15, a bar on the hunk's first line) and
+    merge-conflict blocks (markers 17-19 + 21, line backgrounds as in the editor).
+    Everything else — info / hint / "unnecessary" indicators, diagnostic / git /
     debugger / review markers, below-the-line and end-of-line annotations — is hidden.
     """
     from untitled3000.ui.find_panel import define_find_indicator
@@ -71,6 +72,11 @@ def define_shared_decorations(mm: stc.StyledTextCtrl, theme: Theme) -> None:
     for part, marker in git_decor.CONFLICT_MARKERS.items():
         c = styling.colour(git_decor.conflict_colour(theme, part))
         mm.MarkerDefine(marker, stc.STC_MARK_BACKGROUND, c, c)
+    # unreviewed hunks (first line): a bar in its own colour
+    mm.IndicatorSetStyle(review_decor.INDICATOR, stc.STC_INDIC_FULLBOX)
+    mm.IndicatorSetForeground(review_decor.INDICATOR, styling.colour(review_decor.colour(theme)))
+    mm.IndicatorSetAlpha(review_decor.INDICATOR, 255)
+    mm.IndicatorSetOutlineAlpha(review_decor.INDICATOR, 255)
 
 
 class Minimap(stc.StyledTextCtrl):

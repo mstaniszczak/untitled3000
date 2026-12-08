@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import threading
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from untitled3000.core.diffdoc import line_text
@@ -103,6 +104,120 @@ class ReviewedProvider:
 MAX_STAGED_BYTES = 5 * 1024 * 1024
 
 
+def too_large(diffs: Sequence[FileDiff], max_bytes: int = MAX_STAGED_BYTES) -> bool:
+    """``diffs`` carry more line bytes than ``max_bytes``: not worth hashing."""
+    return sum(len(ln.content) for fd in diffs for h in fd.hunks for ln in h.lines) > max_bytes
+
+
+@dataclass(frozen=True, slots=True)
+class FileKeys:
+    """The content keys of one file's hunks, in the diff's order: ``None`` for a hunk that
+    changes no line. ``project`` is the review project the file belongs to."""
+
+    path: str
+    project: str
+    keys: tuple[str | None, ...]
+
+
+async def diff_hunk_keys(
+    service: ReviewService,
+    diffs: Sequence[FileDiff],
+    repo_root: Path,
+    *,
+    read: Callable[[str], Awaitable[bytes | None]] | None = None,
+    fallback: str = "system",
+    cancel: threading.Event | None = None,
+) -> list[FileKeys]:
+    """The content keys of the hunks of git's parsed diffs ``diffs`` (repository at
+    ``repo_root``) — the one implementation behind the commit warning and the editor's
+    marks. They are the keys the diff tab gives the same hunks: same project-relative path
+    and the same decoding of the lines. A file with non-ASCII changed lines is decoded with
+    the encoding the diff tab would detect for it: ``read(path)`` gives the bytes of the
+    file's new side (the index, the working file); ``fallback`` is
+    ``files.fallback_encoding``. Binary files are left out. Hashing runs on a worker thread
+    that stops when ``cancel`` is set (the files done so far are returned)."""
+    encodings: dict[str, str] = {}
+    for fd in diffs:
+        if fd.binary or read is None:
+            continue
+        if any(not ln.content.isascii() for h in fd.hunks for ln in h.lines if ln.kind != " "):
+            data = await read(fd.path)
+            encodings[fd.path] = decode_bytes(data, fallback)[1] if data else "utf-8"
+
+    def keys_of() -> list[FileKeys]:
+        out: list[FileKeys] = []
+        for fd in diffs:
+            if cancel is not None and cancel.is_set():
+                break
+            if fd.binary:
+                continue
+            enc = encodings.get(fd.path, "utf-8")
+            project, rel = service.locate(repo_root.joinpath(*fd.path.split("/")), fd.path)
+            keys: list[str | None] = []
+            for h in fd.hunks:
+                removed = [line_text(ln, enc) for ln in h.lines if ln.kind == "-"]
+                added = [line_text(ln, enc) for ln in h.lines if ln.kind == "+"]
+                keys.append(service.key_of(rel, removed, added) if removed or added else None)
+            out.append(FileKeys(fd.path, project, tuple(keys)))
+        return out
+
+    return await asyncio.to_thread(keys_of)
+
+
+def unmarked_indices(service: ReviewService, f: FileKeys) -> list[int]:
+    """The indices of the hunks of ``f`` not marked reviewed (the project's state must be
+    loaded). Set lookups only: no git, no hashing — cheap enough for the GUI thread."""
+    real = [k for k in f.keys if k is not None]
+    marked = iter(service.marked(f.project, real))
+    return [i for i, k in enumerate(f.keys) if k is not None and not next(marked)]
+
+
+async def file_hunk_keys(
+    service: ReviewService,
+    fd: FileDiff,
+    repo_root: Path,
+    *,
+    read: Callable[[str], Awaitable[bytes | None]] | None = None,
+    fallback: str = "system",
+    cancel: threading.Event | None = None,
+    max_bytes: int = MAX_STAGED_BYTES,
+) -> FileKeys | None:
+    """The keys of one file's hunks (see :func:`diff_hunk_keys`); None: the diff is too
+    large to check, or there is nothing to key (binary, no hunk, cancelled)."""
+    if fd.binary or not fd.hunks or too_large([fd], max_bytes):
+        return None
+    files = await diff_hunk_keys(
+        service, [fd], repo_root, read=read, fallback=fallback, cancel=cancel
+    )
+    return files[0] if files else None
+
+
+async def unreviewed_hunks(
+    service: ReviewService,
+    fd: FileDiff,
+    repo_root: Path,
+    *,
+    read: Callable[[str], Awaitable[bytes | None]] | None = None,
+    fallback: str = "system",
+    cancel: threading.Event | None = None,
+    max_bytes: int = MAX_STAGED_BYTES,
+) -> list[int] | None:
+    """The indices (into ``fd.hunks``) of the hunks of one file's diff that are not marked
+    reviewed. None: the diff is too large to check. The project's state is loaded off the
+    GUI thread."""
+    if fd.binary or not fd.hunks:
+        return []
+    if too_large([fd], max_bytes):
+        return None
+    f = await file_hunk_keys(
+        service, fd, repo_root, read=read, fallback=fallback, cancel=cancel, max_bytes=max_bytes
+    )
+    if f is None:  # cancelled
+        return []
+    await service.state(f.project)
+    return unmarked_indices(service, f)
+
+
 async def unreviewed_staged(
     service: ReviewService,
     diffs: Sequence[FileDiff],
@@ -123,33 +238,14 @@ async def unreviewed_staged(
     file's bytes; ``fallback`` is ``files.fallback_encoding``). Hashing runs on a worker
     thread that stops when ``cancel`` is set; a project's state is loaded off the GUI
     thread."""
-    if sum(len(ln.content) for fd in diffs for h in fd.hunks for ln in h.lines) > max_bytes:
+    if too_large(diffs, max_bytes):
         return None
-    encodings: dict[str, str] = {}
-    for fd in diffs:
-        if fd.binary or read_index is None:
-            continue
-        if any(not ln.content.isascii() for h in fd.hunks for ln in h.lines if ln.kind != " "):
-            data = await read_index(fd.path)
-            encodings[fd.path] = decode_bytes(data, fallback)[1] if data else "utf-8"
-
-    def keys_of() -> dict[str, list[str]]:
-        out: dict[str, list[str]] = {}
-        for fd in diffs:
-            if cancel is not None and cancel.is_set():
-                break
-            if fd.binary:
-                continue
-            enc = encodings.get(fd.path, "utf-8")
-            project, rel = service.locate(repo_root.joinpath(*fd.path.split("/")), fd.path)
-            for h in fd.hunks:
-                removed = [line_text(ln, enc) for ln in h.lines if ln.kind == "-"]
-                added = [line_text(ln, enc) for ln in h.lines if ln.kind == "+"]
-                if removed or added:
-                    out.setdefault(project, []).append(service.key_of(rel, removed, added))
-        return out
-
-    by_project = await asyncio.to_thread(keys_of)
+    files = await diff_hunk_keys(
+        service, diffs, repo_root, read=read_index, fallback=fallback, cancel=cancel
+    )
+    by_project: dict[str, list[str]] = {}
+    for f in files:
+        by_project.setdefault(f.project, []).extend(k for k in f.keys if k is not None)
     unreviewed = total = 0
     for project, keys in by_project.items():
         await service.state(project)

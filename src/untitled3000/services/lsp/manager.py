@@ -70,6 +70,7 @@ from untitled3000.services.lsp.mapping import Positions
 from untitled3000.services.lsp.requests import ORIGINS_LIMIT, Requests
 from untitled3000.services.lsp.server_requests import ServerRequests, StaleEditError
 from untitled3000.services.lsp.servers import (
+    TSC_OLD_MARK,
     ServerSpec,
     effective_command,
     effective_settings,
@@ -132,7 +133,7 @@ def missing_message(name: str, exe: str) -> str:
 def tsc_old_message(name: str, exe: str, version: str) -> str:
     """A ``tsc`` that has no ``--lsp`` (before TypeScript 7)."""
     return (
-        f"{exe} is TypeScript {version}: its own language server needs TypeScript 7 or newer — "
+        f"{exe} is TypeScript {version}: its own language server {TSC_OLD_MARK} — "
         f"upgrade with `npm install --save-dev typescript@latest`, or use typescript-language-"
         f"server instead (set lsp.servers.{name}.command, see the language servers guide)"
     )

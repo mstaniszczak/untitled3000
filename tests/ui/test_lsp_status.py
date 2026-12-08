@@ -135,3 +135,18 @@ def test_missing_typescript_server_says_how_to_install_it_with_npm() -> None:
     assert S.status(st(typescript="missing"), [], ready_at=None, now=0).text == (
         "LSP: typescript not installed"
     )
+
+
+def test_old_tsc_is_named_in_the_status_not_called_not_installed() -> None:
+    from untitled3000.services.lsp.manager import tsc_old_message
+
+    old = ServerStateEvent("typescript", "missing", tsc_old_message("typescript", "tsc", "6.0.3"))
+    absent = ServerStateEvent("ruff", "missing", "ruff not found")
+    running = ServerStateEvent("basedpyright", "running")
+    assert S.status({"typescript": old}, [], ready_at=None, now=0).text == (
+        "LSP: typescript: tsc older than 7"
+    )
+    both = S.status(
+        {"basedpyright": running, "typescript": old, "ruff": absent}, [], ready_at=None, now=100.0
+    )
+    assert both.text == "LSP: basedpyright · ruff not installed, typescript: tsc older than 7"

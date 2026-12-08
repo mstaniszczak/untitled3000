@@ -73,6 +73,8 @@ SWITCH_SOURCE_HEADER = "switch_source_header"
 VENV_DIRS = (".venv", "venv")
 NODE_BIN = ("node_modules", ".bin")  # where npm puts the programs of a project's packages
 TSC_MIN_MAJOR = 7  # the first TypeScript with its own language server (tsc --lsp)
+# in the message of a too old tsc: the status bar recognises it by this text
+TSC_OLD_MARK = f"needs TypeScript {TSC_MIN_MAJOR} or newer"
 
 
 @dataclass(frozen=True, eq=True)

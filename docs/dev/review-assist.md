@@ -210,7 +210,15 @@ attributes; no DOM, no HTML sink (guard in `test_page_files.py`).
   the bar shows the summary and *Show lines*. The user's choice is kept per `openKey` (the
   content key, else the header) across refreshes of the same tab, reset by a fresh init.
   The cursor keys step over folded lines; *next / previous change* skip them; the cursor, a
-  find match or `reveal` landing in a folded hunk open it.
+  find match (always, scrolled or not) or `reveal` landing in a folded hunk open it.
+- **Nothing acts on folded lines unseen.** A line operation (stage / unstage / discard /
+  restore lines, comment) on a selection over a folded hunk opens it and stops with a status
+  ("… press again"; `revealFoldedSelection`); the next press acts. A fold that arrives with
+  annotations (`init`, `annotations`) never hides the cursor or the selection: those hunks
+  stay open (`openFoldsAtCaret`); folding by hand moves the cursor to the nearest shown line
+  and drops a selection over the fold (`caretOffFolds`). So the hunk shortcuts (the hunk at
+  the cursor) never act on a hunk the user cannot see. Pure helpers: `review.js` `foldedIn`,
+  `nearestShown` (node-tested).
 - `diffview.stats()` adds `annotated`, `hidden`, `notes` (`threads` counts review threads
   only).
 - CSS: `.rv` (bar part), `.rv-state` (`.ok` / `.rv-no`), `.rv-b.k-<kind>` (cosmetic /

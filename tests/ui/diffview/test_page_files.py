@@ -67,6 +67,32 @@ def test_review_js_builds_strings_only() -> None:
     assert not re.search(r"\b(document|innerHTML|outerHTML|insertAdjacentHTML)\b", code)
 
 
+def _js_function(text: str, name: str) -> str:
+    start = text.index(f"  function {name}(")
+    end = text.find("\n  function ", start + 1)
+    return text[start : end if end > 0 else len(text)]
+
+
+@pytest.mark.parametrize("name", ["rowAction", "stageAction", "selectionComment"])
+def test_line_operations_show_folded_hunks_first(name: str) -> None:
+    """A selection over a folded hunk (review assist) never acts on lines the user cannot
+    see: the operation opens the folds and stops (``revealFoldedSelection``) before it sends
+    anything. The page itself is driven in ``test_diff_page.py`` (GUI)."""
+    body = _js_function((PAGE / "diff.js").read_text(encoding="utf-8"), name)
+    guard = body.find("if (revealFoldedSelection()) return;")
+    sends = [i for i in (body.find("request("), body.find("openNewComment(")) if i >= 0]
+    assert guard >= 0 and sends and guard < min(sends)
+
+
+def test_folds_never_hide_the_cursor_or_a_find_match() -> None:
+    text = (PAGE / "diff.js").read_text(encoding="utf-8")
+    find = _js_function(text, "findGoto")
+    assert find.index("S.hidden[m[0]] !== undefined") < find.index("lineTop(m[0])")
+    assert "openFoldsAtCaret();" in _js_function(text, "onAnnotations")
+    assert "openFoldsAtCaret();" in _js_function(text, "onInit")
+    assert "caretOffFolds();" in text[text.index('case "hunk-toggle"') :][:300]
+
+
 # -- the fixtures --------------------------------------------------------------------------
 ROW_KINDS = {" ", "+", "-", "gap"}
 CAPS = {

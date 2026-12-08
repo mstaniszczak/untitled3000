@@ -140,6 +140,33 @@
     return !!(ann && ann.collapsed !== null && !open);
   }
 
+  /** The hunks folded away on layout lines lo..hi (`hidden`: line -> hunk index), sorted:
+   *  what a selection over them would act on without the user seeing it. */
+  function foldedIn(hidden, lo, hi) {
+    var seen = {};
+    var out = [];
+    for (var l = Math.max(0, lo); l <= hi; l++) {
+      var h = hidden[l];
+      if (h !== undefined && !seen[h]) {
+        seen[h] = true;
+        out.push(h);
+      }
+    }
+    return out.sort(function (a, b) {
+      return a - b;
+    });
+  }
+
+  /** The nearest shown line from `line` (of `n`) in direction `dir` (< 0: up), else the other
+   *  way; -1: every line is folded away. */
+  function nearestShown(hidden, n, line, dir) {
+    var step = dir < 0 ? -1 : 1;
+    for (var pass = 0; pass < 2; pass++, step = -step) {
+      for (var l = line; l >= 0 && l < n; l += step) if (hidden[l] === undefined) return l;
+    }
+    return -1;
+  }
+
   function attr(name, value) {
     return value ? " " + name + '="' + esc(value) + '"' : "";
   }
@@ -203,6 +230,8 @@
     normalize: normalize,
     openKey: openKey,
     folded: folded,
+    foldedIn: foldedIn,
+    nearestShown: nearestShown,
     headHtml: headHtml,
     actsHtml: actsHtml,
     notesHtml: notesHtml,

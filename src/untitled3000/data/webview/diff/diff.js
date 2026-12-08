@@ -295,6 +295,7 @@
       findMarks();
     }
     if (S.cursor >= S.L.n) S.cursor = S.L.n - 1;
+    openFoldsAtCaret();
     update();
     decorate();
     syncHbars();
@@ -441,6 +442,7 @@
     if (msg.version !== S.version || !S.L) return; // for another document
     setAnnotations(msg.hunks);
     refreshBlocks();
+    openFoldsAtCaret();
   }
 
   function hunkOpen(i) {
@@ -477,6 +479,54 @@
     var l = line;
     while (l >= 0 && l < S.L.n && S.hidden[l] !== undefined) l += dir < 0 ? -1 : 1;
     return l >= 0 && l < S.L.n ? l : line;
+  }
+
+  /** The hunks folded under the cursor or inside the selection. */
+  function caretFolds() {
+    var out = S.cursor >= 0 ? R.foldedIn(S.hidden, S.cursor, S.cursor) : [];
+    if (S.sel) {
+      R.foldedIn(S.hidden, Math.min(S.sel.a, S.sel.b), Math.max(S.sel.a, S.sel.b)).forEach(function (h) {
+        if (out.indexOf(h) < 0) out.push(h);
+      });
+    }
+    return out;
+  }
+
+  /** A fold that comes with annotations never hides the cursor or the selection: those hunks
+   *  stay open (so the hunk shortcuts never act on a hunk the user cannot see). */
+  function openFoldsAtCaret() {
+    if (!S.L) return;
+    var hs = caretFolds();
+    if (!hs.length) return;
+    hs.forEach(function (i) {
+      setHunkOpen(i, true);
+    });
+    refreshBlocks();
+  }
+
+  /** The user folded a hunk: the cursor leaves its lines, a selection over them is dropped. */
+  function caretOffFolds() {
+    if (!S.L) return;
+    if (S.cursor >= 0 && S.hidden[S.cursor] !== undefined) S.cursor = R.nearestShown(S.hidden, S.L.n, S.cursor, -1);
+    if (S.sel && R.foldedIn(S.hidden, Math.min(S.sel.a, S.sel.b), Math.max(S.sel.a, S.sel.b)).length) S.sel = null;
+    decorate();
+    sendCursor();
+    sendSelection();
+  }
+
+  /** Folded hunks inside the selection open before a line operation acts on it: nothing is
+   *  staged, discarded or reverted unseen. true: opened, the user looks and presses again. */
+  function revealFoldedSelection() {
+    if (!S.sel || !S.L) return false;
+    var hs = R.foldedIn(S.hidden, Math.min(S.sel.a, S.sel.b), Math.max(S.sel.a, S.sel.b));
+    if (!hs.length) return false;
+    hs.forEach(function (i) {
+      setHunkOpen(i, true);
+    });
+    refreshBlocks();
+    decorate();
+    status((hs.length === 1 ? "A folded hunk" : hs.length + " folded hunks") + " in the selection shown: check the lines, then press again");
+    return true;
   }
 
   // -- layout of lines and blocks ----------------------------------------------------------------
@@ -1778,6 +1828,7 @@
     if (S.busy || !S.caps[op]) return;
     var rows = selRows();
     if (rows) {
+      if (revealFoldedSelection()) return;
       if (changeIn(rows)) request({ op: op, rows: rowList(rows) });
       else status("No changed lines selected");
       return;
@@ -1801,6 +1852,7 @@
     if (S.busy || !S.caps[op]) return;
     var rows = selRows();
     if (rows) {
+      if (revealFoldedSelection()) return;
       if (stageableIn(rows)) request({ op: op, rows: rowList(rows) });
       else status("No stageable lines selected");
       return;
@@ -1819,6 +1871,7 @@
       status("Select lines (or click a line) to comment on");
       return;
     }
+    if (revealFoldedSelection()) return;
     var lo = Math.min(a, b);
     var hi = Math.max(a, b);
     var range = M.commentRange(S.L, S.caps, lo, hi, side);
@@ -2165,6 +2218,7 @@
         var th = +el.getAttribute("data-h");
         setHunkOpen(th, !hunkOpen(th));
         refreshBlocks();
+        caretOffFolds();
         return;
       }
       case "hunk-action":
@@ -2558,6 +2612,11 @@
     findCounter();
     if (i < 0 || !reveal || !S.L) return;
     var m = F.list[i];
+    if (S.hidden[m[0]] !== undefined) {
+      // a match in a folded hunk: the hunk opens, whether or not the view scrolls
+      setHunkOpen(S.hidden[m[0]], true);
+      refreshBlocks();
+    }
     var y = vbox.offsetTop + lineTop(m[0]);
     // keep the match out of the find bar (top right) and out of the edges
     var top = S.H + (S.find.open ? findBar.offsetHeight + 8 : 0);

@@ -256,3 +256,23 @@ def test_only_known_authors_and_no_imitated_reviewed_state() -> None:
     assert [b["text"] for b in got["badges"]] == ["review me"]
     html = run("return R.headHtml(R.normalize(data, 1)[0], false);", data)
     assert html.count("rv-state") == 0 and "rv-b" in html  # reviewed is null: no indicator
+
+
+def test_folded_lines_in_a_range_and_the_nearest_shown_line() -> None:
+    hidden = {"3": 1, "4": 1, "5": 1, "9": 0, "10": 2}
+    got = run(
+        "var h = {}; Object.keys(data).forEach(function (k) { h[+k] = data[k]; });"
+        " return {"
+        " sel: R.foldedIn(h, 0, 12), part: R.foldedIn(h, 4, 4), none: R.foldedIn(h, 6, 8),"
+        " neg: R.foldedIn(h, -5, 3),"
+        " up: R.nearestShown(h, 12, 4, -1), down: R.nearestShown(h, 12, 4, 1),"
+        " shown: R.nearestShown(h, 12, 7, -1),"
+        " edge: R.nearestShown({0: 0, 1: 0}, 3, 1, -1), all: R.nearestShown({0: 0, 1: 0}, 2, 0, -1)"
+        " };",
+        hidden,
+    )
+    assert got["sel"] == [0, 1, 2]  # sorted hunk indices, each once
+    assert got["part"] == [1] and got["none"] == [] and got["neg"] == [1]
+    assert (got["up"], got["down"], got["shown"]) == (2, 6, 7)
+    assert got["edge"] == 2  # nothing above: the other way
+    assert got["all"] == -1

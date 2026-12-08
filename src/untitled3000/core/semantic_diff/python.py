@@ -66,8 +66,10 @@ from untitled3000.core.semantic_diff.model import (
 )
 from untitled3000.core.semantic_diff.whitespace import file_added_or_deleted, whitespace_verdicts
 
-#: a side longer than this (characters) is not parsed: the whitespace rule runs instead
-MAX_AST_CHARS = 1_000_000
+#: a side longer than this (characters) is not parsed: the whitespace rule runs instead.
+#: ``ast.parse`` holds the GIL for its whole run (the GUI thread waits): about 0.15 ms per
+#: 1000 characters of typical code, so this keeps one side at roughly 20 ms
+MAX_AST_CHARS = 120_000
 #: other files of the diff parsed for moved definitions (the first ones), and their size
 MAX_OTHER_FILES = 50
 MAX_OTHER_CHARS = 4_000_000

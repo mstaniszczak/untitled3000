@@ -98,7 +98,7 @@ def test_clean_text_caps_and_ignores_non_strings() -> None:
 
 
 def test_tokens() -> None:
-    assert ra.is_token("reviewed") and ra.is_token("c6.semantic-diff_2")
+    assert ra.is_token("reviewed") and ra.is_token("semantic.diff-v2_1")
     for bad in ("", "Upper", "-x", "a b", 'x"y', "a" * 49, None, 3):
         assert not ra.is_token(bad)
 

@@ -2,7 +2,7 @@
 
 > **Status:** the frame is built — the model, the provider registry, the per-hunk channel of
 > the diff tab and the page's rendering. No built-in provider yet: the reviewed state, the
-> semantic diff and the agent's review guide each add one (ROADMAP "C6 — Review assist").
+> semantic diff and the agent's review guide each add one.
 > The message shapes, the provider contract and `review.enabled` are a contract: changes go
 > through the architect.
 
@@ -128,8 +128,8 @@ registry.changed(pid | None)                          # GUI thread: run pid (Non
 ```
 
 - Register in `ui/review_assist.install_providers` (once, on the first diff tab) with the
-  fixed order: **10 reviewed state (C6.1), 20 semantic diff (C6.2), 30 review guide
-  (C6.3)**. Import the provider's module inside that function (the startup budget).
+  fixed order: **10 reviewed state, 20 semantic diff, 30 the agent's review guide**.
+  Import the provider's module inside that function (the startup budget).
 - `annotate` runs on the `AsyncRuntime`'s loop thread, **never the GUI thread**, for every
   document a diff tab shows (each refresh, *Ignore whitespace*, a theme change rebuild).
   CPU work → `asyncio.to_thread`; I/O with the async helpers; never wx. State shared with the
@@ -147,7 +147,7 @@ registry.changed(pid | None)                          # GUI thread: run pid (Non
   hunk's facts and the merged `key`, answers the page's `req`, shows the returned message
   in the status bar, and **runs that provider's `annotate` again** for this tab. If the
   action changes what other tabs show (a reviewed mark), call `registry.changed(pid)` on
-  the GUI thread. A stream's keyboard command (`review.mark_hunk`) works on the hunk at the
+  the GUI thread. A provider's keyboard command (such as `review.mark_hunk`) works on the hunk at the
   cursor of the active diff tab (`DiffController.cursor` → `core.diffview.hunk_at_row`) and
   calls the same service function as `on_action`.
 - `review.enabled` false: no run at all (the tab rebuilds when the setting changes).
@@ -219,7 +219,7 @@ attributes; no DOM, no HTML sink (guard in `test_page_files.py`).
 
 ## The Agent changes pane
 
-Not wired yet (C6.3 / C6.4). The pane is a page of its own (`agent_changes.js`) listing
+Not wired yet (it comes with the agent's review guide). The pane is a page of its own (`agent_changes.js`) listing
 files, not hunks; when it needs the providers' results (the tour, grouping by risk) it should
 run the same `services.review` providers on the facts of each listed file (one
 `facts_of` per file diff) and merge with `core.review.annotations.merge` — not open a

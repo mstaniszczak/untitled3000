@@ -26,7 +26,7 @@ class FakeProvider:
     """``annotate`` returns ``make(facts)`` (default: :func:`demo_annotations`). ``gate``
     (a ``threading.Event``) holds the answer until it is set; ``fail`` raises instead.
     ``on_action`` records ``(action, hunk index, key)`` and flips the hunk's reviewed state
-    (``reviewed``), like the reviewed-state stream will."""
+    (``reviewed``), like the reviewed state will."""
 
     def __init__(
         self,

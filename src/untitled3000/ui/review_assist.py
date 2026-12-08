@@ -1,12 +1,12 @@
 """Review assist: where the built-in annotation providers join (``docs/dev/review-assist.md``).
 
 :func:`install_providers` runs once, when the first diff tab asks for
-``App.review_providers`` — never at startup. Each review assist stream registers its
+``App.review_providers`` — never at startup. Each review assist feature registers its
 provider here with its fixed ``order`` (the merge order of badges and notes):
 
-* 10 — reviewed state per hunk (C6.1)
-* 20 — semantic diff: cosmetic / rename / moved (C6.2)
-* 30 — the agent's review guide notes (C6.3)
+* 10 — reviewed state per hunk
+* 20 — semantic diff: cosmetic / rename / moved
+* 30 — the agent's review guide notes
 
 A provider's module is imported here, inside the function, so its cost lands on the first
 diff tab and not on the editor's start.
@@ -22,5 +22,5 @@ if TYPE_CHECKING:
 
 def install_providers(app: Any, registry: ProviderRegistry) -> None:
     """Register the built-in providers of ``app`` in ``registry`` (none yet: the review
-    assist's frame only — the streams add theirs)."""
+    assist's frame only — each feature adds its own)."""
     del app, registry

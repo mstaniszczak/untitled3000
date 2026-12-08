@@ -16,9 +16,17 @@ minor versions may still change settings, commands and the plugin API.
   is always shown as plain text.
 - **Review assist: semantic diff.** Hunks that change no code are labelled *cosmetic* and
   folded ("cosmetic: N lines", one click to show): for Python the two sides must be exactly
-  the same program (formatting, comments, import order); other files when equal ignoring
-  whitespace (indentation kept where it matters). Hunks get *looks like rename X → Y* and
-  *moved from / to* labels too. New settings `review.collapse_cosmetic` (default `true`),
+  the same program (formatting, ordinary comments, the order of names inside one
+  `from x import (...)`); a changed tool directive comment (`# type:`, `# noqa`,
+  `# pragma`, ...) is never cosmetic. Other files, unparseable Python and Python files
+  over 120 000 characters are cosmetic only when lines differ in trailing whitespace or the
+  amount of whitespace between words (indentation kept where it matters). Reordered import
+  statements get *imports reordered* (not folded). Hunks get *looks like rename X → Y*
+  (local names, or names defined in the file and replaced everywhere; never attributes,
+  keywords, imported names or builtins) and *moved from / to* labels; a definition moved
+  into another scope, past a use of its name, or to another file reads *moved (scope or
+  order changed)*. In the Agent changes review, moves between the changed Python files of
+  one change are found too. New settings `review.collapse_cosmetic` (default `true`),
   `review.comments_are_cosmetic` (default `true`) and `review.docstrings_are_cosmetic`
   (default `false`).
 

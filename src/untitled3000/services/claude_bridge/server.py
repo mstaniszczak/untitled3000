@@ -64,9 +64,9 @@ from untitled3000.core.claude_target import (
     WS_SUBPROTOCOL,
     BridgeEndpoint,
     ClaudeTarget,
-    PathMapper,
     lock_file_content,
 )
+from untitled3000.core.paths import PathMapper
 from untitled3000.services.claude_bridge import lockfile
 from untitled3000.services.claude_bridge import protocol as P
 from untitled3000.services.claude_bridge.hook_server import HookServer

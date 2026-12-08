@@ -440,7 +440,7 @@ class ClaudeBridgeService:
             self._send_mentions(bridge, ep, fresh)
 
     def _send_mentions(self, bridge: Bridge, ep: Endpoint, mentions: list[_Mention]) -> None:
-        from untitled3000.core.claude_target import PathNotMappable
+        from untitled3000.core.paths import PathNotMappable
         from untitled3000.services.claude_bridge import protocol as P
 
         def build(e: Endpoint, m: _Mention) -> str | None:
@@ -518,7 +518,7 @@ class ClaudeBridgeService:
         self.send_selection(bridge, sel)
 
     def send_selection(self, bridge: Bridge, sel: HostSelection) -> None:
-        from untitled3000.core.claude_target import PathNotMappable
+        from untitled3000.core.paths import PathNotMappable
         from untitled3000.services.claude_bridge import protocol as P
 
         self.latest[self.bridge_key(bridge)] = sel

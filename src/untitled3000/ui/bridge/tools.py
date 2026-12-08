@@ -18,9 +18,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from untitled3000.core.async_bridge import run_async
-from untitled3000.core.claude_target import PathNotMappable
 from untitled3000.core.events import BufferSaved
-from untitled3000.core.paths import normalize_path, path_key
+from untitled3000.core.paths import PathNotMappable, normalize_path, path_key
 from untitled3000.services.claude_bridge import protocol as P
 
 if TYPE_CHECKING:

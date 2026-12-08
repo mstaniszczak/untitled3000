@@ -41,7 +41,6 @@ import wx
 from untitled3000.core.claude_target import (
     ClaudeTarget,
     InputMode,
-    PathNotMappable,
     PromptEvent,
     PromptSink,
     RefusingPromptSink,
@@ -49,7 +48,7 @@ from untitled3000.core.claude_target import (
     TargetRegistry,
     mention_ref,
 )
-from untitled3000.core.paths import path_key
+from untitled3000.core.paths import PathNotMappable, path_key
 from untitled3000.core.textpos import Span
 from untitled3000.ui.bridge.actions.model import (
     ActionScope,

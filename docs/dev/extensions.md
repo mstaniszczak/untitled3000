@@ -64,7 +64,7 @@ talks to. They share one wx-free contract (ARCHITECTURE §9b):
   (kind `windows` / `wsl` / `posix`; for WSL the distribution and the Linux cwd **from the
   project path**); `with_pid`, `with_bridge(BridgeEndpoint(port, token, bind, connect),
   lock_file)`; a `TargetRegistry` per window where the bridge and the action UI find them.
-- `PathMapper` — `to_target` / `to_host` for every protocol path (UNC `\\wsl.localhost\…`
+- `PathMapper` (`core/paths.py`; still importable from `core.claude_target` until 0.10.0) — `to_target` / `to_host` for every protocol path (UNC `\\wsl.localhost\…`
   and `\\wsl$\…` ↔ Linux, drive paths ↔ `/mnt/<drive>`; identity elsewhere).
 - `bridge_env(target)` (`CLAUDE_CODE_SSE_PORT`, `ENABLE_IDE_INTEGRATION`, for WSL
   `CLAUDE_CODE_IDE_HOST_OVERRIDE`; never the token)

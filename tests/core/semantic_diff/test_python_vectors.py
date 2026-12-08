@@ -98,6 +98,39 @@ def test_comment_only() -> None:
     assert none_cosmetic(BASE, new, Options(comments=False))
 
 
+DIRECTIVES = [
+    "# type: ignore",
+    "# type: int",
+    "# noqa",
+    "# noqa: E501",
+    "# pragma: no cover",
+    "# pylint: disable=all",
+    "# fmt: off",
+    "# isort: skip",
+    "# mypy: ignore-errors",
+    "# pyright: ignore",
+    "# ruff: noqa",
+    "# NOQA",
+    "# see below  # type: ignore[attr-defined]",
+]
+
+
+@pytest.mark.parametrize("directive", DIRECTIVES)
+def test_directive_comments_are_never_cosmetic(directive: str) -> None:
+    old = "x = f()\n"
+    added = f"x = f()  {directive}\n"
+    assert kinds(old, added) == [None]  # added
+    assert kinds(added, old) == [None]  # removed
+    changed = added.replace(directive, directive + "x")
+    assert kinds(added, changed) == [None]  # changed
+    # an unchanged directive on a reformatted line is fine
+    assert kinds(added, f"x = f( )  {directive}\n") == [COSMETIC]
+
+
+def test_a_comment_mentioning_types_is_not_a_directive() -> None:
+    assert kinds("x = 1\n", "x = 1  # the typed value\n") == [COSMETIC]
+
+
 def test_same_comments_reformatted_when_comments_count() -> None:
     old = "x = 1  # one\n"
     assert cosmetic(old, "x=1  # one\n", Options(comments=False))

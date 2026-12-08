@@ -22,7 +22,9 @@ other side and, per unit, the touched headers are equal and the runs of touched 
 (first to last) are equal, element by element — so the code the hunk replaces equals the
 code it puts in. A pure insertion / deletion touches, on its empty side, the elements that
 span the insertion point. Never cosmetic: an added or deleted file, a changed shebang or
-encoding line, and — unless ``Options.comments`` — a changed comment.
+encoding line, a directive comment added, removed or changed (``# type:``, ``# noqa``,
+``# pragma``, ``# pylint:``, ``# fmt:``, ``# isort:``, ``# mypy:``, ``# pyright:``,
+``# ruff:``), and — unless ``Options.comments`` — any changed comment.
 
 **Rename.** For a hunk that is not cosmetic, the identifiers that only its removed lines or
 only its added lines contain give candidate pairs ``X → Y``. A candidate holds for a hunk
@@ -86,6 +88,11 @@ _SCOPES = (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 _IMPORTS = (ast.Import, ast.ImportFrom)
 _WORD = re.compile(r"[^\W\d]\w*")
 _COOKIE = re.compile(r"^[ \t\f]*#.*?coding[:=]")
+# a comment that tools read (type checkers, linters, formatters, coverage): never cosmetic
+_DIRECTIVE = re.compile(
+    r"(?:^|[#\s;,(])(?:type:|noqa\b|pragma\b|pylint:|fmt:|isort:|mypy:|pyright:|ruff:)",
+    re.IGNORECASE,
+)
 
 # identifier fields of the tree: "one" name, "many" names, a "dotted" name
 _IDENT: dict[tuple[str, str], str] = {
@@ -634,9 +641,16 @@ def _equal(old: Side, new: Side, h: _Hunk, rename: Rename = None) -> bool:
     return True
 
 
-def _comments_equal(old: Side, new: Side, h: HunkFacts) -> bool:
+def _comments_equal(old: Side, new: Side, h: HunkFacts, *, directives: bool = False) -> bool:
+    """The comments of the hunk's removed and added lines are the same, in order (only the
+    directive comments with ``directives``); never when a side's comments are unknown."""
     a = [c for line in h.removed_at for c in old.comments(line)]
     b = [c for line in h.added_at for c in new.comments(line)]
+    if "?" in a or "?" in b:
+        return False
+    if directives:
+        a = [c for c in a if _DIRECTIVE.search(c)]
+        b = [c for c in b if _DIRECTIVE.search(c)]
     return a == b
 
 
@@ -820,8 +834,10 @@ def _analyze(
         h = hk.facts
         if not h.removed and not h.added:
             continue
-        blocked = _special_first_lines(h) or (
-            not options.comments and not _comments_equal(old, new, h)
+        blocked = (
+            _special_first_lines(h)
+            or not _comments_equal(old, new, h, directives=True)
+            or (not options.comments and not _comments_equal(old, new, h))
         )
         if blocked:
             continue

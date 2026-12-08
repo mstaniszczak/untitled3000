@@ -135,8 +135,10 @@ registry.changed(pid | None)                          # GUI thread: run pid (Non
   CPU work → `asyncio.to_thread`; I/O with the async helpers; never wx. State shared with the
   GUI thread must be safe to read from there. Return `[]` for a diff the provider has
   nothing to say about (filter by `facts.kind` / `facts.path` yourself).
-- Isolation: an exception or a non-`HunkAnnotation` result counts as `[]` (logged); 30 s
-  timeout (`ANNOTATE_TIMEOUT`). Each provider runs on its own: a slow one does not hold the
+- Isolation: an exception, a timeout (30 s, `ANNOTATE_TIMEOUT`) or a result that is not a
+  sequence is a failure (logged; `run_provider` gives `None`): on a rerun for the same
+  document (after an action or `changed()`) the tab keeps the provider's earlier answer; on
+  a new document the provider shows nothing. Items that are not `HunkAnnotation` are dropped. Each provider runs on its own: a slow one does not hold the
   others back.
 - **Cancellation**: `CancelledError` at an `await` when the tab closes or a newer document
   replaces the one being annotated. Let it through (clean up in `finally`).

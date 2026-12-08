@@ -49,7 +49,8 @@ class AnnotationProvider(Protocol):
 
     async def annotate(self, facts: DiffFacts) -> Sequence[HunkAnnotation]:
         """The annotations of ``facts``' hunks (``HunkAnnotation.hunk`` = ``HunkFacts.index``);
-        ``[]``: nothing to say about this diff. Exceptions are logged and count as ``[]``."""
+        ``[]``: nothing to say about this diff. An exception is logged; the diff tab then
+        keeps the provider's earlier answer for the same document (none: nothing)."""
         ...
 
 
@@ -128,9 +129,11 @@ class ProviderRegistry:
 
 async def run_provider(
     provider: AnnotationProvider, facts: DiffFacts, *, timeout: float = ANNOTATE_TIMEOUT
-) -> tuple[HunkAnnotation, ...]:
+) -> tuple[HunkAnnotation, ...] | None:
     """``provider.annotate(facts)`` isolated: a failure, a timeout or a result that is not a
-    sequence of ``HunkAnnotation`` gives ``()`` (logged); cancellation goes through."""
+    sequence gives **None** (logged; the diff tab keeps what the provider said before about
+    this document); ``None`` / ``[]`` from the provider is ``()``; items that are not
+    ``HunkAnnotation`` are dropped. Cancellation goes through."""
     pid = getattr(provider, "id", "?")
     try:
         result = await asyncio.wait_for(provider.annotate(facts), timeout)
@@ -138,17 +141,17 @@ async def run_provider(
         raise
     except TimeoutError:
         log.warning("review annotations: %s took longer than %.0f s", pid, timeout)
-        return ()
+        return None
     except Exception:
         log.exception("review annotations: %s failed on %s", pid, facts.path)
-        return ()
+        return None
     if result is None:
         return ()
     try:
         items = tuple(result)
     except TypeError:
         log.warning("review annotations: %s returned %s", pid, type(result).__name__)
-        return ()
+        return None
     good = tuple(a for a in items if isinstance(a, HunkAnnotation))
     if len(good) != len(items):
         log.warning(

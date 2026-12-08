@@ -220,8 +220,10 @@ class AnnotationChannel:
         pid = provider.id
         count = len(facts.hunks)
 
-        async def job() -> tuple[MergedHunk, ...]:
-            anns: tuple[HunkAnnotation, ...] = await run_provider(provider, facts)
+        async def job() -> tuple[MergedHunk, ...] | None:
+            anns: tuple[HunkAnnotation, ...] | None = await run_provider(provider, facts)
+            if anns is None:  # failed: keep what it said before
+                return None
             return clean(pid, anns, count) if anns else ()
 
         self._job(run, pid, job(), lambda part: self._provider_done(run, pid, part))
@@ -229,8 +231,9 @@ class AnnotationChannel:
     def _provider_done(self, run: Run, pid: str, part: tuple[MergedHunk, ...] | None) -> None:
         if self.registry.get(pid) is None:
             run.results.pop(pid, None)
-        else:
-            run.results[pid] = part or ()
+        elif part is not None:
+            run.results[pid] = part
+        # failed (None): a rerun keeps the provider's earlier answer for this document
         self._merge(run)
         self._progress(run)
 

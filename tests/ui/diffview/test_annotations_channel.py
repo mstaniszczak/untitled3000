@@ -339,6 +339,28 @@ def test_facts_of_the_provider_are_frozen(runtime: AsyncRuntime) -> None:
     assert seen and seen[0].hunks[1].removed_at == (30,)
 
 
+def test_a_failed_rerun_keeps_the_providers_earlier_answer(runtime: AsyncRuntime) -> None:
+    p = FakeProvider()
+    h = Harness(runtime, p)
+    h.ctl.refresh(keep=False)
+    assert by_hunk(h.init()["annotations"])[0]["badges"][0]["text"] == "logic"
+    p.fail = True
+    h.registry.changed("fake")  # e.g. after an action: the rerun fails
+    h.pump(lambda: len(p.calls) == 2)
+    h.settle()
+    assert not h.ops("annotations")  # nothing changed on the page
+    # another provider's answer: the merge still has the failed one's earlier result
+    extra = FakeProvider("extra", lambda f: [HunkAnnotation(1, badges=(Badge("moved", "moved"),))])
+    h.registry.register(extra)
+    h.pump(lambda: bool(h.ops("annotations")))
+    hunks = by_hunk(h.last_annotations()["hunks"])
+    assert hunks[0]["badges"][0]["text"] == "logic"
+    assert [b["text"] for b in hunks[1]["badges"]][-1] == "moved"
+    # a new document starts over: the failed provider says nothing there
+    h.ctl.refresh(keep=False)
+    assert 0 not in by_hunk(h.init(2)["annotations"])
+
+
 def test_action_texts_are_cleaned_like_annotations(runtime: AsyncRuntime) -> None:
     p = FakeProvider()
     h = Harness(runtime, p)

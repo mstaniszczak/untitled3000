@@ -80,17 +80,18 @@ def test_a_failing_listener_does_not_stop_the_others() -> None:
 def test_run_provider_returns_its_annotations() -> None:
     p = FakeProvider()
     got = asyncio.run(run_provider(p, facts()))
-    assert [a.hunk for a in got] == [0] and p.calls
+    assert got is not None and [a.hunk for a in got] == [0] and p.calls
 
 
-def test_a_failing_provider_gives_nothing() -> None:
-    assert asyncio.run(run_provider(FakeProvider(fail=True), facts())) == ()
+def test_a_failing_provider_gives_none() -> None:
+    # None, not (): the diff tab keeps what the provider said before about the document
+    assert asyncio.run(run_provider(FakeProvider(fail=True), facts())) is None
 
 
 def test_a_slow_provider_times_out() -> None:
     gate = threading.Event()  # never set
     p = FakeProvider(gate=gate)
-    assert asyncio.run(run_provider(p, facts(), timeout=0.05)) == ()
+    assert asyncio.run(run_provider(p, facts(), timeout=0.05)) is None
     assert p.cancelled == 1
 
 
@@ -111,7 +112,7 @@ class Odd:
 def test_wrong_results_are_dropped() -> None:
     f = facts()
     assert asyncio.run(run_provider(Odd(None), f)) == ()
-    assert asyncio.run(run_provider(Odd(42), f)) == ()
+    assert asyncio.run(run_provider(Odd(42), f)) is None  # not a sequence: a failure
     got = asyncio.run(run_provider(Odd([HunkAnnotation(0, reviewed=True), "x", None]), f))
     assert got == (HunkAnnotation(0, reviewed=True),)
 

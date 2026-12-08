@@ -8,6 +8,13 @@ minor versions may still change settings, commands and the plugin API.
 
 ## [Unreleased]
 
+### Changed
+- **The Windows packages are code-signed.** `untitled3000.exe`, the setup and its
+  uninstaller carry an Authenticode signature (Certum open source code-signing
+  certificate, timestamped), so Windows shows the publisher instead of "Unknown
+  publisher". SmartScreen may still ask until the new certificate has built a
+  reputation. Linux and macOS packages are unchanged.
+
 ### Fixed
 - **Status bar fields keep their widths when the message field is not the first one.**
   The layout read the first field's width as the message field's: with the fields

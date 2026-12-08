@@ -505,7 +505,12 @@ warns).
    Then bump to the next development version — `X.Y.(Z+1).dev0` or `X.(Y+1).0.dev0` in
    `pyproject.toml`, `uv lock`, `uv sync` — and commit that ("Start X.Y.Z.dev0").
 6. **GitHub Actions** does the rest (*Actions → Release*): it builds Windows, Linux and
-   macOS and publishes the GitHub Release with these notes and the installers as assets. Watch the run; when it is green, check the release page.
+   macOS and publishes the GitHub Release with these notes and the installers as assets.
+   The Windows packages are code-signed, which needs the maintainer twice: approve the
+   `code-signing` deployment and type the SimplySign code — both through
+   `uv run python tools/sign_code.py`, started right after the push (see
+   [Code signing](#code-signing-windows)). Watch the run; when it is green, check the
+   release page.
 
 A pre-release (`X.Y.Z-rc.1`, any version with a `-` part) is published with
 `--prerelease`: only users with `updates.include_prereleases` are told about it.
@@ -518,13 +523,16 @@ repository; never "larger runners"). Jobs:
 | job | runner | does |
 |---|---|---|
 | `check` | `ubuntu-latest` | version from `pyproject.toml`; on a tag push `tools/release_check.py <tag> --require-on origin/main` (tag = `v` + version, a dated, non-empty CHANGELOG section, and the tagged commit is on `main`: `git merge-base --is-ancestor`, so the job checks out the full history) — fails before anything is built |
-| `build-windows` | `windows-latest` | Inno Setup from the runner image (if missing: a pinned version from Chocolatey, the package checked against `INNO_SETUP_NUPKG_SHA256` before it is installed; `U3K_ISCC`), checks the Edge WebView2 runtime (installs it if missing), `build_windows.ps1` (bundled tools), `selftest_windows.ps1` on the portable zip → `setup.exe` + `portable.zip` |
+| `build-windows` | `windows-latest` | checks the Edge WebView2 runtime (installs it if missing), `build_windows.ps1 -AppOnly` (PyInstaller, bundled tools, self-test of the exe) → the app folder as the artifact `app-windows` |
+| `package-windows` | `windows-latest` | in the environment `code-signing` when signing (tag builds; dry runs with `-f sign=true`), else in none: Inno Setup from the runner image (if missing: a pinned version from Chocolatey, the package checked against `INNO_SETUP_NUPKG_SHA256` before it is installed; `U3K_ISCC`), WebView2; when signing, SimplySign Desktop is installed and logged in with the maintainer's code (below); `build_windows.ps1 -FromApp … [-SignThumbprint …]` (signs `untitled3000.exe`, portable zip, Inno Setup installer signed with its uninstaller), the session is closed, `check_signatures.ps1`, `selftest_windows.ps1` on the portable zip, `smoke_windows.ps1` on the installer → `setup.exe` + `portable.zip` |
 | `build-linux` | `ubuntu-22.04` | apt packages, `build_linux.sh` under `xvfb-run` (see [Linux](#linux-appimage-built-on-ubuntu-2204)) → `.AppImage` + `.zsync` |
 | `build-macos` | `macos-latest` (arm64) | `build_macos.sh` (self-tests, then the final ad-hoc signature; the dmg mounted read-only and the app in it verified) → `.dmg` |
 | `release` | `ubuntu-latest` | tag pushes only, after all three builds: `release_check.py <tag> --notes-file …`, downloads the packages, writes `SHA256SUMS.txt`, attests the build provenance of every file listed in it (`actions/attest-build-provenance`, below), `gh release create <tag> --verify-tag [--prerelease] --title "Untitled 3000 X.Y.Z" --notes-file …` with the five packages + checksums; a re-run of an already published tag uploads only the missing assets and **fails** when a published asset differs from the rebuilt one (never `--clobber`: people may have downloaded and checked it) |
 
 Details: `permissions: contents: read` for everything, `contents: write` only for the
-`release` job (`GITHUB_TOKEN`, no other secrets). Every action is pinned to a commit SHA
+`release` job (`GITHUB_TOKEN`); the only other secrets are the two code-signing ones, read
+only by `package-windows` in its protected environment (`tests/test_workflows.py` checks
+it). Every action is pinned to a commit SHA
 with its version in a comment — update them deliberately (`gh api
 repos/<owner>/<action>/git/ref/tags/<tag>`; an annotated tag needs one more step to its
 commit). uv's version is pinned in the workflow (`UV_VERSION`), the editor's Python is 3.15
@@ -544,20 +552,109 @@ run's artifacts (download them from the run page or with `gh run download`):
 ```
 gh workflow run release.yml                     # the default branch
 gh workflow run release.yml -f ref=my-branch    # a branch, tag or commit
+gh workflow run release.yml -f sign=true        # signed Windows packages, like a tag build
 gh run watch
 ```
 
 The dry run also runs `release_check.py` for the current version and shows a warning (not
-an error) when the changelog is not ready yet. It saves no cache (see *Caches* above).
+an error) when the changelog is not ready yet. It saves no cache (see *Caches* above). The
+workflow file comes from the branch the run starts from, the code from `ref`: a ref older
+than the split Windows jobs (0.9.0) has no `-AppOnly` / `-FromApp` — start such a run on
+that ref instead (`gh workflow run release.yml --ref v0.8.1`).
 
-**Unsigned packages**: nothing is code-signed with a paid certificate. Windows SmartScreen
-says *"Windows protected your PC"* for the setup and the portable exe (*More info → Run
-anyway*); macOS Gatekeeper refuses a downloaded copy of the ad-hoc signed, not notarised
-app (users remove the quarantine flag with `xattr -dr com.apple.quarantine`, then, if
-needed, *System Settings → Privacy & Security → Open Anyway*); the AppImage has no
-signature. Users can compare the files with `SHA256SUMS.txt` of the release. The
+**Signatures**: the Windows packages are code-signed (below). macOS Gatekeeper refuses a
+downloaded copy of the ad-hoc signed, not notarised app (users remove the quarantine flag
+with `xattr -dr com.apple.quarantine`, then, if needed, *System Settings → Privacy &
+Security → Open Anyway*); the AppImage has no signature. Users can compare the files with `SHA256SUMS.txt` of the release. The
 [install guide](../user/install.md) explains all of this to users, and so does the
 *Installing* footer of every release's notes.
+
+### Code signing (Windows)
+
+The Windows packages are signed with a Certum *Open Source Code Signing in the cloud*
+certificate (SimplySign). The key never leaves Certum's cloud; SimplySign Desktop exposes it
+to Windows (a virtual smart card in `Cert:\CurrentUser\My`) once a session is open, and a
+session opens only with the account name and a **one-time code** of the SimplySign phone
+app (TOTP, about 30 s, single use; repeated wrong codes lock the account). Certum offers no
+command-line or API login. The release therefore **pauses for the maintainer**: the TOTP
+seed stays on his phone and is never stored anywhere — he types the current code for each
+signed run.
+
+**What is signed**: `untitled3000.exe` (before the zip and the installer are made, so both
+carry the signed exe), the setup and the uninstaller it embeds (Inno Setup `SignTool`,
+`SignedUninstaller`), each SHA-256 with an RFC 3161 timestamp (`time.certum.pl`, then
+Sectigo, then DigiCert), so signatures stay valid after the certificate expires. The
+bundled third-party tools keep their own signatures; Python's `.pyd` / `.dll` files are not
+signed (hundreds of cloud signing calls for no gain: SmartScreen and Defender judge the exe
+and the setup).
+
+**How a signed run goes** (`package-windows`):
+
+1. The job targets the environment `code-signing`, so it waits for the maintainer's
+   approval (required reviewer).
+2. *Install SimplySign Desktop* — the pinned MSI from Certum, SHA-256 and Authenticode
+   publisher checked (`packaging/windows/simplysign.ps1 -Action Install`).
+3. *Log in to SimplySign* (`-Action Open`) starts the app and waits (up to 20 min) for the
+   code in the environment variable `SIGN_CODE`, which the maintainer's
+   `tools/sign_code.py` writes with his own `gh` login as `<run id>.<n>:<code>`; the runner
+   reads it with `SIGN_MAILBOX_TOKEN`. A value of another run, an old `n`, or one written
+   more than 15 s ago by GitHub's clock (it may have expired) is never used for a login. It
+   pastes the account name and the code into the login dialog and waits for the
+   certificate; at most two logins per run. The code and the account are masked in the
+   log.
+4. `build_windows.ps1 -FromApp build/app -SignThumbprint <CERTUM_CERT_SHA1>` signs
+   (`packaging/windows/sign_files.ps1`: `signtool sign /sha1 … /fd sha256 /tr … /td sha256`,
+   retries, `signtool verify /pa`, the signer's thumbprint checked) and packages.
+5. *Close the SimplySign session* (always), then `check_signatures.ps1` (the setup and the
+   exe inside the zip carry a valid, timestamped signature of exactly this certificate),
+   then the self-test and the smoke test.
+
+**Why a separate job**: while a session is open, any process of the runner's user can sign
+with it. `build-windows` runs the build's dependencies (pip packages, PyInstaller hooks,
+bundled downloads); `package-windows` runs only this repository's scripts, Inno Setup
+(checked package) and `uv` for `packaging/versions.py`, and closes the session before it
+starts the built app.
+
+**The maintainer's side** — right after pushing the tag (or starting a dry run with
+`-f sign=true`):
+
+```
+uv run python tools/sign_code.py          # or --run <id>
+```
+
+It finds the run, offers to approve the `code-signing` deployment, waits for *Log in to
+SimplySign*, then asks for the code: type it when the phone shows **at least 20 s left**.
+It reports the login and deletes `SIGN_CODE` at the end. No code arrives → the step fails
+after 20 min, nothing is published, and *Re-run failed jobs* starts the Windows packaging
+again (the app artifact is kept for a day).
+
+**One-time setup on GitHub** (repository *Settings → Environments*):
+
+| what | where | value |
+|---|---|---|
+| environment `code-signing` | Environments | required reviewer: the maintainer; *Deployment branches and tags*: selected — tag pattern `v*` (add a branch only for a signed dry run of it, and remove it afterwards) |
+| secret `CERTUM_USERNAME` | environment `code-signing` | the SimplySign account (e-mail) |
+| secret `SIGN_MAILBOX_TOKEN` | environment `code-signing` | a fine-grained personal access token: only this repository, permission *Environments: read*, nothing else; expires — renew it before it does |
+| variable `CERTUM_CERT_SHA1` | environment `code-signing` | the certificate's SHA-1 thumbprint (`certutil -user -store My` on a machine with SimplySign Desktop logged in); not secret |
+
+`SIGN_CODE` itself is created and deleted by `tools/sign_code.py`. The maintainer's `gh`
+needs to manage environment variables (an admin of the repository has that).
+
+**Things that need care**:
+
+- *SimplySign Desktop updates*: the MSI URL and SHA-256 are pinned in `simplysign.ps1`; a new
+  version needs both and a signed dry run. The login dialog is driven by keystrokes (window
+  choice, pasting into the Qt fields, closing the "new version" prompt with *No*): a
+  redesign of the dialog breaks it — the step then fails without having sent a code more
+  than twice.
+- *Certificate renewal* (yearly): new thumbprint → `CERTUM_CERT_SHA1`. Packages signed
+  before stay valid (timestamped).
+- *The token* `SIGN_MAILBOX_TOKEN` can only read environment variables of this repository:
+  leaked, it shows at most a used-up code.
+- *Signing by hand* (GitHub Actions unavailable, or the dialog automation broken): on a
+  Windows machine with SimplySign Desktop logged in and the Windows SDK's `signtool`:
+  `packaging\build_windows.ps1 -SignThumbprint <thumbprint>` builds and signs everything,
+  then the *Manual fallback* below publishes. Such packages have no build provenance.
 
 **Build provenance**: the `release` job attests every file of `SHA256SUMS.txt` with
 `actions/attest-build-provenance` (job permissions `id-token: write` for the Sigstore

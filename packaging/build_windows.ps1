@@ -34,13 +34,31 @@
 .PARAMETER NoTools
   Leave the bundled tools out (a quick test build: the editor then needs ruff, basedpyright,
   Python, rg and git from the system, like a source checkout).
+
+.PARAMETER AppOnly
+  Stop after the self-test: the app folder (build\pyinstaller\dist\untitled3000) is the
+  result. The release workflow builds it in one job and packages (and signs) it in another.
+
+.PARAMETER FromApp
+  Package an app folder built before (by -AppOnly): no uv sync, PyInstaller, tools or
+  self-test; only the portable zip and the installer, from that folder. The version is read
+  with `uv run --no-project` (no project environment needed).
+
+.PARAMETER SignThumbprint
+  SHA-1 thumbprint of a code-signing certificate in Cert:\CurrentUser\My (an open
+  SimplySign session, packaging\windows\simplysign.ps1): untitled3000.exe is signed before
+  the zip and the installer are made, and Inno Setup signs the setup and its uninstaller
+  (packaging\windows\sign_files.ps1). Without it nothing is signed.
 #>
 [CmdletBinding()]
 param(
     [string]$Iscc = "",
     [switch]$SkipInstaller,
     [switch]$SkipSelfTest,
-    [switch]$NoTools
+    [switch]$NoTools,
+    [switch]$AppOnly,
+    [string]$FromApp = "",
+    [string]$SignThumbprint = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -87,30 +105,39 @@ function Find-Iscc([string]$Explicit) {
 # --- version -------------------------------------------------------------------------------
 $uv = (Get-Command uv -ErrorAction SilentlyContinue)
 if (-not $uv) { throw "uv not found on PATH (https://docs.astral.sh/uv/)" }
+if ($AppOnly -and $FromApp) { throw "-AppOnly and -FromApp exclude each other" }
 
-Write-Step "Syncing the environment (uv sync --locked)"
-Invoke-Native "uv" @("sync", "--locked")
-
-$Version = (& uv run --no-sync python packaging\versions.py semver).Trim()
-$VersionQuad = (& uv run --no-sync python packaging\versions.py windows).Trim()
+if ($FromApp) {
+    $Version = (& uv run --no-project python packaging\versions.py semver).Trim()
+    $VersionQuad = (& uv run --no-project python packaging\versions.py windows).Trim()
+} else {
+    Write-Step "Syncing the environment (uv sync --locked)"
+    Invoke-Native "uv" @("sync", "--locked")
+    $Version = (& uv run --no-sync python packaging\versions.py semver).Trim()
+    $VersionQuad = (& uv run --no-sync python packaging\versions.py windows).Trim()
+}
 if (-not $Version) { throw "could not read the version" }
 Write-Host "version $Version ($VersionQuad)"
 
 $Dist = Join-Path $Root "dist"
 $Work = Join-Path $Root "build\pyinstaller"
-$AppDir = Join-Path $Work "dist\untitled3000"
+$AppDir = if ($FromApp) { (Resolve-Path $FromApp).Path } else { Join-Path $Work "dist\untitled3000" }
+$Exe = Join-Path $AppDir "untitled3000.exe"
+$SignScript = Join-Path $PSScriptRoot "windows\sign_files.ps1"
 New-Item -ItemType Directory -Force $Dist | Out-Null
+if ($FromApp -and -not (Test-Path $Exe)) { throw "no untitled3000.exe in $AppDir" }
 
 # --- PyInstaller ---------------------------------------------------------------------------
-Write-Step "PyInstaller"
-Invoke-Native "uv" @("run", "--no-sync", "pyinstaller", "--noconfirm", "--clean", "--log-level", "WARN",
-    "--distpath", (Join-Path $Work "dist"), "--workpath", (Join-Path $Work "work"),
-    "packaging\untitled3000.spec")
-$Exe = Join-Path $AppDir "untitled3000.exe"
-if (-not (Test-Path $Exe)) { throw "PyInstaller did not produce $Exe" }
+if (-not $FromApp) {
+    Write-Step "PyInstaller"
+    Invoke-Native "uv" @("run", "--no-sync", "pyinstaller", "--noconfirm", "--clean", "--log-level", "WARN",
+        "--distpath", (Join-Path $Work "dist"), "--workpath", (Join-Path $Work "work"),
+        "packaging\untitled3000.spec")
+    if (-not (Test-Path $Exe)) { throw "PyInstaller did not produce $Exe" }
+}
 
 # --- bundled tools -------------------------------------------------------------------------
-if (-not $NoTools) {
+if (-not $NoTools -and -not $FromApp) {
     Write-Step "Bundled tools (ruff, basedpyright, Node.js, Python, ripgrep, uv, MinGit)"
     $sizeBefore = (Get-ChildItem -Recurse -File $AppDir | Measure-Object -Sum Length).Sum
     Invoke-Native "uv" @("run", "--no-sync", "python", "packaging\bundle_tools.py",
@@ -120,7 +147,7 @@ if (-not $NoTools) {
 }
 
 # --- self-test -----------------------------------------------------------------------------
-if (-not $SkipSelfTest) {
+if (-not $SkipSelfTest -and -not $FromApp) {
     Write-Step "Self-test: start the built exe with a temporary U3K_HOME"
     $home3k = Join-Path ([System.IO.Path]::GetTempPath()) ("u3k-build-selftest-" + [guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Force $home3k | Out-Null
@@ -138,6 +165,18 @@ if (-not $SkipSelfTest) {
         $env:U3K_HOME = $saved
         Remove-Item -Recurse -Force $home3k -ErrorAction SilentlyContinue
     }
+}
+
+if ($AppOnly) {
+    Write-Step "Done (app folder only)"
+    Write-Host $AppDir
+    exit 0
+}
+
+# --- signature of the app ------------------------------------------------------------------
+if ($SignThumbprint) {
+    Write-Step "Signing untitled3000.exe"
+    & $SignScript -Thumbprint $SignThumbprint -Files @($Exe)
 }
 
 # --- portable zip --------------------------------------------------------------------------
@@ -163,10 +202,16 @@ if (-not $SkipInstaller) {
     }
     Write-Host "using $isccExe"
     $base = "untitled3000-$Version-win-x64-setup"
-    Invoke-Native $isccExe @("/Q",
+    $isccArgs = @("/Q",
         "/DAppVersion=$Version", "/DAppVersionQuad=$VersionQuad",
-        "/DSourceDir=$AppDir", "/DOutputDir=$Dist", "/DOutputBaseFilename=$base",
-        "packaging\windows\untitled3000.iss")
+        "/DSourceDir=$AppDir", "/DOutputDir=$Dist", "/DOutputBaseFilename=$base")
+    if ($SignThumbprint) {
+        # Inno Setup signs the setup and the uninstaller it embeds ($q = a quote, $f = the quoted file)
+        $pwsh = (Get-Process -Id $PID).Path
+        $isccArgs += @("/DSignSetup",
+            "/Su3ksign=`$q$pwsh`$q -NoProfile -File `$q$SignScript`$q -Thumbprint $SignThumbprint -Files `$f")
+    }
+    Invoke-Native $isccExe ($isccArgs + @("packaging\windows\untitled3000.iss"))
     Write-Host (Join-Path $Dist "$base.exe")
 }
 

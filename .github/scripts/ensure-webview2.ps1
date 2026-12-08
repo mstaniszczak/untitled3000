@@ -1,7 +1,7 @@
 # Make sure the Edge WebView2 runtime is installed on a Windows runner (the documentation
 # viewer, the Markdown preview and the terminal need it): the runner images ship it; when one
 # does not, the Evergreen runtime is installed with Microsoft's signed bootstrapper.
-# Used by .github/workflows/tests.yml; release.yml keeps the same check inline, as it also
+# Used by .github/workflows/tests.yml; release.yml keeps the same check inline (twice), as it also
 # builds older refs (dry runs), which have no copy of this script (tests/test_workflows.py
 # keeps the two the same).
 $ErrorActionPreference = "Stop"

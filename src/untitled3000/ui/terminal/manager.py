@@ -37,18 +37,14 @@ GUI thread only.
 
 from __future__ import annotations
 
-import asyncio
 import logging
-import os
 import time
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import wx
 
-from untitled3000 import platform
-from untitled3000.core.async_bridge import run_async
 from untitled3000.core.claude_target import (
     ClaudeTarget,
     InputMode,
@@ -60,13 +56,14 @@ from untitled3000.core.claude_target import (
 from untitled3000.core.disposable import Disposable
 from untitled3000.core.paths import display_name, path_key
 from untitled3000.core.terminal_views import CONSOLE
+from untitled3000.ui.terminal.launch import Launcher, LaunchHook, ProfileResolver
 from untitled3000.ui.terminal.linkcheck import LinkChecker
 from untitled3000.ui.terminal.model import TabView, Terminal
 from untitled3000.ui.terminal.prompts import PromptQueue
 from untitled3000.ui.terminal.tabviews import TabViews
 
 if TYPE_CHECKING:
-    from untitled3000.core.terminal_profiles import ComposeLaunch, Profile
+    from untitled3000.core.terminal_profiles import Profile
     from untitled3000.core.theme import Theme
     from untitled3000.ui.main_frame import MainFrame
     from untitled3000.ui.terminal.pane import TerminalPane
@@ -76,19 +73,6 @@ log = logging.getLogger(__name__)
 
 PANE = "terminal"
 TARGETS_SERVICE = "claude_targets"
-DEFAULT_SIZE = (100, 30)
-
-#: ``launch hook(target, proceed)``: called before a Claude Code process is spawned; call
-#: ``proceed()`` once (synchronously or later) when the target is complete.
-type LaunchHook = Callable[[ClaudeTarget, Callable[[], None]], None]
-#: ``await resolver(profile, root, folder, options)`` -> the :class:`ComposeLaunch` of a
-#: profile whose command is only known after asking another tool (kind ``compose``: the
-#: Docker support); runs on the AsyncRuntime loop, may raise (the terminal then fails with
-#: the message).
-type ProfileResolver = Callable[
-    [Profile, Path | None, Path, dict[str, Any]], Coroutine[Any, Any, ComposeLaunch]
-]
-
 _CURRENT: Any = object()  # new_terminal(root=…) default: the window's current project
 
 
@@ -105,8 +89,7 @@ class TerminalManager:
         self.closed = False
         self.clock: Callable[[], float] = time.monotonic
         self._n = 0
-        self._hooks: list[LaunchHook] = []
-        self._resolvers: dict[str, ProfileResolver] = {}
+        self.launcher = Launcher(self)
         self._auto_started: set[str] = set()
         #: ``gate(terminal_id, root, text, proceed)`` runs before a prompt is typed; the prompt
         #: is typed when it calls ``proceed()`` (once). The agent changes review takes its
@@ -458,268 +441,15 @@ class TerminalManager:
             if focus:
                 self._focus_web()
         else:
-            cols, rows = self._size_hint()
+            cols, rows = self.launcher.size_hint()
             view.call("create", tid, {"cols": cols, "rows": rows})
         self.refresh()
-        self._resolve(t, profile_id)
+        self.launcher.resolve(t, profile_id)
         return t
 
     def start_claude(self, root: Path | None = _CURRENT, *, focus: bool = True) -> Terminal | None:
         """A new Claude Code terminal (the project's Claude Code profile)."""
         return self.new_terminal(None, root=root, focus=focus, claude=True)
-
-    def add_profile_resolver(self, kind: str, resolver: ProfileResolver) -> Disposable:
-        """Resolve profiles of ``kind`` (``compose``) before they start (the type
-        :data:`ProfileResolver`); one resolver per kind."""
-        if kind in self._resolvers:
-            raise ValueError(f"a resolver for {kind!r} profiles exists already")
-        self._resolvers[kind] = resolver
-
-        def remove() -> None:
-            self._resolvers.pop(kind, None)
-
-        return Disposable(remove)
-
-    def _size_hint(self) -> tuple[int, int]:
-        for t in self.terminals.values():
-            if t.size is not None:
-                return t.size
-        return DEFAULT_SIZE
-
-    def _resolve(self, t: Terminal, profile_id: str | None) -> None:
-        profiles = self.profiles()
-        user_default = str(self.setting("default_profile", "") or "")
-        user_claude = str(self.setting("claude_profile", "claude") or "claude")
-        env = dict(os.environ)
-        root, folder = t.root, t.folder
-        # an untrusted folder's project.json does not choose Claude Code's configuration
-        # folder (its hooks run programs): core.settings_scope.MACHINE_PROJECT_KEYS
-        trusted = self.app.trust.is_trusted(root)
-
-        def work() -> tuple[Profile, ClaudeTarget, str | None]:
-            from untitled3000.core.project import load_project_config
-            from untitled3000.core.terminal_profiles import (
-                claude_config_dir,
-                claude_profile_id,
-                default_profile_id,
-                plan_target,
-                program_candidates,
-            )
-            from untitled3000.services.terminal.pty import find_program
-
-            project: dict[str, Any] = {}
-            if root is not None:
-                cfg, _err = load_project_config(root / ".untitled" / "project.json")
-                project = (
-                    cfg.raw if trusted else {k: v for k, v in cfg.raw.items() if k != "claude"}
-                )
-            if profile_id is not None:
-                pid: str | None = profile_id
-            elif t.want_claude:
-                pid = claude_profile_id(profiles, project=project, user_default=user_claude)
-            else:
-                pid = default_profile_id(
-                    profiles, project_root=root, project=project, user_default=user_default
-                )
-            if pid is None or pid not in profiles:
-                raise ValueError(f"no terminal profile {pid or ''!r}".replace(" ''", ""))
-            profile = profiles[pid]
-            target = plan_target(profile, terminal_id=t.id, project_root=root, folder=folder)
-            if profile.kind == "claude":
-                config_dir[0] = claude_config_dir(
-                    profile, project=project, user_setting=user_config_dir
-                )
-            program = None
-            if target.kind != "wsl" and profile.kind not in resolvers:
-                for cand in program_candidates(profile, env):
-                    program = find_program(cand, env)
-                    if program is not None:
-                        break
-            return profile, target, program
-
-        resolvers = dict(self._resolvers)
-        user_config_dir = str(self.app.settings.get("claude.config_dir", "") or "")
-        config_dir = [""]  # the profile's CLAUDE_CONFIG_DIR, unexpanded
-
-        async def job() -> tuple[Profile, ClaudeTarget, str | None, ComposeLaunch | None]:
-            from untitled3000.core.terminal_profiles import (
-                expand_home,
-                needs_home,
-                with_config_dir,
-            )
-            from untitled3000.services.terminal.pty import find_program
-
-            profile, target, program = await asyncio.to_thread(work)
-            wanted = config_dir[0]
-            if wanted and needs_home(wanted):
-                if target.kind == "wsl":  # "~" is the Linux home of that distribution
-                    from untitled3000.services.wsl_env import ENVIRONMENT
-
-                    assert target.distro is not None
-                    net = await ENVIRONMENT.detect(target.distro, boot=True)
-                    if not net.home:
-                        raise ValueError(
-                            f"claude.config_dir {wanted!r}: the home folder in "
-                            f"{target.distro} is unknown — use an absolute Linux path"
-                        )
-                    wanted = expand_home(wanted, net.home, posix=True)
-                else:
-                    home = str(Path.home())
-                    wanted = expand_home(wanted, home, posix=target.kind == "posix")
-            profile = with_config_dir(profile, wanted)
-            resolver = resolvers.get(profile.kind)
-            if profile.kind == "compose" and resolver is None:
-                raise ValueError("compose profiles need the Docker support")
-            if resolver is None:
-                return profile, target, program, None
-            launch = await resolver(profile, root, folder, t.options)
-            if target.kind != "wsl":
-                program = await asyncio.to_thread(find_program, launch.program, env)
-            return profile, target, program, launch
-
-        run_async(
-            self.app.runtime,
-            self.dispatcher,
-            job(),
-            on_done=lambda r: self._resolved(t, *r, config_dir=config_dir[0]),
-            on_error=lambda e: self._fail(t, str(e) or type(e).__name__),
-        )
-
-    def _resolved(
-        self,
-        t: Terminal,
-        profile: Profile,
-        target: ClaudeTarget,
-        program: str | None,
-        compose: ComposeLaunch | None = None,
-        *,
-        config_dir: str = "",
-    ) -> None:
-        if self.closed or t.id not in self.terminals or t.state != "resolving":
-            return
-        if profile.kind == "claude":  # for the tab's tool tip and the bridge status
-            from dataclasses import replace
-
-            from untitled3000.core.terminal_profiles import CONFIG_DIR_ENV
-
-            inherited = "" if target.kind == "wsl" else os.environ.get(CONFIG_DIR_ENV, "")
-            shown = config_dir or inherited
-            target = replace(
-                target, config_dir=shown, config_inherited=bool(shown) and not config_dir
-            )
-        t.profile, t.target, t.program, t.compose = profile, target, program, compose
-        if compose is not None and not t.title:
-            t.title = compose.title
-        if target.kind != "wsl" and program is None and profile.kind != "wsl":
-            names = compose.program if compose else ", ".join(profile.command) or profile.name
-            hint = ""
-            if profile.kind == "claude":
-                from untitled3000.core.claude_presence import host_install_hint
-
-                hint = host_install_hint(profile.id)
-            elif compose is not None:
-                hint = " — install Docker (Docker Desktop) or set docker.docker_path"
-            self._fail(t, f"{names}: not found on PATH{hint}")
-            return
-        t.state = "waiting"
-        if profile.kind == "claude":
-            from untitled3000.services.terminal.prompt import (
-                DEFAULT_BUSY_PATTERN,
-                DEFAULT_CHIP_PATTERN,
-                DEFAULT_NOT_READY_PATTERN,
-                DEFAULT_PROMPT_PATTERN,
-                IdleTracker,
-            )
-
-            t.idle = IdleTracker(
-                quiet=float(self.setting("claude.quiet_ms", 700)) / 1000.0,
-                busy_pattern=str(self.setting("claude.busy_pattern", DEFAULT_BUSY_PATTERN)),
-                prompt_pattern=str(self.setting("claude.prompt_pattern", DEFAULT_PROMPT_PATTERN)),
-                not_ready_pattern=str(
-                    self.setting("claude.not_ready_pattern", DEFAULT_NOT_READY_PATTERN)
-                ),
-                chip_pattern=str(self.setting("claude.context_chip_pattern", DEFAULT_CHIP_PATTERN)),
-            )
-            if self.view is not None:
-                self.view.call("create", t.id, {"watch": True})
-            if self.targets.get(t.id) is None:
-                self.targets.add(target)
-            hooks = list(self._hooks)
-            t.hooks_pending = len(hooks)
-            if hooks:
-                timeout = float(self.setting("claude.bridge_timeout_s", 5))
-                t.hook_timer = self.dispatcher.call_later(timeout, lambda: self._hooks_done(t))
-            for hook in hooks:
-                done = [False]
-
-                def proceed(t: Terminal = t, done: list[bool] = done) -> None:
-                    if done[0]:
-                        return
-                    done[0] = True
-                    t.hooks_pending -= 1
-                    if t.hooks_pending <= 0:
-                        self._hooks_done(t)
-
-                try:
-                    hook(self.targets.get(t.id) or target, proceed)
-                except Exception:
-                    log.exception("terminal: launch hook failed")
-                    proceed()
-        self.refresh()
-        self._maybe_spawn(t)
-
-    def _hooks_done(self, t: Terminal) -> None:
-        t.hooks_pending = 0
-        if t.hook_timer is not None:
-            t.hook_timer.cancel()
-            t.hook_timer = None
-        self._maybe_spawn(t)
-
-    def _maybe_spawn(self, t: Terminal) -> None:
-        if self.closed or t.state != "waiting" or t.size is None or t.hooks_pending > 0:
-            return
-        profile = t.profile
-        assert profile is not None
-        from untitled3000.core.terminal_profiles import plan_launch
-        from untitled3000.services.terminal.session import TerminalProcess
-
-        target = t.target
-        if profile.kind == "claude":
-            target = self.targets.get(t.id) or target  # completed by the bridge
-        try:
-            plan = plan_launch(
-                profile,
-                terminal_id=t.id,
-                project_root=t.root,
-                folder=t.folder,
-                base_env=platform.user_environment(),
-                program=t.program,
-                target=target,
-                env_via="wslenv" if self.setting("claude.env_via", "argv") == "wslenv" else "argv",
-                compose=t.compose,
-            )
-        except ValueError as e:
-            self._fail(t, str(e))
-            return
-        t.plan = plan
-        cols, rows = t.size
-        spec = plan.spec
-        log.info("terminal %s: %s", t.id, spec.display)
-        t.process = TerminalProcess(
-            spec.argv,
-            env=spec.env,
-            cwd=str(spec.cwd) if spec.cwd is not None else None,
-            post=self.dispatcher.post,
-            cols=cols,
-            rows=rows,
-            on_started=lambda pid: self._started(t, pid),
-            on_output=lambda text: self._output(t, text),
-            on_exit=lambda code, err: self._exited(t, code, err),
-            spawner=self.spawner(),
-        )
-        t.state = "running"
-        t.process.start()
-        self.refresh()
 
     def spawner(self) -> Any:
         """The PTY factory (tests replace it with a fake PTY)."""
@@ -863,7 +593,7 @@ class TerminalManager:
         t = self.terminals.get(tid)
         if t is not None:
             t.size = (cols, rows)
-            self._maybe_spawn(t)
+            self.launcher.maybe_spawn(t)
 
     def page_input(self, tid: str, data: str) -> None:
         t = self.terminals.get(tid)
@@ -1061,18 +791,21 @@ class TerminalManager:
         ]
         return out or [("No terminal profiles (setting terminal.profiles)", None)]
 
-    # == launch hooks (the IDE bridge) =====================================================
+    # == launch hooks (the IDE bridge) — ui/terminal/launch.py =============================
+    @property
+    def _resolvers(self) -> dict[str, ProfileResolver]:
+        return self.launcher.resolvers
+
+    def add_profile_resolver(self, kind: str, resolver: ProfileResolver) -> Disposable:
+        """Resolve profiles of ``kind`` (``compose``) before they start (the type
+        :data:`ProfileResolver`); one resolver per kind."""
+        return self.launcher.add_profile_resolver(kind, resolver)
+
     def add_launch_hook(self, hook: LaunchHook) -> Disposable:
         """``hook(target, proceed)`` runs before every Claude Code process is spawned (after
         its target was added to the registry); the spawn waits until every hook called
         ``proceed()`` — at most ``terminal.claude.bridge_timeout_s`` seconds."""
-        self._hooks.append(hook)
-
-        def remove() -> None:
-            if hook in self._hooks:
-                self._hooks.remove(hook)
-
-        return Disposable(remove)
+        return self.launcher.add_launch_hook(hook)
 
     # == PromptSink — ui/terminal/prompts.py ===============================================
     def send_when_idle(

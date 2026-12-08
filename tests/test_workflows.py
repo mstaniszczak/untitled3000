@@ -43,7 +43,32 @@ def test_least_privilege_and_no_pull_request_target() -> None:
         text = _text(wf)
         assert "pull_request_target" not in text, wf.name
         assert re.search(r"^permissions:\n  contents: read\n", text, re.MULTILINE), wf.name
-        assert "secrets." not in text, f"{wf.name}: no secrets on the public repository"
+        if wf != RELEASE:
+            assert "secrets." not in text, f"{wf.name}: no secrets on the public repository"
+
+
+def _job(text: str, name: str) -> str:
+    start = text.index(f"\n  {name}:\n")
+    nxt = re.search(r"^  [a-z][a-z0-9-]*:$", text[start + 2 :], re.MULTILINE)
+    return text[start : start + 2 + nxt.start()] if nxt else text[start:]
+
+
+def test_signing_secrets_only_in_the_signing_job() -> None:
+    # The only secrets: the code-signing ones (docs/dev/packaging.md, "Code signing"), read
+    # only by the job that runs in the protected environment "code-signing" and runs none of
+    # the build's dependencies; every step that sees them runs only when signing.
+    text = _text(RELEASE)
+    job = _job(text, "package-windows")
+    assert set(re.findall(r"secrets\.(\w+)", text)) == {"CERTUM_USERNAME", "SIGN_MAILBOX_TOKEN"}
+    assert text.count("secrets.") == job.count("secrets.")
+    env = re.search(r"^    environment: (.*)$", job, re.MULTILINE)
+    assert env is not None
+    assert "'code-signing'" in env.group(1)
+    for step in job.split("\n      - "):
+        if "secrets." in step:
+            assert "if: env.SIGN == '1'" in step, step
+    # the build job (pip packages, PyInstaller hooks, downloads) never sees a signing session
+    assert "simplysign" not in _job(text, "build-windows").lower()
 
 
 def test_every_action_is_pinned_to_one_commit() -> None:
@@ -88,11 +113,13 @@ def test_release_keeps_the_same_webview2_check_as_the_script() -> None:
     script = _text(ROOT / ".github" / "scripts" / "ensure-webview2.ps1")
     body = script[script.index("$client = ") :].split("\n")
     release = _text(RELEASE)
-    start = release.index("$client = ")
-    end = release.index('Write-Host "Edge WebView2 runtime $pv"', start)
-    inline = [*release[start:end].split("\n"), 'Write-Host "Edge WebView2 runtime $pv"']
 
     def norm(lines: list[str]) -> list[str]:
         return [ln.strip() for ln in lines if ln.strip()]
 
-    assert norm(inline) == norm(body)
+    starts = [m.start() for m in re.finditer(re.escape("$client = "), release)]
+    assert len(starts) == 2  # build-windows (self-test of the app), package-windows (packages)
+    for start in starts:
+        end = release.index('Write-Host "Edge WebView2 runtime $pv"', start)
+        inline = [*release[start:end].split("\n"), 'Write-Host "Edge WebView2 runtime $pv"']
+        assert norm(inline) == norm(body)

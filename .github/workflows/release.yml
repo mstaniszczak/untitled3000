@@ -4,7 +4,11 @@
 #   CHANGELOG section, build the three packages natively, publish the GitHub Release with the
 #   changelog section as its notes and the packages as assets;
 # * workflow_dispatch (dry run): the same builds and self-tests, the packages as workflow
-#   artifacts (kept for a few days) - never publishes anything.
+#   artifacts (kept for a few days) - never publishes anything; `-f sign=true` signs the
+#   Windows packages like a tag build (approval + one-time code).
+#
+# Windows packages of a tag build are code-signed (Certum, SimplySign): package-windows
+# pauses for the maintainer's approval and his one-time code (tools/sign_code.py).
 #
 # Release builds only (docs/dev/packaging.md, "Releases"); the test suite is the Tests
 # workflow (tests.yml), which also runs on the tag (macOS). Every action is pinned to a
@@ -21,6 +25,11 @@ on:
         required: false
         default: ""
         type: string
+      sign:
+        description: "Sign the Windows packages: needs the maintainer's approval and a SimplySign code (docs/dev/packaging.md, 'Code signing'). A dry run never publishes."
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -48,6 +57,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       version: ${{ steps.version.outputs.version }}
+      version-quad: ${{ steps.version.outputs.quad }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -65,6 +75,8 @@ jobs:
           version="$(uv run --no-project python packaging/versions.py semver)"
           echo "version $version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          # the Windows file version, for package-windows (no Python while signing)
+          echo "quad=$(uv run --no-project python packaging/versions.py windows)" >> "$GITHUB_OUTPUT"
       - name: Release check (tag = version, dated CHANGELOG section, commit on main)
         if: github.event_name == 'push'
         env:
@@ -84,7 +96,7 @@ jobs:
           fi
 
   build-windows:
-    name: Windows x64
+    name: Windows x64 (app)
     needs: check
     runs-on: windows-latest
     timeout-minutes: 60
@@ -93,10 +105,6 @@ jobs:
         shell: pwsh
     env:
       VERSION: ${{ needs.check.outputs.version }}
-      INNO_SETUP_VERSION: "6.7.1"  # only installed when the runner image has none
-      # SHA-256 of Chocolatey's innosetup.<version>.nupkg, which embeds the installer: a new
-      # version needs this too (download the package, `sha256sum` it)
-      INNO_SETUP_NUPKG_SHA256: "a0dad33db33099d9cd2b89ac2d08b5d70c589b15118ced3b95f469f044f99950"
     steps:
       - name: Check out with LF line endings (like the local checkouts)
         run: git config --global core.autocrlf false
@@ -110,26 +118,6 @@ jobs:
           enable-cache: true
           cache-dependency-glob: uv.lock
           save-cache: ${{ env.U3K_SAVE_CACHE }}
-      - name: Inno Setup
-        run: |
-          $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) {
-              Write-Host "Inno Setup is not on the runner image: installing $env:INNO_SETUP_VERSION (Chocolatey package, SHA-256 checked)"
-              # the package is fetched and checked first, then installed from that folder only
-              $feed = Join-Path $env:RUNNER_TEMP "innosetup-feed"
-              New-Item -ItemType Directory -Force $feed | Out-Null
-              $nupkg = Join-Path $feed "innosetup.$env:INNO_SETUP_VERSION.nupkg"
-              Invoke-WebRequest -Uri "https://community.chocolatey.org/api/v2/package/innosetup/$env:INNO_SETUP_VERSION" -OutFile $nupkg
-              $sha = (Get-FileHash -Algorithm SHA256 $nupkg).Hash.ToLowerInvariant()
-              if ($sha -ne $env:INNO_SETUP_NUPKG_SHA256) {
-                  throw "innosetup.$env:INNO_SETUP_VERSION.nupkg has SHA-256 $sha, expected $env:INNO_SETUP_NUPKG_SHA256"
-              }
-              choco install innosetup --version $env:INNO_SETUP_VERSION --source $feed --no-progress -y
-              if ($LASTEXITCODE -ne 0) { throw "choco install innosetup failed ($LASTEXITCODE)" }
-          }
-          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found at $iscc" }
-          Write-Host "ISCC $((Get-Item $iscc).VersionInfo.ProductVersion): $iscc"
-          "U3K_ISCC=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Edge WebView2 runtime (documentation viewer, Markdown preview)
         run: |
           $client = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
@@ -159,8 +147,132 @@ jobs:
               if (-not $pv) { throw "WebView2 runtime still missing" }
           }
           Write-Host "Edge WebView2 runtime $pv"
-      - name: Build (PyInstaller, bundled tools, portable zip, Inno Setup installer)
-        run: ./packaging/build_windows.ps1
+      - name: Build the app (PyInstaller, bundled tools, self-test)
+        run: ./packaging/build_windows.ps1 -AppOnly
+      # the app folder goes to package-windows: the job that may hold a signing session runs
+      # none of the build's dependencies (pip packages, PyInstaller hooks, bundled downloads)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-windows
+          path: build/pyinstaller/dist/untitled3000/
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 1
+
+  package-windows:
+    name: Windows x64 (sign, zip, installer)
+    needs: [check, build-windows]
+    runs-on: windows-latest
+    timeout-minutes: 60
+    # A tag build is always signed; a dry run only with `-f sign=true` and no `ref` input
+    # (start it on the ref: `--ref`), so the environment's branch / tag policy judges the
+    # code that runs. Signing runs in the environment "code-signing": its protection rule
+    # (the maintainer as required reviewer) pauses this job until he approves; only this
+    # job reads the signing secrets; without signing it uses no environment (an empty name).
+    environment: ${{ (github.event_name == 'push' || (inputs.sign && inputs.ref == '')) && 'code-signing' || '' }}
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      VERSION_QUAD: ${{ needs.check.outputs.version-quad }}
+      SIGN: ${{ (github.event_name == 'push' || (inputs.sign && inputs.ref == '')) && '1' || '' }}
+      CERTUM_CERT_SHA1: ${{ vars.CERTUM_CERT_SHA1 }}
+      INNO_SETUP_VERSION: "6.7.1"  # only installed when the runner image has none
+      # SHA-256 of Chocolatey's innosetup.<version>.nupkg, which embeds the installer: a new
+      # version needs this too (download the package, `sha256sum` it)
+      INNO_SETUP_NUPKG_SHA256: "a0dad33db33099d9cd2b89ac2d08b5d70c589b15118ced3b95f469f044f99950"
+    steps:
+      - name: A signed dry run builds the ref it starts on
+        if: inputs.sign && inputs.ref != ''
+        run: throw "sign=true with ref=$env:REF_INPUT is refused: start the run on that ref instead (gh workflow run release.yml --ref <ref> -f sign=true)"
+        env:
+          REF_INPUT: ${{ inputs.ref }}
+      - name: Check out with LF line endings (like the local checkouts)
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
+      # uv for the self-tests of the packages (after the signing session is closed)
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+      - name: Inno Setup
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+              Write-Host "Inno Setup is not on the runner image: installing $env:INNO_SETUP_VERSION (Chocolatey package, SHA-256 checked)"
+              # the package is fetched and checked first, then installed from that folder only
+              $feed = Join-Path $env:RUNNER_TEMP "innosetup-feed"
+              New-Item -ItemType Directory -Force $feed | Out-Null
+              $nupkg = Join-Path $feed "innosetup.$env:INNO_SETUP_VERSION.nupkg"
+              Invoke-WebRequest -Uri "https://community.chocolatey.org/api/v2/package/innosetup/$env:INNO_SETUP_VERSION" -OutFile $nupkg
+              $sha = (Get-FileHash -Algorithm SHA256 $nupkg).Hash.ToLowerInvariant()
+              if ($sha -ne $env:INNO_SETUP_NUPKG_SHA256) {
+                  throw "innosetup.$env:INNO_SETUP_VERSION.nupkg has SHA-256 $sha, expected $env:INNO_SETUP_NUPKG_SHA256"
+              }
+              choco install innosetup --version $env:INNO_SETUP_VERSION --source $feed --no-progress -y
+              if ($LASTEXITCODE -ne 0) { throw "choco install innosetup failed ($LASTEXITCODE)" }
+          }
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found at $iscc" }
+          Write-Host "ISCC $((Get-Item $iscc).VersionInfo.ProductVersion): $iscc"
+          "U3K_ISCC=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Edge WebView2 runtime (self-tests of the packages)
+        run: |
+          $client = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+          function Get-WebView2 {
+              foreach ($key in @("HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$client",
+                                 "HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$client",
+                                 "HKCU:\Software\Microsoft\EdgeUpdate\Clients\$client")) {
+                  if (Test-Path $key) {
+                      $pv = (Get-ItemProperty $key -ErrorAction SilentlyContinue).pv
+                      if ($pv -and $pv -ne "0.0.0.0") { return $pv }
+                  }
+              }
+              return $null
+          }
+          $pv = Get-WebView2
+          if (-not $pv) {
+              Write-Host "WebView2 runtime missing: installing the Evergreen runtime (Microsoft's bootstrapper)"
+              $setup = Join-Path $env:RUNNER_TEMP "MicrosoftEdgeWebview2Setup.exe"
+              Invoke-WebRequest -Uri "https://go.microsoft.com/fwlink/p/?LinkId=2124703" -OutFile $setup
+              $sig = Get-AuthenticodeSignature $setup
+              if ($sig.Status -ne "Valid" -or $sig.SignerCertificate.Subject -notmatch "O=Microsoft Corporation") {
+                  throw "unexpected signature on the WebView2 bootstrapper: $($sig.Status) $($sig.SignerCertificate.Subject)"
+              }
+              $p = Start-Process -FilePath $setup -ArgumentList @("/silent", "/install") -PassThru -Wait
+              if ($p.ExitCode -ne 0) { throw "WebView2 setup failed ($($p.ExitCode))" }
+              $pv = Get-WebView2
+              if (-not $pv) { throw "WebView2 runtime still missing" }
+          }
+          Write-Host "Edge WebView2 runtime $pv"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: app-windows
+          path: build/app
+      - name: Install SimplySign Desktop
+        if: env.SIGN == '1'
+        run: ./packaging/windows/simplysign.ps1 -Action Install
+      # tools/sign_code.py waits for this step to start before it asks for the code
+      - name: Log in to SimplySign (waits for the maintainer's one-time code)
+        if: env.SIGN == '1'
+        timeout-minutes: 25
+        env:
+          CERTUM_USERNAME: ${{ secrets.CERTUM_USERNAME }}
+          SIGN_MAILBOX_TOKEN: ${{ secrets.SIGN_MAILBOX_TOKEN }}
+        run: ./packaging/windows/simplysign.ps1 -Action Open
+      - name: Package (signature of the app, portable zip, Inno Setup installer + its signature)
+        run: |
+          $thumbprint = if ($env:SIGN -eq "1") { $env:CERTUM_CERT_SHA1 } else { "" }
+          ./packaging/build_windows.ps1 -FromApp build/app -Version $env:VERSION -VersionQuad $env:VERSION_QUAD -SignThumbprint $thumbprint
+      - name: Close the SimplySign session
+        if: always() && env.SIGN == '1'
+        run: ./packaging/windows/simplysign.ps1 -Action Close
+      - name: Signatures of the packages
+        if: env.SIGN == '1'
+        run: ./packaging/windows/check_signatures.ps1 -Thumbprint $env:CERTUM_CERT_SHA1 -Setup "dist/untitled3000-$env:VERSION-win-x64-setup.exe" -Zip "dist/untitled3000-$env:VERSION-win-x64-portable.zip"
       - name: Self-test of the portable zip (also with PATH = System32 only)
         run: ./packaging/selftest_windows.ps1 -Zip "dist/untitled3000-$env:VERSION-win-x64-portable.zip"
       # install / self-test (also started by Setup itself: what it passes on) / uninstall
@@ -265,7 +377,7 @@ jobs:
 
   release:
     name: GitHub Release
-    needs: [check, build-windows, build-linux, build-macos]
+    needs: [check, package-windows, build-linux, build-macos]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 20

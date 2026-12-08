@@ -29,7 +29,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
-from untitled3000.core.claude_target import LOOPBACK, ClaudeTarget, PathMapper, lock_dir
+from untitled3000.core.claude_target import LOOPBACK, ClaudeTarget, lock_dir
+from untitled3000.core.paths import PathMapper
 
 if TYPE_CHECKING:
     from untitled3000.core.wsl_env import WslNetwork

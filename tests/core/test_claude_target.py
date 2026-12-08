@@ -19,8 +19,6 @@ from untitled3000.core.claude_target import (
     WS_SUBPROTOCOL,
     BridgeEndpoint,
     ClaudeTarget,
-    PathMapper,
-    PathNotMappable,
     RefusingPromptSink,
     TargetRegistry,
     bridge_env,
@@ -33,153 +31,17 @@ from untitled3000.core.claude_target import (
     make_target,
     wslenv,
 )
+from untitled3000.core.paths import PathMapper, PathNotMappable
 from untitled3000.platform import IS_WINDOWS
 
 windows_only = pytest.mark.skipif(not IS_WINDOWS, reason="Windows drive paths")
 posix_only = pytest.mark.skipif(IS_WINDOWS, reason="native Linux / macOS paths")
 
-UBU = PathMapper("Ubuntu-22.04")
 ROOT = r"\\wsl.localhost\Ubuntu-22.04\home\marcin\my proj"
 
 
 def wsl_target(cwd: str | None = None, **kw: object) -> ClaudeTarget:
     return make_target(ROOT, "t1", cwd=cwd, is_windows=True, **kw)  # type: ignore[arg-type]
-
-
-# == PathMapper ================================================================================
-@pytest.mark.parametrize(
-    "host",
-    [
-        r"\\wsl.localhost\Ubuntu-22.04\home\marcin\p\a.py",
-        r"\\wsl$\Ubuntu-22.04\home\marcin\p\a.py",
-        "//wsl.localhost/Ubuntu-22.04/home/marcin/p/a.py",
-        r"\\WSL.LOCALHOST\ubuntu-22.04\home\marcin\p\a.py",
-        r"\\?\UNC\wsl$\Ubuntu-22.04\home\marcin\p\a.py",
-        r"\\wsl.localhost\Ubuntu-22.04\home\marcin\p\sub\..\a.py",
-    ],
-)
-def test_wsl_to_target_both_unc_spellings(host: str) -> None:
-    assert UBU.to_target(host) == "/home/marcin/p/a.py"
-
-
-def test_wsl_round_trip_spaces_and_polish_letters() -> None:
-    linux = "/home/marcin/zażółć gęślą/jaźń.txt"
-    host = UBU.to_host(linux)
-    assert str(host) == r"\\wsl.localhost\Ubuntu-22.04\home\marcin\zażółć gęślą\jaźń.txt"
-    assert UBU.to_target(host) == linux
-    assert UBU.to_target(r"\\wsl$\Ubuntu-22.04\home\marcin\zażółć gęślą\jaźń.txt") == linux
-
-
-def test_wsl_dotdot_never_climbs_above_root() -> None:
-    assert UBU.to_target(r"\\wsl.localhost\Ubuntu-22.04\..\..\etc\hosts") == "/etc/hosts"
-    assert str(UBU.to_host("/../../etc/hosts")) == r"\\wsl.localhost\Ubuntu-22.04\etc\hosts"
-    assert str(UBU.to_host("/home/me/a/../b")) == r"\\wsl.localhost\Ubuntu-22.04\home\me\b"
-
-
-def test_wsl_distro_root() -> None:
-    assert UBU.to_target("\\\\wsl.localhost\\Ubuntu-22.04\\") == "/"
-    assert str(UBU.to_host("/")) == "\\\\wsl.localhost\\Ubuntu-22.04\\"
-
-
-def test_wsl_drive_paths_go_through_the_automount() -> None:
-    assert UBU.to_target(r"C:\Users\Marcin\Ćwiczenia\x.py") == "/mnt/c/Users/Marcin/Ćwiczenia/x.py"
-    assert UBU.to_target("d:/work/a b") == "/mnt/d/work/a b"
-    assert UBU.to_target("\\\\?\\E:\\x") == "/mnt/e/x"
-    assert UBU.to_target("C:\\") == "/mnt/c"
-    assert UBU.to_target(r"C:\Work\..\x.py") == "/mnt/c/x.py"
-    assert UBU.to_target(r"C:\Work\.\a\..\..") == "/mnt/c"
-    assert str(UBU.to_host("/mnt/c/Users/Marcin/x.py")) == r"C:\Users\Marcin\x.py"
-    assert str(UBU.to_host("/mnt/d")) == "D:\\"
-    # /mnt/wsl, /mnt/wslg … are Linux folders, not drives
-    assert str(UBU.to_host("/mnt/wslg/x")) == r"\\wsl.localhost\Ubuntu-22.04\mnt\wslg\x"
-
-
-@pytest.mark.parametrize(
-    "path", [r"C:\..\..\etc\passwd", "C:/../etc", r"C:\Work\..\..\etc", r"\\?\C:\..\x", "C:.."]
-)
-def test_wsl_drive_paths_never_climb_above_the_drive(path: str) -> None:
-    with pytest.raises(PathNotMappable):
-        UBU.to_target(path)
-    with pytest.raises(PathNotMappable):
-        PathMapper("Debian", mount_root="/").to_target(path)
-
-
-def test_wsl_custom_mount_root() -> None:
-    m = PathMapper("Debian", mount_root="/")
-    assert m.to_target(r"C:\x") == "/c/x"
-    assert str(m.to_host("/c/x")) == r"C:\x"
-    assert str(m.to_host("/home/x")) == r"\\wsl.localhost\Debian\home\x"
-
-
-def test_wsl_relative_paths_need_a_cwd() -> None:
-    assert str(UBU.to_host("src/a.py", cwd="/home/me/p")) == (
-        r"\\wsl.localhost\Ubuntu-22.04\home\me\p\src\a.py"
-    )
-    assert str(UBU.to_host("../b", cwd="/home/me/p")) == r"\\wsl.localhost\Ubuntu-22.04\home\me\b"
-    with pytest.raises(PathNotMappable):
-        UBU.to_host("src/a.py")
-
-
-@pytest.mark.parametrize(
-    ("sent", "host"),
-    [
-        # claude in WSL sends openDiff paths through `wslpath -w` for a runningInWindows lock
-        (
-            r"\\wsl.localhost\Ubuntu-22.04\home\me\a.py",
-            r"\\wsl.localhost\Ubuntu-22.04\home\me\a.py",
-        ),
-        (r"\\wsl$\ubuntu-22.04\home\me\x\..\a.py", r"\\wsl.localhost\Ubuntu-22.04\home\me\a.py"),
-        ("//wsl.localhost/Ubuntu-22.04/home/me/a.py", r"\\wsl.localhost\Ubuntu-22.04\home\me\a.py"),
-        (r"C:\Work\x\..\a.py", r"C:\Work\a.py"),
-        ("c:/Work/a.py", r"C:\Work\a.py"),
-    ],
-)
-def test_wsl_to_host_accepts_host_paths(sent: str, host: str) -> None:
-    assert str(UBU.to_host(sent)) == host
-
-
-def test_wsl_to_host_refuses_another_distribution() -> None:
-    with pytest.raises(PathNotMappable):
-        UBU.to_host(r"\\wsl.localhost\Debian\home\me\a.py")
-
-
-@pytest.mark.parametrize(
-    "host",
-    [
-        r"\\wsl.localhost\Debian\home\x",  # another distribution
-        r"\\server\share\x",  # a network share
-        "relative\\x",
-    ],
-)
-def test_wsl_unmappable_paths(host: str) -> None:
-    with pytest.raises(PathNotMappable):
-        UBU.to_target(host)
-
-
-def test_distro_names_with_dots_and_spaces() -> None:
-    m = PathMapper("Ubuntu 24.04 LTS")
-    host = r"\\wsl$\Ubuntu 24.04 LTS\srv\a"
-    assert m.to_target(host) == "/srv/a"
-    assert str(m.to_host("/srv/a")) == r"\\wsl.localhost\Ubuntu 24.04 LTS\srv\a"
-    assert m.to_target(r"\\wsl.localhost\ubuntu 24.04 lts\srv\a") == "/srv/a"  # case-insensitive
-
-
-def test_identity_mapper(tmp_path: Path) -> None:
-    m = PathMapper()
-    assert m.identity
-    p = tmp_path / "zażółć dir" / "a.py"
-    assert m.to_target(p) == str(p)
-    assert m.to_host(str(p)) == p
-    assert m.to_host("a.py", cwd=str(tmp_path)) == tmp_path / "a.py"
-    assert m.to_host(str(tmp_path / "x" / ".." / "a.py")) == tmp_path / "a.py"
-    with pytest.raises(PathNotMappable):
-        m.to_host("a.py")
-
-
-@windows_only
-def test_identity_mapper_canonicalises_wsl_spelling() -> None:
-    # a Windows claude on a WSL project sees the canonical UNC path
-    assert PathMapper().to_target(r"\\wsl$\Ubuntu\home\x") == r"\\wsl.localhost\Ubuntu\home\x"
 
 
 # == targets ===================================================================================

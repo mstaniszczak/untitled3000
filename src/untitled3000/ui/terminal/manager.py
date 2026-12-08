@@ -1170,7 +1170,7 @@ class TerminalManager:
         if not matches:
             view.call("links", tid, req, [])
             return
-        from untitled3000.core.claude_target import PathMapper, PathNotMappable
+        from untitled3000.core.paths import PathMapper, PathNotMappable
 
         target = t.target
         mapper = target.mapper if target is not None else PathMapper()

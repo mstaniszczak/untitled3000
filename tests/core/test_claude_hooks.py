@@ -28,8 +28,8 @@ from untitled3000.core.claude_hooks import (
     split_hook_path,
     tool_file,
 )
-from untitled3000.core.claude_target import LOGIN_SCRIPT, BridgeEndpoint, PathMapper
-from untitled3000.core.paths import wsl_path
+from untitled3000.core.claude_target import LOGIN_SCRIPT, BridgeEndpoint
+from untitled3000.core.paths import PathMapper, wsl_path
 from untitled3000.core.terminal_profiles import Profile, plan_launch
 from untitled3000.platform import IS_WINDOWS
 

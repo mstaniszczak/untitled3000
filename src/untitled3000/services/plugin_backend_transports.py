@@ -39,13 +39,12 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from untitled3000.core.claude_target import PathMapper, PathNotMappable
 from untitled3000.core.docker import (
     ContainerMapper,
     find_compose_file,
     project_docker,
 )
-from untitled3000.core.paths import wsl_parts, wsl_path
+from untitled3000.core.paths import PathMapper, PathNotMappable, wsl_parts, wsl_path
 from untitled3000.core.plugin_backend import (
     COPY_SCRIPT,
     BackendPaths,

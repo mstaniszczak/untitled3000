@@ -16,7 +16,8 @@ import pytest
 from tests.fake_claude import FakeClaude, ThreadDispatcher, json_of, text_of
 
 from untitled3000.core.async_bridge import AsyncRuntime
-from untitled3000.core.claude_target import ClaudeTarget, PathMapper, make_target
+from untitled3000.core.claude_target import ClaudeTarget, make_target
+from untitled3000.core.paths import PathMapper
 from untitled3000.platform import IS_WINDOWS
 from untitled3000.services.claude_bridge import lockfile
 from untitled3000.services.claude_bridge import protocol as P

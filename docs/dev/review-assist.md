@@ -262,8 +262,8 @@ already gets the channel like every diff tab.
 | `ui/reviewed/subsystem.py` | The status field `review_state`, the context keys. |
 | `App.review_state` | The service, made on first use; a change posts `registry.changed("reviewed")`. |
 
-**Hunk key** (a contract): `sha256("u3k-review-hunk-v1 " + part(path) + "-" + n + " " +
-part(removed line)... + "+" + m + " " + part(added line)...)`, first 32 hex digits, where
+**Hunk key** (a contract): `sha256("u3k-review-hunk-v1\0" + part(path) + "-" + n + "\0" +
+part(removed line)... + "+" + m + "\0" + part(added line)...)`, first 32 hex digits, where
 `part(s)` = `len(utf8(s)) ":" utf8(s)` and `path` is relative to the deepest open project root
 (`/` separators, spelt as on disk) — the **git repository** containing the file, else the
 deepest open project root, else the source's own path; opening a sub-folder in another window

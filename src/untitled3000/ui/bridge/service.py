@@ -41,6 +41,7 @@ if TYPE_CHECKING:
         ToolCall,
         ToolReply,
     )
+    from untitled3000.services.review.guides import StoredGuide
     from untitled3000.ui.bridge.diff import DiffController, DiffPage
     from untitled3000.ui.bridge.tools import EditorTools
     from untitled3000.ui.editor.view import EditorView
@@ -115,6 +116,8 @@ class ClaudeBridgeService:
         self.open_diff_listeners: list[Callable[[Path, Path, bytes | None, int], None]] = []
         #: ``fn(project_root)`` when a Claude Code client of that project connected or left
         self.client_listeners: list[Callable[[Path], None]] = []
+        #: ``fn(project_root, stored_guide)`` when an agent's review guide was kept (GUI thread)
+        self.guide_listeners: list[Callable[[Path, StoredGuide], None]] = []
         #: ``fn(terminal_id, project_root, event, done)``: a Claude Code hook event of a
         #: terminal's ``claude`` (``core/claude_hooks.py``); ``done()`` (once) answers it.
         #: Set by the agent changes review while it is enabled.
@@ -244,7 +247,9 @@ class ClaudeBridgeService:
         # which terminal it is — selections and at-mentions go to the active one only
         placement = dataclasses.replace(placement, key=f"{placement.key}/{target.terminal_id}")
         try:
-            ep = bridge.open_endpoint(placement, target, hooks=self.cli_hooks_wanted())
+            ep = bridge.open_endpoint(
+                placement, target, hooks=self.cli_hooks_wanted(), guide=self.guide_wanted()
+            )
         except OSError as e:
             self._placement_failed(target, e)
             return
@@ -297,6 +302,27 @@ class ClaudeBridgeService:
             settings.get(CLI_HOOKS_SETTING, True)
         )
 
+    def guide_wanted(self) -> bool:
+        """New Claude Code terminals get the review guide's MCP server, and the endpoint
+        answers (``review.enabled`` and ``review.agent_guide``)."""
+        from untitled3000.ui.review_assist import agent_guide_wanted
+
+        return agent_guide_wanted(self.frame.app.settings)
+
+    def guide_received(self, bridge: Bridge, stored: StoredGuide) -> None:
+        """BridgeHost: an agent's review guide was kept (GUI thread): the open diff tabs
+        show its notes, the Agent changes pane its tour."""
+        if self._closed or not self.frame:
+            return
+        from untitled3000.ui.review_assist import guide_changed
+
+        guide_changed(self.frame.app)
+        for fn in list(self.guide_listeners):
+            try:
+                fn(bridge.project_root, stored)
+            except Exception:
+                log.exception("a review guide listener failed")
+
     def hook_event(
         self,
         bridge: Bridge,
@@ -321,6 +347,13 @@ class ClaudeBridgeService:
         from untitled3000.services.claude_bridge.server import Bridge
 
         app = self.frame.app
+
+        async def checkpoint_ids(project: Path) -> list[str]:
+            # on the runtime's loop: never create the store here (a guide may name a turn
+            # before anything used the review: then there is no checkpoint to match)
+            store = app.agent_changes_if_used
+            return [cp.id for cp in await store.checkpoints(project)] if store else []
+
         return Bridge(
             app.runtime,
             app.dispatcher,
@@ -331,6 +364,9 @@ class ClaudeBridgeService:
             token=token,
             hooks_token=hooks_token,
             alive=pid_alive,
+            guides=app.review_guides,
+            guide_turns=checkpoint_ids,
+            guide_enabled=self.guide_wanted,
         )
 
     def _target_removed(self, target: ClaudeTarget) -> None:
@@ -666,7 +702,14 @@ class ClaudeBridgeService:
 
         key = self.bridge_key(bridge)
         old = {
-            k: (ep.placement, ep.port, set(ep.targets), ep.hooks.port if ep.hooks else None)
+            k: (
+                ep.placement,
+                ep.port,
+                set(ep.targets),
+                ep.hooks.port if ep.hooks else None,
+                ep.hooks_events,
+                ep.guide,
+            )
             for k, ep in bridge.endpoints.items()
         }
         app = self.frame.app
@@ -681,7 +724,7 @@ class ClaudeBridgeService:
             self.bridges[key] = fresh
             if self._diffs is not None:
                 self._diffs.bridge_stopped(bridge)
-            for placement, port, tids, hooks_port in old.values():
+            for placement, port, tids, hooks_port, events, guide in old.values():
                 targets = [t for tid in tids if (t := self.registry.get(tid)) is not None]
                 if not targets:
                     continue
@@ -690,8 +733,9 @@ class ClaudeBridgeService:
                         placement,
                         targets[0],
                         port=port,
-                        hooks=hooks_port is not None,
+                        hooks=hooks_port is not None and events,
                         hooks_port=hooks_port or 0,
+                        guide=guide,
                     )
                 except OSError as e:
                     self._placement_failed(targets[0], e)

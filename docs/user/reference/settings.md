@@ -205,6 +205,7 @@ Defaults from `src/untitled3000/data/default_settings.jsonc`. Put overrides in y
 | Key | Default | Description |
 |---|---|---|
 | `review.enabled` | `true` | *review assist: labels, collapsed hunks, notes and the reviewed state on the hunks of the diff tabs.* work out the review assist's labels, collapsed hunks, notes and reviewed state for each diff tab (in the background, only while a diff tab is open) and show them on its hunks; false = none of it runs and the diff tabs show plain hunks |
+| `review.agent_guide` | `true` | *review assist: labels, collapsed hunks, notes and the reviewed state on the hunks of the diff tabs.* let a Claude Code terminal the editor starts hand over a review guide (summary, files to read first, notes on lines, things to check) when its turn changed files: the editor passes an MCP server and its permission to that claude, shows the notes on the hunks of the diff tabs as the agent's own (local only, never posted anywhere) and lists the files in reading order in the Agent changes pane; applies to Claude Code terminals started afterwards, and false stops the endpoint at once; also off while review.enabled is false |
 
 ## `debug`
 

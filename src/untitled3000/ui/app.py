@@ -41,6 +41,7 @@ if TYPE_CHECKING:
     from untitled3000.services.agent_changes import AgentChanges
     from untitled3000.services.local_history.recorder import HistoryRecorder
     from untitled3000.services.review import ProviderRegistry
+    from untitled3000.services.review.guides import GuideStore
     from untitled3000.ui.main_frame import MainFrame
 
 log = logging.getLogger(__name__)
@@ -190,6 +191,7 @@ class Application:
         self._history_recorder: HistoryRecorder | None = None
         self._agent_changes: AgentChanges | None = None
         self._review_providers: ProviderRegistry | None = None
+        self._review_guides: GuideStore | None = None
         #: the open project roots for the history's threads (made on the GUI thread)
         self._history_roots_snapshot: tuple[Path, ...] = ()
         self.recent_commands: list[str] = []
@@ -500,6 +502,23 @@ class Application:
                 git_runner=git_runner,
             )
         return svc
+
+    @property
+    def agent_changes_if_used(self) -> AgentChanges | None:
+        """The agent changes store when something has made it already, else None — for code
+        on the runtime's loop thread, which must not create it (it is made on the GUI thread)."""
+        return self._agent_changes
+
+    @property
+    def review_guides(self) -> GuideStore:
+        """The agent's review guides received (``docs/dev/review-assist.md``), in memory and
+        bounded; made on first use (a guide arrives, or the first diff tab)."""
+        store = self._review_guides
+        if store is None:
+            from untitled3000.services.review.guides import GuideStore
+
+            store = self._review_guides = GuideStore()
+        return store
 
     @property
     def review_providers(self) -> ProviderRegistry:

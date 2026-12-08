@@ -20,7 +20,37 @@ if TYPE_CHECKING:
     from untitled3000.services.review import ProviderRegistry
 
 
+AGENT_GUIDE_SETTING = "review.agent_guide"
+ENABLED_SETTING = "review.enabled"
+
+
+def agent_guide_wanted(settings: Any) -> bool:
+    """The agent's review guide is on: ``review.enabled`` and ``review.agent_guide``."""
+    return bool(settings.get(ENABLED_SETTING, True)) and bool(
+        settings.get(AGENT_GUIDE_SETTING, True)
+    )
+
+
 def install_providers(app: Any, registry: ProviderRegistry) -> None:
-    """Register the built-in providers of ``app`` in ``registry`` (none yet: the review
-    assist's frame only — each feature adds its own)."""
-    del app, registry
+    """Register the built-in providers of ``app`` in ``registry``."""
+    from untitled3000.services.review.guide_provider import ORDER, GuideProvider
+
+    settings = app.settings
+    registry.register(
+        GuideProvider(app.review_guides, lambda: agent_guide_wanted(settings)), order=ORDER
+    )
+
+    def changed(keys: set[str]) -> None:
+        if any(k in (ENABLED_SETTING, AGENT_GUIDE_SETTING, "review") for k in keys):
+            registry.changed("guide")
+
+    # the registry lives as long as the application
+    settings.subscribe(changed)
+
+
+def guide_changed(app: Any) -> None:
+    """A guide arrived (GUI thread): the open diff tabs run the guide provider again. Does
+    nothing before the first diff tab (the provider then reads the store when it is made)."""
+    registry = getattr(app, "_review_providers", None)
+    if registry is not None:
+        registry.changed("guide")

@@ -185,7 +185,7 @@ The hook listener also serves an MCP endpoint (`/mcp/<terminal id>`, `mcp_http.p
 tool, `submit_review_guide`; the launch adds an inline `--mcp-config` (server `untitled3000`,
 `Authorization: Bearer ${U3K_HOOK_TOKEN}`) and `permissions.allow` in the `--settings`
 document (`claude_argv`). Protocol subset, security and the tool contract:
-[review-assist](review-assist.md#the-agents-review-guide-c63). `--strict-mcp-config` is never
+[review-assist](review-assist.md#the-agents-review-guide). `--strict-mcp-config` is never
 passed.
 
 ## The protocol (`protocol.py`)

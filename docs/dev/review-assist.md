@@ -234,7 +234,7 @@ run the same `services.review` providers on the facts of each listed file (one
 second protocol for the DIFF tab. The DIFF tab of an agent change (source kind `agent`)
 already gets the channel like every diff tab.
 
-## The agent's review guide (C6.3)
+## The agent's review guide
 
 A Claude Code terminal gets the guide through MCP, not through a file or a shim:
 
@@ -264,7 +264,7 @@ paths accepted) or the whole guide is refused with short errors (`GuideError.err
 when the call was handled; files over 4 MB or outside the project are not read) or the hunk's
 removed + added lines differ from what the note first saw (remembered in the store).
 
-**Endpoint.** Streamable HTTP, JSON bodies only. `POST`: `initialize` (the client's protocol
+**Endpoint.** MCP over plain HTTP, JSON bodies only (no event streams). `POST`: `initialize` (the client's protocol
 version when in `PROTOCOL_VERSIONS`, else the newest; `Mcp-Session-Id` issued, not enforced),
 notifications and client responses -> 202, `ping`, `tools/list`, `tools/call`; other methods
 (`server/discover`) -> JSON-RPC -32601; bad JSON -> 400 / -32700; batches -> 400 / -32600.

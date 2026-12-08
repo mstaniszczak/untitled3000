@@ -173,7 +173,7 @@ def hooks_settings_json(host: str, port: int, terminal: str = "") -> str:
 
 
 def mcp_config(host: str, port: int, terminal: str = "") -> dict[str, Any]:
-    """The ``--mcp-config`` document: one streamable-HTTP server, the editor's endpoint of
+    """The ``--mcp-config`` document: one HTTP server, the editor's endpoint of
     ``terminal``, the token from ``${U3K_HOOK_TOKEN}`` (Claude Code fills the variable in
     from its own environment, so the token is not on the command line)."""
     suffix = f"/{terminal}" if _TERMINAL_ID.fullmatch(terminal) else ""

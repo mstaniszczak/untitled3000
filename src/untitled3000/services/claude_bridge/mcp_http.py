@@ -1,8 +1,8 @@
-"""A minimal MCP server over streamable HTTP, JSON responses only (asyncio, no wx).
+"""A minimal MCP server over plain HTTP, JSON responses only (asyncio, no wx).
 
 It answers the requests the hook listener hands it (``hook_server.HookServer`` does the HTTP:
 the bearer token, the caps, the connection limit; this module is the protocol on top). The
-subset, as Claude Code 2.1.339 uses it (the S0 spike's handshake order):
+subset, as Claude Code 2.1.339 uses it (the handshake order it was checked against):
 
 * ``POST`` with one JSON-RPC message:
 
@@ -16,7 +16,8 @@ subset, as Claude Code 2.1.339 uses it (the S0 spike's handshake order):
   * not JSON → ``400`` with ``-32700``; not a single JSON-RPC message (a batch, a scalar) →
     ``400`` with ``-32600``;
 
-* ``GET`` → ``405`` (no server-initiated stream: SSE is not offered, Claude Code accepts that);
+* ``GET`` → ``405`` (no server-initiated event channel: SSE is not offered, and Claude Code
+  accepts that);
 * ``DELETE`` → ``200`` (the session ends; nothing to free).
 
 A ``tools/call`` hands ``(terminal, tool name, arguments)`` to the ``call`` the owner gave and

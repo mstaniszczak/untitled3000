@@ -61,6 +61,7 @@ class FakeGh:
         self.jobs = jobs  # one entry per jobs request; the last one repeats
         self.pending = pending or [[]]
         self.runs = runs or []
+        self.actor = "me"
         self.calls: list[list[str]] = []
 
     def __call__(self, args: Sequence[str]) -> str:
@@ -79,6 +80,18 @@ class FakeGh:
             return "[]"
         if "/workflows/" in path:
             return json.dumps({"workflow_runs": self.runs})
+        if path == "user":
+            return json.dumps({"login": "me"})
+        if path.endswith(f"/runs/{RUN}"):
+            return json.dumps(
+                {
+                    "id": RUN,
+                    "event": "push",
+                    "head_branch": "v1.0.0",
+                    "head_sha": "abc",
+                    "triggering_actor": {"login": self.actor},
+                }
+            )
         raise AssertionError(args)
 
     def sent(self) -> list[str]:
@@ -229,3 +242,26 @@ def test_no_run_gives_up_after_the_wait(sc: ModuleType) -> None:
     h, _ = helper(sc, gh, [])
     with pytest.raises(SystemExit):
         h.find_run(None, 30)
+
+
+def test_declining_the_approval_asks_only_once(sc: ModuleType) -> None:
+    pending = [
+        {"environment": {"id": 77, "name": "code-signing"}, "current_user_can_approve": True}
+    ]
+    jobs = [[]] * 5 + [
+        [job([(LOGIN, "in_progress", None)])],
+        [job([(LOGIN, "completed", "success")])],
+    ]
+    gh = FakeGh(jobs=jobs, pending=[pending])
+    h, _ = helper(sc, gh, ["n", "123456"])
+    assert h.run(RUN, 0) == 0
+    assert not [c for c in gh.calls if c[:3] == ["api", "-X", "POST"]]
+
+
+def test_a_run_started_by_someone_else_is_flagged(sc: ModuleType) -> None:
+    gh = FakeGh(jobs=[[job([(LOGIN, "completed", "success")])]])
+    gh.actor = "stranger"
+    h, said = helper(sc, gh, [])
+    h.run(RUN, 0)
+    assert any("WARNING" in s and "stranger" in s for s in said)
+    assert any("event push" in s and "v1.0.0" in s for s in said)

@@ -111,6 +111,17 @@ def signing_step(jobs: Sequence[dict[str, Any]]) -> Step | None:
     return None
 
 
+def run_summary(run: dict[str, Any]) -> list[str]:
+    """What identifies a run before it is approved: event, ref, commit, who started it."""
+    actor = (run.get("triggering_actor") or run.get("actor") or {}).get("login", "?")
+    return [
+        f"Release run {run.get('id')}: {run.get('display_title', '')}",
+        f"  event {run.get('event', '?')}, ref {run.get('head_branch', '?')},"
+        f" commit {str(run.get('head_sha', '?'))[:12]}, started by {actor}",
+        f"  {run.get('html_url', '')}",
+    ]
+
+
 def pending_signing(pending: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
     """The pending deployment of the signing environment, if the run waits for one."""
     for item in pending:
@@ -137,6 +148,7 @@ class Helper:
         self.say = say
         self.sleep = sleep
         self.clock = clock
+        self.declined = False
 
     def find_run(self, run_id: int | None, wait_s: float) -> int:
         if run_id is not None:
@@ -147,10 +159,7 @@ class Helper:
             runs = api(self.gh, f"repos/{self.repo}/actions/workflows/{WORKFLOW}/runs?per_page=10")
             run = pick_run(runs.get("workflow_runs", []) if runs else [])
             if run is not None:
-                self.say(
-                    f"Release run {run['id']}: {run.get('display_title', '')}"
-                    f" ({run.get('html_url', '')})"
-                )
+                self.describe(run)
                 return int(run["id"])
             if self.clock() >= deadline:
                 raise SystemExit("no running Release run")
@@ -158,6 +167,15 @@ class Helper:
                 self.say("No running Release run yet: waiting for one (Ctrl+C to stop)…")
                 told = True
             self.sleep(10)
+
+    def describe(self, run: dict[str, Any]) -> None:
+        """Show whose run this is: approve only a run you started yourself."""
+        for line in run_summary(run):
+            self.say(line)
+        actor = (run.get("triggering_actor") or run.get("actor") or {}).get("login", "")
+        me = str(api(self.gh, "user").get("login", ""))
+        if actor and me and actor != me:
+            self.say(f"WARNING: this run was started by {actor}, not by you ({me}).")
 
     def step(self, run_id: int) -> Step | None:
         jobs = api(self.gh, f"repos/{self.repo}/actions/runs/{run_id}/jobs?per_page=50")
@@ -173,10 +191,13 @@ class Helper:
                 f"The run waits for an approval of '{ENVIRONMENT}' that this gh login cannot give."
             )
             return
+        if self.declined:
+            return
         answer = self.ask(
             f"Approve the '{ENVIRONMENT}' deployment of run {run_id} (signing starts)? [y/N] "
         )
         if answer.strip().lower() not in {"y", "yes"}:
+            self.declined = True
             self.say("Not approved here: approve it on the run's page, the helper keeps waiting.")
             return
         api(
@@ -233,6 +254,8 @@ class Helper:
             self.gh(["variable", "delete", VARIABLE, "--env", ENVIRONMENT, "--repo", self.repo])
 
     def run(self, run_id: int | None, wait_s: float) -> int:
+        if run_id is not None:
+            self.describe(api(self.gh, f"repos/{self.repo}/actions/runs/{run_id}"))
         run_id = self.find_run(run_id, wait_s)
         try:
             if not self.wait_for_login_step(run_id):

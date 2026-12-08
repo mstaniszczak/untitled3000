@@ -39,7 +39,7 @@ class Requests:
         *,
         docs: Mapping[str, Doc],
         doc: Callable[[str], Doc | None],
-        servers_for: Callable[[str], list[Server]],
+        servers_for: Callable[[str, str | None], list[Server]],
         servers: Callable[[], Mapping[str, Server]],
         flush: Callable[[Doc], None],
         pos: Positions,
@@ -70,7 +70,7 @@ class Requests:
         changes (of ``uri``, or of all documents) last."""
         doc = self._doc(uri) if uri is not None else None
         if doc is not None:
-            candidates = self._servers_for(doc.language_id)
+            candidates = self._servers_for(doc.language_id, doc.uri)
         else:
             candidates = [s for s in self._servers.values() if s.client is not None]
         clients = [(s, s.client) for s in candidates if s.client is not None]
@@ -361,7 +361,7 @@ class Requests:
             return None
         clients = [
             (s, s.client)
-            for s in self._servers_for(doc.language_id)
+            for s in self._servers_for(doc.language_id, doc.uri)
             if s.client is not None and SWITCH_SOURCE_HEADER not in s.spec.disabled_features
         ]
         ready = await asyncio.gather(*(self._wait_ready(c) for _s, c in clients))

@@ -1043,3 +1043,22 @@ def test_tsc_with_an_unreadable_version_is_tried_anyway(
     m = make_manager(tsc_spec(), search_path=str(bin_dir))
     m.open(doc_uri(tmp_path), "python", "x\n")
     recorder.wait(ServerStateEvent, lambda e: e.state == "running", TIMEOUT)
+
+
+def test_a_server_for_the_typescript_wire_id_serves_only_those_files(
+    make_manager: Callable[..., LspManager],
+    fake_spec: Callable[..., ServerSpec],
+    recorder: Recorder,
+    tmp_path: Path,
+) -> None:
+    m = make_manager(fake_spec(languages=("typescript",)))
+    js, ts = doc_uri(tmp_path, "a.js"), doc_uri(tmp_path, "a.ts")
+    m.open(js, "javascript", "error\n")  # one syntax, announced as "javascript": not its file
+    time.sleep(0.3)
+    assert m.server_states() == {"fake": "stopped"} and recorder.events == []
+    m.open(ts, "javascript", "error\n")
+    wait_diags(recorder, ts, n=1)
+    assert [x for x in recorder.of(DiagnosticsEvent) if x.uri == js] == []
+    log = read_log(tmp_path / "fake.jsonl")
+    opened = [x["params"]["textDocument"] for x in log if x.get("method") == "textDocument/didOpen"]
+    assert [(d["uri"], d["languageId"]) for d in opened] == [(ts, "typescript")]

@@ -734,3 +734,22 @@ def test_closed_file_lines_are_cached_until_the_file_changes(tmp_path: Path) -> 
     again = M.file_lines(f)
     assert again is not first and again is not None and again[0] == "changed = True"
     assert M.file_lines(tmp_path / "missing.py") is None
+
+
+def test_languages_match_the_syntax_id_or_the_wire_id() -> None:
+    ts = "file:///p/a.ts"
+    tsx, jsx, js = "file:///p/a.tsx", "file:///p/a.jsx", "file:///p/a.js"
+    everything = ServerSpec("s", ("x",), ("javascript",))  # today's entries keep working
+    assert all(everything.handles("javascript", u) for u in (ts, tsx, jsx, js))
+    assert everything.handles("javascript")  # without a file: by the syntax
+    only_ts = ServerSpec("s", ("x",), ("typescript",))
+    assert only_ts.handles("javascript", ts) and only_ts.handles("javascript", "file:///p/a.MTS")
+    assert not only_ts.handles("javascript", tsx) and not only_ts.handles("javascript", js)
+    assert not only_ts.handles("javascript")  # a syntax alone says nothing about the file
+    assert only_ts.syntax_ids == {"typescript", "javascript"}
+    react = ServerSpec("s", ("x",), ("typescriptreact", "javascriptreact"))
+    assert react.handles("javascript", tsx) and react.handles("javascript", jsx)
+    assert not react.handles("javascript", ts) and not react.handles("python", ts)
+    assert not ServerSpec("s", ("x",), ("typescript",), enabled=False).handles("javascript", ts)
+    c_only = ServerSpec("s", ("x",), ("c",))
+    assert c_only.handles("cpp", "file:///p/a.c") and not c_only.handles("cpp", "file:///p/a.cpp")

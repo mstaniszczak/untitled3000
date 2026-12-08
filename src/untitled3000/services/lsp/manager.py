@@ -476,7 +476,7 @@ class LspManager:
             if c is None:
                 continue
             comp, sig = caps_mod.trigger_characters(c.capabilities)
-            for lang in srv.spec.languages:
+            for lang in srv.spec.syntax_ids:
                 a, b = out.setdefault(lang, (set(), set()))
                 if c.supports("completion"):
                     a.update(comp)
@@ -491,8 +491,8 @@ class LspManager:
     def _doc(self, uri: str) -> Doc | None:
         return self._docs.get(uri_key(uri))
 
-    def _servers_for(self, language_id: str) -> list[Server]:
-        return [s for s in self._servers.values() if s.spec.handles(language_id)]
+    def _servers_for(self, language_id: str, uri: str | None = None) -> list[Server]:
+        return [s for s in self._servers.values() if s.spec.handles(language_id, uri)]
 
     # == server lifecycle ===================================================================
     def _ensure_started(self, srv: Server) -> None:
@@ -592,7 +592,7 @@ class LspManager:
         label = " ".join(x for x in (info.get("name"), info.get("version")) if x)
         self._set_state(srv, "running", label or client.name)
         for doc in list(self._docs.values()):
-            if srv.spec.handles(doc.language_id):
+            if srv.spec.handles(doc.language_id, doc.uri):
                 self._open_on(srv, client, doc)
 
     def on_exit(self, client: LanguageClient, returncode: int | None, message: str) -> None:
@@ -625,7 +625,7 @@ class LspManager:
 
     def _restart(self, srv: Server) -> None:
         srv.restart_handle = None
-        if any(srv.spec.handles(d.language_id) for d in self._docs.values()):
+        if any(srv.spec.handles(d.language_id, d.uri) for d in self._docs.values()):
             self._ensure_started(srv)
 
     def _clear_diagnostics(self, srv: Server) -> None:
@@ -668,7 +668,7 @@ class LspManager:
         overlays = [
             tree
             for _name, (language, tree) in sorted(self._overlays.items())
-            if language in spec.languages
+            if language in spec.syntax_ids
         ]
         return effective_settings(
             spec, self.root, search_path=self._search_path, overlays=overlays, trusted=self._trusted
@@ -689,7 +689,7 @@ class LspManager:
         affected = {language} | ({old[0]} if old is not None else set())
         for srv in self._servers.values():
             c = srv.client
-            if c is None or not affected & set(srv.spec.languages):
+            if c is None or not affected & srv.spec.syntax_ids:
                 continue  # not started: the overlay is applied when it starts
             new = self._settings_for(srv.spec)
             if new == c.settings:
@@ -715,7 +715,7 @@ class LspManager:
             srv.crashes.clear()
             self._set_state(srv, "stopped", "folder trust changed")
         for srv in self._servers.values():
-            if any(srv.spec.handles(d.language_id) for d in self._docs.values()):
+            if any(srv.spec.handles(d.language_id, d.uri) for d in self._docs.values()):
                 self._ensure_started(srv)
 
     def _update_specs(self, specs: list[ServerSpec]) -> None:
@@ -753,7 +753,7 @@ class LspManager:
         self._states = {n: s.state for n, s in servers.items()}
         self._update_triggers()
         for srv in servers.values():
-            if any(srv.spec.handles(d.language_id) for d in self._docs.values()):
+            if any(srv.spec.handles(d.language_id, d.uri) for d in self._docs.values()):
                 self._ensure_started(srv)
 
     # == document sync ======================================================================
@@ -767,7 +767,7 @@ class LspManager:
             self._close(uri)
         doc = Doc(uri, key, language_id, DocumentMirror(text), stamp=stamp, synced_stamp=stamp)
         self._docs[key] = doc
-        for srv in self._servers_for(language_id):
+        for srv in self._servers_for(language_id, uri):
             c = srv.ready_client()
             if c is not None:
                 self._open_on(srv, c, doc)

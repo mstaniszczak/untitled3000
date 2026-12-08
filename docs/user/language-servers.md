@@ -49,14 +49,17 @@ TypeScript 7 does not support, use **typescript-language-server** instead. Insta
   "typescript": { "enabled": false },          // the built-in TypeScript 7 server
   "tsserver": {
     "command": ["typescript-language-server", "--stdio"],
-    "languages": ["javascript"]               // the one syntax of .js .jsx .ts .tsx
+    "languages": ["typescript", "typescriptreact", "javascript", "javascriptreact"]
   }
 }
 ```
 
-`languages` lists the editor's syntax ids (all of these files are the `javascript` syntax);
-the server is told each file's own language id (`typescript`, `typescriptreact`,
-`javascriptreact` or `javascript`).
+`languages` accepts the editor's syntax id, `javascript` (all of these files are that one
+syntax: the server gets every `.js` / `.jsx` / `.ts` / `.tsx` file), or the **language id the
+server is sent** for a file: `typescript` for `.ts` / `.mts` / `.cts`, `typescriptreact` for
+`.tsx`, `javascriptreact` for `.jsx`, `javascript` for `.js` / `.mjs` / `.cjs`. So
+`["typescript"]` alone starts a server for TypeScript files only, and `["javascript"]` still
+serves everything. (Note `javascript` is both: in the list above it already covers every file.)
 
 ## What you get
 

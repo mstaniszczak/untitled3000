@@ -88,8 +88,21 @@ class ServerSpec:
 
     __hash__ = None  # type: ignore[assignment]  # mappings inside: compare, never hash
 
-    def handles(self, language_id: str) -> bool:
-        return self.enabled and language_id in self.languages
+    def handles(self, language_id: str, uri: str | None = None) -> bool:
+        """The server is for a file of syntax ``language_id`` (``uri``: the file). ``languages``
+        lists syntax ids, or the ids sent on the wire (:func:`wire_language_id`) — then it
+        serves the files announced with that id: ``["typescript"]`` serves ``.ts`` only."""
+        if not self.enabled:
+            return False
+        if language_id in self.languages:
+            return True
+        return uri is not None and wire_language_id(language_id, uri) in self.languages
+
+    @property
+    def syntax_ids(self) -> frozenset[str]:
+        """The syntaxes (editor language ids) ``languages`` can match: wire ids mapped back
+        (``typescript`` → ``javascript``); for decisions made without a file."""
+        return frozenset(WIRE_SYNTAX.get(x, x) for x in self.languages) | frozenset(self.languages)
 
     def same_process(self, other: ServerSpec) -> bool:
         """Equal in everything that needs a restart to change."""
@@ -311,6 +324,13 @@ def effective_command(spec: ServerSpec, root: Path) -> tuple[str, ...]:
 
 
 # == language ids on the wire ===================================================================
+# wire language id → the one syntax it is a variant of
+WIRE_SYNTAX = {
+    "typescript": "javascript",
+    "typescriptreact": "javascript",
+    "javascriptreact": "javascript",
+    "c": "cpp",
+}
 _JS_FAMILY_IDS = {
     ".ts": "typescript",
     ".mts": "typescript",

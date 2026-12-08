@@ -188,11 +188,11 @@ class LspHub:
             return []
 
     def handles(self, language: str) -> bool:
-        return any(s.enabled and language in s.languages for s in self._specs)
+        return any(s.enabled and language in s.syntax_ids for s in self._specs)
 
     def servers_for(self, language: str) -> list[str]:
         """Names of the enabled servers configured for ``language``."""
-        return [s.name for s in self._specs if s.enabled and language in s.languages]
+        return [s.name for s in self._specs if s.enabled and language in s.syntax_ids]
 
     def _timing(self) -> tuple[float, float]:
         """(change debounce, request timeout) in seconds."""

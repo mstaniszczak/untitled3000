@@ -258,6 +258,7 @@ Page -> host: `u3k.post(msg)`. Requests from the page that change something carr
 | `result` | `req`, `ok`, `error`, `cancelled`? | Answer to a request. `cancelled: true` (W3): the user said no to a question (discard) — `ok` is false and the page shows no error. |
 | `busy` | `text` / null | A long operation (stage, submit) — the page dims the affected actions. |
 | `compose` | — | (W4) Open the comment composer on the selection, else the cursor line — the page's `c` key; from `diff.comment_selection`. |
+| `annotations` | `version`, `hunks` | (0.9.0) The review assist's merged per-hunk annotations of document `version` (the `init` carries them as `annotations` when they were ready in time) — [review-assist](review-assist.md#messages). |
 
 The host sends `init` only after the bridge's `ready`; when the page loads again (`ready`
 once more) it gets the last `init` again with `keepPosition: false` (same `version`). Requests the host does
@@ -337,6 +338,7 @@ without `version` is taken as one for the shown document.
 | `status` | `text` | The answer to `nav` / a failed `reveal`, and the page's own `[` `]` `n` `p` keys ("Change 3 of 7", "No more comments", "No changes"): the status bar. |
 | `openThread` | `thread` | *Open in Review Pane* of an orphan thread: the review pane shows that thread. |
 | `action` | `req`, `id` | (W4) The `notice` button (`id: "fetch"`: fetch the change request's commits, then refresh). |
+| `hunkAction` | `req`, `hunk`, `provider`, `action` | (0.9.0, versioned) A review assist button on a hunk header → the provider that offered it ([review-assist](review-assist.md)). |
 
 ## The page (W2)
 

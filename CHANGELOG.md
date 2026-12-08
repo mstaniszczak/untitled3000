@@ -8,6 +8,13 @@ minor versions may still change settings, commands and the plugin API.
 
 ## [Unreleased]
 
+### Added
+- **Review assist: the groundwork.** Diff tabs can now show labels, a collapsed state,
+  notes and a reviewed state on each hunk, worked out in the background while the tab is
+  open (docs/user/review-assist.md); the parts that fill them in follow in this release.
+  New setting `review.enabled` (default `true`) switches all of it off. Text from an agent
+  is always shown as plain text.
+
 ### Fixed
 - **Status bar fields keep their widths when the message field is not the first one.**
   The layout read the first field's width as the message field's: with the fields

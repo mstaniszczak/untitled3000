@@ -42,7 +42,6 @@ import logging
 import os
 import time
 from collections.abc import Callable, Coroutine
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -62,12 +61,11 @@ from untitled3000.core.claude_target import (
 from untitled3000.core.disposable import Disposable
 from untitled3000.core.paths import display_name, path_key
 from untitled3000.core.terminal_views import CONSOLE, shown_key, tab_labels
+from untitled3000.ui.terminal.model import TabView, Terminal, Waiting
 
 if TYPE_CHECKING:
-    from untitled3000.core.terminal_profiles import ComposeLaunch, LaunchPlan, Profile
+    from untitled3000.core.terminal_profiles import ComposeLaunch, Profile
     from untitled3000.core.theme import Theme
-    from untitled3000.services.terminal.prompt import IdleTracker, ModeTracker, TurnWatch
-    from untitled3000.services.terminal.session import TerminalProcess
     from untitled3000.ui.main_frame import MainFrame
     from untitled3000.ui.terminal.pane import TerminalPane
     from untitled3000.ui.terminal.view import TerminalView
@@ -92,100 +90,6 @@ type ProfileResolver = Callable[
 ]
 
 _CURRENT: Any = object()  # new_terminal(root=…) default: the window's current project
-
-
-def _mode_tracker() -> ModeTracker:
-    # imported with the first terminal, not at startup
-    from untitled3000.services.terminal.prompt import ModeTracker
-
-    return ModeTracker()
-
-
-@dataclass(frozen=True, slots=True)
-class _Waiting:
-    prompt: WaitingPrompt
-    if_input: InputMode
-    #: Claude Code's input when the prompt was queued (``None`` = not known): ``replace``
-    #: only replaces that text — what the user typed while it waited is never wiped out
-    draft: str | None = None
-
-
-@dataclass(eq=False)
-class Terminal:
-    """One terminal tab (``state``: resolving → waiting → running → exited / failed)."""
-
-    id: str
-    root: Path | None
-    folder: Path
-    want_claude: bool = False
-    profile: Profile | None = None
-    program: str | None = None
-    target: ClaudeTarget | None = None
-    plan: LaunchPlan | None = None
-    process: TerminalProcess | None = None
-    state: str = "resolving"
-    exit_code: int | None = None
-    error: str | None = None
-    size: tuple[int, int] | None = None
-    shell_title: str = ""
-    seq: int = 0  # output deliveries (the page reports the last one it has written)
-    idle: IdleTracker | None = None
-    modes: ModeTracker = field(default_factory=_mode_tracker)
-    waiting: _Waiting | None = None  # the one prompt waiting for a busy Claude Code
-    gating: bool = False  # a prompt waits for the before-prompt gate (a checkpoint)
-    gate_id: int = 0  # the current gate (a late proceed() of an older one does nothing)
-    turn: TurnWatch | None = None  # the editor's last prompt: its turn has not ended yet
-    echo_at: float = 0.0  # time.monotonic() of the last output (submit after a paste)
-    hooks_pending: int = 0
-    hook_timer: Cancellable | None = None
-    title: str = ""  # the tab's label instead of the profile's
-    close_on_exit: str | None = None  # instead of the setting terminal.close_on_exit
-    options: dict[str, Any] = field(default_factory=dict)  # for a profile resolver
-    compose: ComposeLaunch | None = None  # a resolved compose profile
-
-    @property
-    def alive(self) -> bool:
-        return self.state in ("resolving", "waiting", "running")
-
-    @property
-    def is_claude(self) -> bool:
-        return self.profile.kind == "claude" if self.profile is not None else self.want_claude
-
-    @property
-    def label(self) -> str:
-        if self.title:
-            return self.title
-        if self.profile is not None:
-            return self.profile.label
-        return "Claude Code" if self.want_claude else "Terminal"
-
-    @property
-    def pid(self) -> int | None:
-        return self.process.pid if self.process is not None else None
-
-
-@dataclass
-class TabView:
-    """Something a terminal's tab can show in place of its console (the Agent changes list
-    of a Claude Code terminal): a tab at the bottom of the Terminal pane next to *Console*.
-
-    ``window`` is a child of the Terminal pane; ``title()`` is the tab's label now;
-    ``applies(terminal)`` says which terminals have the view; ``shown()`` is called after
-    a refresh while the view's tab is on screen — the view itself or only its label
-    (:meth:`TerminalManager.tab_view_visible` tells them apart) — like a pane's
-    ``on_shown``; ``focus()``
-    gives it the keyboard; ``console_mark(terminal_id)`` true puts a dot on that terminal's
-    *Console* tab while this view covers it (its console wants the user); ``left(terminal_id)``
-    is called when the user goes back to that terminal's console."""
-
-    key: str
-    title: Callable[[], str]
-    window: wx.Window
-    applies: Callable[[Terminal], bool]
-    shown: Callable[[], None] | None = None
-    focus: Callable[[], None] | None = None
-    console_mark: Callable[[str], bool] | None = None
-    left: Callable[[str], None] | None = None
 
 
 class TerminalManager:
@@ -1350,7 +1254,7 @@ class TerminalManager:
         timeout = max(1.0, float(self.setting("claude.queue_timeout_s", 300)))
         rep = t.idle.report if t.idle is not None else None
         draft = t.idle.find_prompt(rep) if t.idle is not None and rep is not None else None
-        t.waiting = _Waiting(WaitingPrompt(t.id, text, now, now + timeout), if_input, draft)
+        t.waiting = Waiting(WaitingPrompt(t.id, text, now, now + timeout), if_input, draft)
         self._emit(PromptEvent("queued", t.id, reason))
         self._schedule_pump()
         return SendResult("queued", reason, replaced=replaced)

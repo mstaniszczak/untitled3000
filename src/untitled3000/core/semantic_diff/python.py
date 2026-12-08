@@ -36,7 +36,11 @@ name), with no ``X`` left anywhere in the new file and no ``Y`` anywhere in the 
 **Moved.** A definition that a hunk removes whole (every line of it) and that a hunk adds
 whole elsewhere — or that another file of the diff adds / removes — with an equal
 normalised tree (placeholders expanded, its name included). A hunk is labelled *moved*
-when everything else it changes is blank lines and comments.
+when everything else it changes is blank lines and comments. The move *kept its context*
+(``Move.context_kept``) only when the parent scope is the same, the definition is a
+statement of that scope on both sides, and no statement it moved across binds or reads
+its name at that level (a same-name redefinition, ``x = f()`` above its new place);
+moves across files never do.
 
 A side that does not parse (a syntax error, Python 2, a template), a side over
 :data:`MAX_AST_CHARS`, an unknown side and hunks that do not match the texts (a hunks-only
@@ -54,6 +58,7 @@ import tokenize
 import warnings
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
+from typing import cast
 
 from untitled3000.core.lines import split_lines
 from untitled3000.core.review.annotations import DiffFacts, FileTexts, HunkFacts
@@ -1079,9 +1084,12 @@ def _moves(
         c = came[match]
         paired_new.add(match)
         name = old.name(g.unit)
-        moves.setdefault(g.hunk, []).append(Move(name, True, new.units[c.unit].start, None, c.hunk))
+        kept = _context_kept(old, g.unit, new, c.unit)
+        moves.setdefault(g.hunk, []).append(
+            Move(name, True, new.units[c.unit].start, None, c.hunk, kept)
+        )
         moves.setdefault(c.hunk, []).append(
-            Move(new.name(c.unit), False, old.units[g.unit].start, None, g.hunk)
+            Move(new.name(c.unit), False, old.units[g.unit].start, None, g.hunk, kept)
         )
         cover(covered_old, old, g)
         cover(covered_new, new, c)
@@ -1095,7 +1103,10 @@ def _moves(
                 if hit:
                     _n, line = hit.pop(0)
                     rest_gone.remove(g)
-                    moves.setdefault(g.hunk, []).append(Move(old.name(g.unit), True, line, od.path))
+                    # another module: other globals around it
+                    moves.setdefault(g.hunk, []).append(
+                        Move(old.name(g.unit), True, line, od.path, None, False)
+                    )
                     cover(covered_old, old, g)
             for c in list(rest_came):
                 hit = od.removed.get(c.form)
@@ -1103,7 +1114,7 @@ def _moves(
                     _n, line = hit.pop(0)
                     rest_came.remove(c)
                     moves.setdefault(c.hunk, []).append(
-                        Move(new.name(c.unit), False, line, od.path)
+                        Move(new.name(c.unit), False, line, od.path, None, False)
                     )
                     cover(covered_new, new, c)
     for hk in plain:
@@ -1115,3 +1126,73 @@ def _moves(
             new, hk.facts.added_at, covered_new.get(i, set())
         ):
             verdicts[i] = Verdict(i, MOVED, moves=tuple(ms))
+
+
+def _element_of(side: Side, unit: int) -> tuple[int, int] | None:
+    """``(parent unit, element index)`` of a definition that is a statement of its parent's
+    body itself (None: inside an ``if`` / ``try`` … of it)."""
+    u = side.units[unit]
+    for k, e in enumerate(side.elements(u.parent)):
+        if e.stmts[0] is u.node:
+            return u.parent, k
+    return None
+
+
+def _mentions(stmt: ast.AST, name: str) -> bool:
+    """``stmt`` binds or reads ``name`` when it runs (function and lambda bodies run later
+    and are left out; decorators, defaults, annotations and class bodies are not)."""
+    stack: list[ast.AST] = [stmt]
+    while stack:
+        n = stack.pop()
+        if isinstance(n, ast.Name) and n.id == name:
+            return True
+        if isinstance(n, _DEFS) and n.name == name:
+            return True
+        if isinstance(n, ast.alias) and (n.asname or n.name.split(".")[0]) == name:
+            return True
+        if isinstance(n, (ast.Global, ast.Nonlocal)) and name in n.names:
+            return True
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            stack.extend(n.decorator_list)
+            stack.append(n.args)
+            if n.returns is not None:
+                stack.append(n.returns)
+            continue
+        if isinstance(n, ast.Lambda):
+            stack.append(n.args)
+            continue
+        stack.extend(ast.iter_child_nodes(n))
+    return False
+
+
+def _context_kept(old: Side, gu: int, new: Side, cu: int) -> bool:
+    """A definition moved within one file kept its context: the same parent scope (and a
+    statement of its body on both sides), and no statement it moved across binds or reads
+    its name at that level (a same-name redefinition, a call before the new place …).
+    When the statements it crossed cannot be told, False."""
+    if old.units[old.units[gu].parent].qual != new.units[new.units[cu].parent].qual:
+        return False
+    o, n = _element_of(old, gu), _element_of(new, cu)
+    if o is None or n is None:
+        return False
+    (op, i), (np_, j) = o, n
+    olds, news = old.elements(op), new.elements(np_)
+    rest = [k for k in range(len(news)) if k != j]
+    if len(olds) == 1:
+        return True
+    # where the old neighbour is now: the slot the definition left (in ``rest``)
+    if i + 1 < len(olds):
+        neighbour, after = i + 1, False
+    else:
+        neighbour, after = i - 1, True
+    form = old.form(op, neighbour)
+    hits = [r for r, k in enumerate(rest) if new.form(np_, k) == form]
+    if len(hits) != 1:
+        return False
+    slot = hits[0] + (1 if after else 0)
+    here = sum(1 for k in rest if k < j)  # the definition's place in ``rest``
+    name = cast("ast.FunctionDef", new.units[cu].node).name
+    for r in range(min(slot, here), max(slot, here)):
+        if any(_mentions(st, name) for st in news[rest[r]].stmts):
+            return False
+    return True

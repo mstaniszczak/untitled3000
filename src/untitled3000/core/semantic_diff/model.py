@@ -54,6 +54,9 @@ class Move:
     line: int
     path: str | None = None
     hunk: int | None = None
+    #: same parent scope, nothing it moved across binds or reads its name (see python.py);
+    #: False: "moved (scope or order changed)"
+    context_kept: bool = True
 
 
 @dataclass(frozen=True, slots=True)

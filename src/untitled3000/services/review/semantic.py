@@ -8,7 +8,9 @@ Runs :func:`untitled3000.core.semantic_diff.analyze` for every document a diff t
   collapsed behind "cosmetic: N lines" (the page keeps it one click away and never folds the
   hunk under the cursor);
 * **rename** — "looks like rename X → Y (N places)" (a hint: no type information);
-* **moved** — "moved from …" / "moved to …" naming the other place;
+* **moved** — "moved from …" / "moved to …" naming the other place; "moved (scope or order
+  changed)" when the definition is equal but its scope or its order relative to code that
+  uses it is not;
 * **imports reordered** — only the order of import statements changed (never folded).
 
 Results are cached by the content of the two sides (and of the other files of the diff),
@@ -222,17 +224,32 @@ def _place(m: Move) -> str:
 
 def _move_badge(moves: Sequence[Move]) -> Badge:
     first = moves[0]
-    text = f"moved {'to' if first.outgoing else 'from'} {_place(first)}"
-    if len(moves) > 1:
-        text += f" (+{len(moves) - 1})"
+    kept = all(m.context_kept for m in moves)
+    if kept:
+        text = f"moved {'to' if first.outgoing else 'from'} {_place(first)}"
+        if len(moves) > 1:
+            text += f" (+{len(moves) - 1})"
+    else:
+        text = "moved (scope or order changed)"
     lines: list[str] = []
     for m in moves:
         where = f"{m.path}, line {m.line}" if m.path else f"line {m.line}"
         if m.hunk is not None:
             where += f" (hunk {m.hunk + 1})"
-        verb = "moved unchanged to" if m.outgoing else "moved here unchanged from"
+        verb = "moved to" if m.outgoing else "moved here from"
         lines.append(f"{m.name} {verb} {where}")
-    return Badge(MOVED, text, "; ".join(lines) + ". A hint: the code is equal, not reviewed.")
+    if kept:
+        tail = (
+            ". The code is equal and stays in the same scope, nothing it moved past uses its "
+            "name. A hint, not a review."
+        )
+    else:
+        tail = (
+            ". The code is equal, but its scope or its order relative to code that uses the "
+            "name changed (another class, function or file, a same-name definition or a use "
+            "it moved past): check that it still behaves the same."
+        )
+    return Badge(MOVED, text, "; ".join(lines) + tail)
 
 
 def to_annotations(

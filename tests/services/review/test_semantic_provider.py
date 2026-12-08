@@ -81,8 +81,17 @@ def test_moved_badges_name_the_other_place() -> None:
     # across files
     other = FileTexts("pkg/other.py", "", movable)
     (a,) = run(SemanticProvider(), facts("X = 1\n\n\n" + movable, "X = 1\n", others=(other,)))
-    assert a.badges[0].text == "moved to other.py:1"
-    assert "pkg/other.py" in a.badges[0].tooltip
+    # another module: never "moved unchanged"; the tooltip names the place and says why
+    assert a.badges[0].text == "moved (scope or order changed)"
+    assert "pkg/other.py, line 1" in a.badges[0].tooltip
+    assert "check that it still behaves the same" in a.badges[0].tooltip
+
+
+def test_moved_past_a_use_says_the_order_changed() -> None:
+    old = "def f():\n    return 1\n" + FILLER + "\n\nx = f()\n"
+    new = FILLER.lstrip("\n") + "\n\nx = f()\n\n\ndef f():\n    return 1\n"
+    texts = {b.text for a in run(SemanticProvider(), facts(old, new)) for b in a.badges}
+    assert texts == {"moved (scope or order changed)"}
 
 
 def test_whitespace_fallback_tooltip() -> None:

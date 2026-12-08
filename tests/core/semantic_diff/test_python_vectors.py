@@ -477,6 +477,47 @@ def test_move_within_a_file() -> None:
     assert out.moves[0].name == "moved" and out.moves[0].hunk == came.hunk
     assert came.moves[0].line == 1 and came.moves[0].path is None
     assert out.moves[0].line == new.split("\n").index("def moved(a, b):") + 1
+    assert all(m.context_kept for v in moved for m in v.moves)
+
+
+def moves_of(old: str, new: str) -> list[bool]:
+    """``context_kept`` of every move found."""
+    _f, vs = verdicts(old, new)
+    return [m.context_kept for v in vs.values() if v.kind == MOVED for m in v.moves]
+
+
+# reviewer cases: the definition is equal, its context is not — never "moved unchanged"
+def test_same_name_definitions_swapped_are_not_moved_unchanged() -> None:
+    filler = "".join(f"\n\nX{i} = {i}\n" for i in range(4))
+    a, b = "def f():\n    return 1\n", "def f():\n    return 2\n"
+    old = a + filler + "\n\n" + b
+    new = b + filler + "\n\n" + a
+    assert True not in moves_of(old, new)
+
+
+def test_moved_below_its_first_use_is_not_moved_unchanged() -> None:
+    filler = "".join(f"\n\nX{i} = {i}\n" for i in range(4))
+    old = "def f():\n    return 1\n" + filler + "\n\nx = f()\n"
+    new = filler.lstrip("\n") + "\n\nx = f()\n\n\ndef f():\n    return 1\n"
+    found = moves_of(old, new)
+    assert found and True not in found
+
+
+def test_nested_function_moved_out_of_its_closure_is_not_moved_unchanged() -> None:
+    inner = "    def inner():\n        return v\n"
+    old = "def outer(v):\n" + inner + "\n" + "    w = 1\n" * 8 + "    return inner\n"
+    new = (
+        "def outer(v):\n" + "    w = 1\n" * 8 + "    return inner\n\n\ndef inner():\n    return v\n"
+    )
+    found = moves_of(old, new)
+    assert found and True not in found
+
+
+def test_move_across_a_use_inside_a_function_body_keeps_the_context() -> None:
+    filler = "".join(f"\n\ndef keep{i}():\n    return f()\n" for i in range(4))
+    old = "def f():\n    return 1\n" + filler
+    new = filler.lstrip("\n") + "\n\ndef f():\n    return 1\n"
+    assert moves_of(old, new) == [True, True]
 
 
 def test_move_of_a_method_into_another_class() -> None:
@@ -526,6 +567,7 @@ def test_move_across_files() -> None:
     (v,) = vs.values()
     assert v.kind == MOVED
     assert v.moves[0].outgoing and v.moves[0].path == "pkg/other.py" and v.moves[0].line == 4
+    assert not v.moves[0].context_kept  # another module: other globals
     # the other direction: the definition arrives here
     other = FileTexts("pkg/other.py", "Y = 2\n\n\n" + MOVABLE, "Y = 2\n")
     _f, vs = verdicts(new, old, others=(other,))

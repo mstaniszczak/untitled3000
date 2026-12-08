@@ -173,8 +173,12 @@ class Scenario:
         return index
 
     def press(self, action: str) -> None:
-        """Click a button under the list (it must be enabled)."""
-        self.show_list().click(f"#foot button[data-action={action}]")
+        """Click a button under the list. The buttons are off while the action before is
+        still running, so this waits for the button like a person does; one that stays
+        disabled fails the click."""
+        dom, selector = self.show_list(), f"#foot button[data-action={action}]"
+        pump(lambda: dom.enabled(selector), 10)
+        dom.click(selector)
 
     def can(self, action: str) -> bool:
         return self.show_list().enabled(f"#foot button[data-action={action}]")

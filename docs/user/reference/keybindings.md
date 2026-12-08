@@ -127,6 +127,10 @@ Defined in `src/untitled3000/data/default_keymap.jsonc`. Override them in your u
 | `Ctrl+K, Ctrl+Shift+S` | Diff: Unstage Selection (`diff.unstage_selection`) |  | `diff_focus` |
 | `Ctrl+K, Ctrl+Z` | Diff: Discard Selection… (`diff.discard_selection`) |  | `diff_focus` |
 | `F12` | Diff: Open in Editor (`diff.open_in_editor`) |  | `diff_focus` |
+| `Ctrl+K, Ctrl+M` | Review: Mark Hunk Reviewed (`review.mark_hunk`) |  | `diff_focus` |
+| `Ctrl+K, Ctrl+Shift+M` | Review: Mark Hunk Unreviewed (`review.unmark_hunk`) |  | `diff_focus` |
+| `Ctrl+K, Ctrl+J` | Review: Next Unreviewed Hunk (`review.next_unreviewed`) |  | `diff_focus` |
+| `Ctrl+K, Ctrl+Shift+J` | Review: Previous Unreviewed Hunk (`review.prev_unreviewed`) |  | `diff_focus` |
 | `Ctrl+K, Ctrl+P` | Code Review: Toggle Pull Requests Pane (`forge.toggle_pane`) |  |  |
 | `Ctrl+K, Ctrl+C` | Code Review: Comment on Line / Selection… (`forge.add_comment`) |  | `editor_focus` |
 | `Alt+F6` | Code Review: Next Thread (`forge.next_thread`) |  |  |
@@ -182,6 +186,8 @@ Defined in `src/untitled3000/data/default_keymap.jsonc`. Override them in your u
 | `docs_active` | true when the active tab is the documentation viewer (Help → Documentation) |
 | `diff_focus` | true when the keyboard focus is in a diff tab's page (the diff view) |
 | `history_diff` | true while the active tab is a local history diff (a stored version of a file against its current text): `history.restore_version` and `history.restore_hunk` apply |
+| `review_hunk` | true when the cursor of the active diff tab is on a hunk that has a reviewed state (`review.mark_hunk` / `review.unmark_hunk` apply) |
+| `review_unreviewed` | true when the active diff tab has hunks not marked reviewed yet (`review.next_unreviewed` / `review.prev_unreviewed` apply) |
 | `edit_preview_focus` | true when the keyboard focus is in the Edit Preview pane (a multi-file edit waiting to be applied) |
 | `completion_visible` | true while the completion list (language server, plugins) is shown |
 | `debug_active` | true while a debug session is starting or running (paused or not) |

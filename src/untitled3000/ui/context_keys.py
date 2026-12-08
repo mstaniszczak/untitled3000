@@ -28,6 +28,10 @@ CONTEXT_KEYS: dict[str, str] = {
     "history_diff": "true while the active tab is a local history diff (a stored version of a "
     "file against its current text): `history.restore_version` and `history.restore_hunk` "
     "apply",
+    "review_hunk": "true when the cursor of the active diff tab is on a hunk that has a "
+    "reviewed state (`review.mark_hunk` / `review.unmark_hunk` apply)",
+    "review_unreviewed": "true when the active diff tab has hunks not marked reviewed yet "
+    "(`review.next_unreviewed` / `review.prev_unreviewed` apply)",
     "edit_preview_focus": "true when the keyboard focus is in the Edit Preview pane (a "
     "multi-file edit waiting to be applied)",
     "completion_visible": "true while the completion list (language server, plugins) is shown",

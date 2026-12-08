@@ -114,13 +114,24 @@ class DiffTab(wx.Panel):
         providers run off the GUI thread for each document this tab shows."""
         from untitled3000.ui.diffview.annotations import AnnotationChannel
 
-        AnnotationChannel(
+        channel = AnnotationChannel(
             self.controller,
             self.app.review_providers,
             self._submit,
             enabled=lambda: bool(self.app.settings.get("review.enabled", True)),
         )
+        channel.on_counts = self._counts_changed
         self._settings_sub = self.app.settings.subscribe(self._on_settings)
+
+    def _counts_changed(self) -> None:
+        """The reviewed counts of this tab changed: the status field follows when it is the
+        active tab (``ui/reviewed/subsystem.py``)."""
+        if not self or not self.frame or not self.frame.ext.has("review_field"):
+            return
+        from untitled3000.ui import diffview
+
+        if diffview.active_tab(self.frame) is self:
+            self.frame.ext.get("review_field").update()
 
     def _submit(
         self,

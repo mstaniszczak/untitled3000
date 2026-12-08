@@ -29,7 +29,37 @@ then show plain hunks.
 
 ## Reviewed hunks
 
-*Coming in 0.9.0.*
+Every hunk of a diff tab shows *Not reviewed* and a **Mark reviewed** button on its header;
+a reviewed hunk shows *✓ Reviewed* and **Mark unreviewed**.
+
+- **The mark follows the content, not the place.** A hunk is recognised by its file and the
+  lines it removes and adds — not by line numbers. Lines moving above it keep it reviewed;
+  if the hunk's changed lines change, it is unreviewed again. The same change is reviewed
+  in every diff that shows it: marked in *Git: Diff File* it is marked in the staged diff
+  and in the Agent changes review. (Two hunks of one file with identical changed lines share
+  a mark.)
+- **Pull / merge requests.** The mark is local to this editor. It does not touch GitHub's
+  per-file *Viewed* checkbox.
+- **Commands.** `review.mark_hunk` / `review.unmark_hunk` act on the hunk at the diff's cursor
+  (**Ctrl+K Ctrl+M** / **Ctrl+K Ctrl+Shift+M**), `review.next_unreviewed` /
+  `review.prev_unreviewed` move the cursor to the next / previous unreviewed hunk, wrapping
+  round (**Ctrl+K Ctrl+J** / **Ctrl+K Ctrl+Shift+J**). The keys work only while a diff tab has
+  the focus. `review.mark_file` / `review.clear_file` (no keys) mark / unmark every hunk of the
+  diff; if the review assist folded some hunks, the first `review.mark_file` only opens them
+  and says so — look, then run it again. Context keys for your own bindings: `review_hunk`,
+  `review_unreviewed`.
+- **Status bar.** While a diff tab is active the field *N/M reviewed* counts its hunks;
+  clicking it goes to the next unreviewed hunk. It is hidden without a diff tab.
+- **Commit warning.** After a commit the status bar says how many of the hunks you staged
+  were not marked reviewed ("Committed abc1234 — 3 unreviewed hunks"). It never blocks the
+  commit; `review.warn_on_commit` (default `true`) turns it off. A staged diff of more than
+  5 MB is not checked ("too large to check").
+- **Where it is kept.** In the editor's data folder, one small file per git repository
+  (`review/<id>.json`); marks not seen for 90 days are forgotten. It does not matter which
+  folder you opened: a file belongs to the repository that contains it (outside git, to the
+  deepest open project folder; otherwise to "no project"). Two editor windows or processes
+  merge their marks when they save; if one process unmarks a hunk the other still holds in
+  memory, the other's next save can bring it back.
 
 ## Cosmetic changes, renames and moved code
 

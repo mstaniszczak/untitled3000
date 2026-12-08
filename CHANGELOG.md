@@ -14,6 +14,14 @@ minor versions may still change settings, commands and the plugin API.
   open (docs/user/review-assist.md); the parts that fill them in follow in this release.
   New setting `review.enabled` (default `true`) switches all of it off. Text from an agent
   is always shown as plain text.
+- **Review assist: the reviewed state of hunks.** Mark a hunk reviewed with the button on its
+  header in a diff tab; the mark follows the hunk's content (a changed hunk is unreviewed
+  again) and is shared by every diff of the same change. New commands `review.mark_hunk`,
+  `review.unmark_hunk`, `review.mark_file`, `review.clear_file`, `review.next_unreviewed`,
+  `review.prev_unreviewed`, context keys `review_hunk` and `review_unreviewed`, an "N/M
+  reviewed" status bar field (diff tab keys Ctrl+K Ctrl+M / Ctrl+Shift+M mark / unmark the hunk,
+  Ctrl+K Ctrl+J / Ctrl+Shift+J go to the next / previous unreviewed one) and a non-blocking "N unreviewed hunks" note after a commit
+  (setting `review.warn_on_commit`, default `true`).
 
 - **TypeScript / JavaScript language server.** `.js`, `.jsx`, `.ts`, `.tsx` (and `.mjs`,
   `.cjs`, `.mts`, `.cts`) files now start TypeScript 7's own server (`tsc --lsp --stdio`,

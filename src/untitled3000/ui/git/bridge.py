@@ -66,6 +66,7 @@ GUTTER_DELAY = 0.3  # s after the last edit
 BLAME_IDLE = 0.6  # s without typing before the buffer is blamed again
 BLAME_CARET_DELAY = 0.15  # s after the caret moved to another line (blame not cached yet)
 BLAME_PAD = "    "
+REVIEW_CHECK_S = 5.0  # s: the longest the commit waits for the unreviewed-hunks count
 POLL_TICK = 1.0  # s between checks of the poll timer (refresh interval: git.status_poll_seconds)
 
 TREE_COLOURS = {  # theme key → default (VS Code's git decoration colours)
@@ -1187,18 +1188,42 @@ class GitBridge:
             self.frame.set_status_message("Commit: nothing staged")
             return
 
+        unreviewed: list[int] = []  # the staged hunks not marked reviewed (review assist)
+        warn = bool(
+            self.app.settings.get("review.enabled", True)
+            and self.app.settings.get("review.warn_on_commit", True)
+        )
+
+        async def op() -> str:
+            if warn:  # before the commit empties the index; never holds the commit back long
+                try:
+                    unreviewed.append(
+                        await asyncio.wait_for(self._unreviewed_staged(st), REVIEW_CHECK_S)
+                    )
+                except Exception:
+                    log.debug("commit: counting the unreviewed staged hunks failed", exc_info=True)
+            return await st.repo.commit(msg or None, amend=amend)
+
         def done(oid: str) -> None:
             self.pane.show_output("")
-            self.frame.set_status_message(f"{'Amended' if amend else 'Committed'} {oid[:7]}")
+            text = f"{'Amended' if amend else 'Committed'} {oid[:7]}"
+            if unreviewed and unreviewed[0]:  # a warning: the commit is made anyway
+                n = unreviewed[0]
+                text += f" — {n} unreviewed hunk{'s' if n != 1 else ''}"
+            self.frame.set_status_message(text, 8.0 if unreviewed and unreviewed[0] else 4.0)
             if on_done is not None:
                 on_done(oid)
 
-        self.run(
-            st,
-            st.repo.commit(msg or None, amend=amend),
-            label="Committing…",
-            done=done,
-        )
+        self.run(st, op(), label="Committing…", done=done)
+
+    async def _unreviewed_staged(self, st: RepoState) -> int:
+        """How many staged hunks are not marked reviewed (``review.*``); runs off the GUI
+        thread, with the state of the project loaded on demand."""
+        from untitled3000.services.review.reviewed import unreviewed_staged
+
+        diffs = await st.repo.diff(staged=True)
+        unreviewed, _total = await unreviewed_staged(self.app.review_state, diffs, st.repo.root)
+        return unreviewed
 
     def head_message(self, st: RepoState, then: Callable[[str | None], None]) -> None:
         self.hub.run(st, st.repo.head_message(), on_done=then, refresh=False)

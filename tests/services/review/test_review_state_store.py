@@ -310,3 +310,29 @@ def test_the_action_marks_and_unmarks(tmp_path: Path) -> None:
     asyncio.run(run())
     assert changed == [1, 1]
     svc.shutdown()
+
+
+def test_the_commit_warning_counts_staged_hunks_with_the_diff_tabs_keys(tmp_path: Path) -> None:
+    from untitled3000.core.gitdiff import parse_diff
+    from untitled3000.services.review.reviewed import unreviewed_staged
+
+    root = tmp_path / "proj"
+    svc = service(tmp_path, root)
+    facts = diff_facts(root)  # the same file the diff tab shows: hunks "B" and "K"
+    patch = (
+        b"diff --git a/src/a.py b/src/a.py\n--- a/src/a.py\n+++ b/src/a.py\n"
+        b"@@ -1,5 +1,5 @@\n a\n-b\n+B\n c\n d\n e\n"
+        b"@@ -9,4 +9,4 @@\n i\n j\n-k\n+K\n l\n"
+        b"diff --git a/img.png b/img.png\nBinary files a/img.png and b/img.png differ\n"
+    )
+    diffs = parse_diff(patch)
+
+    async def run() -> None:
+        assert await unreviewed_staged(svc, diffs, root) == (2, 2)
+        await ReviewedProvider(svc).annotate(facts)
+        set_hunks(svc, facts, [facts.hunks[0]], True)  # marked in the diff tab
+        assert await unreviewed_staged(svc, diffs, root) == (1, 2)
+        assert await unreviewed_staged(svc, [], root) == (0, 0)
+
+    asyncio.run(run())
+    svc.shutdown()

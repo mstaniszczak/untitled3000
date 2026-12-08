@@ -8,8 +8,11 @@ No wx. ``annotate`` / ``on_action`` run on the async loop; the commands call
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Sequence
+from pathlib import Path
 
+from untitled3000.core.gitdiff import FileDiff
 from untitled3000.core.review.annotations import DiffFacts, HunkAction, HunkAnnotation, HunkFacts
 from untitled3000.services.review.state_store import ReviewService
 
@@ -91,3 +94,34 @@ class ReviewedProvider:
         value = action == MARK
         set_hunks(self.service, facts, [hunk], value)
         return "Hunk marked reviewed" if value else "Hunk marked unreviewed"
+
+
+async def unreviewed_staged(
+    service: ReviewService, diffs: Sequence[FileDiff], repo_root: Path
+) -> tuple[int, int]:
+    """``(unreviewed, total)`` hunks of the staged diff ``diffs`` (``git diff --cached`` of
+    the repository at ``repo_root``), for the commit warning. The keys are the ones the diff
+    tab gives the same hunks (same ``-U3`` hunks, same texts, same project-relative path);
+    hashing runs on a worker thread and a project's state is loaded off the GUI thread."""
+
+    def keys_of() -> dict[str, list[str]]:
+        out: dict[str, list[str]] = {}
+        for fd in diffs:
+            if fd.binary:
+                continue
+            project, rel = service.locate(repo_root.joinpath(*fd.path.split("/")), fd.path)
+            for h in fd.hunks:
+                removed = [ln.text for ln in h.lines if ln.kind == "-"]
+                added = [ln.text for ln in h.lines if ln.kind == "+"]
+                if removed or added:
+                    out.setdefault(project, []).append(service.key_of(rel, removed, added))
+        return out
+
+    by_project = await asyncio.to_thread(keys_of)
+    unreviewed = total = 0
+    for project, keys in by_project.items():
+        await service.state(project)
+        done, count = service.counts(project, keys)
+        unreviewed += count - done
+        total += count
+    return unreviewed, total

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import threading
 from pathlib import Path
 
@@ -46,7 +47,7 @@ def diff_facts(
     )
 
 
-# -- the files ------------------------------------------------------------------------------
+# -- the files ----------
 def test_missing_file_is_an_empty_state(tmp_path: Path) -> None:
     assert len(store(tmp_path).load("p1")) == 0
 
@@ -111,7 +112,7 @@ def test_the_size_cap_applies_on_load(tmp_path: Path, monkeypatch: pytest.Monkey
     assert MAX_MARKS >= 10_000  # the real cap is generous
 
 
-# -- the service ----------------------------------------------------------------------------
+# -- the service ----------
 def test_locate_uses_the_project_root_and_its_id(tmp_path: Path) -> None:
     root = tmp_path / "proj"
     svc = service(tmp_path, root)
@@ -222,7 +223,7 @@ def test_states_load_once_off_the_calling_thread(tmp_path: Path) -> None:
     svc.shutdown()
 
 
-# -- one state for every diff of the same content -------------------------------------------------
+# -- one state for every diff of the same content ----------
 def test_the_same_hunk_has_one_key_in_every_diff(tmp_path: Path) -> None:
     root = tmp_path / "proj"
     svc = service(tmp_path, root)
@@ -335,4 +336,143 @@ def test_the_commit_warning_counts_staged_hunks_with_the_diff_tabs_keys(tmp_path
         assert await unreviewed_staged(svc, [], root) == (0, 0)
 
     asyncio.run(run())
+    svc.shutdown()
+
+
+# -- the repository is the project ----------
+def test_keys_follow_the_git_repository_not_the_open_roots(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "pkg").mkdir()
+    (repo / "pkg" / "a.py").write_text("x\n", encoding="utf-8")
+    file = repo / "pkg" / "a.py"
+    expect = (hp.project_id(repo.resolve()), "pkg/a.py")
+    for roots in ([], [repo], [repo / "pkg"], [repo / "pkg", repo]):
+        svc = ReviewService(store(tmp_path), lambda roots=roots: roots)
+        assert svc.locate(file, "a.py") == expect, roots
+    # a file that is gone (a deleted file's diff) still lands in the same place
+    svc = ReviewService(store(tmp_path), lambda: [])
+    assert svc.locate(repo / "pkg" / "gone.py", "x") == (expect[0], "pkg/gone.py")
+
+
+def test_outside_git_the_deepest_open_root_is_used(tmp_path: Path) -> None:
+    root = tmp_path / "plain"
+    (root / "sub").mkdir(parents=True)
+    (root / "sub" / "b.py").write_text("x\n", encoding="utf-8")
+    svc = ReviewService(store(tmp_path), lambda: [root, root / "sub"])
+    assert svc.locate(root / "sub" / "b.py", "b.py") == (
+        hp.project_id((root / "sub").resolve()),
+        "b.py",
+    )
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows spells paths in any case")
+def test_the_on_disk_case_is_used_on_windows(tmp_path: Path) -> None:
+    repo = tmp_path / "Repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "Pkg").mkdir()
+    (repo / "Pkg" / "A.py").write_text("x\n", encoding="utf-8")
+    svc = ReviewService(store(tmp_path), lambda: [])
+    shout = Path(str(repo).upper()) / "PKG" / "A.PY"
+    assert svc.locate(shout, "a.py") == svc.locate(repo / "Pkg" / "A.py", "a.py")
+    assert svc.locate(shout, "a.py")[1] == "Pkg/A.py"
+
+
+# -- an unreadable file is never overwritten ----------
+def test_a_read_error_is_retried(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    s = store(tmp_path)
+    s.save("p", ReviewState({"a" * 32: Mark(int(NOW))}))
+    monkeypatch.setattr(ss.time, "sleep", lambda _s: None)
+    real = Path.open
+    fails = [2]
+
+    def flaky(self: Path, *a: object, **k: object):  # type: ignore[no-untyped-def]
+        if self.name == "p.json" and fails[0] > 0:
+            fails[0] -= 1
+            raise PermissionError("sharing violation")
+        return real(self, *a, **k)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "open", flaky)
+    assert "a" * 32 in s.load("p")
+
+
+def test_an_unreadable_file_makes_the_project_read_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s = store(tmp_path)
+    s.save("p", ReviewState({"a" * 32: Mark(int(NOW))}))
+    before = s.path("p").read_bytes()
+    monkeypatch.setattr(ss.time, "sleep", lambda _s: None)
+    real = Path.open
+    locked = [True]
+
+    def locked_open(self: Path, *a: object, **k: object):  # type: ignore[no-untyped-def]
+        if self.name == "p.json" and locked[0]:
+            raise PermissionError("sharing violation")
+        return real(self, *a, **k)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "open", locked_open)
+    svc = ReviewService(s, lambda: [])
+    svc.load("p")
+    assert svc.set_reviewed("p", "f", ["b" * 32], True) == 1  # works in memory
+    svc.flush()
+    locked[0] = False
+    assert s.path("p").read_bytes() == before  # the real marks were not wiped
+    svc.shutdown()
+    assert s.path("p").read_bytes() == before
+
+
+# -- shutdown ----------
+def test_flush_is_bounded_and_goes_through_the_worker(tmp_path: Path) -> None:
+    svc = service(tmp_path, tmp_path)
+    svc.load("p")
+    gate = threading.Event()
+    threads: list[str] = []
+    real = svc.store.save
+
+    def slow(project: str, st: ReviewState) -> None:
+        threads.append(threading.current_thread().name)
+        gate.wait(5)
+        real(project, st)
+
+    svc.store.save = slow  # type: ignore[method-assign]
+    svc.set_reviewed("p", "f", ["a" * 32], True)
+    assert svc.flush(timeout=0.2) is False  # the rest of shutdown can go on
+    gate.set()
+    assert svc.flush(timeout=5) is True
+    assert threads and all(n.startswith("review-state") for n in threads)
+    svc.shutdown()
+
+
+# -- two editor processes ----------
+def test_two_processes_merge_their_marks(tmp_path: Path) -> None:
+    a, b = service(tmp_path, tmp_path), service(tmp_path, tmp_path)
+    a.load("p")
+    b.load("p")
+    k1, k2 = "1" * 32, "2" * 32
+    a.set_reviewed("p", "f", [k1], True)
+    a.flush()
+    b.set_reviewed("p", "f", [k2], True)  # b never saw k1
+    b.flush()
+    assert set(store(tmp_path).load("p")) == {k1, k2}
+    a.set_reviewed("p", "f", [k1], False)  # an unmark is not undone by the merge
+    a.flush()
+    assert set(store(tmp_path).load("p")) == {k2}
+    b.set_reviewed("p", "f", [k2], False)
+    b.flush()
+    assert set(store(tmp_path).load("p")) == set()
+    a.shutdown()
+    b.shutdown()
+
+
+def test_the_newer_time_wins_in_a_merge(tmp_path: Path) -> None:
+    k = "1" * 32
+    s = store(tmp_path)
+    s.save("p", ReviewState({k: Mark(int(NOW) + 500, "newer")}))
+    svc = service(tmp_path, tmp_path)
+    svc.load("p")
+    svc.loaded("p").mark(k, "older", NOW)  # type: ignore[union-attr]
+    svc._schedule("p")
+    svc.flush()
+    assert s.load("p").get(k) == Mark(int(NOW) + 500, "newer")
     svc.shutdown()

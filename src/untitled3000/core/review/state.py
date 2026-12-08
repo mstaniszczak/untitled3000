@@ -97,6 +97,15 @@ class ReviewState:
         marks = self._marks
         return sum(1 for k in keys if k in marks)
 
+    def items(self) -> list[tuple[str, Mark]]:
+        return list(self._marks.items())
+
+    def adopt(self, key: str, mark: Mark) -> None:
+        """Take over a mark another process saved (newer time wins); not a change to save."""
+        old = self._marks.get(key)
+        if old is None or mark.t > old.t:
+            self._marks[key] = mark
+
     def keys_of(self, path: str) -> list[str]:
         """The marked keys stored for file ``path``."""
         p = norm_path(path)

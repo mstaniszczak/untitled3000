@@ -23,6 +23,7 @@ import threading
 import time
 from collections.abc import Callable, Collection, Iterable
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import wait as wait_futures
 from pathlib import Path
 
 from untitled3000.core import history_policy as hp
@@ -40,6 +41,13 @@ log = logging.getLogger(__name__)
 #: a state file bigger than this is not read (it is moved to ``.bak``)
 MAX_FILE_BYTES = 16 * 1024 * 1024
 MAX_DEPTH = 6
+READ_TRIES = 4  # a read that fails with an OS error (a sharing violation) is retried
+READ_PAUSE_S = 0.15
+FLUSH_WAIT_S = 10.0  # the longest shutdown waits for the last saves
+
+
+class StoreUnreadable(OSError):
+    """The project's state file exists but cannot be read now (not "missing", not "bad")."""
 
 
 class ReviewStore:
@@ -56,6 +64,7 @@ class ReviewStore:
         """The state of ``project``; empty when there is none or the file is bad (then it
         is kept as ``.bak``). Old marks and marks beyond the cap are dropped (not saved
         until the next change)."""
+        self._probe(project)
         data = load_json(self.path(project), max_bytes=MAX_FILE_BYTES, max_depth=MAX_DEPTH)
         state = ReviewState.from_json(data) if data is not None else None
         if state is None:
@@ -65,6 +74,40 @@ class ReviewStore:
         state.prune_age(self.clock())
         state.cap(MAX_MARKS)
         return state
+
+    def _probe(self, project: str) -> None:
+        """Raise :class:`StoreUnreadable` when the file exists but cannot be opened after a
+        few tries — an empty state must not stand in for it (the next save would wipe the
+        real marks)."""
+        path = self.path(project)
+        error: OSError | None = None
+        for i in range(READ_TRIES):
+            try:
+                with path.open("rb") as f:
+                    f.read(1)
+                return
+            except FileNotFoundError:
+                return
+            except OSError as e:
+                error = e
+                if i + 1 < READ_TRIES:
+                    time.sleep(READ_PAUSE_S)
+        raise StoreUnreadable(f"{path}: {error}")
+
+    def read(self, project: str) -> ReviewState | None:
+        """The state on disk as it is now, for merging before a save: None when there is
+        none or it cannot be used (nothing is moved aside)."""
+        try:
+            self._probe(project)
+        except StoreUnreadable:
+            return None
+        data = load_json(
+            self.path(project),
+            max_bytes=MAX_FILE_BYTES,
+            max_depth=MAX_DEPTH,
+            on_bad=lambda _p, _why: None,
+        )
+        return ReviewState.from_json(data) if data is not None else None
 
     def save(self, project: str, state: ReviewState) -> None:
         atomic_write_json(self.path(project), state.to_json(), fsync=False)
@@ -88,6 +131,9 @@ class ReviewService:
         self._lock = threading.RLock()
         self._states: dict[str, ReviewState] = {}
         self._pending: set[str] = set()
+        self._removed: dict[str, set[str]] = {}  # unmarked since the last save (tombstones)
+        self._readonly: set[str] = set()  # unreadable file: never saved this session
+        self._repo_roots: dict[Path, Path | None] = {}
         self._pool: ThreadPoolExecutor | None = None
         self._load_lock = threading.Lock()
 
@@ -97,20 +143,46 @@ class ReviewService:
 
     # -- where a file belongs ----------
     def locate(self, worktree: Path | None, fallback: str) -> tuple[str, str]:
-        """``(project id, path relative to the project root)`` of a diff's file: the file
-        on disk under the deepest open project root; without one the id of "no project" and
-        the source's own ``fallback`` path."""
+        """``(review project id, path relative to the project root)`` of a diff's file.
+        The root is the git repository containing the file (so opening a sub-folder as
+        another project does not change any key), else the deepest open project root; the
+        file's on-disk spelling is used (Windows case), so every source names it alike.
+        Without a root: the id of "no project" and the source's own ``fallback`` path. The id
+        is :func:`~untitled3000.core.history_policy.project_id` of that root (the history's
+        own ids are not touched)."""
         if worktree is not None:
             try:
-                roots = list(self._roots())
-                root = hp.project_for(worktree, roots)
+                real = _real(worktree)
+                root = self.repo_root(real.parent)
+                if root is None:
+                    open_root = hp.project_for(real, [_real(r) for r in self._roots()])
+                    root = Path(open_root) if open_root is not None else None
                 if root is not None:
-                    rel = rel_under(str(worktree), root)
+                    rel = rel_under(str(real), str(root))
                     if rel:
                         return hp.project_id(root), norm_path(rel)
             except Exception:
                 log.exception("review state: locating %s failed", worktree)
         return hp.NOPROJECT_ID, norm_path(fallback)
+
+    def repo_root(self, directory: Path) -> Path | None:
+        """The nearest folder at or above ``directory`` holding ``.git`` (a folder or a
+        worktree / submodule file); remembered per folder."""
+        if directory in self._repo_roots:
+            return self._repo_roots[directory]
+        found: Path | None = None
+        for d in (directory, *directory.parents):
+            if d in self._repo_roots:
+                found = self._repo_roots[d]
+                break
+            try:
+                if (d / ".git").exists():
+                    found = d
+                    break
+            except OSError:
+                break
+        self._repo_roots[directory] = found
+        return found
 
     def key_of(self, path: str, removed: Iterable[str], added: Iterable[str]) -> str:
         return hunk_key(path, tuple(removed), tuple(added))
@@ -130,7 +202,18 @@ class ReviewService:
             with self._lock:
                 st = self._states.get(project)
             if st is None:
-                st = self.store.load(project)
+                try:
+                    st = self.store.load(project)
+                except StoreUnreadable as e:
+                    log.warning(
+                        "review state: %s cannot be read; marks of this project are not "
+                        "saved in this session (%s)",
+                        project,
+                        e,
+                    )
+                    st = ReviewState()
+                    with self._lock:
+                        self._readonly.add(project)
                 with self._lock:
                     st = self._states.setdefault(project, st)
             return st
@@ -165,7 +248,13 @@ class ReviewService:
             st = self._states.get(project)
             if st is None:
                 raise ValueError("The reviewed state is not loaded yet")
-            n = st.mark_all(keys, path, self.clock()) if value else st.unmark_all(keys)
+            dead = self._removed.setdefault(project, set())
+            if value:
+                n = st.mark_all(keys, path, self.clock())
+                dead.difference_update(keys)
+            else:
+                n = st.unmark_all(keys)
+                dead.update(keys)
             if n or st.dirty:
                 self._schedule(project)
         if n and self.changed is not None:
@@ -177,7 +266,9 @@ class ReviewService:
         that knows the keys of *every* current diff (nothing calls it on its own)."""
         with self._lock:
             st = self._states.get(project)
+            gone = [k for k in st if k not in live] if st is not None else []
             n = st.prune(live) if st is not None else 0
+            self._removed.setdefault(project, set()).update(gone)
             if n:
                 self._schedule(project)
             return n
@@ -198,35 +289,72 @@ class ReviewService:
                 self._pending.discard(project)
 
     def _save(self, project: str) -> None:
+        """Worker thread. Merges with the file on disk first (another editor process may
+        have saved marks): the union, the newer time wins, what this process unmarked since
+        its last save stays removed. Marks the other process added are not read into this
+        process's memory (they show next session); one this process loaded and the other
+        unmarked comes back when this one saves — documented limitation."""
         with self._lock:
             self._pending.discard(project)
             st = self._states.get(project)
-            if st is None or not st.dirty:
+            if st is None or not st.dirty or project in self._readonly:
                 return
             st.dirty = False
-            snapshot = ReviewState.from_json(st.to_json())
-        if snapshot is None:
-            return
+            mine = st.items()
+            dead = set(self._removed.get(project, ()))
         try:
-            self.store.save(project, snapshot)
+            merged = self.store.read(project) or ReviewState()
+            for k in dead:
+                merged.unmark(k)
+            for k, m in mine:
+                merged.adopt(k, m)
+            merged.prune_age(self.clock())
+            merged.cap(MAX_MARKS)
+            self.store.save(project, merged)
         except Exception:
             log.exception("review state: saving %s failed", project)
             with self._lock:
                 st.dirty = True
+            return
+        with self._lock:  # saved: those tombstones are done
+            self._removed.setdefault(project, set()).difference_update(dead)
 
-    def flush(self) -> None:
-        """Save what is pending now (blocking: tests, shutdown)."""
+    def flush(self, timeout: float = FLUSH_WAIT_S) -> bool:
+        """Save what is pending, through the worker (never two saves of a project at once),
+        waiting at most ``timeout`` s. False (logged) when it did not finish."""
         with self._lock:
-            pool = self._pool
             projects = [p for p, st in self._states.items() if st.dirty]
-        if pool is not None:
-            pool.submit(lambda: None).result(timeout=30)  # the queue drained
-        for p in projects:
-            self._save(p)
+            if projects and self._pool is None:
+                self._pool = ThreadPoolExecutor(1, thread_name_prefix="review-state")
+            pool = self._pool
+        if pool is None:
+            return True
+        try:
+            futures = [pool.submit(self._save, p) for p in projects]
+            futures.append(pool.submit(lambda: None))  # behind every queued save
+        except RuntimeError:
+            return True
+        _done, not_done = wait_futures(futures, timeout=timeout)
+        if not_done:
+            log.warning("review state: the last saves did not finish within %.0f s", timeout)
+            return False
+        return True
 
     def shutdown(self) -> None:
         self.flush()
         with self._lock:
             pool, self._pool = self._pool, None
         if pool is not None:
-            pool.shutdown(wait=True)
+            pool.shutdown(wait=False, cancel_futures=True)
+
+
+def _real(path: str | os.PathLike[str]) -> Path:
+    """``path`` as spelt on disk (symlinks resolved); a missing file keeps its name under
+    its resolved folder."""
+    p = Path(path)
+    try:
+        if p.exists():
+            return Path(os.path.realpath(p))
+        return Path(os.path.realpath(p.parent)) / p.name
+    except OSError:
+        return p

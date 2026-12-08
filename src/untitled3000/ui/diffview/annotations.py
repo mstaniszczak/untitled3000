@@ -122,6 +122,8 @@ class AnnotationChannel:
         self.actions = 0  # actions routed to providers (tests)
         #: called (GUI thread) when :attr:`counts` changed — the status bar field follows
         self.on_counts: Callable[[], None] | None = None
+        #: ``review.mark_file`` opened the folded hunks and waits for a second press
+        self.folds_shown = False
         self._seq = itertools.count(1)
         self._busy: set[tuple[str, int, str]] = set()
         self._sub = registry.subscribe(self._on_changed)
@@ -158,6 +160,7 @@ class AnnotationChannel:
         """The init of ``run``'s document goes out as ``version``: it becomes the current
         run (the previous one ends); returns the ``annotations`` field of the init."""
         old = self.current
+        self.folds_shown = False
         if old is not None and old is not run:
             self._end(old)
         self.current = run
@@ -212,6 +215,16 @@ class AnnotationChannel:
     def merged_hunk(self, index: int) -> MergedHunk | None:
         run = self.current
         return run.by_hunk.get(index) if run is not None else None
+
+    def collapsed_count(self) -> int:
+        """How many hunks of the shown document a provider collapsed (the user may have
+        opened some since: the page knows)."""
+        run = self.current
+        return sum(1 for m in run.merged if m.collapsed is not None) if run is not None else 0
+
+    def open_folds(self) -> None:
+        """Ask the page to open every folded hunk (``review.mark_file`` shows them first)."""
+        self.ctl.send({"op": "openFolds"})
 
     def keys(self) -> list[str]:
         """The content keys of the shown document's hunks that have a reviewed state."""

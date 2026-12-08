@@ -54,6 +54,10 @@ def test_keys_resolve_while_the_diff_page_has_focus() -> None:
         ("ctrl+k", "ctrl+shift+s"): "diff.unstage_selection",
         ("ctrl+k", "ctrl+z"): "diff.discard_selection",
         ("f12",): "diff.open_in_editor",
+        ("ctrl+k", "ctrl+m"): "review.mark_hunk",
+        ("ctrl+k", "ctrl+shift+m"): "review.unmark_hunk",
+        ("ctrl+k", "ctrl+j"): "review.next_unreviewed",
+        ("ctrl+k", "ctrl+shift+j"): "review.prev_unreviewed",
     }
     for focused, editor in ((True, False), (False, True)):
         ctx = {"diff_focus": focused, "editor_focus": editor, "has_open_views": True}

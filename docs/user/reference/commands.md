@@ -449,10 +449,10 @@ Every feature is a named command. Run it from the command palette (**Ctrl+Shift+
 |---|---|---|---|---|---|
 | `review.clear_file` | Review: Clear File Review |  |  | window | Take the reviewed mark off every hunk of the active diff tab's file. |
 | `review.mark_file` | Review: Mark File Reviewed |  |  | window | Mark every hunk of the active diff tab's file as reviewed. |
-| `review.mark_hunk` | Review: Mark Hunk Reviewed |  |  | window | Mark the hunk at the cursor of the active diff tab as reviewed. The mark follows the hunk's content (not its place): it shows in every diff of the same change, and a hunk whose changed lines differ is unreviewed again. |
-| `review.next_unreviewed` | Review: Next Unreviewed Hunk |  |  | window | Move the active diff tab's cursor to the next hunk not marked reviewed (wraps round; the status bar says which one). Clicking the "N/M reviewed" status field does the same. |
-| `review.prev_unreviewed` | Review: Previous Unreviewed Hunk |  |  | window | Move the active diff tab's cursor to the previous hunk not marked reviewed. |
-| `review.unmark_hunk` | Review: Mark Hunk Unreviewed |  |  | window | Take the reviewed mark off the hunk at the cursor of the active diff tab. |
+| `review.mark_hunk` | Review: Mark Hunk Reviewed | `Ctrl+K, Ctrl+M` |  | window | Mark the hunk at the cursor of the active diff tab as reviewed. The mark follows the hunk's content (not its place): it shows in every diff of the same change, and a hunk whose changed lines differ is unreviewed again. |
+| `review.next_unreviewed` | Review: Next Unreviewed Hunk | `Ctrl+K, Ctrl+J` |  | window | Move the active diff tab's cursor to the next hunk not marked reviewed (wraps round; the status bar says which one). Clicking the "N/M reviewed" status field does the same. |
+| `review.prev_unreviewed` | Review: Previous Unreviewed Hunk | `Ctrl+K, Ctrl+Shift+J` |  | window | Move the active diff tab's cursor to the previous hunk not marked reviewed. |
+| `review.unmark_hunk` | Review: Mark Hunk Unreviewed | `Ctrl+K, Ctrl+Shift+M` |  | window | Take the reviewed mark off the hunk at the cursor of the active diff tab. |
 
 ## `sidebar.*`
 

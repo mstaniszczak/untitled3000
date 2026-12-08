@@ -129,9 +129,7 @@ async def unreviewed_staged(
     for fd in diffs:
         if fd.binary or read_index is None:
             continue
-        if any(
-            not ln.content.isascii() for h in fd.hunks for ln in h.lines if ln.kind != " "
-        ):
+        if any(not ln.content.isascii() for h in fd.hunks for ln in h.lines if ln.kind != " "):
             data = await read_index(fd.path)
             encodings[fd.path] = decode_bytes(data, fallback)[1] if data else "utf-8"
 

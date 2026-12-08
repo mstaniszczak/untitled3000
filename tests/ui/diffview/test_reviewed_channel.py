@@ -256,3 +256,41 @@ def test_the_setting_off_means_no_annotations(runtime: AsyncRuntime, tmp_path: P
         assert rig.tabs[0].host.statuses[-1] == "The diff is not annotated yet"
     finally:
         rig.close()
+
+
+def test_mark_hunk_says_when_nothing_changed(rig: Rig) -> None:
+    rig.start()
+    h = rig.tabs[0]
+    h.init()
+    cursor_in(h, 0)
+    reviewed.mark_hunk(rig.tab(), False)
+    assert h.host.statuses[-1] == "Hunk is not marked reviewed"
+    reviewed.mark_hunk(rig.tab(), True)
+    h.pump(lambda: counts(h) == (1, 2))
+    h.pump(lambda: by_hunk(h.last_annotations()["hunks"])[0]["reviewed"] is True)
+    reviewed.mark_hunk(rig.tab(), True)
+    assert h.host.statuses[-1] == "Hunk is already reviewed"
+
+
+def test_mark_file_shows_folded_hunks_first(runtime: AsyncRuntime, tmp_path: Path) -> None:
+    from tests.fake_review import FakeProvider
+
+    rig = Rig(runtime, tmp_path)
+    try:
+        h = rig.tabs[0]
+        h.registry.register(FakeProvider("fold"), order=20)  # collapses hunk 1
+        rig.start()
+        h.init()
+        reviewed.mark_file(rig.tab(), True)
+        assert h.host.statuses[-1].startswith("A folded hunk shown")
+        assert {"op": "openFolds"} in h.sent
+        h.settle()
+        assert counts(h) == (0, 2)  # nothing marked unseen
+        reviewed.mark_file(rig.tab(), True)  # the second press acts
+        h.pump(lambda: counts(h) == (2, 2))
+        reviewed.mark_file(rig.tab(), False)  # unmarking needs no look
+        h.pump(lambda: counts(h) == (0, 2))
+        reviewed.mark_file(rig.tab(), True)  # a fresh look is needed after the pair
+        assert h.host.statuses[-1].startswith("A folded hunk shown")
+    finally:
+        rig.close()

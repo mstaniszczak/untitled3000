@@ -40,19 +40,26 @@ a reviewed hunk shows *✓ Reviewed* and **Mark unreviewed**.
   a mark.)
 - **Pull / merge requests.** The mark is local to this editor. It does not touch GitHub's
   per-file *Viewed* checkbox.
-- **Commands** (no default keys; bind them in your keymap): `review.mark_hunk` /
-  `review.unmark_hunk` act on the hunk at the diff's cursor, `review.mark_file` /
-  `review.clear_file` on every hunk of the diff, `review.next_unreviewed` /
-  `review.prev_unreviewed` move the cursor to the next / previous unreviewed hunk (wrapping
-  round). Context keys for your own bindings: `review_hunk`, `review_unreviewed`.
+- **Commands.** `review.mark_hunk` / `review.unmark_hunk` act on the hunk at the diff's cursor
+  (**Ctrl+K Ctrl+M** / **Ctrl+K Ctrl+Shift+M**), `review.next_unreviewed` /
+  `review.prev_unreviewed` move the cursor to the next / previous unreviewed hunk, wrapping
+  round (**Ctrl+K Ctrl+J** / **Ctrl+K Ctrl+Shift+J**). The keys work only while a diff tab has
+  the focus. `review.mark_file` / `review.clear_file` (no keys) mark / unmark every hunk of the
+  diff; if the review assist folded some hunks, the first `review.mark_file` only opens them
+  and says so — look, then run it again. Context keys for your own bindings: `review_hunk`,
+  `review_unreviewed`.
 - **Status bar.** While a diff tab is active the field *N/M reviewed* counts its hunks;
   clicking it goes to the next unreviewed hunk. It is hidden without a diff tab.
 - **Commit warning.** After a commit the status bar says how many of the hunks you staged
   were not marked reviewed ("Committed abc1234 — 3 unreviewed hunks"). It never blocks the
-  commit; `review.warn_on_commit` (default `true`) turns it off.
-- **Where it is kept.** In the editor's data folder, one small file per project
-  (`review/<project>.json`); marks not seen for 90 days are forgotten. Files you did not open
-  as a project are kept together under "no project".
+  commit; `review.warn_on_commit` (default `true`) turns it off. A staged diff of more than
+  5 MB is not checked ("too large to check").
+- **Where it is kept.** In the editor's data folder, one small file per git repository
+  (`review/<id>.json`); marks not seen for 90 days are forgotten. It does not matter which
+  folder you opened: a file belongs to the repository that contains it (outside git, to the
+  deepest open project folder; otherwise to "no project"). Two editor windows or processes
+  merge their marks when they save; if one process unmarks a hunk the other still holds in
+  memory, the other's next save can bring it back.
 
 ## Cosmetic changes, renames and moved code
 

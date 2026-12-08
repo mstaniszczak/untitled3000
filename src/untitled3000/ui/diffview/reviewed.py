@@ -84,9 +84,14 @@ def mark_hunk(tab: TabLike | None, value: bool) -> None:
     if m is None or m.reviewed is None or m.key is None:
         _say(tab, "Nothing to review in this hunk")
         return
+    if m.reviewed == value:
+        _say(tab, "Hunk is already reviewed" if value else "Hunk is not marked reviewed")
+        return
     n = _set(tab, facts, [m.key], value)
-    if n >= 0:
+    if n > 0:
         _say(tab, ("Hunk marked reviewed" if value else "Hunk marked unreviewed"))
+    elif n == 0:
+        _say(tab, "Hunk is already reviewed" if value else "Hunk is not marked reviewed")
 
 
 def mark_file(tab: TabLike | None, value: bool) -> None:
@@ -103,6 +108,18 @@ def mark_file(tab: TabLike | None, value: bool) -> None:
     if not keys:
         _say(tab, "Nothing to review in this diff")
         return
+    folded = ch.collapsed_count() if value else 0
+    if folded and not ch.folds_shown:
+        # nothing is marked reviewed unseen: show the folded hunks, act on the second press
+        ch.folds_shown = True
+        ch.open_folds()
+        _say(
+            tab,
+            f"{'A folded hunk' if folded == 1 else f'{folded} folded hunks'} shown: "
+            "check them, then press again to mark the file reviewed",
+        )
+        return
+    ch.folds_shown = False
     n = _set(tab, facts, keys, value)
     if n >= 0:
         what = "marked reviewed" if value else "marked unreviewed"

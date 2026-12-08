@@ -161,6 +161,7 @@ Additive to the [diff view protocol](diffview.md#page---host-protocol).
 - `init` gains `annotations`: the merged list of the document, when every provider answered
   before the init went out (the controller waits for the annotations like for the syntax
   colours, at most `STYLE_WAIT` = 150 ms); else `[]` and the rest follows.
+- `{"op": "openFolds"}` — open every folded hunk (no reply).
 - `{"op": "annotations", "version": int, "hunks": [...]}` — the **whole** merged list of
   document `version` (not a delta), sent when a provider answers after the init, when a
   provider runs again (`changed`, an action) or a provider leaves. The page drops one for
@@ -264,15 +265,23 @@ already gets the channel like every diff tab.
 **Hunk key** (a contract): `sha256("u3k-review-hunk-v1 " + part(path) + "-" + n + " " +
 part(removed line)... + "+" + m + " " + part(added line)...)`, first 32 hex digits, where
 `part(s)` = `len(utf8(s)) ":" utf8(s)` and `path` is relative to the deepest open project root
-(`/` separators; without a root: the source's own path). No line numbers, no context. A
+(`/` separators, spelt as on disk) — the **git repository** containing the file, else the
+deepest open project root, else the source's own path; opening a sub-folder in another window
+changes nothing. No line numbers, no context. A
 diff's file comes from `DiffFacts.worktree` (so an agent diff, which names a file by its base
 name, still gets the same key); hunks with no changed line get no annotation.
 
-**Store file** (a contract): `<user data>/review/<project-id>.json`, the project id of the
-local history (`core.history_policy.project_id`, `_noproject` without a root):
+**Store file** (a contract): `<user data>/review/<id>.json`, where `<id>` is
+`core.history_policy.project_id` of that repository / root (`_noproject` without one; the
+local history's own ids are untouched):
 `{"version": 1, "hunks": {"<key>": {"t": <unix seconds, marked or last seen>, "p": "<path>"}}}`.
 Written atomically; a file that is corrupt, not version 1, nested too deep or over 16 MB is
-moved to `<project-id>.json.bak` and the project starts empty. On load marks older than 90
+moved to `<id>.json.bak` and the project starts empty. A file that exists but cannot be read
+(OS error after 4 tries) makes the project read-only for the session: marks live in memory
+and are never saved over it. A save reads the file again and merges: union of marks, newer
+time wins, keys this process unmarked since its last save stay removed (tombstones);
+marks added by another process are not loaded into this one's memory. The last save at exit
+runs through the worker, waiting at most 10 s. On load marks older than 90
 days and beyond 50 000 (oldest first) are dropped; a mark seen in a shown diff is refreshed
 once a day. `ReviewState.prune(live)` exists for a caller that knows the keys of *every*
 current diff; nothing calls it, because one diff cannot tell (a hunk marked in an agent diff
@@ -286,7 +295,16 @@ context keys read that — no rescan, no hashing on the GUI thread.
 `review.warn_on_commit`, inside the commit's coroutine (so off the GUI thread) and before the
 commit empties the index: `git diff --cached -U3` → `unreviewed_staged` (keys hashed on a
 worker thread, the project's state loaded on demand) with a 5 s limit (`REVIEW_CHECK_S`),
-then the commit; the status message says "— N unreviewed hunks". A failure is only logged.
+then the commit; the status message says "— N unreviewed hunks". A failure is only logged. A
+file with non-ASCII changed lines is decoded with the encoding the diff tab detects for the
+staged file (`core.diffdoc.line_text`), so the keys match; over 5 MB of changed lines the check
+is skipped ("too large to check"); on a timeout the hashing thread is told to stop.
+
+**`review.mark_file` and folds.** Like the line operations, it never marks unseen hunks:
+when a provider collapsed hunks, the first call sends the page `{"op": "openFolds"}` (opens
+every folded hunk) and a status message; the second call acts (`AnnotationChannel.folds_shown`,
+reset by a new document). **Keys** (diff tab only, `diff_focus`): Ctrl+K Ctrl+M mark hunk,
+Ctrl+K Ctrl+Shift+M unmark, Ctrl+K Ctrl+J / Ctrl+K Ctrl+Shift+J next / previous unreviewed.
 
 **Tests.** `tests/core/test_review_state.py`, `tests/services/review/test_review_state_store.py`,
 `tests/ui/diffview/test_reviewed_channel.py` (real provider, no window); scenario GUI tests

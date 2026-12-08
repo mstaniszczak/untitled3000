@@ -164,6 +164,9 @@
       case "find":
         onFind(msg.action);
         break;
+      case "openFolds":
+        openAllFolds();
+        break;
       case "compose":
         selectionComment(); // diff.comment_selection: like the c key
         break;
@@ -502,6 +505,23 @@
       setHunkOpen(i, true);
     });
     refreshBlocks();
+  }
+
+  /** review.mark_file: every folded hunk opens, so nothing is marked reviewed unseen. */
+  function openAllFolds() {
+    if (!S.L) return;
+    var seen = {};
+    var n = 0;
+    Object.keys(S.hidden).forEach(function (l) {
+      var h = S.hidden[l];
+      if (seen[h]) return;
+      seen[h] = true;
+      n++;
+      setHunkOpen(h, true);
+    });
+    if (!n) return;
+    refreshBlocks();
+    decorate();
   }
 
   /** The user folded a hunk: the cursor leaves its lines, a selection over them is dropped. */

@@ -28,3 +28,11 @@ def test_headings_from_parsing_match_the_render() -> None:
     )
     assert headings(text) == render(text).headings
     assert [h.slug for h in headings(text)][-1] == "top-1"  # unique slugs as in the render
+
+
+def test_line_numbers_ignore_unicode_separators() -> None:
+    r"""Only \n, \r\n and \r break lines (as in the editor); \x0c and U+2028 do not."""
+    text = "intro\x0c\u2028still line 0\n# Title\n\n## Sub\n"
+    syms = markdown_outline(text)
+    assert syms[0].selection_range.start.line == 1
+    assert syms[0].children[0].selection_range.start.line == 3

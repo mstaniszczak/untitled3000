@@ -21,14 +21,11 @@ selections, folds and the scroll position stay where they were.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 from untitled3000.core.line_changes import diff_blocks
-
-_LINE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")
-_EOL = re.compile(r"\r\n|\r|\n")
+from untitled3000.core.lines import LINE_BREAK, content_lines
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,7 +40,7 @@ class Edit:
 def split_lines_keepends(text: str) -> list[str]:
     """Lines *with* their terminators (``\\r\\n``, ``\\r`` or ``\\n``, as Scintilla splits
     them); ``"".join(result) == text``."""
-    return _LINE.findall(text)
+    return content_lines(text, keepends=True)
 
 
 def _common_prefix(a: str, b: str) -> int:
@@ -129,7 +126,7 @@ def apply_edits(old: str, edits: Iterable[Edit]) -> str:
 def line_ending_of(text: str) -> str | None:
     """The one line ending ``text`` uses (``"\\n"``, ``"\\r\\n"`` or ``"\\r"``); None when it
     has none or mixes them."""
-    found = set(_EOL.findall(text))
+    found = set(LINE_BREAK.findall(text))
     return found.pop() if len(found) == 1 else None
 
 
@@ -137,6 +134,6 @@ def match_line_endings(original: str, new: str) -> str:
     """``new`` with the line endings of ``original`` when ``original`` uses only one kind;
     otherwise (mixed, or a single line) ``new`` unchanged."""
     eol = line_ending_of(original)
-    if eol is None or not _EOL.search(new) or line_ending_of(new) == eol:
+    if eol is None or not LINE_BREAK.search(new) or line_ending_of(new) == eol:
         return new
-    return _EOL.sub(eol, new)
+    return LINE_BREAK.sub(eol, new)

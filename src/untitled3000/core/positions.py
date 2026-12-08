@@ -16,14 +16,15 @@ Line terminators follow LSP and Scintilla: ``\\r\\n``, ``\\r`` and ``\\n`` — n
 from __future__ import annotations
 
 import bisect
-import re
 from typing import Literal
+
+from untitled3000.core.lines import LINE_BREAK, split_lines
+
+__all__ = ["LINE_BREAK", "split_lines"]  # re-exports of core.lines
 
 type Encoding = Literal["utf-8", "utf-16", "utf-32"]
 
 ENCODINGS: tuple[Encoding, ...] = ("utf-8", "utf-16", "utf-32")
-
-LINE_BREAK = re.compile(r"\r\n|\r|\n")
 
 
 def length(s: str, encoding: Encoding) -> int:
@@ -101,21 +102,10 @@ def advance(line: int, col: int, text: str, encoding: Encoding = "utf-8") -> tup
     return line + breaks, length(text[tail:], encoding)
 
 
-def split_lines(text: str) -> list[str]:
-    """Lines of ``text`` without terminators; always at least one (possibly empty) line."""
-    return LINE_BREAK.split(text)
-
-
 def split_lines_keepends(text: str) -> list[str]:
     """Lines *with* terminators; the last element is the text after the last break
     (possibly empty), so ``"a\\n"`` → ``["a\\n", ""]`` and ``""`` → ``[""]``."""
-    out: list[str] = []
-    start = 0
-    for m in LINE_BREAK.finditer(text):
-        out.append(text[start : m.end()])
-        start = m.end()
-    out.append(text[start:])
-    return out
+    return split_lines(text, keepends=True)
 
 
 def strip_eol(line: str) -> str:

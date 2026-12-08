@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from untitled3000.core.gitdiff import DiffLine
+from untitled3000.core.lines import content_lines
 from untitled3000.core.review_lines import LineMap, find_diff_line, old_line_outside_hunks
 from untitled3000.services.forge.errors import (
     BranchNotPushed,
@@ -711,7 +712,7 @@ class ForgeRepo(ABC):
         text = await self._text_at(commit, path)
         if text is None:
             return None
-        rows = text.splitlines()
+        rows = content_lines(text)
         return rows[line - 1] if 0 < line <= len(rows) else None
 
     async def suggestion_edit(
@@ -733,7 +734,7 @@ class ForgeRepo(ABC):
         if loc.line is None:
             raise ForgeException(f"cannot place the suggestion: {loc.reason}")
         current = await self._current_text(loc.path, text) or ""
-        count = len(current.splitlines())
+        count = len(content_lines(current))
         return suggestion_edit(
             loc.path,
             s,

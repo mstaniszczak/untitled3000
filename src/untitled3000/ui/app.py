@@ -40,6 +40,7 @@ from untitled3000.core.wsl import Distro
 if TYPE_CHECKING:
     from untitled3000.services.agent_changes import AgentChanges
     from untitled3000.services.local_history.recorder import HistoryRecorder
+    from untitled3000.services.review import ProviderRegistry
     from untitled3000.ui.main_frame import MainFrame
 
 log = logging.getLogger(__name__)
@@ -188,6 +189,7 @@ class Application:
         self.windows: list[MainFrame] = []
         self._history_recorder: HistoryRecorder | None = None
         self._agent_changes: AgentChanges | None = None
+        self._review_providers: ProviderRegistry | None = None
         #: the open project roots for the history's threads (made on the GUI thread)
         self._history_roots_snapshot: tuple[Path, ...] = ()
         self.recent_commands: list[str] = []
@@ -498,6 +500,19 @@ class Application:
                 git_runner=git_runner,
             )
         return svc
+
+    @property
+    def review_providers(self) -> ProviderRegistry:
+        """The review assist's annotation providers (``docs/dev/review-assist.md``), made
+        when the first diff tab asks: nothing of it is imported at startup."""
+        reg = self._review_providers
+        if reg is None:
+            from untitled3000.services.review import ProviderRegistry
+            from untitled3000.ui.review_assist import install_providers
+
+            reg = self._review_providers = ProviderRegistry()
+            install_providers(self, reg)
+        return reg
 
     def _history_corrupt_found(self, root: str, index: Path) -> None:
         """A project's own history index is damaged (any thread): ask on the GUI thread."""

@@ -1,0 +1,165 @@
+/*
+ * Untitled 3000 — the review assist's part of the diff page: per-hunk annotations (badges,
+ * a collapsed state, notes, the reviewed state, actions) as HTML strings, no DOM. Contract:
+ * docs/dev/review-assist.md ("Messages", "The page"). Plain JS, no build step; loaded after
+ * model.js and before diff.js (window.DiffReview), and by the node tests (module.exports).
+ *
+ * Every text here may come from an agent: it is escaped (DiffModel.esc) wherever it goes —
+ * element text, title and data attributes — and never used as HTML. Ids and kinds that end
+ * up in classes / data attributes must be tokens ([a-z0-9][a-z0-9_.-]*), else they are
+ * dropped (ids) or replaced (kinds: "info").
+ */
+(function (root) {
+  "use strict";
+
+  var M = typeof module === "object" && module.exports ? require("./model.js") : root.DiffModel;
+  var esc = M.esc;
+  var TOKEN = /^[a-z0-9][a-z0-9_.-]{0,47}$/;
+  var KEY = /^[A-Za-z0-9_.:+\/=-]{1,128}$/;
+  // what the host caps texts to (core/review/annotations.py), checked again here
+  var MAX_SHORT = 48;
+  var MAX_TOOLTIP = 300;
+  var MAX_SUMMARY = 120;
+  var MAX_NOTE = 4000;
+  var MAX_BADGES = 6;
+  var MAX_NOTES = 20;
+  var MAX_ACTIONS = 4;
+  var AUTHORS = { agent: "Agent" };
+
+  function str(v, max) {
+    if (typeof v !== "string") return "";
+    return v.length > max ? v.slice(0, max - 1) + "…" : v;
+  }
+
+  function token(v) {
+    return typeof v === "string" && TOKEN.test(v) ? v : "";
+  }
+
+  function list(v, max) {
+    return Array.isArray(v) ? v.slice(0, max) : [];
+  }
+
+  /** One hunk's annotations from the host's wire form, checked; null: not usable. */
+  function normalizeOne(a, nHunks) {
+    if (!a || typeof a !== "object") return null;
+    var h = a.hunk;
+    if (typeof h !== "number" || h !== Math.floor(h) || h < 0 || h >= nHunks) return null;
+    var out = {
+      hunk: h,
+      key: typeof a.key === "string" && KEY.test(a.key) ? a.key : null,
+      badges: [],
+      collapsed: typeof a.collapsed === "string" ? str(a.collapsed, MAX_SUMMARY) || "collapsed" : null,
+      notes: [],
+      reviewed: a.reviewed === true ? true : a.reviewed === false ? false : null,
+      actions: [],
+    };
+    list(a.badges, MAX_BADGES).forEach(function (b) {
+      var text = b && str(b.text, MAX_SHORT);
+      if (text) out.badges.push({ kind: token(b.kind) || "info", text: text, tooltip: str(b.tooltip, MAX_TOOLTIP) });
+    });
+    list(a.notes, MAX_NOTES).forEach(function (n) {
+      var text = n && str(n.text, MAX_NOTE);
+      if (text) out.notes.push({ author: token(n.author) || "agent", text: text, outdated: n.outdated === true });
+    });
+    list(a.actions, MAX_ACTIONS).forEach(function (x) {
+      var label = x && str(x.label, MAX_SHORT);
+      if (label && token(x.provider) && token(x.id)) {
+        out.actions.push({ provider: x.provider, id: x.id, label: label, tooltip: str(x.tooltip, MAX_TOOLTIP) });
+      }
+    });
+    return out;
+  }
+
+  /** The `annotations` list → {hunk index: annotation}; entries for hunks the document does
+   *  not have, and malformed ones, are dropped (the last one of a hunk wins). */
+  function normalize(hunks, nHunks) {
+    var out = {};
+    (Array.isArray(hunks) ? hunks : []).forEach(function (a) {
+      var n = normalizeOne(a, nHunks);
+      if (n) out[n.hunk] = n;
+    });
+    return out;
+  }
+
+  /** What remembers the user's Show / Collapse of a hunk across refreshes: the content key,
+   *  else the hunk's header. */
+  function openKey(ann, header) {
+    return ann && ann.key ? "k:" + ann.key : "h:" + (header || "");
+  }
+
+  /** The hunk is folded into its header row (collapsed by a provider, not shown by the user). */
+  function folded(ann, open) {
+    return !!(ann && ann.collapsed !== null && !open);
+  }
+
+  function attr(name, value) {
+    return value ? " " + name + '="' + esc(value) + '"' : "";
+  }
+
+  function authorLabel(author) {
+    return Object.prototype.hasOwnProperty.call(AUTHORS, author) ? AUTHORS[author] : author;
+  }
+
+  /** The hunk header's middle part: the reviewed state, the badges and (folded) the summary. */
+  function headHtml(ann, open) {
+    if (!ann) return "";
+    var h = "";
+    if (ann.reviewed === true) h += '<span class="badge ok rv-state" title="You marked this hunk reviewed">✓ Reviewed</span>';
+    else if (ann.reviewed === false) h += '<span class="badge rv-state rv-no" title="Not reviewed yet">Not reviewed</span>';
+    ann.badges.forEach(function (b) {
+      h += '<span class="badge rv-b k-' + b.kind + '"' + attr("title", b.tooltip) + ">" + esc(b.text) + "</span>";
+    });
+    if (folded(ann, open)) h += '<span class="rv-sum"' + attr("title", ann.collapsed) + ">" + esc(ann.collapsed) + "</span>";
+    return h ? '<span class="rv">' + h + "</span>" : "";
+  }
+
+  /** The hunk header's buttons of the review assist: Show / Collapse, then the providers'
+   *  actions (data-p: provider, data-id: action — both tokens). */
+  function actsHtml(ann, open, i) {
+    if (!ann) return "";
+    var at = ' data-h="' + (i | 0) + '"';
+    var h = "";
+    if (ann.collapsed !== null) {
+      h += open
+        ? '<button type="button" class="act rv-toggle" data-a="hunk-toggle"' + at + ' title="Fold this hunk into its header again">Collapse</button>'
+        : '<button type="button" class="act rv-toggle" data-a="hunk-toggle"' + at + ' title="Show the lines of this hunk">Show lines</button>';
+    }
+    ann.actions.forEach(function (x) {
+      h += '<button type="button" class="act rv-act" data-a="hunk-action"' + at + ' data-p="' + esc(x.provider) + '" data-id="' + esc(x.id) + '"' + attr("title", x.tooltip) + ">" + esc(x.label) + "</button>";
+    });
+    return h;
+  }
+
+  /** The notes under a hunk, in the look of a review thread — labelled by author kind, local
+   *  only (never posted, no reply / edit). "" without notes. */
+  function notesHtml(ann, i) {
+    if (!ann || !ann.notes.length) return "";
+    var authors = {};
+    ann.notes.forEach(function (n) {
+      authors[n.author] = true;
+    });
+    var who = Object.keys(authors);
+    var h = '<div class="blk thread rv-notes" data-n="' + (i | 0) + '"><div class="th-head">';
+    h += '<span class="badge rv-who">' + esc(who.length === 1 ? authorLabel(who[0]) : "Notes") + "</span>";
+    h += "<span>" + (ann.notes.length === 1 ? "Note on this hunk" : ann.notes.length + " notes on this hunk") + "</span>";
+    h += '<span class="sp"></span><span class="muted" title="Shown only in this editor: never posted to a pull / merge request">local only</span></div>';
+    ann.notes.forEach(function (n) {
+      h += '<div class="cm rv-note"><div class="cm-head"><span class="author">' + esc(authorLabel(n.author)) + "</span>";
+      if (n.outdated) h += '<span class="badge warn" title="Written for an earlier version of this hunk">Outdated</span>';
+      h += '</div><div class="rv-text">' + esc(n.text) + "</div></div>";
+    });
+    return h + "</div>";
+  }
+
+  var api = {
+    normalize: normalize,
+    openKey: openKey,
+    folded: folded,
+    headHtml: headHtml,
+    actsHtml: actsHtml,
+    notesHtml: notesHtml,
+    AUTHORS: AUTHORS,
+  };
+  if (typeof module === "object" && module.exports) module.exports = api;
+  else root.DiffReview = api;
+})(typeof window !== "undefined" ? window : this);

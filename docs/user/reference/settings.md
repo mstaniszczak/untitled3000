@@ -193,6 +193,12 @@ Defaults from `src/untitled3000/data/default_settings.jsonc`. Put overrides in y
 | `diff.word_diff` | `true` | *repository.* highlight the changed words inside a changed line |
 | `diff.max_lines` | `50000` | *repository.* a side with more lines than this shows only the changed parts (hunks) and no syntax colours |
 
+## `review`
+
+| Key | Default | Description |
+|---|---|---|
+| `review.enabled` | `true` | *review assist: labels, collapsed hunks, notes and the reviewed state on the hunks of the diff tabs.* work out the review assist's labels, collapsed hunks, notes and reviewed state for each diff tab (in the background, only while a diff tab is open) and show them on its hunks; false = none of it runs and the diff tabs show plain hunks |
+
 ## `debug`
 
 | Key | Default | Description |

@@ -209,6 +209,11 @@
     "max_lines": 50000, // a side with more lines than this shows only the changed parts (hunks) and no syntax colours
   },
 
+  "review": {
+    // --- review assist: labels, collapsed hunks, notes and the reviewed state on the hunks of the diff tabs ---
+    "enabled": true, // work out the review assist's labels, collapsed hunks, notes and reviewed state for each diff tab (in the background, only while a diff tab is open) and show them on its hunks; false = none of it runs and the diff tabs show plain hunks
+  },
+
   "debug": {
     // --- running ---
     "just_my_code": true, // step only through your own code and stop only on its exceptions (not inside the standard library or installed packages); a launch configuration's "justMyCode" wins

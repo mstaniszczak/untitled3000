@@ -24,6 +24,7 @@
   var WORDS = M.ROW_WORDS;
   var CHUNK = 100;
   var esc = M.esc;
+  var R = window.DiffReview; // review.js: the review assist's annotations (docs/dev/review-assist.md)
 
   function $(id) {
     return document.getElementById(id);
@@ -67,6 +68,10 @@
     rendered: {}, // chunk index -> element
     ver: {}, // block key -> version (a change re-renders the block's chunk)
     threadVer: {}, // thread id -> JSON (to see which threads changed)
+    ann: {}, // hunk index -> the review assist's annotations of the shown version (review.js)
+    annJson: {}, // hunk index -> JSON (to see which hunks changed)
+    hunkOpen: {}, // R.openKey -> the user's Show (true) / Collapse (false) of a collapsed hunk
+    hidden: {}, // line -> hunk index: lines of a collapsed hunk (not rendered)
     threadById: {},
     commentThread: {}, // comment id -> thread id
     expanded: {}, // thread id -> shown (the user's choice)
@@ -143,6 +148,9 @@
       case "viewed":
         S.viewed = msg.viewed || null;
         renderViewed();
+        break;
+      case "annotations":
+        onAnnotations(msg);
         break;
       case "layout":
         if (msg.layout === "unified" || msg.layout === "split") setLayout(msg.layout, false);
@@ -256,15 +264,18 @@
     S.composers = {};
     S.ver = {};
     S.threadVer = {};
+    S.annJson = {};
     S.sel = null;
     S.drag = null;
     if (!keep) {
       S.cursor = -1;
       S.side = null;
       S.expanded = {};
+      S.hunkOpen = {};
       S.sx = [0, 0];
     }
     setThreads(msg.threads, msg.orphans);
+    setAnnotations(msg.annotations);
     restoreDrafts(drafts);
     S.loaded = true;
     S.stats.inits++;
@@ -405,6 +416,69 @@
     refreshBlocks();
   }
 
+  // -- review assist: per-hunk annotations (review.js) -----------------------------------------------
+  /** The annotations of the shown version; a hunk whose annotations changed gets its blocks
+   *  (hunk bar, notes) re-rendered. */
+  function setAnnotations(list) {
+    S.ann = R.normalize(list, S.hunks.length);
+    var json = {};
+    Object.keys(S.ann).forEach(function (i) {
+      json[i] = JSON.stringify(S.ann[i]);
+    });
+    Object.keys(json)
+      .concat(Object.keys(S.annJson))
+      .forEach(function (i) {
+        if (json[i] !== S.annJson[i]) {
+          bump("h:" + i);
+          bump("n:" + i);
+        }
+      });
+    S.annJson = json;
+    S.nav = null;
+  }
+
+  function onAnnotations(msg) {
+    if (msg.version !== S.version || !S.L) return; // for another document
+    setAnnotations(msg.hunks);
+    refreshBlocks();
+  }
+
+  function hunkOpen(i) {
+    var k = R.openKey(S.ann[i], (S.hunks[i] || {}).header);
+    return Object.prototype.hasOwnProperty.call(S.hunkOpen, k) ? S.hunkOpen[k] : false;
+  }
+
+  function setHunkOpen(i, open) {
+    S.hunkOpen[R.openKey(S.ann[i], (S.hunks[i] || {}).header)] = open;
+    bump("h:" + i);
+  }
+
+  /** First and last line of hunk i in the layout ([-1, -1]: none). */
+  function hunkSpan(i) {
+    var h = S.hunks[i];
+    var lo = -1;
+    var hi = -1;
+    if (!h || !S.L) return [lo, hi];
+    for (var r = h.first; r <= h.last && r < S.rows.length; r++) {
+      var a = S.L.lineOf(r, "old");
+      var b = S.L.lineOf(r, "new");
+      if (a < 0 && b < 0) continue;
+      var x = Math.min(a < 0 ? b : a, b < 0 ? a : b);
+      var y = Math.max(a, b);
+      if (lo < 0 || x < lo) lo = x;
+      if (y > hi) hi = y;
+    }
+    return [lo, hi];
+  }
+
+  /** The nearest line from `line` in direction `dir` that is not folded away (the line
+   *  itself when there is none that way: scrollToLine then shows its hunk). */
+  function skipHidden(line, dir) {
+    var l = line;
+    while (l >= 0 && l < S.L.n && S.hidden[l] !== undefined) l += dir < 0 ? -1 : 1;
+    return l >= 0 && l < S.L.n ? l : line;
+  }
+
   // -- layout of lines and blocks ----------------------------------------------------------------
   function bump(key) {
     S.ver[key] = (S.ver[key] || 0) + 1;
@@ -419,8 +493,16 @@
     var L = S.L;
     S.before = {};
     S.after = {};
+    S.hidden = {};
     S.hunks.forEach(function (h, i) {
       addBlock(S.before, L.lineOf(h.first, null), { type: "hunk", key: "h:" + i, hunk: i });
+      var ann = S.ann[i];
+      if (!ann) return;
+      var span = hunkSpan(i);
+      if (R.folded(ann, hunkOpen(i))) {
+        for (var l = span[0]; l >= 0 && l <= span[1]; l++) S.hidden[l] = i;
+      }
+      if (ann.notes.length) addBlock(S.after, span[1], { type: "notes", key: "n:" + i, hunk: i });
     });
     S.threads
       .filter(function (t) {
@@ -448,6 +530,7 @@
   function estimate(b) {
     if (b.type === "hunk") return S.H + 8;
     if (b.type === "composer") return 190;
+    if (b.type === "notes") return 34 + 52 * ((S.ann[b.hunk] || {}).notes || []).length;
     var t = b.thread;
     if (!threadOpen(t)) return 36;
     var h = 80;
@@ -474,6 +557,10 @@
       for (var l = first; l < last; l++) {
         var b = S.before[l];
         var a = S.after[l];
+        if (S.hidden[l] !== undefined) {
+          sig += "x" + l + ";"; // folded into its hunk's header: not rendered
+          est -= S.H;
+        }
         if (b || a) {
           sig += l + ":" + blockSig(b) + "|" + blockSig(a);
           (b || []).concat(a || []).forEach(function (blk) {
@@ -620,7 +707,7 @@
       var b = S.before[l];
       var a = S.after[l];
       if (b) for (var i = 0; i < b.length; i++) html += blockHtml(b[i]);
-      html += lineHtml(l);
+      if (S.hidden[l] === undefined) html += lineHtml(l);
       if (a) for (var j = 0; j < a.length; j++) html += blockHtml(a[j]);
     }
     el.innerHTML = html;
@@ -667,6 +754,7 @@
     var c = S.chunks[ci];
     var y = S.heights.top(ci) + (line - c.first) * S.H;
     for (var l = c.first; l <= line; l++) {
+      if (l < line && S.hidden[l] !== undefined) y -= S.H;
       (S.before[l] || []).forEach(function (b) {
         y += estimate(b);
       });
@@ -699,6 +787,11 @@
   /** mode: "center", "top" (+ off px scrolled past), "nearest". */
   function scrollToLine(line, mode, off) {
     if (!S.L || line < 0 || line >= S.L.n) return;
+    if (S.hidden[line] !== undefined) {
+      // the cursor, a find match, reveal: a folded hunk opens for them
+      setHunkOpen(S.hidden[line], true);
+      refreshBlocks();
+    }
     for (var pass = 0; pass < 3; pass++) {
       var y = vbox.offsetTop + lineTop(line);
       var vh = scroller.clientHeight;
@@ -815,6 +908,7 @@
   function blockHtml(b) {
     if (b.type === "hunk") return hunkHtml(b.hunk);
     if (b.type === "thread") return threadHtml(b.thread, false);
+    if (b.type === "notes") return R.notesHtml(S.ann[b.hunk], b.hunk);
     return composerHtml(b.composer);
   }
 
@@ -837,8 +931,13 @@
     // the agent review (row operations keep / undo)
     if (caps.keep) acts += actButton("keep-hunk", "Accept hunk", at, "", "Accept this change: it leaves the review, the file stays as it is");
     if (caps.undo) acts += actButton("undo-hunk", "Revert hunk", at, "danger", "Put this hunk back the way it was at the checkpoint (in the editor, not saved)");
+    // the review assist: reviewed state, badges, the folded summary; Show / Collapse, actions
+    var ann = S.ann[i];
+    var open = hunkOpen(i);
+    acts = R.actsHtml(ann, open, i) + acts;
     return (
-      '<div class="blk hunk" data-h="' + i + '"><span class="hh">' + esc(h.header || "") + "</span>" +
+      '<div class="blk hunk' + (R.folded(ann, open) ? " rv-folded" : "") + '" data-h="' + i + '"><span class="hh">' + esc(h.header || "") + "</span>" +
+      R.headHtml(ann, open) +
       (acts ? '<span class="acts">' + acts + "</span>" : "") + "</div>"
     );
   }
@@ -1636,7 +1735,7 @@
   function moveCursor(line, extend) {
     if (!S.L || !S.L.n) return;
     var from = S.cursor < 0 ? 0 : S.cursor;
-    setCursor(line);
+    setCursor(skipHidden(Math.max(0, Math.min(S.L.n - 1, line)), line < from ? -1 : 1)); // over folded hunks
     if (extend) {
       if (S.sel) S.sel.b = S.cursor;
       else S.sel = { a: from, b: S.cursor, side: S.side };
@@ -1767,9 +1866,13 @@
     var L = S.L;
     S.nav = {
       change: M.sortedUnique(
-        M.changeStarts(S.rows).map(function (r) {
-          return L.lineOf(r, null);
-        })
+        M.changeStarts(S.rows)
+          .map(function (r) {
+            return L.lineOf(r, null);
+          })
+          .filter(function (l) {
+            return S.hidden[l] === undefined; // a folded hunk (e.g. cosmetic) is passed over
+          })
       ),
       hunk: M.sortedUnique(
         S.hunks.map(function (h) {
@@ -2057,6 +2160,16 @@
         return;
       case "restore-hunk":
         if (!S.busy) request({ op: "restore", hunk: +el.getAttribute("data-h") });
+        return;
+      case "hunk-toggle": {
+        var th = +el.getAttribute("data-h");
+        setHunkOpen(th, !hunkOpen(th));
+        refreshBlocks();
+        return;
+      }
+      case "hunk-action":
+        // the review assist: back to the provider that offered it (docs/dev/review-assist.md)
+        if (!S.busy) request({ op: "hunkAction", hunk: +el.getAttribute("data-h"), provider: el.getAttribute("data-p"), action: el.getAttribute("data-id") });
         return;
       case "sel-restore":
         rowAction("restore");
@@ -2786,7 +2899,10 @@
         cursorRow: cursorRow(),
         sel: selRows(),
         composers: Object.keys(S.composers),
-        threads: vbox.querySelectorAll(".thread").length,
+        threads: vbox.querySelectorAll(".thread:not(.rv-notes)").length,
+        notes: vbox.querySelectorAll(".rv-note").length,
+        annotated: Object.keys(S.ann).length,
+        hidden: Object.keys(S.hidden).length,
         rowHeight: S.H,
         total: S.heights ? S.heights.total() : 0,
         scrollTop: scroller.scrollTop,

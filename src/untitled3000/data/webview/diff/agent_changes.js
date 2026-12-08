@@ -2,8 +2,9 @@
  * Untitled 3000 — the Agent changes page (docs/dev/agent-changes.md, "The UI").
  * Host → page: u3k.onMessage({type: "state", checkpoints: [{id, text}], checkpoint, rows:
  * [{path, rel, kind, added, removed, revertible, state, failed}], selected, notes, busy,
- * loaded, enabled: {action: bool}, empty}); page → host: u3k.post({type: select | open |
- * checkpoint | action | menu, …}) — validated by core/agent_review.parse_command.
+ * loaded, enabled: {action: bool}, empty, tour: {summary, attention, steps: [{rel, line, text}],
+ * current} | null}); the tour is the agent's review guide; page → host: u3k.post({type: select | open |
+ * checkpoint | action | menu | tour {index}, …}) — validated by core/agent_review.parse_command.
  * File names go into the DOM only through textContent, never innerHTML.
  */
 (function () {
@@ -39,8 +40,35 @@
     if (tell) post({ type: "select", path: path });
   }
 
+  function renderTour(t) {
+    var box = $("tour");
+    box.textContent = "";
+    box.hidden = !t;
+    if (!t) return;
+    box.appendChild(el("div", "tour-title", "Agent's review guide (the agent's own words, local only)"));
+    box.appendChild(el("div", "tour-summary", t.summary || ""));
+    (t.attention || []).forEach(function (a) {
+      box.appendChild(el("div", "tour-attention", "! " + a));
+    });
+    var steps = t.steps || [];
+    steps.forEach(function (st, i) {
+      var b = el("button", "tour-step" + (i === t.current ? " cur" : ""));
+      b.type = "button";
+      b.setAttribute("data-step", String(i));
+      b.textContent = i + 1 + ". " + st.rel + (st.line ? ":" + st.line : "") + (st.text ? " - " + st.text : "");
+      box.appendChild(b);
+    });
+  }
+
+  $("tour").addEventListener("click", function (e) {
+    var b = e.target;
+    var i = b && b.getAttribute ? b.getAttribute("data-step") : null;
+    if (i !== null) post({ type: "tour", index: parseInt(i, 10) });
+  });
+
   function render(s) {
     state = s;
+    renderTour(s.tour || null);
     var cp = $("cp");
     cp.textContent = "";
     (s.checkpoints || []).forEach(function (c) {

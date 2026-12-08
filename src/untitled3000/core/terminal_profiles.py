@@ -42,7 +42,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from untitled3000.core.claude_hooks import HOOK_TOKEN_ENV, has_settings_flag, hook_argv
+from untitled3000.core.claude_hooks import HOOK_TOKEN_ENV, claude_argv, has_settings_flag
 from untitled3000.core.claude_target import ClaudeTarget, LaunchSpec, launch_spec, make_target
 from untitled3000.core.paths import wsl_parts
 from untitled3000.platform import IS_MACOS, IS_WINDOWS
@@ -493,24 +493,30 @@ _own_settings_logged: set[str] = set()
 
 def claude_hook_args(profile: Profile, target: ClaudeTarget) -> tuple[list[str], dict[str, str]]:
     """The profile's arguments and the secret variables of the launch: for a Claude Code
-    profile whose bridge endpoint has a hook listener, our ``--settings`` after them
-    (:func:`~untitled3000.core.claude_hooks.hook_argv`) and the listener's token in
-    ``U3K_HOOK_TOKEN``. A profile passing its own ``--settings`` keeps it, without ours
-    (logged once per profile)."""
+    profile whose bridge endpoint has a listener, what the listener serves is passed after
+    them (:func:`~untitled3000.core.claude_hooks.claude_argv`: the hooks and the permission
+    through ``--settings``, the review guide's MCP server through ``--mcp-config``) and its
+    token in ``U3K_HOOK_TOKEN``. A profile passing its own ``--settings`` keeps it, without
+    ours (logged once per profile); its ``--mcp-config`` flags stay next to ours."""
     args = list(profile.args)
     ep = target.bridge
     if profile.kind != "claude" or ep is None or not ep.hooks_port:
         return args, {}
-    if has_settings_flag(args):
-        if profile.id not in _own_settings_logged:
-            _own_settings_logged.add(profile.id)
-            log.info(
-                "terminal profile %r passes its own --settings: no Claude Code hooks for the "
-                "agent changes review (checkpoints only for prompts the editor sends)",
-                profile.id,
-            )
+    if has_settings_flag(args) and profile.id not in _own_settings_logged:
+        _own_settings_logged.add(profile.id)
+        log.info(
+            "terminal profile %r passes its own --settings: no Claude Code hooks for the "
+            "agent changes review (checkpoints only for prompts the editor sends) and the "
+            "review guide's tool is not pre-allowed",
+            profile.id,
+        )
+    own = has_settings_flag(args)
+    hooks = ep.hooks_events and not own
+    if not hooks and not ep.guide:
         return args, {}
-    argv = hook_argv(args, ep.connect_host, ep.hooks_port, target.terminal_id)
+    argv = claude_argv(
+        args, ep.connect_host, ep.hooks_port, target.terminal_id, hooks=hooks, guide=ep.guide
+    )
     return argv, {HOOK_TOKEN_ENV: ep.hooks_token}
 
 

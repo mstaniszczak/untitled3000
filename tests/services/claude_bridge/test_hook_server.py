@@ -40,7 +40,7 @@ def request(
     body = json.dumps(PROMPT).encode() if body is None else body
     auth = f"Authorization: Bearer {token}\r\n" if token is not None else ""
     return (
-        f"{method} {path} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n{auth}"
+        f"{method} {path} HTTP/1.1\r\nContent-Type: application/json\r\n{auth}"
         f"Content-Length: {len(body)}\r\n{headers}\r\n"
     ).encode() + body
 

@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from untitled3000.core.paths import is_inside
+from untitled3000.core.review.guide import TOOL_NAME as GUIDE_TOOL
 
 #: the environment variable carrying the listener's token into ``claude``
 HOOK_TOKEN_ENV = "U3K_HOOK_TOKEN"
@@ -54,6 +55,14 @@ PROMPT_ANSWER_CAP_S = 8.0
 PRE_TOOL_ANSWER_CAP_S = 3.0
 #: the command-line flag our document is passed with
 SETTINGS_FLAG = "--settings"
+#: the MCP endpoint of the agent's review guide (``services/claude_bridge/mcp_http.py``) is
+#: served by the hook listener on this path (+ ``/<terminal id>``); Claude Code gets it
+#: through an inline ``--mcp-config`` naming the server :data:`MCP_SERVER`
+MCP_PATH = "/mcp"
+MCP_SERVER = "untitled3000"
+MCP_CONFIG_FLAG = "--mcp-config"
+#: the permission rule that lets the guide tool run without asking (``permissions.allow``)
+GUIDE_TOOL_RULE = f"mcp__{MCP_SERVER}__{GUIDE_TOOL}"
 #: a terminal id that may follow a hook path (``/prompt/t3``): letters, digits, ``_``, ``-``
 #: only — it travels on a command line (a ``claude.cmd`` shim goes through ``cmd.exe``)
 _TERMINAL_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -121,6 +130,17 @@ def split_hook_path(path: str) -> tuple[str, str]:
     return path, ""
 
 
+def split_mcp_path(path: str) -> tuple[bool, str]:
+    """``/mcp/t3`` → ``(True, "t3")``; ``/mcp`` → ``(True, "")``; any other path →
+    ``(False, "")`` (also ``/mcp/`` + something that is no terminal id)."""
+    if path == MCP_PATH:
+        return True, ""
+    head, sep, tail = path.rpartition("/")
+    if sep and head == MCP_PATH and _TERMINAL_ID.fullmatch(tail):
+        return True, tail
+    return False, ""
+
+
 def hooks_settings(host: str, port: int, terminal: str = "") -> dict[str, Any]:
     """The ``--settings`` document: the HTTP hooks pointing at ``host:port`` (the tool
     hooks only for the file-writing tools, :data:`WRITE_TOOLS`). ``terminal``: the id of
@@ -149,6 +169,26 @@ def hooks_settings(host: str, port: int, terminal: str = "") -> dict[str, Any]:
 def hooks_settings_json(host: str, port: int, terminal: str = "") -> str:
     """:func:`hooks_settings` as one compact line of ASCII JSON (the flag's value)."""
     doc = hooks_settings(host, port, terminal)
+    return json.dumps(doc, separators=(",", ":"), ensure_ascii=True)
+
+
+def mcp_config(host: str, port: int, terminal: str = "") -> dict[str, Any]:
+    """The ``--mcp-config`` document: one HTTP server, the editor's endpoint of
+    ``terminal``, the token from ``${U3K_HOOK_TOKEN}`` (Claude Code fills the variable in
+    from its own environment, so the token is not on the command line)."""
+    suffix = f"/{terminal}" if _TERMINAL_ID.fullmatch(terminal) else ""
+    return {
+        "mcpServers": {
+            MCP_SERVER: {
+                "type": "http",
+                "url": f"http://{_url_host(host)}:{int(port)}{MCP_PATH}{suffix}",
+                "headers": {"Authorization": f"Bearer ${{{HOOK_TOKEN_ENV}}}"},
+            }
+        }
+    }
+
+
+def _json_line(doc: Mapping[str, Any]) -> str:
     return json.dumps(doc, separators=(",", ":"), ensure_ascii=True)
 
 
@@ -254,3 +294,34 @@ def tool_file(
     except ValueError:  # PathNotMappable
         return None
     return host if is_inside(host, Path(project_root)) else None
+
+
+def claude_argv(
+    args: Sequence[str],
+    host: str,
+    port: int,
+    terminal: str = "",
+    *,
+    hooks: bool = True,
+    guide: bool = False,
+) -> list[str]:
+    """``args`` followed by what the editor passes to a ``claude`` it starts: ``hooks`` →
+    the HTTP hooks, ``guide`` → the MCP server of the agent's review guide
+    (``--mcp-config``) and the permission for its one tool. Both hooks and the permission
+    travel in one ``--settings`` document — left out (the profile's own stays) when
+    ``args`` have a ``--settings`` flag, and then the tool asks the user the first time.
+    ``--mcp-config`` may be given several times: ours sits next to the profile's own. Never
+    ``--strict-mcp-config``: the user's other MCP servers keep working. After the profile's
+    arguments, like :func:`hook_argv`."""
+    out = list(args)
+    if not has_settings_flag(args):
+        doc: dict[str, Any] = {}
+        if hooks:
+            doc.update(hooks_settings(host, port, terminal))
+        if guide:
+            doc["permissions"] = {"allow": [GUIDE_TOOL_RULE]}
+        if doc:
+            out += [SETTINGS_FLAG, _json_line(doc)]
+    if guide:
+        out += [MCP_CONFIG_FLAG, _json_line(mcp_config(host, port, terminal))]
+    return out

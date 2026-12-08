@@ -117,4 +117,29 @@ click away, and a hunk the analysis is not sure about gets no label at all. Sett
 
 ## The agent's review guide
 
-*Coming in 0.9.0.*
+When a Claude Code terminal started by the editor finishes a turn that changed files, it
+can hand you a **guide** to its work: a summary, the files or line ranges to read first
+(in order), short notes on specific lines, and things that deserve extra attention.
+
+- **Notes** appear on the hunks of the diff tabs, labelled *Agent* and *local only*. They
+  are the agent's own words: untrusted text, shown as plain text, never posted to a pull
+  request. A note marked *Outdated* was written for lines or a hunk that changed since.
+- **The tour** is in the Agent changes pane, above the file list: the summary, the things
+  to check and the reading order. Click a step to open that file's diff at its line;
+  *Review: Next Tour Step* and *Review: Previous Tour Step* walk through it.
+- **Guide text is only taken** when every path in it is inside the project; otherwise the
+  agent is told what was wrong and may try again.
+
+The editor does this by passing a small local MCP server (`untitled3000`) and a
+permission for its one tool, `submit_review_guide`, to the `claude` it starts, next to
+the hooks. Your own MCP servers keep working. The permission is passed so that you are not
+asked each time; this has not been checked in every Claude Code version - if Claude Code
+asks, allow the tool once. A terminal profile with its own `--settings` keeps it: the tool
+then asks you the first time.
+
+Agents do not know about the tool unless told: **Review: Copy Agent Instructions** copies
+a short snippet to paste into your project's `CLAUDE.md` (the editor never edits it).
+
+To switch it off set `"review.agent_guide": false` (the endpoint stops answering at once;
+Claude Code terminals started afterwards get no flags). `review.enabled: false` switches
+it off too.

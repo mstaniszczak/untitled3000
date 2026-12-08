@@ -56,3 +56,10 @@ td.state.failed {
   padding: 8px 10px;
   opacity: 0.8;
 }
+
+#tour { padding: 6px 10px; }
+#tour .tour-title { font-weight: 600; margin-bottom: 4px; }
+#tour .tour-summary { white-space: pre-wrap; margin-bottom: 4px; }
+#tour .tour-attention { color: var(--warn, inherit); }
+#tour .tour-step { display: block; width: 100%; text-align: left; margin: 2px 0; }
+#tour .tour-step.cur { font-weight: 600; }

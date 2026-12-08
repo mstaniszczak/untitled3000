@@ -132,3 +132,45 @@ def revert_hunk(ctx: CommandContext) -> None:
         tab = diffview.active_tab(ctx.window)
         if tab is not None:
             tab.controller.apply_selection("undo")
+
+
+def _has_tour(ctx: CommandContext) -> bool:
+    rv = _review(ctx)
+    return rv is not None and rv.tour_source() is not None
+
+
+@commands.command("review.next_tour_step", title="Review: Next Tour Step", is_enabled=_has_tour)
+def next_tour_step(ctx: CommandContext) -> None:
+    """Go to the next file or line range of the agent's review guide (the tour in the Agent
+    changes pane: what the agent says to read first, in its order) and open it as a diff."""
+    rv = _review(ctx)
+    if rv is not None:
+        rv.tour_step(1)
+
+
+@commands.command("review.prev_tour_step", title="Review: Previous Tour Step", is_enabled=_has_tour)
+def prev_tour_step(ctx: CommandContext) -> None:
+    """Go back to the previous step of the agent's review guide (see
+    `review.next_tour_step`)."""
+    rv = _review(ctx)
+    if rv is not None:
+        rv.tour_step(-1)
+
+
+@commands.command("review.copy_agent_instructions", title="Review: Copy Agent Instructions")
+def copy_agent_instructions(ctx: CommandContext) -> None:
+    """Copy a short snippet for your project's CLAUDE.md that asks the agent to call
+    `submit_review_guide` at the end of a turn that changed files. The editor never edits
+    CLAUDE.md itself: paste it where you want it."""
+    import wx
+
+    from untitled3000.core.review.guide import AGENT_INSTRUCTIONS
+
+    if not wx.TheClipboard.Open():
+        ctx.window.set_status_message("Cannot open the clipboard")
+        return
+    try:
+        wx.TheClipboard.SetData(wx.TextDataObject(AGENT_INSTRUCTIONS))
+    finally:
+        wx.TheClipboard.Close()
+    ctx.window.set_status_message("Copied the review guide instructions for CLAUDE.md")

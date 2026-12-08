@@ -37,6 +37,12 @@ minor versions may still change settings, commands and the plugin API.
   one change are found too. New settings `review.collapse_cosmetic` (default `true`),
   `review.comments_are_cosmetic` (default `true`) and `review.docstrings_are_cosmetic`
   (default `false`).
+- **The agent's review guide.** A Claude Code terminal started by the editor can hand over a
+  guide to its work (summary, files to read first, notes on lines, things to check) through a
+  local MCP server the editor passes to it. The notes show on the hunks of diff tabs as the
+  agent's own (local only), the reading order is a tour in the Agent changes pane
+  (`review.next_tour_step`, `review.prev_tour_step`), and `review.copy_agent_instructions`
+  copies a snippet for your `CLAUDE.md`. New setting `review.agent_guide` (default `true`).
 - **TypeScript / JavaScript language server.** `.js`, `.jsx`, `.ts`, `.tsx` (and `.mjs`,
   `.cjs`, `.mts`, `.cts`) files now start TypeScript 7's own server (`tsc --lsp --stdio`,
   built-in server `typescript` in `lsp.servers`), found in the project's `node_modules/.bin`

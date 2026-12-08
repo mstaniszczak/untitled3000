@@ -448,9 +448,12 @@ Every feature is a named command. Run it from the command palette (**Ctrl+Shift+
 | Command id | Title (palette) | Default keys | Args | Kind | Description |
 |---|---|---|---|---|---|
 | `review.clear_file` | Review: Clear File Review |  |  | window | Take the reviewed mark off every hunk of the active diff tab's file. |
+| `review.copy_agent_instructions` | Review: Copy Agent Instructions |  |  | window | Copy a short snippet for your project's CLAUDE.md that asks the agent to call `submit_review_guide` at the end of a turn that changed files. The editor never edits CLAUDE.md itself: paste it where you want it. |
 | `review.mark_file` | Review: Mark File Reviewed |  |  | window | Mark every hunk of the active diff tab's file as reviewed. |
 | `review.mark_hunk` | Review: Mark Hunk Reviewed | `Ctrl+K, Ctrl+M` |  | window | Mark the hunk at the cursor of the active diff tab as reviewed. The mark follows the hunk's content (not its place): it shows in every diff of the same change, and a hunk whose changed lines differ is unreviewed again. |
+| `review.next_tour_step` | Review: Next Tour Step |  |  | window | Go to the next file or line range of the agent's review guide (the tour in the Agent changes pane: what the agent says to read first, in its order) and open it as a diff. |
 | `review.next_unreviewed` | Review: Next Unreviewed Hunk | `Ctrl+K, Ctrl+J` |  | window | Move the active diff tab's cursor to the next hunk not marked reviewed (wraps round; the status bar says which one). Clicking the "N/M reviewed" status field does the same. |
+| `review.prev_tour_step` | Review: Previous Tour Step |  |  | window | Go back to the previous step of the agent's review guide (see `review.next_tour_step`). |
 | `review.prev_unreviewed` | Review: Previous Unreviewed Hunk | `Ctrl+K, Ctrl+Shift+J` |  | window | Move the active diff tab's cursor to the previous hunk not marked reviewed. |
 | `review.unmark_hunk` | Review: Mark Hunk Unreviewed | `Ctrl+K, Ctrl+Shift+M` |  | window | Take the reviewed mark off the hunk at the cursor of the active diff tab. |
 

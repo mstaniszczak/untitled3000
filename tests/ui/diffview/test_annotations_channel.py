@@ -19,7 +19,7 @@ from tests.ui.diffview.test_controller import FakeHost
 from untitled3000.core.async_bridge import AsyncRuntime, run_async
 from untitled3000.core.review import annotations as ra
 from untitled3000.core.review.annotations import Badge, DiffFacts, HunkAnnotation
-from untitled3000.services.review import ProviderRegistry
+from untitled3000.services.review import AnnotationProvider, ProviderRegistry
 from untitled3000.ui.diffview import sources
 from untitled3000.ui.diffview.annotations import AnnotationChannel
 from untitled3000.ui.diffview.controller import STALE, STYLE_WAIT, DiffController
@@ -76,7 +76,9 @@ class TextSource:
 
 
 class Harness:
-    def __init__(self, runtime: AsyncRuntime, *providers: FakeProvider, **settings: Any) -> None:
+    def __init__(
+        self, runtime: AsyncRuntime, *providers: AnnotationProvider, **settings: Any
+    ) -> None:
         self.host = FakeHost(runtime)
         self.host.settings.update(settings)
         self.sent: list[dict[str, Any]] = []
@@ -374,3 +376,42 @@ def test_action_texts_are_cleaned_like_annotations(runtime: AsyncRuntime) -> Non
     p.action_error = "\u202e\u200b"
     h.ctl.on_message({**msg, "req": 2})
     assert h.result(2)["error"] == "The action failed"
+
+
+def test_the_real_guide_provider_puts_the_agents_notes_on_the_hunks(
+    runtime: AsyncRuntime, tmp_path: Path
+) -> None:
+    """The review guide's provider (order 30) in the real channel: a note of a stored guide
+    lands on its hunk as an agent note; a hunk that changed since makes it outdated."""
+    from untitled3000.core.paths import PathMapper
+    from untitled3000.services.review import guide_tool
+    from untitled3000.services.review.guide_provider import GuideProvider
+    from untitled3000.services.review.guides import GuideStore
+
+    root = tmp_path / "demo"
+    (root / "src").mkdir(parents=True)
+    (root / "src" / "app.py").write_text(NEW, encoding="utf-8", newline="")
+    store = GuideStore()
+    ctx = guide_tool.GuideContext(root, PathMapper().to_host, str(root), "t1", store)
+    args = {"summary": "s", "notes": [{"path": "src/app.py", "start": 3, "text": "Renamed."}]}
+    assert not run_async_sync(runtime, guide_tool.handle(args, ctx)).is_error
+
+    class Source(TextSource):
+        def worktree_path(self) -> Path | None:
+            return root / "src" / "app.py"
+
+    h = Harness(runtime, GuideProvider(store))
+    h.source.__class__ = Source
+    h.ctl.refresh(keep=False)
+    anns = by_hunk(h.init()["annotations"])
+    assert anns[0]["notes"] == [{"author": "agent", "text": "Line 3: Renamed.", "outdated": False}]
+    assert 1 not in anns  # the second hunk has no note
+    # the agent changes the hunk afterwards: the same note is outdated
+    h.source.new = NEW.replace("line three\n", "line THREE\n")
+    h.ctl.refresh(keep=False)
+    later = by_hunk(h.init(2)["annotations"])
+    assert later[0]["notes"][0]["outdated"] is True
+
+
+def run_async_sync(runtime: AsyncRuntime, coro: Coroutine[Any, Any, Any]) -> Any:
+    return runtime.submit(coro).result(10)

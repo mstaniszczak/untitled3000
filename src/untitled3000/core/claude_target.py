@@ -164,6 +164,11 @@ class BridgeEndpoint:
     #: no hooks for this launch (``agent_changes.cli_hooks`` off)
     hooks_port: int | None = None
     hooks_token: str = field(default="", repr=False)
+    #: what the listener serves: the hook events (``agent_changes.cli_hooks``) and / or the
+    #: MCP endpoint of the agent's review guide (``review.agent_guide``); ``claude`` gets the
+    #: flags of what is on (``core.claude_hooks.claude_argv``)
+    hooks_events: bool = True
+    guide: bool = False
 
 
 @dataclass(frozen=True, slots=True)

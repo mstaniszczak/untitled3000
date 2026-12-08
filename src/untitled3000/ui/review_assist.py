@@ -20,12 +20,24 @@ if TYPE_CHECKING:
     from untitled3000.services.review import ProviderRegistry
 
 
+AGENT_GUIDE_SETTING = "review.agent_guide"
+ENABLED_SETTING = "review.enabled"
+
+
+def agent_guide_wanted(settings: Any) -> bool:
+    """The agent's review guide is on: ``review.enabled`` and ``review.agent_guide``."""
+    return bool(settings.get(ENABLED_SETTING, True)) and bool(
+        settings.get(AGENT_GUIDE_SETTING, True)
+    )
+
+
 def install_providers(app: Any, registry: ProviderRegistry) -> None:
     """Register the built-in providers of ``app`` in ``registry`` (each feature adds its own)."""
     from untitled3000.services.review.reviewed import ReviewedProvider
 
     registry.register(ReviewedProvider(app.review_state), order=10)
     install_semantic(app, registry)
+    install_guide(app, registry)
 
 
 def install_semantic(app: Any, registry: ProviderRegistry) -> None:
@@ -52,3 +64,29 @@ def install_semantic(app: Any, registry: ProviderRegistry) -> None:
             registry.changed(provider.id)
 
     settings.subscribe(on_settings)  # as long as the application (like the registry)
+
+
+def install_guide(app: Any, registry: ProviderRegistry) -> None:
+    """The agent's review guide (order 30): agent notes on the hunks of the diff tabs."""
+    from untitled3000.services.review.guide_provider import ORDER, GuideProvider
+
+    settings = app.settings
+    # the provider runs on the runtime's loop: it reads a snapshot taken here, on the GUI thread
+    on = [agent_guide_wanted(settings)]
+    registry.register(GuideProvider(app.review_guides, lambda: on[0]), order=ORDER)
+
+    def changed(keys: set[str]) -> None:
+        if any(k in (ENABLED_SETTING, AGENT_GUIDE_SETTING, "review") for k in keys):
+            on[0] = agent_guide_wanted(settings)
+            registry.changed("guide")
+
+    # the registry lives as long as the application
+    settings.subscribe(changed)
+
+
+def guide_changed(app: Any) -> None:
+    """A guide arrived (GUI thread): the open diff tabs run the guide provider again. Does
+    nothing before the first diff tab (the provider then reads the store when it is made)."""
+    registry = getattr(app, "_review_providers", None)
+    if registry is not None:
+        registry.changed("guide")

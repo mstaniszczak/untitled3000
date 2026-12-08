@@ -443,6 +443,17 @@ Every feature is a named command. Run it from the command palette (**Ctrl+Shift+
 | `project.trust_folder` | Project: Trust This Folder |  | `path`: str | None = `None` | window | Trust the project folder (or ``path``): its `.untitled/project.json` may then choose the programs the editor runs (settings such as `search.rg_path`, `git.path`, language server commands, `"python"`), and its `.venv` / `venv` and launch configurations are used. Folders inside a trusted folder are trusted too. The project's settings apply at once and what was held back (language servers, git) starts again. |
 | `project.untrust_folder` | Project: Stop Trusting This Folder |  | `path`: str | None = `None` | window | Stop trusting the project folder (or ``path``): the settings of its project.json that choose programs are ignored again and its `.venv` is not used. When the folder is trusted because a parent folder is, that parent is no longer trusted either (the status bar names it). |
 
+## `review.*`
+
+| Command id | Title (palette) | Default keys | Args | Kind | Description |
+|---|---|---|---|---|---|
+| `review.clear_file` | Review: Clear File Review |  |  | window | Take the reviewed mark off every hunk of the active diff tab's file. |
+| `review.mark_file` | Review: Mark File Reviewed |  |  | window | Mark every hunk of the active diff tab's file as reviewed. |
+| `review.mark_hunk` | Review: Mark Hunk Reviewed |  |  | window | Mark the hunk at the cursor of the active diff tab as reviewed. The mark follows the hunk's content (not its place): it shows in every diff of the same change, and a hunk whose changed lines differ is unreviewed again. |
+| `review.next_unreviewed` | Review: Next Unreviewed Hunk |  |  | window | Move the active diff tab's cursor to the next hunk not marked reviewed (wraps round; the status bar says which one). Clicking the "N/M reviewed" status field does the same. |
+| `review.prev_unreviewed` | Review: Previous Unreviewed Hunk |  |  | window | Move the active diff tab's cursor to the previous hunk not marked reviewed. |
+| `review.unmark_hunk` | Review: Mark Hunk Unreviewed |  |  | window | Take the reviewed mark off the hunk at the cursor of the active diff tab. |
+
 ## `sidebar.*`
 
 | Command id | Title (palette) | Default keys | Args | Kind | Description |

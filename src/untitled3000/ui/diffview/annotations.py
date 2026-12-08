@@ -33,10 +33,12 @@ from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
+from untitled3000.core.diffview import hunk_at_row
 from untitled3000.core.review.annotations import (
     MAX_STATUS,
     DiffFacts,
     HunkAnnotation,
+    HunkFacts,
     MergedHunk,
     clean,
     clean_text,
@@ -84,6 +86,8 @@ class Run:
     results: dict[str, tuple[MergedHunk, ...]] = field(default_factory=dict)
     jobs: dict[str, tuple[int, Job]] = field(default_factory=dict)
     merged: tuple[MergedHunk, ...] = ()
+    counts: tuple[int, int] = (0, 0)  # (reviewed, with a reviewed state) of ``merged``
+    by_hunk: dict[int, MergedHunk] = field(default_factory=dict)  # ``merged`` by hunk index
     version: int | None = None
     sent: list[dict[str, Any]] | None = None  # the hunks the page has (None: none yet)
     cancelled: bool = False
@@ -116,13 +120,15 @@ class AnnotationChannel:
         self.current: Run | None = None  # the run of the shown document
         self.runs: list[Run] = []  # live runs: the shown one and one waiting for its init
         self.actions = 0  # actions routed to providers (tests)
+        #: called (GUI thread) when :attr:`counts` changed — the status bar field follows
+        self.on_counts: Callable[[], None] | None = None
         self._seq = itertools.count(1)
         self._busy: set[tuple[str, int, str]] = set()
         self._sub = registry.subscribe(self._on_changed)
         controller.annotations = self
         controller.ops["hunkAction"] = self._on_action
 
-    # -- the controller's side -------------------------------------------------------------------
+    # -- the controller's side ----------
     def start(self, built: Built, ready: Callable[[], None]) -> Run | None:
         """Annotate the document of ``built`` (about to be shown); ``ready()`` once every
         provider answered while it waits for its init. None: nothing runs (the review assist
@@ -156,10 +162,17 @@ class AnnotationChannel:
             self._end(old)
         self.current = run
         if run is None:
+            if old is not None:
+                self._notify_counts_cleared()
             return []
         run.version = version
         run.sent = wire(run.merged)
+        self._notify_counts(run)
         return run.sent
+
+    def _notify_counts_cleared(self) -> None:
+        if self.on_counts is not None and not self.ctl.closed:
+            self.on_counts()
 
     def drop(self, run: Run | None) -> None:
         """``run``'s document will never be shown (a newer one replaced it)."""
@@ -170,9 +183,56 @@ class AnnotationChannel:
         for run in list(self.runs):
             self._end(run)
         self.current = None
+        self.on_counts = None
         self._sub.dispose()
 
-    # -- jobs ------------------------------------------------------------------------------------
+    # -- the reviewed state of the shown document (``review.*`` commands, status field)
+    @property
+    def counts(self) -> tuple[int, int] | None:
+        """``(reviewed, total)`` hunks of the shown document that have a reviewed state;
+        None: nothing shown / no provider gives one."""
+        run = self.current
+        if run is None or run.counts[1] == 0:
+            return None
+        return run.counts
+
+    def facts(self) -> DiffFacts | None:
+        """The facts of the shown document (None: not annotated yet)."""
+        run = self.current
+        return run.facts if run is not None and not run.cancelled else None
+
+    def hunk_at_cursor(self) -> HunkFacts | None:
+        """The hunk at the diff tab's cursor row (None: outside every hunk)."""
+        facts, doc, row = self.facts(), self.ctl.doc, self.ctl.cursor
+        if facts is None or doc is None or row is None:
+            return None
+        index = hunk_at_row(doc, row)
+        return facts.hunk(index) if index is not None else None
+
+    def merged_hunk(self, index: int) -> MergedHunk | None:
+        run = self.current
+        return run.by_hunk.get(index) if run is not None else None
+
+    def keys(self) -> list[str]:
+        """The content keys of the shown document's hunks that have a reviewed state."""
+        run = self.current
+        if run is None:
+            return []
+        return [m.key for m in run.merged if m.key is not None and m.reviewed is not None]
+
+    def unreviewed(self) -> list[HunkFacts]:
+        """The hunks of the shown document with a reviewed state that is "not reviewed", in
+        document order."""
+        run, facts = self.current, self.facts()
+        if run is None or facts is None:
+            return []
+        return [h for m in run.merged if m.reviewed is False if (h := facts.hunk(m.hunk))]
+
+    def _notify_counts(self, run: Run) -> None:
+        if run is self.current and self.on_counts is not None and not self.ctl.closed:
+            self.on_counts()
+
+    # -- jobs ----------
     def _job(
         self,
         run: Run,
@@ -240,6 +300,12 @@ class AnnotationChannel:
     def _merge(self, run: Run) -> None:
         order = [p.id for p in self.registry.providers()]
         run.merged = combine(run.results[pid] for pid in order if pid in run.results)
+        run.by_hunk = {m.hunk: m for m in run.merged}
+        states = [m.reviewed for m in run.merged if m.reviewed is not None]
+        counts = (sum(states), len(states))
+        if counts != run.counts:
+            run.counts = counts
+            self._notify_counts(run)
 
     def _progress(self, run: Run) -> None:
         """A part of ``run`` arrived: the page gets it (shown document) or the controller
@@ -260,7 +326,7 @@ class AnnotationChannel:
         if run in self.runs:
             self.runs.remove(run)
 
-    # -- providers changed -------------------------------------------------------------------------
+    # -- providers changed ----------
     def _on_changed(self, pid: str | None) -> None:
         """``registry.changed(pid)`` (GUI thread): run ``pid`` (None: every provider) again
         on the live documents; a provider that is gone takes its annotations along."""
@@ -284,7 +350,7 @@ class AnnotationChannel:
                 self._merge(run)
             self._progress(run)
 
-    # -- page → provider ---------------------------------------------------------------------------
+    # -- page → provider ----------
     def _on_action(self, msg: dict[str, Any]) -> None:
         """``{"op": "hunkAction", "req", "version", "hunk", "provider", "action"}``: only an
         action a provider offered on that hunk of the shown document gets through."""

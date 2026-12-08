@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 
 
 def install_providers(app: Any, registry: ProviderRegistry) -> None:
-    """Register the built-in providers of ``app`` in ``registry`` (none yet: the review
-    assist's frame only — each feature adds its own)."""
-    del app, registry
+    """Register the built-in providers of ``app`` in ``registry`` (each feature adds its own)."""
+    from untitled3000.services.review.reviewed import ReviewedProvider
+
+    registry.register(ReviewedProvider(app.review_state), order=10)

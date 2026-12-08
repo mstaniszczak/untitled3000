@@ -37,6 +37,7 @@ from untitled3000.core.diffdoc import DiffDocument, from_texts
 from untitled3000.core.gitdiff import FileDiff
 from untitled3000.core.hunk_restore import STALE, restore_rows, unified_text
 from untitled3000.core.paths import path_key
+from untitled3000.core.review.annotations import FileTexts
 from untitled3000.core.textfile import TextFormat, write_bytes_file
 from untitled3000.ui.agent_changes import work
 from untitled3000.ui.diffview.sources import BufferEdit, Loaded, _read, caps
@@ -51,6 +52,11 @@ STATUS = {"added": "A", "modified": "M", "deleted": "D"}
 CHANGED = "The diff changed - try again"
 NOT_EXACT = "This file's content cannot be shown as text exactly: accept the whole file"
 NOT_EXACT_REVERT = "This file's content cannot be shown as text exactly: revert the whole file"
+#: the other changed files a Python file's load reads for the review assist (code moved
+#: across files): at most this many Python files, this many bytes (both sides) in total
+OTHER_FILES = 20
+OTHER_BYTES = 1_000_000
+PYTHON = (".py", ".pyi", ".pyw")
 
 
 def _round_trips(data: bytes | None, text: str | None, fmt: TextFormat) -> bool:
@@ -87,6 +93,7 @@ class AgentDiff:
         self.fallback = "system"
         self.note = ""  # why the left side is unknown (shown in the detail line)
         self.exact = True  # the last load's bytes decode / encode back exactly
+        self._listed: tuple[Change, ...] = ()  # the checkpoint's changes, last listed
 
     def sync_buffer(self) -> None:
         """Take the buffer's current text and format (GUI thread, before a refresh)."""
@@ -123,6 +130,7 @@ class AgentDiff:
         """The file's change listed again with ``now`` as its current content (None: no
         change any more — accepted, reverted, changed back)."""
         cs = await self.store.changes(self.checkpoint, current={self.file: now})
+        self._listed = tuple(cs.changes)
         key = path_key(self.file)
         self.change = next((c for c in cs.changes if path_key(c.path) == key), None)
         return self.change
@@ -171,6 +179,7 @@ class AgentDiff:
             # the left side is missing: no rows (never the whole file as added), the reason
             # in the page's head (``build``, diff.js ``renderHead``)
             facts["unavailable"] = f"Not compared: {self.note}."
+        others = await self._others() if self.file.suffix.lower() in PYTHON else ()
         return Loaded(
             old,
             new,
@@ -184,7 +193,38 @@ class AgentDiff:
             ),
             computed=True,
             detail=self.label(),
+            others=others,
         )
+
+    async def _others(self) -> tuple[FileTexts, ...]:
+        """The other Python files of the checkpoint's changes with their checkpoint and
+        current texts (disk), within :data:`OTHER_FILES` / :data:`OTHER_BYTES`; a file whose
+        checkpoint content is unknown or that cannot be read is left out."""
+        out: list[FileTexts] = []
+        budget = OTHER_BYTES
+        key = path_key(self.file)
+        for c in self._listed:
+            if len(out) >= OTHER_FILES or budget <= 0:
+                break
+            path = Path(c.path)
+            if path_key(path) == key or path.suffix.lower() not in PYTHON:
+                continue
+            try:
+                before = await self.store.pre_image_bytes(c)
+                if before is None and c.pre_image.exists is not False:
+                    continue  # unknown or gone: not "did not exist"
+                now = await _read(path)
+                size = len(before or b"") + len(now or b"")
+                if size > budget:
+                    continue
+                fmt = ar.text_format(now, before, self.fallback, None)
+                old = None if before is None else ar.decode(before, fmt)
+                new = None if now is None else ar.decode(now, fmt)
+            except OSError, UnicodeError, ValueError:
+                continue
+            budget -= size
+            out.append(FileTexts(str(path), old, new))
+        return tuple(out)
 
     async def patch_text(self) -> str:
         old, new, _fmt, _change = await self._texts()

@@ -20,13 +20,12 @@ malformed blocks are skipped.
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from typing import Literal
 
-type Choice = Literal["ours", "theirs", "both", "base"]
+from untitled3000.core.lines import content_lines
 
-_LINE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$")
+type Choice = Literal["ours", "theirs", "both", "base"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,7 +59,7 @@ class Conflict:
 
 
 def _split_keepends(text: str) -> list[str]:
-    return _LINE.findall(text)
+    return content_lines(text, keepends=True)
 
 
 def _strip_eol(line: str) -> str:

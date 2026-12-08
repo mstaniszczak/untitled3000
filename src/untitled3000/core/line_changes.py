@@ -23,14 +23,14 @@ from __future__ import annotations
 
 import bisect
 import difflib
-import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
+from untitled3000.core.lines import content_lines
+
 type ChangeKind = Literal["added", "modified", "deleted"]
 
-_EOL = re.compile(r"\r\n|\r|\n")
 # Windows bigger than this without unique anchors use SequenceMatcher's autojunk heuristic
 # (fast, occasionally less minimal) instead of the exact but quadratic-ish search.
 _AUTOJUNK_ABOVE = 2000
@@ -54,11 +54,7 @@ def split_lines(text: str) -> tuple[list[str], bool]:
     """
     if not text:
         return [], False
-    lines = _EOL.split(text)
-    if lines[-1] == "":
-        lines.pop()
-        return lines, True
-    return lines, False
+    return content_lines(text), text[-1] in "\r\n"
 
 
 def line_changes(base: str, current: str) -> list[LineChange]:

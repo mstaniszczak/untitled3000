@@ -9,6 +9,12 @@ minor versions may still change settings, commands and the plugin API.
 ## [Unreleased]
 
 ### Fixed
+- **Line numbers no longer drift on form feeds and Unicode line separators.** The
+  Markdown outline, review-comment placement (the commented line and the line count a
+  suggestion is applied against) and the `# board:` comment of a MicroPython file split
+  text with `str.splitlines()`, which also breaks on form feed, vertical tab, `\x1c`-`\x1e`,
+  NEL, U+2028 and U+2029; the editor counts only LF, CRLF and CR. A file holding such a
+  character now gets the same line numbers everywhere (`core/lines.py`).
 - **Status bar fields keep their widths when the message field is not the first one.**
   The layout read the first field's width as the message field's: with the fields
   reordered in the source (the branch in front, for example) every other field was

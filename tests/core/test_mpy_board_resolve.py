@@ -85,6 +85,8 @@ def test_board_comment() -> None:
     assert board_comment("import machine\n\n#board=Pico_W  \n") == ("Pico_W", 3)
     assert board_comment("  #  BOARD :  S3\n") == ("S3", 1)
     assert board_comment("# board: a\n# board: b\n") == ("a", 1)  # the first one
+    # the line number is the editor's: \x0c and U+2028 do not break a line
+    assert board_comment("a\x0cb\u2028c\n# board: s3\n") == ("s3", 2)
 
 
 @pytest.mark.parametrize(

@@ -18,6 +18,7 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
+from untitled3000.core.lines import content_lines
 from untitled3000.core.mpy_boards import BOARDS, DEFAULT_BOARD, find_board
 
 COMMENT_LINES = 30  # the board comment must be in the first lines of the file
@@ -55,7 +56,7 @@ def board_comment(text: str, max_lines: int = COMMENT_LINES) -> tuple[str, int] 
     lines of ``text`` (``line`` is 1-based; the name is returned as written). The name is one
     token (letters, digits, ``_``, ``-``) and nothing but whitespace follows it, so a remark
     like ``# Board: this is the demo`` is no board comment."""
-    for n, line in enumerate(text.splitlines()[:max_lines], 1):
+    for n, line in enumerate(content_lines(text)[:max_lines], 1):
         m = _COMMENT.match(line)
         if m:
             return m.group(1), n

@@ -60,6 +60,15 @@ converts per server with the negotiated `positionEncoding` (we offer
   does not speak UTF-8;
 - columns past the end of a line are clamped; a column inside a character rounds down.
 
+**Lines** are split in one place, `core/lines.py`: only `\n`, `\r\n` and `\r` break a line, as in
+Scintilla and LSP. `split_lines(text)` follows the editor (a trailing break leaves one empty
+last line, `""` is one line); `content_lines(text)` has no phantom last line (`""` is no
+line) and is for comparing / rewriting whole lines; `keepends=True` keeps the terminators.
+Never use `str.splitlines()` on document text whose line numbers matter: it also breaks on
+`\x0b`, `\x0c`, `\x1c`-`\x1e`, `\x85`, U+2028 and U+2029, so numbers drift from the editor's
+(`tests/core/test_no_splitlines.py` guards the modules that matter; it is fine for process
+output, config text and logs).
+
 Other normalisations the UI can rely on:
 
 - URIs in results are the URI the document was opened with (servers answer with their own

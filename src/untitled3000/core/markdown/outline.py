@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from untitled3000.core.lines import content_lines
 from untitled3000.core.markdown.render import Heading, headings
 from untitled3000.core.symbols import Symbol, SymbolKind
 from untitled3000.core.textpos import Pos, Span
@@ -25,7 +26,7 @@ class _Node:
 
 def markdown_outline(text: str) -> list[Symbol]:
     found = headings(text)
-    lines = text.splitlines() or [""]
+    lines = content_lines(text) or [""]
     widths = [len(line.encode("utf-8")) for line in lines]
     last = len(lines) - 1
 

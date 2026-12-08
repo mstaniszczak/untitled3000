@@ -46,6 +46,7 @@ document) fall back to :mod:`.whitespace` with the indentation kept.
 from __future__ import annotations
 
 import ast
+import builtins
 import io
 import keyword
 import re
@@ -88,6 +89,8 @@ _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 _SCOPES = (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 _IMPORTS = (ast.Import, ast.ImportFrom)
 _WORD = re.compile(r"[^\W\d]\w*")
+#: builtin names: replacing one (int → str, len → max) is never a rename
+_BUILTINS = frozenset(dir(builtins))
 _COOKIE = re.compile(r"^[ \t\f]*#.*?coding[:=]")
 # a comment that tools read (type checkers, linters, formatters, coverage): never cosmetic
 _DIRECTIVE = re.compile(
@@ -660,20 +663,95 @@ def _equal(old: Side, new: Side, h: _Hunk, rename: Rename = None) -> bool:
                 return False
             if rename[1] in identifiers(old.full(ou)):
                 return False
+            x_uses = _uses(old.units[ou].node, rename[0])
+            y_uses = _uses(new.units[nu].node, rename[1])
+            local = _bound_here(x_uses) and _bound_here(y_uses)
+            if not local and not _global_rename(old, new, rename):
+                return False
+            if "attr" in x_uses or "attr" in y_uses:
+                return False
             continue
         if (ot.header or nt.header) and old.header(ou, rename) != new.header(nu):
             return False
         if old.run(ou, ot.elements, rename) != new.run(nu, nt.elements):
             return False
         if rename is not None and nu == 0:
-            # module level (a global name): no old name left anywhere in the new file, the
-            # new name nowhere in the old one
+            # module level: a global name
             touched = identifiers(t for f in old.run(ou, ot.elements) for t in f)
-            if rename[0] in touched and (
-                rename[1] in old.all_identifiers() or rename[0] in new.all_identifiers()
-            ):
+            if rename[0] in touched and not _global_rename(old, new, rename):
                 return False
     return True
+
+
+def _uses(node: ast.AST, name: str) -> set[str]:
+    """How ``name`` occurs in ``node`` (nested code included): ``attr`` — an attribute, a
+    keyword-argument or class-pattern name, a module or imported name (renaming one is
+    never a rename: it names another object); ``bind`` — bound there (a target, a
+    parameter, a nested definition, an ``except`` / ``match`` capture, an import alias);
+    ``outer`` — ``node``'s own name (bound in the enclosing scope); ``global`` — declared
+    ``global`` / ``nonlocal``; ``load`` — read."""
+    out: set[str] = set()
+    for n in ast.walk(node):
+        if isinstance(n, ast.Name):
+            if n.id == name:
+                out.add("load" if isinstance(n.ctx, ast.Load) else "bind")
+        elif isinstance(n, ast.Attribute):
+            if n.attr == name:
+                out.add("attr")
+        elif isinstance(n, ast.keyword):
+            if n.arg == name:
+                out.add("attr")
+        elif isinstance(n, ast.MatchClass):
+            if name in n.kwd_attrs:
+                out.add("attr")
+        elif isinstance(n, ast.alias):
+            if name in n.name.split("."):
+                out.add("attr")
+            if n.asname == name:
+                out.add("bind")
+        elif isinstance(n, ast.ImportFrom):
+            if n.module and name in n.module.split("."):
+                out.add("attr")
+        elif isinstance(n, (ast.Global, ast.Nonlocal)):
+            if name in n.names:
+                out.add("global")
+        elif isinstance(n, ast.arg):
+            if n.arg == name:
+                out.add("bind")
+        elif isinstance(n, _DEFS):
+            if n.name == name:
+                out.add("outer" if n is node else "bind")
+        elif isinstance(n, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
+            if n.name == name:
+                out.add("bind")
+        elif isinstance(n, ast.MatchMapping):
+            if n.rest == name:
+                out.add("bind")
+        elif isinstance(n, (ast.TypeVar, ast.ParamSpec, ast.TypeVarTuple)) and n.name == name:
+            out.add("bind")
+    return out
+
+
+def _bound_here(uses: set[str]) -> bool:
+    """A name local to the definition: bound in it, not declared global / nonlocal."""
+    return "bind" in uses and "global" not in uses
+
+
+def _global_rename(old: Side, new: Side, rename: tuple[str, str]) -> bool:
+    """``X → Y`` may be the rename of a name of the file (not bound inside the changed
+    definition): ``X`` is defined in the old file and ``Y`` in the new one (by a
+    definition, an assignment or an import alias — not a builtin, not an imported or
+    unknown name), never as an attribute, keyword or imported name, and no ``X`` is left
+    in the new file, no ``Y`` was in the old one."""
+    x, y = rename
+    if x in _BUILTINS or y in _BUILTINS:
+        return False
+    if y in old.all_identifiers() or x in new.all_identifiers():
+        return False
+    x_uses, y_uses = _uses(old.tree, x), _uses(new.tree, y)
+    if "attr" in x_uses or "attr" in y_uses:
+        return False
+    return ("bind" in x_uses or "outer" in x_uses) and ("bind" in y_uses or "outer" in y_uses)
 
 
 def _comments_equal(old: Side, new: Side, h: HunkFacts, *, directives: bool = False) -> bool:

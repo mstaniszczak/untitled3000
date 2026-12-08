@@ -408,6 +408,53 @@ def test_not_a_rename_when_another_function_still_calls_the_old_name() -> None:
     assert kinds(old, new) == [None]
 
 
+# reviewer cases: a different object, not a rename (never labelled one)
+NOT_RENAMES = [
+    pytest.param("x = 1\ny = 2\n\n\ndef f():\n    return x\n", "return x", "return y", id="global"),
+    pytest.param("def f(o):\n    return o.get(1)\n", "o.get", "o.pop", id="attribute"),
+    pytest.param(
+        "def f(g):\n    return g(1, timeout=2)\n", "timeout=", "retries=", id="keyword-name"
+    ),
+    pytest.param("from deco import a\n\n\n@a\ndef f():\n    pass\n", "@a", "@b", id="decorator"),
+    pytest.param("def f(o: int):\n    return o\n", "o: int", "o: str", id="annotation"),
+    pytest.param("def f():\n    return len([])\n", "len(", "max(", id="builtin"),
+    pytest.param(
+        "def f(p):\n    match p:\n        case Point(x=0):\n            return 1\n",
+        "Point(x=0)",
+        "Point(y=0)",
+        id="match-keyword",
+    ),
+    pytest.param(
+        "def f(p):\n    match p:\n        case Color.RED:\n            return 1\n",
+        "Color.RED",
+        "Color.BLUE",
+        id="match-value",
+    ),
+    pytest.param(
+        "import json\n\n\ndef f(s):\n    return json.loads(s)\n",
+        "json",
+        "ujson",
+        id="imported-module",
+    ),
+]
+
+
+@pytest.mark.parametrize(("old", "a", "b"), NOT_RENAMES)
+def test_not_a_rename(old: str, a: str, b: str) -> None:
+    new = old.replace(a, b)
+    assert RENAME not in kinds(old, new), kinds(old, new)
+
+
+def test_match_captures_renamed_consistently_are_a_rename() -> None:
+    old = "def f(p):\n    match p:\n        case [first, *rest]:\n            return first\n"
+    assert set(kinds(old, old.replace("first", "head"))) == {RENAME}
+
+
+def test_a_global_defined_in_the_file_renamed_everywhere_is_a_rename() -> None:
+    old = "LIMIT = 3\n\n\ndef f():\n    return LIMIT\n"
+    assert set(kinds(old, old.replace("LIMIT", "MAX_ITEMS"))) == {RENAME}
+
+
 def test_a_rename_with_another_change_is_not_a_rename() -> None:
     old = "def f(a):\n    value = a + 1\n    return value\n"
     new = "def f(a):\n    total = a + 2\n    return total\n"

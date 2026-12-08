@@ -54,6 +54,10 @@ TypeScript 7 does not support, use **typescript-language-server** instead. Insta
 }
 ```
 
+**Already have an entry of your own** for typescript-language-server (or another server for
+the same files)? Turn the built-in one off with `"typescript": { "enabled": false }` as above,
+otherwise `.ts` files get two servers and every problem shows twice.
+
 `languages` accepts the editor's syntax id, `javascript` (all of these files are that one
 syntax: the server gets every `.js` / `.jsx` / `.ts` / `.tsx` file), or the **language id the
 server is sent** for a file: `typescript` for `.ts` / `.mts` / `.cts`, `typescriptreact` for

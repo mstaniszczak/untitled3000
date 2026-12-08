@@ -318,7 +318,24 @@ a large file, an untracked / ignored / unmerged file or one without a status ent
 marks and runs no job) → `unreviewed_hunks` → the first changed line of each unreviewed hunk
 (`Hunk.first_change_line`). The result carries a generation number and the view's
 `change_counter`; a stale one is dropped. The key of a refresh is `(change_counter,
-base_key, HEAD oid)`: the same key is not recomputed. Off (`review.editor_marks` false or
+base_key, HEAD oid)`: the same key is not recomputed.
+
+*Bounded work.* A window runs at most `MAX_JOBS` (4) `git diff` jobs at once (an
+`asyncio.Semaphore` inside the job); each document has one job (`GitDoc.review_job`, a new
+refresh cancels the old one); a burst is coalesced per document with
+`dispatcher.post_latest`. Each document caches `HunkCache` (the version key, the review
+project, every hunk's content key and first line): when marks change
+(`registry.changed("reviewed")`) the cache is asked which keys are unmarked
+(`unmarked_indices`: set lookups on the GUI thread) — no `git diff`, no hashing. A new diff
+runs only when the key changed. `hide()` forgets the key (so the same version shows again
+from the cache) and cancels the job; while the tab has unsaved edits it keeps the plugin
+column's width if only our dots needed it, so the text does not jump.
+
+*Known edge.* The editor diffs against HEAD, the diff tab's *working* diff compares the
+working tree with the index. A staged hunk next to an unstaged one can merge into one HEAD
+hunk whose changed lines (and so key) match neither tab's hunks: it shows as unreviewed
+until the staged part is committed or the rest is staged. Nothing handles
+this on purpose. Off (`review.editor_marks` false or
 `review.enabled` false): nothing is computed, existing marks are removed.
 
 `diff_hunk_keys` in `services/review/reviewed.py` is the **one** key computation: the commit

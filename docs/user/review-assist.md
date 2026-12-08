@@ -61,6 +61,10 @@ a reviewed hunk shows *✓ Reviewed* and **Mark unreviewed**.
   goes; unmark it and it comes back. The marks follow the saved file: a tab with unsaved
   edits, an untracked file and a large file show none. `review.editor_marks` (default `true`)
   turns them off; nothing is computed then (they also need `review.enabled`).
+  The editor compares the file with `HEAD`, a diff tab's working changes with the index: when
+  you have staged part of a change and the rest is right next to it, the two can form one hunk
+  in the editor that matches neither of the diff tab's hunks, and it shows as unreviewed even
+  though you reviewed both parts. Committing the staged part (or staging the rest) makes the hunks match again.
 - **Where it is kept.** In the editor's data folder, one small file per git repository
   (`review/<id>.json`); marks not seen for 90 days are forgotten. It does not matter which
   folder you opened: a file belongs to the repository that contains it (outside git, to the

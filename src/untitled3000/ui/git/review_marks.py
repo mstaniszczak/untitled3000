@@ -12,18 +12,31 @@ margin (owner ``("untitled3000", "review")``, ``ui/plugins/margins.py``), the mi
 indicator (``ui/editor/review_decor.py``). A result that arrives after the file changed again
 is dropped. A file with no change against HEAD, outside a repository, untracked or large costs
 nothing.
+
+Bounded work: at most :data:`MAX_JOBS` ``git diff`` jobs of a window run at once (a gate in
+the job), each document has one job (a newer refresh cancels it) and bursts are coalesced
+per document (``dispatcher.post_latest``). Each document caches the keys and first lines of
+its hunks for the version it was computed for (:class:`HunkCache`); a mark change only asks
+the review state which cached keys are unmarked — no ``git diff``, no hashing. The diff
+runs again only when the document's key (change counter, the file's status, HEAD) changed.
+
+Known edge: the diff is against HEAD, the diff tab's *working* diff against the index. A
+staged hunk next to an unstaged one can merge into one HEAD hunk whose key matches neither
+tab's hunks; it then shows as unreviewed.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from untitled3000.core.async_bridge import run_async
 from untitled3000.core.document import live_view
 from untitled3000.core.plugin_marks import MarginMark
 from untitled3000.ui.editor import review_decor
+from untitled3000.ui.editor.styling import MARGIN_PLUGIN
 from untitled3000.ui.plugins import margins
 
 if TYPE_CHECKING:
@@ -39,6 +52,7 @@ DOT = "●"
 TIP = "Not reviewed — Ctrl+K Ctrl+M in the diff tab"
 #: statuses of a file that has no diff against HEAD worth marking
 SKIPPED_KINDS = ("untracked", "ignored", "unmerged")
+MAX_JOBS = 4  # ``git diff`` jobs of one window running at once
 
 
 def enabled(settings: Any) -> bool:
@@ -58,6 +72,18 @@ async def _read(path: Path) -> bytes | None:
     return await asyncio.to_thread(read)
 
 
+@dataclass(frozen=True, slots=True)
+class HunkCache:
+    """What a ``git diff HEAD`` of one document gave, for ``key`` (the document's version):
+    the review project, each hunk's content key (None: no changed line) and 0-based first
+    line."""
+
+    key: object
+    project: str
+    keys: tuple[str | None, ...]
+    lines: tuple[int, ...]
+
+
 class EditorReviewMarks:
     """One per window's :class:`~untitled3000.ui.git.bridge.GitBridge`."""
 
@@ -67,6 +93,7 @@ class EditorReviewMarks:
         self._providers_sub: Any = None
         self._settings_sub = self.app.settings.subscribe(self._on_settings)
         self._on = enabled(self.app.settings)
+        self._gate = asyncio.Semaphore(MAX_JOBS)
 
     # -- lifetime ---------------------------------------------------------------------------
     def close(self) -> None:
@@ -101,7 +128,8 @@ class EditorReviewMarks:
                 self.refresh(view, doc, force=force)
 
     def refresh(self, view: EditorView, doc: GitDoc, *, force: bool = False) -> None:
-        """Bring ``view``'s marks up to date (a job off the GUI thread when needed)."""
+        """Bring ``view``'s marks up to date. ``force``: the marks may have changed (the
+        cached hunks are asked again; a ``git diff`` runs only when the version changed)."""
         bridge = self.bridge
         if bridge.closed or not view:
             return
@@ -109,7 +137,10 @@ class EditorReviewMarks:
             self.hide(view, doc)
             return
         st = doc.state
-        if view.dirty or view.is_large() or st.status is None:  # cheap: while typing, no lookup
+        if view.dirty:  # cheap: while typing, no lookup; the column keeps its width
+            self.hide(view, doc, keep_width=True)
+            return
+        if view.is_large() or st.status is None:
             self.hide(view, doc)
             return
         entry = bridge.entry(st, doc.rel)
@@ -117,35 +148,83 @@ class EditorReviewMarks:
             self.hide(view, doc)
             return
         key = (view.change_counter, bridge.base_key(st, doc.rel), st.status.branch.oid)
-        if not force and key == doc.review_key:
+        cache: HunkCache | None = doc.review_cache
+        if cache is not None and cache.key == key:
+            if not force and key == doc.review_key:
+                return
+            service = self.app.review_state
+            if service.loaded(cache.project) is not None:  # no git, no hashing, no job
+                self._cancel(doc)
+                doc.review_key = key
+                self._show_cached(view, doc, cache)
+                return
+        elif not force and key == doc.review_key:
             return
+        if key == doc.review_key and doc.review_job is not None:
+            return  # a job for this version is on its way and asks the marks when it ends
         doc.review_key = key
+        self._cancel(doc)
         doc.review_gen += 1
         gen = doc.review_gen
+        self.app.dispatcher.post_latest(
+            ("review-marks", id(doc)), lambda: self._start(view, doc, gen, key)
+        )
+
+    def _cancel(self, doc: GitDoc) -> None:
+        job = doc.review_job
+        doc.review_job = None
+        if job is not None:
+            job.cancel()
+
+    def _start(self, view: EditorView, doc: GitDoc, gen: int, key: object) -> None:
+        view = live_view(view) or view
+        if not view or view.git_doc is not doc or doc.review_gen != gen or not self._on:
+            return
+        st = doc.state
         counter = view.change_counter
         self._listen()
         service = self.app.review_state  # made on the GUI thread
         fallback = str(self.app.settings.get("files.fallback_encoding", "system") or "system")
         repo, rel = st.repo, doc.rel
+        known: HunkCache | None = (
+            doc.review_cache if getattr(doc.review_cache, "key", None) == key else None
+        )
+        gate = self._gate
 
-        async def work() -> list[int]:
-            from untitled3000.services.review.reviewed import unreviewed_hunks
-
-            diffs = await repo.diff(rel, rev="HEAD")
-            fd = diffs[0] if diffs else None
-            if fd is None:
-                return []
-            path = repo.abspath(fd.path)
-            unreviewed = await unreviewed_hunks(
-                service, fd, repo.root, read=lambda _p: _read(path), fallback=fallback
+        async def work() -> tuple[HunkCache, list[int]]:
+            from untitled3000.services.review.reviewed import (
+                FileKeys,
+                file_hunk_keys,
+                unmarked_indices,
             )
-            if not unreviewed:
-                return []
-            return sorted({fd.hunks[i].first_change_line() - 1 for i in unreviewed})
 
-        def done(lines: list[int]) -> None:
+            cache = known
+            if cache is None:
+                async with gate:
+                    diffs = await repo.diff(rel, rev="HEAD")
+                    fd = diffs[0] if diffs else None
+                    f = None
+                    if fd is not None:
+                        path = repo.abspath(fd.path)
+                        f = await file_hunk_keys(
+                            service, fd, repo.root, read=lambda _p: _read(path), fallback=fallback
+                        )
+                if fd is None or f is None:
+                    cache = HunkCache(key, "", (), ())
+                else:
+                    first = tuple(h.first_change_line() - 1 for h in fd.hunks)
+                    cache = HunkCache(key, f.project, f.keys, first)
+            if not cache.keys:
+                return cache, []
+            await service.state(cache.project)
+            idx = unmarked_indices(service, FileKeys("", cache.project, cache.keys))
+            return cache, idx
+
+        def done(result: tuple[HunkCache, list[int]]) -> None:
             nonlocal view
             view = live_view(view) or view  # the tab may have moved to another window
+            if doc.review_gen == gen:
+                doc.review_job = None
             if (
                 not view
                 or view.git_doc is not doc
@@ -155,16 +234,27 @@ class EditorReviewMarks:
                 or not self._on
             ):
                 return  # stale: a newer refresh (or the edit that caused it) follows
-            self.show(view, doc, lines)
+            cache, idx = result
+            doc.review_cache = cache
+            self.show(view, doc, sorted({cache.lines[i] for i in idx}))
 
         def failed(exc: BaseException) -> None:
             log.debug("editor review marks: %s", exc)
             if doc.review_gen == gen:
+                doc.review_job = None
                 doc.review_key = None
                 if view and view.git_doc is doc:
                     self.hide(view, doc)
 
-        run_async(self.app.runtime, self.app.dispatcher, work(), on_done=done, on_error=failed)
+        doc.review_job = run_async(
+            self.app.runtime, self.app.dispatcher, work(), on_done=done, on_error=failed
+        )
+
+    def _show_cached(self, view: EditorView, doc: GitDoc, cache: HunkCache) -> None:
+        from untitled3000.services.review.reviewed import FileKeys, unmarked_indices
+
+        idx = unmarked_indices(self.app.review_state, FileKeys("", cache.project, cache.keys))
+        self.show(view, doc, sorted({cache.lines[i] for i in idx}))
 
     # -- painting ---------------------------------------------------------------------------
     def show(self, view: EditorView, doc: GitDoc, lines: list[int]) -> None:
@@ -178,18 +268,32 @@ class EditorReviewMarks:
         margins.set_marks(view, self.app, OWNER, {ln: mark for ln in lines})
         review_decor.show(view, lines)
         doc.review_shown = True
+        doc.review_held = 0
 
-    def hide(self, view: EditorView, doc: GitDoc) -> None:
-        """Remove the marks (and forget what a running job will bring)."""
+    def hide(self, view: EditorView, doc: GitDoc, *, keep_width: bool = False) -> None:
+        """Remove the marks, forget what a running job will bring and the version they
+        belong to (the same version computes again later). ``keep_width``: the tab has unsaved
+        edits — a column that only our marks needed keeps its width, so the text does not
+        jump on the first keystroke and again after the save."""
         doc.review_gen += 1
-        if not doc.review_shown:
-            return
-        doc.review_shown = False
         doc.review_key = None
-        if view:
-            margins.clear(view, OWNER[0], OWNER[1])
-            review_decor.clear(view)
+        self._cancel(doc)
+        if doc.review_shown:
+            doc.review_shown = False
+            if view:
+                width = view.GetMarginWidth(MARGIN_PLUGIN)
+                margins.clear(view, OWNER[0], OWNER[1])
+                review_decor.clear(view)
+                if keep_width and width and not view.GetMarginWidth(MARGIN_PLUGIN):
+                    view.SetMarginWidth(MARGIN_PLUGIN, width)
+                    doc.review_held = width
+                    return
+        if doc.review_held and not keep_width:
+            doc.review_held = 0
+            st = margins.state(view) if view else None
+            if view and (st is None or not st.cells):
+                view.SetMarginWidth(MARGIN_PLUGIN, 0)
 
     def detach(self, view: EditorView, doc: GitDoc) -> None:
         self.hide(view, doc)
-        doc.review_key = None
+        doc.review_cache = None

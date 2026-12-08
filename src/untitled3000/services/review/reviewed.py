@@ -164,6 +164,34 @@ async def diff_hunk_keys(
     return await asyncio.to_thread(keys_of)
 
 
+def unmarked_indices(service: ReviewService, f: FileKeys) -> list[int]:
+    """The indices of the hunks of ``f`` not marked reviewed (the project's state must be
+    loaded). Set lookups only: no git, no hashing — cheap enough for the GUI thread."""
+    real = [k for k in f.keys if k is not None]
+    marked = iter(service.marked(f.project, real))
+    return [i for i, k in enumerate(f.keys) if k is not None and not next(marked)]
+
+
+async def file_hunk_keys(
+    service: ReviewService,
+    fd: FileDiff,
+    repo_root: Path,
+    *,
+    read: Callable[[str], Awaitable[bytes | None]] | None = None,
+    fallback: str = "system",
+    cancel: threading.Event | None = None,
+    max_bytes: int = MAX_STAGED_BYTES,
+) -> FileKeys | None:
+    """The keys of one file's hunks (see :func:`diff_hunk_keys`); None: the diff is too
+    large to check, or there is nothing to key (binary, no hunk, cancelled)."""
+    if fd.binary or not fd.hunks or too_large([fd], max_bytes):
+        return None
+    files = await diff_hunk_keys(
+        service, [fd], repo_root, read=read, fallback=fallback, cancel=cancel
+    )
+    return files[0] if files else None
+
+
 async def unreviewed_hunks(
     service: ReviewService,
     fd: FileDiff,
@@ -175,22 +203,19 @@ async def unreviewed_hunks(
     max_bytes: int = MAX_STAGED_BYTES,
 ) -> list[int] | None:
     """The indices (into ``fd.hunks``) of the hunks of one file's diff that are not marked
-    reviewed — what the editor marks in its gutter. None: the diff is too large to check.
-    The project's state is loaded off the GUI thread."""
+    reviewed. None: the diff is too large to check. The project's state is loaded off the
+    GUI thread."""
     if fd.binary or not fd.hunks:
         return []
     if too_large([fd], max_bytes):
         return None
-    files = await diff_hunk_keys(
-        service, [fd], repo_root, read=read, fallback=fallback, cancel=cancel
+    f = await file_hunk_keys(
+        service, fd, repo_root, read=read, fallback=fallback, cancel=cancel, max_bytes=max_bytes
     )
-    if not files:  # cancelled
+    if f is None:  # cancelled
         return []
-    f = files[0]
     await service.state(f.project)
-    real = [k for k in f.keys if k is not None]
-    marked = iter(service.marked(f.project, real))
-    return [i for i, k in enumerate(f.keys) if k is not None and not next(marked)]
+    return unmarked_indices(service, f)
 
 
 async def unreviewed_staged(

@@ -119,6 +119,9 @@ class GitDoc:
         self.review_key: object = None  # what the marks shown / being computed belong to
         self.review_gen = 0
         self.review_shown = False
+        self.review_cache: Any = None  # HunkCache of the last git diff HEAD
+        self.review_job: Any = None  # its running job (a Future)
+        self.review_held = 0  # px of the plugin column kept while the tab has unsaved edits
 
 
 async def _in_thread[T](fn: Callable[..., T], *args: Any) -> T:

@@ -67,7 +67,8 @@ def test_the_commit_warning_and_the_editor_share_one_implementation() -> None:
     import inspect
 
     assert "diff_hunk_keys(" in inspect.getsource(rv.unreviewed_staged)
-    assert "diff_hunk_keys(" in inspect.getsource(rv.unreviewed_hunks)
+    assert "diff_hunk_keys(" in inspect.getsource(rv.file_hunk_keys)
+    assert "file_hunk_keys(" in inspect.getsource(rv.unreviewed_hunks)
     assert "key_of(" not in inspect.getsource(rv.unreviewed_hunks)
 
 

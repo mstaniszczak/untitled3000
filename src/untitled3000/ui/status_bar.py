@@ -30,7 +30,9 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 # the built-in fields; subsystems add theirs after them (frame.ext.status: MicroPython board,
-# debug session …; ui/extensions.py)
+# debug session …; ui/extensions.py). The widths and the names below are one list in two
+# places: to reorder the fields move both entries. The message field is the one with -1;
+# it may stand anywhere (the layout finds it by that width)
 STATUS_FIELDS = (-1, 120, 120, 100, 120, 50, 100, 230, 160)
 (
     SB_MESSAGE,
@@ -146,7 +148,7 @@ class StatusBarController:
         self.fitted = fit_bar(
             self.widths,
             bar.GetClientSize().width,
-            lambda: bar.GetFieldRect(0).width,
+            lambda: bar.GetFieldRect(SB_MESSAGE).width,
             bar.SetStatusWidths,
             self.fitted,
         )

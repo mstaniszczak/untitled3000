@@ -8,6 +8,13 @@ minor versions may still change settings, commands and the plugin API.
 
 ## [Unreleased]
 
+### Fixed
+- **Status bar fields keep their widths when the message field is not the first one.**
+  The layout read the first field's width as the message field's: with the fields
+  reordered in the source (the branch in front, for example) every other field was
+  squeezed to its minimum however wide the window was. The message field is now found
+  by its variable width, wherever it stands. The built-in layout is unchanged.
+
 ## [0.8.1] - 2026-12-08
 
 ### Added

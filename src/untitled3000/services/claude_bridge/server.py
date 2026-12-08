@@ -29,6 +29,15 @@ listens for Claude Code's HTTP hooks on a second port of the same address
 a ``pre_tool`` likewise within ``PRE_TOOL_ANSWER_CAP_S``; ``stop`` and ``post_tool`` at once.
 A tool event reaches the host only for a file inside the project, with ``event.path``
 already the editor's path (``core.claude_hooks.tool_file``).
+
+The agent's review guide (``docs/dev/review-assist.md``): an endpoint opened with
+``guide=True`` makes the same listener serve the MCP endpoint ``/mcp/<terminal id>``
+(:mod:`~untitled3000.services.claude_bridge.mcp_http`) with one tool,
+``submit_review_guide`` (:mod:`~untitled3000.services.review.guide_tool`). A call runs on the
+loop thread (it only reads files inside the project and fills the
+:class:`~untitled3000.services.review.guides.GuideStore`); the host hears about a kept guide
+on the GUI thread (``BridgeHost.guide_received``, optional). ``guide_enabled()`` (the setting)
+is asked per request.
 """
 
 from __future__ import annotations
@@ -70,13 +79,19 @@ from untitled3000.core.paths import PathMapper
 from untitled3000.services.claude_bridge import lockfile
 from untitled3000.services.claude_bridge import protocol as P
 from untitled3000.services.claude_bridge.hook_server import HookServer
+from untitled3000.services.claude_bridge.mcp_http import McpServer
 from untitled3000.services.claude_bridge.placement import Placement
+from untitled3000.services.review import guide_tool
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Collection
+
     from websockets.asyncio.server import Server, ServerConnection
     from websockets.http11 import Request as HttpRequest
     from websockets.http11 import Response as HttpResponse
     from websockets.typing import Subprotocol
+
+    from untitled3000.services.review.guides import GuideStore, StoredGuide
 
 log = logging.getLogger(__name__)
 
@@ -166,6 +181,8 @@ class Endpoint:
     lock_text: str
     targets: set[str] = field(default_factory=set)  # terminal ids served
     hooks: HookServer | None = None  # the Claude Code hook listener (started with the server)
+    hooks_events: bool = True  # the listener serves the hook events
+    guide: bool = False  # ... and the MCP endpoint of the review guide
     hook_cwd_warned: bool = False  # GUI thread: a hook from outside the project was logged
     # loop thread only:
     server: Server | None = None
@@ -205,6 +222,9 @@ class Bridge:
         hooks_token: str | None = None,
         ide_name: str = IDE_NAME,
         alive: Callable[[int], bool] | None = None,
+        guides: GuideStore | None = None,
+        guide_turns: Callable[[Path], Awaitable[Collection[str]]] | None = None,
+        guide_enabled: Callable[[], bool] = lambda: True,
     ) -> None:
         self.runtime = runtime
         self.dispatcher = dispatcher
@@ -219,6 +239,11 @@ class Bridge:
         #: seconds a prompt hook is held at most while its checkpoint is taken
         self.hook_answer_cap = PROMPT_ANSWER_CAP_S
         self.ide_name = ide_name
+        #: the review guide: where guides are kept, how a checkpoint id is verified, and the
+        #: setting (asked for every request)
+        self.guides = guides
+        self.guide_turns = guide_turns
+        self.guide_enabled = guide_enabled
         self._alive = alive
         self.endpoints: dict[str, Endpoint] = {}
         self._clients: dict[int, ClientInfo] = {}  # GUI thread copy
@@ -244,11 +269,14 @@ class Bridge:
         port: int = 0,
         hooks: bool = False,
         hooks_port: int = 0,
+        guide: bool = False,
     ) -> Endpoint:
         """The endpoint for ``placement`` (created and bound now if new) serving
         ``target``; the lock file is written in the background. ``port`` asks for a port
         (a restart keeps it; a random one when it is taken). ``hooks``: also bind a Claude
-        Code hook listener on the same host (``hooks_port`` when free, else a random one)."""
+        Code hook listener on the same host (``hooks_port`` when free, else a random one);
+        ``guide``: the listener also serves the review guide's MCP endpoint (it is bound
+        for ``guide`` alone as well; its hook paths then answer 404)."""
         ep = self.endpoints.get(placement.key)
         if ep is not None:
             ep.targets.add(target.terminal_id)
@@ -273,14 +301,23 @@ class Bridge:
             lock_text=json.dumps(content),
             targets={target.terminal_id},
         )
-        if hooks:
+        guide = guide and self.guides is not None
+        if hooks or guide:
             try:
                 hsock = _listen(placement.bind_host, hooks_port)
                 hsock.setblocking(False)
             except OSError as e:
                 log.warning("no Claude Code hook listener on %s: %s", placement.bind_host, e)
             else:
-                ep.hooks = HookServer(hsock, self.hooks_token, functools.partial(self._hook, ep))
+                ep.hooks_events, ep.guide = hooks, guide
+                ep.hooks = HookServer(
+                    hsock,
+                    self.hooks_token,
+                    functools.partial(self._hook, ep),
+                    events=hooks,
+                    mcp=self._mcp(ep) if guide else None,
+                    mcp_enabled=self.guide_enabled,
+                )
         self.endpoints[placement.key] = ep
         self.runtime.submit(self._start(ep))
         return ep
@@ -293,7 +330,45 @@ class Bridge:
             ep.placement.connect_host,
             hooks_port=ep.hooks.port if ep.hooks is not None else None,
             hooks_token=self.hooks_token if ep.hooks is not None else "",
+            hooks_events=ep.hooks_events,
+            guide=ep.guide and ep.hooks is not None,
         )
+
+    def _mcp(self, ep: Endpoint) -> McpServer:
+        from untitled3000 import __version__
+
+        async def call(terminal: str, name: str, arguments: dict[str, Any]) -> tuple[str, bool]:
+            store = self.guides
+            if name != guide_tool.TOOL_NAME or store is None:
+                return "Unknown tool.", True
+            # a request without a terminal (or of one that is gone) counts for the endpoint's
+            # first terminal, like a hook
+            tid = terminal if terminal in ep.targets else min(ep.targets, default="")
+            ctx = guide_tool.GuideContext(
+                self.project_root,
+                ep.mapper.to_host,
+                ep.cwd,
+                tid,
+                store,
+                turns=self.guide_turns,
+                received=lambda stored: self.dispatcher.post(
+                    lambda: self._guide_received(ep, stored)
+                ),
+            )
+            result = await guide_tool.handle(arguments, ctx)
+            return result.text, result.is_error
+
+        return McpServer([guide_tool.definition()], call, version=__version__)
+
+    def _guide_received(self, ep: Endpoint, stored: StoredGuide) -> None:
+        """GUI thread: a guide was kept → the host."""
+        tell = getattr(self.host, "guide_received", None)
+        if tell is None or self.stopped or self.endpoints.get(ep.key) is not ep:
+            return
+        try:
+            tell(self, stored)
+        except Exception:
+            log.exception("handling a review guide failed")
 
     def _deliver_hook(self, ep: Endpoint, event: HookEvent, done: Callable[[], None]) -> None:
         """GUI thread: hand a hook event to the host (``done()`` at once when nobody takes

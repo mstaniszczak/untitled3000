@@ -12,6 +12,14 @@ sent. Nothing raises into the event loop.
 
 ``handle(event)`` runs on the loop thread and returns an awaitable: the ``200`` is sent once
 it is done (the caller bounds the wait — Claude Code waits for the answer before it goes on).
+
+The same listener (same port, host, token, caps and connection limit) also serves the MCP
+endpoint of the agent's review guide on ``/mcp`` and ``/mcp/<terminal id>``
+(:class:`~untitled3000.services.claude_bridge.mcp_http.McpServer`, given as ``mcp``): the
+hooks' bearer token, a request with an ``Origin`` header refused (``403``: a browser page
+has no business here), then the protocol decides (``GET`` → ``405``, ``DELETE`` → ``200``,
+``POST`` → a JSON body). ``events=False``: the hook paths answer ``404`` (only the guide is
+on); ``mcp=None`` or ``mcp_enabled()`` false: ``/mcp`` answers ``404``.
 """
 
 from __future__ import annotations
@@ -22,6 +30,7 @@ import logging
 import secrets
 import socket
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 
 from untitled3000.core.claude_hooks import (
     EVENTS,
@@ -29,7 +38,9 @@ from untitled3000.core.claude_hooks import (
     HookPayloadError,
     parse_hook,
     split_hook_path,
+    split_mcp_path,
 )
+from untitled3000.services.claude_bridge.mcp_http import McpServer
 
 log = logging.getLogger(__name__)
 
@@ -44,15 +55,27 @@ MAX_CONNECTIONS = 16
 
 _REASONS = {
     200: "OK",
+    202: "Accepted",
     400: "Bad Request",
     401: "Unauthorized",
+    403: "Forbidden",
     404: "Not Found",
     405: "Method Not Allowed",
     411: "Length Required",
     413: "Content Too Large",
+    500: "Internal Server Error",
 }
 
 type HookHandler = Callable[[HookEvent], Awaitable[None]]
+
+
+@dataclass(frozen=True, slots=True)
+class _Request:
+    method: str
+    path: str
+    body: bytes
+    mcp: bool = False
+    terminal: str = ""
 
 
 class _Reject(Exception):
@@ -65,8 +88,20 @@ class HookServer:
     """Serves hook requests on an already bound, listening ``sock`` (see the module
     docstring). :meth:`start` / :meth:`close` run on the loop thread."""
 
-    def __init__(self, sock: socket.socket, token: str, handle: HookHandler) -> None:
+    def __init__(
+        self,
+        sock: socket.socket,
+        token: str,
+        handle: HookHandler,
+        *,
+        events: bool = True,
+        mcp: McpServer | None = None,
+        mcp_enabled: Callable[[], bool] = lambda: True,
+    ) -> None:
         self.sock = sock
+        self.events = events
+        self.mcp = mcp
+        self._mcp_enabled = mcp_enabled
         self.port = int(sock.getsockname()[1])
         self._token = f"Bearer {token}".encode()
         self._handle = handle
@@ -95,7 +130,7 @@ class HookServer:
         self._active += 1
         try:
             try:
-                path, body = await asyncio.wait_for(self._read(reader), READ_TIMEOUT_S)
+                req = await asyncio.wait_for(self._read(reader), READ_TIMEOUT_S)
             except _Reject as r:
                 await _answer(writer, r.status)
                 return
@@ -104,8 +139,12 @@ class HookServer:
             except asyncio.LimitOverrunError, ValueError:  # header over the limit
                 await _answer(writer, 413)
                 return
+            if req.mcp:
+                await self._mcp(writer, req)
+                return
+            path = req.path
             try:
-                event = parse_hook(path, body)
+                event = parse_hook(path, req.body)
             except HookPayloadError as e:
                 log.warning("Claude Code hook %s: ignored a request: %s", path, e)
                 await _answer(writer, 200)
@@ -123,7 +162,15 @@ class HookServer:
             with contextlib.suppress(Exception):
                 await writer.wait_closed()
 
-    async def _read(self, reader: asyncio.StreamReader) -> tuple[str, bytes]:
+    async def _mcp(self, writer: asyncio.StreamWriter, req: _Request) -> None:
+        mcp = self.mcp
+        if mcp is None:  # cannot happen: _read refused it
+            await _answer(writer, 404)
+            return
+        reply = await mcp.handle(req.method, req.terminal, req.body)
+        await _answer(writer, reply.status, reply.body, reply.headers)
+
+    async def _read(self, reader: asyncio.StreamReader) -> _Request:
         head = await reader.readuntil(b"\r\n\r\n")
         try:
             lines = head.decode("latin-1").split("\r\n")
@@ -141,24 +188,41 @@ class HookServer:
                 raise _Reject(400)
             headers[name.strip().lower()] = value.strip()
         path = target.split("?", 1)[0]
-        if split_hook_path(path)[0] not in EVENTS:
+        is_mcp, terminal = split_mcp_path(path)
+        if is_mcp:
+            if self.mcp is None or self.closed or not self._mcp_enabled():
+                raise _Reject(404)
+        elif not self.events or split_hook_path(path)[0] not in EVENTS:
             raise _Reject(404)
-        if method != "POST":
+        elif method != "POST":
             raise _Reject(405)
         given = headers.get("authorization", "").encode("latin-1")
         if not secrets.compare_digest(given, self._token):
             log.warning("Claude Code hook listener: refused a request without the right token")
             raise _Reject(401)
-        if "chunked" in headers.get("transfer-encoding", "").lower():
-            return path, await _read_chunked(reader)
-        length = headers.get("content-length")
-        if length is None:
+        if is_mcp and "origin" in headers:
+            raise _Reject(403)
+        body = await _read_body(reader, headers, required=not is_mcp)
+        return _Request(method, path, body, is_mcp, terminal)
+
+
+async def _read_body(
+    reader: asyncio.StreamReader, headers: dict[str, str], *, required: bool
+) -> bytes:
+    """The request body: chunked, or ``Content-Length`` bytes (absent: ``411`` when
+    ``required``, else no body); over :data:`MAX_BODY` → ``413``."""
+    if "chunked" in headers.get("transfer-encoding", "").lower():
+        return await _read_chunked(reader)
+    length = headers.get("content-length")
+    if length is None:
+        if required:
             raise _Reject(411)
-        if not length.isdigit():
-            raise _Reject(400)
-        if int(length) > MAX_BODY:
-            raise _Reject(413)
-        return path, await reader.readexactly(int(length))
+        return b""
+    if not length.isdigit():
+        raise _Reject(400)
+    if int(length) > MAX_BODY:
+        raise _Reject(413)
+    return await reader.readexactly(int(length))
 
 
 async def _read_chunked(reader: asyncio.StreamReader) -> bytes:
@@ -180,8 +244,17 @@ async def _read_chunked(reader: asyncio.StreamReader) -> bytes:
             raise _Reject(400)
 
 
-async def _answer(writer: asyncio.StreamWriter, status: int) -> None:
-    head = f"HTTP/1.1 {status} {_REASONS[status]}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+async def _answer(
+    writer: asyncio.StreamWriter,
+    status: int,
+    body: bytes = b"",
+    headers: tuple[tuple[str, str], ...] = (),
+) -> None:
+    lines = [f"HTTP/1.1 {status} {_REASONS[status]}"]
+    if body:
+        lines.append("Content-Type: application/json")
+    lines += [f"{k}: {v}" for k, v in headers]
+    lines += [f"Content-Length: {len(body)}", "Connection: close", "", ""]
     with contextlib.suppress(Exception):
-        writer.write(head.encode("ascii"))
+        writer.write("\r\n".join(lines).encode("ascii") + body)
         await writer.drain()

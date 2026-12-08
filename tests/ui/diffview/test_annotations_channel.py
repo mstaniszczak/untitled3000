@@ -19,7 +19,7 @@ from tests.ui.diffview.test_controller import FakeHost
 from untitled3000.core.async_bridge import AsyncRuntime, run_async
 from untitled3000.core.review import annotations as ra
 from untitled3000.core.review.annotations import Badge, DiffFacts, HunkAnnotation
-from untitled3000.services.review import ProviderRegistry
+from untitled3000.services.review import AnnotationProvider, ProviderRegistry
 from untitled3000.ui.diffview import sources
 from untitled3000.ui.diffview.annotations import AnnotationChannel
 from untitled3000.ui.diffview.controller import STALE, STYLE_WAIT, DiffController
@@ -76,7 +76,9 @@ class TextSource:
 
 
 class Harness:
-    def __init__(self, runtime: AsyncRuntime, *providers: FakeProvider, **settings: Any) -> None:
+    def __init__(
+        self, runtime: AsyncRuntime, *providers: AnnotationProvider, **settings: Any
+    ) -> None:
         self.host = FakeHost(runtime)
         self.host.settings.update(settings)
         self.sent: list[dict[str, Any]] = []

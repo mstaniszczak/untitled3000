@@ -22,6 +22,9 @@ minor versions may still change settings, commands and the plugin API.
   reviewed" status bar field (diff tab keys Ctrl+K Ctrl+M / Ctrl+Shift+M mark / unmark the hunk,
   Ctrl+K Ctrl+J / Ctrl+Shift+J go to the next / previous unreviewed one) and a non-blocking "N unreviewed hunks" note after a commit
   (setting `review.warn_on_commit`, default `true`).
+  Editor tabs also mark the hunks of their file (against `HEAD`) that are not reviewed: a dot
+  in the gutter and a bar on the minimap, new theme key `review_unreviewed`, new setting
+  `review.editor_marks` (default `true`).
 
 - **TypeScript / JavaScript language server.** `.js`, `.jsx`, `.ts`, `.tsx` (and `.mjs`,
   `.cjs`, `.mts`, `.cts`) files now start TypeScript 7's own server (`tsc --lsp --stdio`,

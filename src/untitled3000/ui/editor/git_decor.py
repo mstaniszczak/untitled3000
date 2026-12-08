@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 import wx.stc as stc
 
 from untitled3000.core.theme import Theme
+from untitled3000.ui.editor import review_decor
 from untitled3000.ui.editor.styling import MARGIN_GIT, MARGIN_SYMBOLS, colour
 from untitled3000.ui.git.model import MarkerRuns, marker_runs, marker_runs_diff
 
@@ -58,6 +59,7 @@ def define(ed: stc.StyledTextCtrl, theme: Theme) -> None:
     ed.StyleSetBackground(BLAME_STYLE, colour(theme.color("background")))
     ed.StyleSetItalic(BLAME_STYLE, True)
     ed.EOLAnnotationSetVisible(stc.STC_EOLANNOTATION_STANDARD)
+    review_decor.define(ed)
     for part, marker in CONFLICT_MARKERS.items():
         c = colour(conflict_colour(theme, part))
         ed.MarkerDefine(marker, stc.STC_MARK_BACKGROUND)

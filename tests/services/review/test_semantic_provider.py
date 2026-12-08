@@ -207,11 +207,11 @@ class FakeApp:
 
 
 def test_install_registers_order_20_and_reruns_on_a_setting() -> None:
-    from untitled3000.ui.review_assist import install_providers
+    from untitled3000.ui.review_assist import install_semantic
 
     app = FakeApp()
     reg = ProviderRegistry()
-    install_providers(app, reg)
+    install_semantic(app, reg)
     provider = reg.get("semantic")
     assert isinstance(provider, SemanticProvider)
     seen: list[str | None] = []

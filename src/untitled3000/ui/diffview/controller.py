@@ -41,6 +41,7 @@ from untitled3000.core.diffdoc import DiffDocument, from_hunks, from_texts
 from untitled3000.core.hunk_restore import change_rows_in, hunk_rows
 
 if TYPE_CHECKING:
+    from untitled3000.ui.diffview.annotations import AnnotationChannel, Run
     from untitled3000.ui.diffview.sources import BufferEdit, DiffSource, Loaded
 
 log = logging.getLogger(__name__)
@@ -63,6 +64,7 @@ VERSIONED_OPS = frozenset(
         "menu",
         "open",
         "expandGap",
+        "hunkAction",
         *rules.ROW_OPS,
     }
 )
@@ -205,7 +207,8 @@ async def _build_async(loaded: Loaded, **kw: Any) -> Built:
 
 @dataclass(slots=True)
 class _Pending:
-    """An init waiting for its syntax runs."""
+    """An init waiting for its syntax runs and the review annotations (at most
+    :data:`STYLE_WAIT`; what comes later follows in ``styles`` / ``annotations``)."""
 
     built: Built
     keep: bool
@@ -214,6 +217,10 @@ class _Pending:
     timer: Cancellable | None = None
     job: Cancellable | None = None
     extra: dict[str, Any] = field(default_factory=dict)
+    styled: bool = False  # the syntax runs are there (``style``; None: no runs)
+    style: StyleResult | None = None
+    styles_sent: bool = False  # the runs went out (in the init or a ``styles`` message)
+    run: Run | None = None  # the review annotations of this document (None: none)
 
 
 class DiffController:
@@ -257,6 +264,8 @@ class DiffController:
         self.menu_extras: list[Callable[[list[int] | None], list[MenuItem]]] = []
         #: *Diff as Text* of the source (W4: the change request's text tab with comments)
         self.text_view: Callable[[], None] | None = None
+        #: the review assist's per-hunk annotations (``annotations.py``; None: none)
+        self.annotations: AnnotationChannel | None = None
         self._gen = 0
         self._loading = False
         self._again: bool | None = None  # a refresh asked for while loading (keep?)
@@ -310,10 +319,10 @@ class DiffController:
                 c.cancel()
         p = self._pending
         if p is not None:
-            for c in (p.timer, p.job):
-                if c is not None:
-                    c.cancel()
+            self._cancel_pending(p)
         self._pending = None
+        if self.annotations is not None:
+            self.annotations.close()
 
     def on_message(self, msg: Any) -> None:
         """A ``u3k.post`` from the page."""
@@ -426,20 +435,30 @@ class DiffController:
         v = self.host.setting("diff.max_lines", 50_000)
         return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else 50_000
 
+    def _cancel_pending(self, p: _Pending) -> None:
+        for c in (p.timer, p.job):
+            if c is not None:
+                c.cancel()
+        p.timer = p.job = None
+        if not p.sent and self.annotations is not None:
+            self.annotations.drop(p.run)
+
     def _start_init(self, built: Built, keep: bool, gen: int) -> None:
         old = self._pending
         if old is not None:
-            for c in (old.timer, old.job):
-                if c is not None:
-                    c.cancel()
+            self._cancel_pending(old)
         p = _Pending(built, keep, gen)
         self._pending = p
+        if self.annotations is not None:
+            p.run = self.annotations.start(built, lambda: self._part_ready(p))
         loaded = built.loaded
         if (
             not built.doc.rows
             or max(_lines(loaded.old_text), _lines(loaded.new_text)) > self.max_lines()
         ):
-            self._finish_init(p, None)
+            p.styled = True  # no syntax runs for this one
+        if p.styled and self._annotated(p):
+            self._finish_init(p)
             return
         started = time.monotonic()
 
@@ -447,33 +466,60 @@ class DiffController:
             if p is not self._pending or self.closed:
                 return
             p.job = None
-            if p.timer is not None:
-                p.timer.cancel()
-                p.timer = None
+            p.styled, p.style = True, res
             log.debug("diff view: styled in %.0f ms", (time.monotonic() - started) * 1000)
-            self._finish_init(p, res)
+            self._part_ready(p)
 
         def timeout() -> None:
             p.timer = None
             if p is self._pending and not p.sent:
-                self._send_init(p, [])
+                self._finish_init(p)  # with what is there; the rest follows
 
         p.timer = self.host.later(STYLE_WAIT, timeout)
-        p.job = self.host.style(self.syntax, loaded.old_text, loaded.new_text, styled)
+        if not p.styled:
+            p.job = self.host.style(self.syntax, loaded.old_text, loaded.new_text, styled)
 
-    def _finish_init(self, p: _Pending, res: StyleResult | None) -> None:
-        runs: dict[int, list[tuple[int, int, int]]] = {}
-        styles: list[dict[str, Any]] = []
-        if res is not None:
-            runs = rules.runs_for_rows(p.built.doc, res.old, res.new)
-            styles = res.styles
-        if p.sent:
+    def _annotated(self, p: _Pending) -> bool:
+        return p.run is None or p.run.complete
+
+    def _part_ready(self, p: _Pending) -> None:
+        """The syntax runs or the annotations of ``p`` arrived."""
+        if p is not self._pending or self.closed:
+            return
+        if not p.sent:
+            if p.styled and self._annotated(p):
+                self._finish_init(p)
+            return
+        # the init went without them: the runs follow (the annotation channel sends its own)
+        if p.styled and not p.styles_sent:
+            p.styles_sent = True
+            runs = self._runs(p)
             if runs:
+                styles = p.style.styles if p.style is not None else []
                 self.send({"op": "styles", "styles": styles, "runs": rules.runs_message(runs)})
-        else:
+        if p.styled:
+            self._pending = None
+
+    def _runs(self, p: _Pending) -> dict[int, list[tuple[int, int, int]]]:
+        res = p.style
+        if res is None:
+            return {}
+        return rules.runs_for_rows(p.built.doc, res.old, res.new)
+
+    def _finish_init(self, p: _Pending) -> None:
+        """Send ``p``'s init with what is there (runs, annotations)."""
+        if p.timer is not None:
+            p.timer.cancel()
+            p.timer = None
+        styles: list[dict[str, Any]] = []
+        if p.styled:
+            p.styles_sent = True
+            runs = self._runs(p)
+            if p.style is not None:
+                styles = p.style.styles
             rules.apply_runs(p.built.wire, runs)
-            self._send_init(p, styles)
-        if self._pending is p:
+        self._send_init(p, styles)
+        if self._pending is p and p.styled:
             self._pending = None
 
     def _send_init(self, p: _Pending, styles: list[dict[str, Any]]) -> None:
@@ -510,6 +556,8 @@ class DiffController:
             "keepPosition": p.keep and self.inits > 0,
             "version": self.version,
         }
+        if self.annotations is not None:  # the review assist (``docs/dev/review-assist.md``)
+            msg["annotations"] = self.annotations.shown(p.run, self.version)
         for extra in self.init_extras:
             fields = extra()
             caps = fields.pop("caps", None)

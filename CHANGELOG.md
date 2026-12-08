@@ -8,6 +8,13 @@ minor versions may still change settings, commands and the plugin API.
 
 ## [Unreleased]
 
+### Added
+- **Review assist: the groundwork.** Diff tabs can now show labels, a collapsed state,
+  notes and a reviewed state on each hunk, worked out in the background while the tab is
+  open (docs/user/review-assist.md); the parts that fill them in follow in this release.
+  New setting `review.enabled` (default `true`) switches all of it off. Text from an agent
+  is always shown as plain text.
+
 ### Changed
 - **The Windows packages are code-signed.** `untitled3000.exe`, the setup and its
   uninstaller carry an Authenticode signature (Certum open source code-signing

@@ -742,3 +742,56 @@ def test_styles_message_and_gap_rows(diff: DiffPage) -> None:
     diff.until("document.querySelectorAll('.tx .s1').length", lambda n: n > 0)
     css = diff.probe("document.getElementById('syntax').textContent")
     assert ".s1{color:#569cd6;font-weight:bold}" in css
+
+
+def _click_lines(diff: DiffPage, first: int, last: int | None = None) -> None:
+    script = (
+        MOUSE + f"var a = document.querySelector('.ln[data-l=\"{first}\"] .gn');"
+        " __mouse(a, 'mousedown'); __mouse(a, 'mouseup');"
+    )
+    if last is not None:
+        script += (
+            f"var b = document.querySelector('.ln[data-l=\"{last}\"] .gn');"
+            " __mouse(b, 'mousedown', {shiftKey: true}); __mouse(b, 'mouseup');"
+        )
+    diff.js(script)
+
+
+def test_folded_hunks_are_never_acted_on_unseen(diff: DiffPage) -> None:
+    # hunk 1 of the small document = lines 14..30; line 13 lies between hunks
+    fold = {"hunk": 1, "key": None, "badges": [], "collapsed": "cosmetic", "notes": []}
+    fold |= {"reviewed": None, "actions": []}
+    msg = docs.small_init() | {"version": 1, "annotations": [fold]}
+    diff.init(msg)
+    diff.until("diffview.stats().hidden", lambda n: n == 17)
+    # a selection across the folded hunk: the stage key shows it first, the next press stages
+    _click_lines(diff, 12, 32)
+    assert diff.wait_op("selection", lambda m: m["rows"] == [12, 32])
+    diff.js(MOUSE + "__key(null, 's');")
+    diff.until("diffview.stats().hidden", lambda n: n == 0)
+    assert diff.wait_op("status", lambda m: "press again" in m["text"])
+    assert not diff.ops("stage")
+    diff.js(MOUSE + "__key(null, 's');")
+    assert diff.wait_op("stage")["rows"] == list(range(12, 33))
+    diff.send({"op": "result", "req": diff.ops("stage")[-1]["req"], "ok": True})
+    # annotations that would fold the hunk under the cursor leave it open
+    diff.init(docs.small_init() | {"version": 2})
+    _click_lines(diff, 20)
+    assert diff.wait_op("cursor", lambda m: m["row"] == 20)
+    diff.send({"op": "annotations", "version": 2, "hunks": [fold]})
+    diff.until("diffview.stats().annotated", lambda n: n == 1)
+    assert diff.stats()["hidden"] == 0
+    # folding it by hand moves the cursor off its lines
+    diff.js("document.querySelector('.rv-toggle[data-h=\"1\"]').click();")
+    diff.until("diffview.stats().hidden", lambda n: n == 17)
+    assert diff.wait_op("cursor", lambda m: m["row"] == 13)
+    # a find match inside the folded hunk opens it
+    diff.send({"op": "find", "action": "show"})
+    diff.until("document.activeElement.id", lambda v: v == "find-q")
+    diff.js(
+        "var q = document.getElementById('find-q'); q.value = 'def unused';"
+        " q.dispatchEvent(new Event('input', {bubbles: true}));"
+    )
+    diff.until("diffview.stats().find.matches", lambda n: n == 1)
+    diff.until("diffview.stats().hidden", lambda n: n == 0)
+    assert diff.wait_op("cursor", lambda m: m["row"] == 17)

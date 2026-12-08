@@ -612,8 +612,12 @@ and the setup).
 **Why a separate job**: while a session is open, any process of the runner's user can sign
 with it. `build-windows` runs the build's dependencies (pip packages, PyInstaller hooks,
 bundled downloads); `package-windows` runs only this repository's scripts, Inno Setup
-(checked package) and `uv` for `packaging/versions.py`, and closes the session before it
-starts the built app.
+(checked package) and no Python at all (the version comes from the `check` job), and
+closes the session before it starts the built app.
+
+A signed dry run builds the ref it was **started on** (`gh workflow run release.yml --ref
+<branch> -f sign=true`): with `-f ref=…` signing is refused, because the environment's
+branch / tag policy judges the ref the run starts on, not the `ref` input.
 
 **The maintainer's side** — right after pushing the tag (or starting a dry run with
 `-f sign=true`):
@@ -622,7 +626,9 @@ starts the built app.
 uv run python tools/sign_code.py          # or --run <id>
 ```
 
-It finds the run, offers to approve the `code-signing` deployment, waits for *Log in to
+It finds the run and shows its event, ref, commit and who started it (with a warning when
+that is not the `gh` user: approve only your own run), offers to approve the
+`code-signing` deployment, waits for *Log in to
 SimplySign*, then asks for the code: type it when the phone shows **at least 20 s left**.
 It reports the login and deletes `SIGN_CODE` at the end. No code arrives → the step fails
 after 20 min, nothing is published, and *Re-run failed jobs* starts the Windows packaging
@@ -632,10 +638,11 @@ again (the app artifact is kept for a day).
 
 | what | where | value |
 |---|---|---|
-| environment `code-signing` | Environments | required reviewer: the maintainer; *Deployment branches and tags*: selected — tag pattern `v*` (add a branch only for a signed dry run of it, and remove it afterwards) |
+| environment `code-signing` | Environments | required reviewer: the maintainer, with *Prevent self-review* **off** (he approves his own tag run); *Deployment branches and tags*: selected — tag pattern `v*` (add a branch only for a signed dry run of it, and remove it afterwards) |
+| tag ruleset `v*` | Settings → Rules → Rulesets | only the maintainer may create, update or delete `v*` tags (a pushed tag runs the workflow file of that tag) |
 | secret `CERTUM_USERNAME` | environment `code-signing` | the SimplySign account (e-mail) |
-| secret `SIGN_MAILBOX_TOKEN` | environment `code-signing` | a fine-grained personal access token: only this repository, permission *Environments: read*, nothing else; expires — renew it before it does |
-| variable `CERTUM_CERT_SHA1` | environment `code-signing` | the certificate's SHA-1 thumbprint (`certutil -user -store My` on a machine with SimplySign Desktop logged in); not secret |
+| secret `SIGN_MAILBOX_TOKEN` | environment `code-signing` | a fine-grained personal access token: only this repository, permission *Environments: read*, nothing else; expires — renew it before it does. The login step checks it first and fails at once if it cannot read the environment's variables |
+| variable `CERTUM_CERT_SHA1` | environment `code-signing` | the certificate's SHA-1 thumbprint (`certutil -user -store My` on a machine with SimplySign Desktop logged in; spaces are fine); not secret |
 
 `SIGN_CODE` itself is created and deleted by `tools/sign_code.py`. The maintainer's `gh`
 needs to manage environment variables (an admin of the repository has that).

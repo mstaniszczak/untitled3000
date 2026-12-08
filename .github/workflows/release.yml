@@ -57,6 +57,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       version: ${{ steps.version.outputs.version }}
+      version-quad: ${{ steps.version.outputs.quad }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -74,6 +75,8 @@ jobs:
           version="$(uv run --no-project python packaging/versions.py semver)"
           echo "version $version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          # the Windows file version, for package-windows (no Python while signing)
+          echo "quad=$(uv run --no-project python packaging/versions.py windows)" >> "$GITHUB_OUTPUT"
       - name: Release check (tag = version, dated CHANGELOG section, commit on main)
         if: github.event_name == 'push'
         env:
@@ -161,29 +164,37 @@ jobs:
     needs: [check, build-windows]
     runs-on: windows-latest
     timeout-minutes: 60
-    # A tag build is always signed; a dry run only with `-f sign=true`. Signing runs in the
-    # environment "code-signing": its protection rule (the maintainer as required reviewer)
-    # pauses this job until he approves; only this job reads the signing secrets; without
-    # signing it uses no environment (an empty name).
-    environment: ${{ (github.event_name == 'push' || inputs.sign) && 'code-signing' || '' }}
+    # A tag build is always signed; a dry run only with `-f sign=true` and no `ref` input
+    # (start it on the ref: `--ref`), so the environment's branch / tag policy judges the
+    # code that runs. Signing runs in the environment "code-signing": its protection rule
+    # (the maintainer as required reviewer) pauses this job until he approves; only this
+    # job reads the signing secrets; without signing it uses no environment (an empty name).
+    environment: ${{ (github.event_name == 'push' || (inputs.sign && inputs.ref == '')) && 'code-signing' || '' }}
     defaults:
       run:
         shell: pwsh
     env:
       VERSION: ${{ needs.check.outputs.version }}
-      SIGN: ${{ (github.event_name == 'push' || inputs.sign) && '1' || '' }}
+      VERSION_QUAD: ${{ needs.check.outputs.version-quad }}
+      SIGN: ${{ (github.event_name == 'push' || (inputs.sign && inputs.ref == '')) && '1' || '' }}
       CERTUM_CERT_SHA1: ${{ vars.CERTUM_CERT_SHA1 }}
       INNO_SETUP_VERSION: "6.7.1"  # only installed when the runner image has none
       # SHA-256 of Chocolatey's innosetup.<version>.nupkg, which embeds the installer: a new
       # version needs this too (download the package, `sha256sum` it)
       INNO_SETUP_NUPKG_SHA256: "a0dad33db33099d9cd2b89ac2d08b5d70c589b15118ced3b95f469f044f99950"
     steps:
+      - name: A signed dry run builds the ref it starts on
+        if: inputs.sign && inputs.ref != ''
+        run: throw "sign=true with ref=$env:REF_INPUT is refused: start the run on that ref instead (gh workflow run release.yml --ref <ref> -f sign=true)"
+        env:
+          REF_INPUT: ${{ inputs.ref }}
       - name: Check out with LF line endings (like the local checkouts)
         run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
+      # uv for the self-tests of the packages (after the signing session is closed)
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: ${{ env.UV_VERSION }}
@@ -255,7 +266,7 @@ jobs:
       - name: Package (signature of the app, portable zip, Inno Setup installer + its signature)
         run: |
           $thumbprint = if ($env:SIGN -eq "1") { $env:CERTUM_CERT_SHA1 } else { "" }
-          ./packaging/build_windows.ps1 -FromApp build/app -SignThumbprint $thumbprint
+          ./packaging/build_windows.ps1 -FromApp build/app -Version $env:VERSION -VersionQuad $env:VERSION_QUAD -SignThumbprint $thumbprint
       - name: Close the SimplySign session
         if: always() && env.SIGN == '1'
         run: ./packaging/windows/simplysign.ps1 -Action Close

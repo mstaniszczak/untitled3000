@@ -140,12 +140,24 @@ $Headers = @{
 }
 $script:LastSequence = 0
 
-# The next fresh code for this run, newer than the last one used: @{ Sequence; Code }.
+# The token must read this environment's variables: CERTUM_CERT_SHA1 is one of them. A wrong
+# permission otherwise looks like "no code yet" for 20 minutes.
+try {
+    $probe = "https://api.github.com/repos/$Repository/environments/$Environment/variables/CERTUM_CERT_SHA1"
+    Invoke-WebRequest -Uri $probe -Headers $Headers -Method Get -UseBasicParsing | Out-Null
+} catch {
+    $status = "$($_.Exception.Response.StatusCode.value__)"
+    throw "SIGN_MAILBOX_TOKEN cannot read the variables of the '$Environment' environment (HTTP $status): see docs/dev/packaging.md 'Code signing' for its permissions"
+}
+
+# The next fresh code for this run, newer than the last one used: @{ Sequence; Code };
+# $null when the certificate appeared meanwhile (a late success of the previous login).
 function Wait-Code {
     $deadline = (Get-Date).AddMinutes($WaitMinutes)
     $lastError = ""
     $lastStale = 0
     while ((Get-Date) -lt $deadline) {
+        if (Get-SigningCertificate) { return $null }
         $raw = $null
         try {
             $raw = Invoke-WebRequest -Uri $VariableUrl -Headers $Headers -Method Get -UseBasicParsing
@@ -244,7 +256,9 @@ function Close-Modals([IntPtr]$Login) {
     $closed = $false
     foreach ($modal in (Get-AppWindows | Where-Object { $_ -ne $Login })) {
         foreach ($keys in @("%n", "{TAB} ", "{ENTER}")) {
-            Set-Focus $modal | Out-Null
+            # never send keys to whatever else is in front (the login dialog: a stray Enter
+            # would be a login with an empty code)
+            if (-not (Set-Focus $modal)) { continue }
             $shell.SendKeys($keys); Start-Sleep -Milliseconds 800
             if (-not (Get-AppWindows | Where-Object { $_ -eq $modal })) { $closed = $true; break }
         }
@@ -267,6 +281,7 @@ for ($i = 0; $i -lt 5; $i++) { Close-Modals $login | Out-Null; Start-Sleep -Seco
 Write-Host "::notice title=SimplySign::Waiting for the one-time code: run 'uv run python tools/sign_code.py --run $RunId' on your machine"
 for ($attempt = 1; $attempt -le $MaxLogins; $attempt++) {
     $received = Wait-Code
+    if ($null -eq $received) { break }
     Close-Modals $login | Out-Null
     if (-not (Set-Focus $login)) { throw "could not focus the SimplySign login dialog" }
     Start-Sleep -Milliseconds 300
@@ -291,5 +306,10 @@ for ($attempt = 1; $attempt -le $MaxLogins; $attempt++) {
             break
         }
     }
+}
+$certificate = Get-SigningCertificate
+if ($certificate) {
+    Write-Host "SimplySign session open: $($certificate.Subject), valid until $($certificate.NotAfter.ToString('u'))"
+    exit 0
 }
 throw "no SimplySign session after $MaxLogins logins (certificate $Thumbprint not in Cert:\CurrentUser\My); stopping here so the account is not locked"

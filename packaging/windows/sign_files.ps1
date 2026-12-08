@@ -32,7 +32,7 @@ function Find-SignTool {
     $kits = Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10\bin"
     $found = Get-ChildItem -Path $kits -Filter signtool.exe -Recurse -ErrorAction SilentlyContinue |
         Where-Object { $_.Directory.Name -eq "x64" } |
-        Sort-Object { [version]($_.Directory.Parent.Name -replace "[^0-9.]", "") } -Descending |
+        Sort-Object { $v = [version]"0.0"; [void][version]::TryParse($_.Directory.Parent.Name, [ref]$v); $v } -Descending |
         Select-Object -First 1
     if ($found) { return $found.FullName }
     throw "signtool.exe not found (Windows SDK); set U3K_SIGNTOOL"

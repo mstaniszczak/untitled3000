@@ -44,6 +44,10 @@
   self-test; only the portable zip and the installer, from that folder. The version is read
   with `uv run --no-project` (no project environment needed).
 
+.PARAMETER Version
+  With -FromApp: the version (semver) and the Windows file version (-VersionQuad), so no
+  Python runs at all (the release workflow passes the check job's outputs while signing).
+
 .PARAMETER SignThumbprint
   SHA-1 thumbprint of a code-signing certificate in Cert:\CurrentUser\My (an open
   SimplySign session, packaging\windows\simplysign.ps1): untitled3000.exe is signed before
@@ -58,6 +62,8 @@ param(
     [switch]$NoTools,
     [switch]$AppOnly,
     [string]$FromApp = "",
+    [string]$Version = "",
+    [string]$VersionQuad = "",
     [string]$SignThumbprint = ""
 )
 
@@ -108,8 +114,8 @@ if (-not $uv) { throw "uv not found on PATH (https://docs.astral.sh/uv/)" }
 if ($AppOnly -and $FromApp) { throw "-AppOnly and -FromApp exclude each other" }
 
 if ($FromApp) {
-    $Version = (& uv run --no-project python packaging\versions.py semver).Trim()
-    $VersionQuad = (& uv run --no-project python packaging\versions.py windows).Trim()
+    if (-not $Version) { $Version = (& uv run --no-project python packaging\versions.py semver).Trim() }
+    if (-not $VersionQuad) { $VersionQuad = (& uv run --no-project python packaging\versions.py windows).Trim() }
 } else {
     Write-Step "Syncing the environment (uv sync --locked)"
     Invoke-Native "uv" @("sync", "--locked")
@@ -124,6 +130,8 @@ $Work = Join-Path $Root "build\pyinstaller"
 $AppDir = if ($FromApp) { (Resolve-Path $FromApp).Path } else { Join-Path $Work "dist\untitled3000" }
 $Exe = Join-Path $AppDir "untitled3000.exe"
 $SignScript = Join-Path $PSScriptRoot "windows\sign_files.ps1"
+# certutil prints the thumbprint with spaces: keep the hex digits only
+$SignThumbprint = ($SignThumbprint -replace "[^0-9A-Fa-f]", "").ToUpperInvariant()
 New-Item -ItemType Directory -Force $Dist | Out-Null
 if ($FromApp -and -not (Test-Path $Exe)) { throw "no untitled3000.exe in $AppDir" }
 

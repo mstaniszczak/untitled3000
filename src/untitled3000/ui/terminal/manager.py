@@ -61,6 +61,7 @@ from untitled3000.core.claude_target import (
 from untitled3000.core.disposable import Disposable
 from untitled3000.core.paths import display_name, path_key
 from untitled3000.core.terminal_views import CONSOLE
+from untitled3000.ui.terminal.linkcheck import LinkChecker
 from untitled3000.ui.terminal.model import TabView, Terminal, Waiting
 from untitled3000.ui.terminal.tabviews import TabViews
 
@@ -77,7 +78,6 @@ PANE = "terminal"
 TARGETS_SERVICE = "claude_targets"
 DEFAULT_SIZE = (100, 30)
 PUMP_INTERVAL = 0.25  # s between checks while prompts are queued
-LINK_CACHE_S = 10.0  # s a "this file exists" answer for terminal links is reused
 
 #: ``launch hook(target, proceed)``: called before a Claude Code process is spawned; call
 #: ``proceed()`` once (synchronously or later) when the target is complete.
@@ -120,7 +120,7 @@ class TerminalManager:
         )
         self._turn_listeners: list[Callable[[str, Path | None], None]] = []
         self._turn_timer: Cancellable | None = None
-        self._link_cache: dict[str, tuple[bool, float]] = {}  # path → (is a file, when)
+        self.link_checker = LinkChecker(self)
         # font / colours / key settings apply to open terminals at once
         self._settings_sub = self.app.settings.subscribe(self._settings_changed)
         ext = frame.ext
@@ -1025,99 +1025,11 @@ class TerminalManager:
         if t.waiting is not None:
             self._pump()
 
-    # == links ==============================================================================
+    # == links (ui/terminal/linkcheck.py) ==================================================
     def page_links(self, tid: str, req: int, text: str) -> None:
-        """The page asks for the file links of one (logical) line: candidates
-        (``services/terminal/links.py``) mapped the way this terminal sees files, checked
-        for existence off the GUI thread (cached :data:`LINK_CACHE_S`), answered with
-        ``U3KT.links(id, req, [{start, end, path, line, col}])``."""
-        t = self.terminals.get(tid)
-        view = self.view
-        if t is None or view is None or self.closed:
-            return
-        from untitled3000.services.terminal.links import find_links, host_paths
-
-        matches = find_links(text)
-        if not matches:
-            view.call("links", tid, req, [])
-            return
-        from untitled3000.core.paths import PathMapper, PathNotMappable
-
-        target = t.target
-        mapper = target.mapper if target is not None else PathMapper()
-        cwds: list[str] = []
-        if target is not None:
-            cwds.append(target.target_cwd)
-            try:
-                root = mapper.to_target(target.project_root)
-            except PathNotMappable:
-                root = None
-            if root is not None and root not in cwds:
-                cwds.append(root)
-        compose = t.compose
-        container = compose.paths if compose is not None else None
-        container_cwd = compose.container_cwd if compose is not None else ""
-        # a network share is only looked at when the terminal works on it itself
-        trusted = [p for p in (t.root, t.folder) if p is not None]
-        if target is not None:
-            trusted += [target.project_root, target.cwd]
-        cands = [
-            (
-                m,
-                host_paths(
-                    m.path,
-                    mapper=mapper,
-                    cwds=cwds,
-                    container=container,
-                    container_cwd=container_cwd,
-                    trusted=trusted,
-                ),
-            )
-            for m in matches
-        ]
-        now = time.monotonic()
-        cache = self._link_cache
-        unknown = sorted(
-            {
-                str(p)
-                for _, paths in cands
-                for p in paths
-                if now - cache.get(str(p), (False, -1e9))[1] > LINK_CACHE_S
-            }
-        )
-
-        def answer() -> None:
-            if self.closed or self.view is None:
-                return
-            items = []
-            for m, paths in cands:
-                hit = next((str(p) for p in paths if cache.get(str(p), (False, 0))[0]), None)
-                if hit is not None:
-                    items.append(
-                        {"start": m.start, "end": m.end, "path": hit, "line": m.line, "col": m.col}
-                    )
-            self.view.call("links", tid, req, items)
-
-        if not unknown:
-            answer()
-            return
-
-        def check() -> dict[str, bool]:
-            return {p: os.path.isfile(p) for p in unknown}
-
-        async def job() -> dict[str, bool]:
-            return await asyncio.to_thread(check)
-
-        def checked(found: dict[str, bool]) -> None:
-            stamp = time.monotonic()
-            for p, ok in found.items():
-                cache[p] = (ok, stamp)
-            if len(cache) > 2000:  # forget the oldest half
-                for k in sorted(cache, key=lambda k: cache[k][1])[:1000]:
-                    del cache[k]
-            answer()
-
-        run_async(self.app.runtime, self.dispatcher, job(), on_done=checked)
+        """The page asks for the file links of one (logical) line; answered with
+        ``U3KT.links(id, req, [{start, end, path, line, col}])`` (ui/terminal/linkcheck.py)."""
+        self.link_checker.answer(tid, req, text)
 
     def page_open(self, path: str, line: int, col: int) -> None:
         """A link was Ctrl+clicked: open the file in the editor at that line (column)."""

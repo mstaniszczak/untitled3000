@@ -580,6 +580,12 @@ def _hunks_only(
     return _finish(rows, cr, hunks, complete)
 
 
+def ignore_whitespace_key(line: str) -> str:
+    """The comparison key of a line when whitespace is ignored (``from_texts(...,
+    ignore_whitespace=True)``): the line with every whitespace run removed."""
+    return _WS.sub("", line)
+
+
 def from_texts(
     old_text: str | None,
     new_text: str | None,
@@ -591,8 +597,8 @@ def from_texts(
     a, ae = _split(old_text or "")
     b, be = _split(new_text or "")
     if ignore_whitespace:
-        ka = [_WS.sub("", x) for x in a]
-        kb = [_WS.sub("", x) for x in b]
+        ka = [ignore_whitespace_key(x) for x in a]
+        kb = [ignore_whitespace_key(x) for x in b]
     else:  # git compares the "\r" of CRLF and the missing final newline too
         ka = [x + _EOL_KEY[e] for x, e in zip(a, ae, strict=True)]
         kb = [x + _EOL_KEY[e] for x, e in zip(b, be, strict=True)]

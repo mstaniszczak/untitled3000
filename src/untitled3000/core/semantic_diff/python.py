@@ -318,7 +318,7 @@ def _parse(text: str) -> ast.Module:
 
 def normalise_newlines(text: str) -> str:
     """``text`` with CR LF and CR as LF and no BOM (the lines the diff numbers)."""
-    if text.startswith("﻿"):
+    if text.startswith("\ufeff"):
         text = text[1:]
     return text.replace("\r\n", "\n").replace("\r", "\n")
 

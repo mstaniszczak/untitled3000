@@ -53,6 +53,15 @@ def test_real_change_says_nothing() -> None:
     assert run(SemanticProvider(), facts(OLD, OLD.replace("a+b", "a-b"))) == ()
 
 
+def test_reordered_imports_badge_is_not_folded() -> None:
+    (a,) = run(
+        SemanticProvider(),
+        facts(OLD, OLD.replace("import os\nimport sys", "import sys\nimport os")),
+    )
+    assert [(b.kind, b.text) for b in a.badges] == [("imports", "imports reordered")]
+    assert a.collapsed is None
+
+
 def test_rename_badge() -> None:
     (a,) = run(SemanticProvider(), facts(OLD, OLD.replace("value", "total")))
     (b,) = a.badges

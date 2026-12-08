@@ -9,6 +9,8 @@ from dataclasses import dataclass
 COSMETIC = "cosmetic"
 RENAME = "rename"
 MOVED = "moved"
+#: only the order of import statements changed (not cosmetic: modules run in another order)
+IMPORTS = "imports"
 
 #: how a verdict was reached: equal syntax trees, or equal lines ignoring whitespace
 BASIS_AST = "ast"
@@ -36,6 +38,8 @@ class Options:
 
     comments: bool = True
     docstrings: bool = False
+    #: internal: compare runs of import statements as sets (the *imports reordered* check)
+    import_runs: bool = False
 
 
 @dataclass(frozen=True, slots=True)

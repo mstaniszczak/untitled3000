@@ -15,6 +15,7 @@ from untitled3000.core.semantic_diff import (
     BASIS_AST,
     BASIS_WHITESPACE,
     COSMETIC,
+    IMPORTS,
     MOVED,
     RENAME,
     Cancelled,
@@ -82,13 +83,34 @@ def test_import_reorder() -> None:
         "import os\nimport sys\nfrom collections import OrderedDict\n",
         "from collections import OrderedDict\nimport sys\nimport os\n",
     )
-    assert cosmetic(BASE, new)
+    # reordered import statements: their own label, not cosmetic (modules run in order)
+    assert kinds(BASE, new) == [IMPORTS]
 
 
-def test_imports_split_and_joined() -> None:
-    assert cosmetic("import os, sys\n\nx = 1\n", "import sys\nimport os\n\nx = 1\n")
+def test_plain_imports_swapped_are_reordered_not_cosmetic() -> None:
+    assert kinds("import a\nimport b\n", "import b\nimport a\n") == [IMPORTS]
+    assert kinds("import os, sys\n\nx = 1\n", "import sys\nimport os\n\nx = 1\n") == [IMPORTS]
+    assert kinds("import os, sys\n", "import sys, os\n") == [IMPORTS]  # in one statement too
     old = "from a import x, y\n\nz = 1\n"
-    assert cosmetic(old, "from a import y\nfrom a import x\n\nz = 1\n")
+    assert kinds(old, "from a import y\nfrom a import x\n\nz = 1\n") == [IMPORTS]
+
+
+def test_names_inside_one_from_import_are_cosmetic() -> None:
+    old = "from shop import (\n    price,\n    cart,\n)\n"
+    assert kinds(old, "from shop import cart, price\n") == [COSMETIC]
+    # the same name bound twice: order counts
+    old = "from shop import a as x, b as x\n"
+    assert kinds(old, "from shop import b as x, a as x\n") == [None]
+
+
+def test_future_imports_are_never_a_reorder() -> None:
+    old = "from __future__ import annotations\nfrom __future__ import division\nimport os\n"
+    new = "from __future__ import division\nfrom __future__ import annotations\nimport os\n"
+    assert kinds(old, new) == [None]
+
+
+def test_reordered_imports_with_a_real_change_are_neither() -> None:
+    assert kinds("import a\nimport b\n", "import b\nimport c\n") == [None]
 
 
 def test_comment_only() -> None:

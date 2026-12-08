@@ -52,12 +52,13 @@ import re
 import tokenize
 import warnings
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from untitled3000.core.lines import split_lines
 from untitled3000.core.review.annotations import DiffFacts, FileTexts, HunkFacts
 from untitled3000.core.semantic_diff.model import (
     COSMETIC,
+    IMPORTS,
     MOVED,
     RENAME,
     CancelCheck,
@@ -155,9 +156,31 @@ def _body(owner: ast.AST, stmts: list[ast.stmt], options: Options) -> list[ast.s
     return stmts
 
 
-def _import_key(run: Sequence[ast.stmt], sub: _Subst) -> Tokens:
-    """One run of consecutive imports: a sorted set when their order cannot change which
-    object a name is bound to, else in order."""
+def _from_key(st: ast.ImportFrom, sub: _Subst) -> Tokens:
+    """One ``from m import a, b``: the names as a sorted set (the module is imported once,
+    then the names are bound) unless one name is bound twice or there is a ``*``."""
+    module = sub.dotted(st.module) if st.module else None
+    names = [(sub.one(a.name), sub.one(a.asname) if a.asname else None) for a in st.names]
+    bound = [asname or name for name, asname in names]
+    if "*" in bound or len(set(bound)) != len(bound):
+        return ("from", st.level, module, "in-order", tuple(names))
+    return ("from", st.level, module, "set", tuple(sorted(names, key=repr)))
+
+
+def _import_key(run: Sequence[ast.stmt], sub: _Subst, as_set: bool = False) -> Tokens:
+    """One import statement (``as_set`` False: ``import a, b`` keeps its order — modules run
+    in that order —, ``from m import ...`` its names as a set, :func:`_from_key`), or a run
+    of consecutive imports (``as_set``: a sorted set when their order cannot change which
+    object a name is bound to, else in order — the *imports reordered* check)."""
+    if not as_set:
+        (st,) = run
+        if isinstance(st, ast.ImportFrom):
+            return _from_key(st, sub)
+        assert isinstance(st, ast.Import)
+        return (
+            "import",
+            tuple((sub.dotted(a.name), sub.one(a.asname) if a.asname else None) for a in st.names),
+        )
     entries: list[tuple[object, ...]] = []
     sources: dict[str, set[tuple[object, ...]]] = {}
     ordered = False
@@ -184,12 +207,24 @@ def _import_key(run: Sequence[ast.stmt], sub: _Subst) -> Tokens:
     return ("imports", tuple(sorted(set(entries), key=repr)))
 
 
+def _is_future(st: ast.stmt) -> bool:
+    return isinstance(st, ast.ImportFrom) and st.module == "__future__" and st.level == 0
+
+
 def _groups(owner: ast.AST, stmts: list[ast.stmt], options: Options) -> list[list[ast.stmt]]:
-    """``owner``'s statements (docstring rule applied) grouped: a run of consecutive imports
-    is one group, every other statement a group of its own."""
+    """``owner``'s statements (docstring rule applied), each a group of its own — with
+    ``options.import_runs`` a run of consecutive imports (``__future__`` ones apart) is one
+    group."""
     out: list[list[ast.stmt]] = []
     for st in _body(owner, stmts, options):
-        if isinstance(st, _IMPORTS) and out and isinstance(out[-1][-1], _IMPORTS):
+        if (
+            options.import_runs
+            and isinstance(st, _IMPORTS)
+            and not _is_future(st)
+            and out
+            and isinstance(out[-1][-1], _IMPORTS)
+            and not _is_future(out[-1][-1])
+        ):
             out[-1].append(st)
         else:
             out.append([st])
@@ -227,7 +262,7 @@ def flatten(
             continue
         if isinstance(item, list):
             group: list[ast.stmt] = item  # pyright: ignore[reportUnknownVariableType]
-            out.append(_import_key(group, sub))
+            out.append(_import_key(group, sub, options.import_runs))
             continue
         if not isinstance(item, ast.AST):
             out.append(("value", item))
@@ -335,10 +370,10 @@ def normalise_newlines(text: str) -> str:
 class Side:
     """One parsed side: its units, which unit each line belongs to, element forms."""
 
-    def __init__(self, text: str, options: Options) -> None:
+    def __init__(self, text: str, options: Options, tree: ast.Module | None = None) -> None:
         self.text = normalise_newlines(text)
         self.options = options
-        self.tree = _parse(self.text)
+        self.tree = tree if tree is not None else _parse(self.text)
         self.lines = self.text.count("\n") + (0 if self.text.endswith("\n") or not self.text else 1)
         self.units: list[_Unit] = [_Unit(self.tree, -1, 0, (), 1, max(self.lines, 1))]
         self._collect()
@@ -426,7 +461,7 @@ class Side:
             stmts = self.elements(u)[k].stmts
             first = stmts[0]
             if isinstance(first, _IMPORTS):
-                got = (_import_key(stmts, _Subst(rename)),)
+                got = (_import_key(stmts, _Subst(rename), self.options.import_runs),)
             elif isinstance(first, _DEFS):
                 got = (_placeholder(first, _Subst(rename)),)
             else:
@@ -846,10 +881,44 @@ def _analyze(
         else:
             plain.append(hk)
     check(cancel)
+    if not added_or_deleted:
+        _reordered_imports(old, new, plain, verdicts, cancel)
+    plain = [hk for hk in plain if hk.facts.index not in verdicts]
     _moves(facts, options, old, new, plain, verdicts, others, cancel)
     if not added_or_deleted:
         _renames(old, new, [hk for hk in plain if hk.facts.index not in verdicts], verdicts, cancel)
     return tuple(verdicts[i] for i in sorted(verdicts))
+
+
+def _reordered_imports(
+    old: Side,
+    new: Side,
+    plain: list[_Hunk],
+    verdicts: dict[int, Verdict],
+    cancel: CancelCheck | None,
+) -> None:
+    """Hunks equal once runs of import statements are compared as sets: *imports
+    reordered* (not cosmetic — modules run in another order)."""
+    hunks = [
+        hk
+        for hk in plain
+        if any(
+            t.lstrip().startswith(("import ", "from "))
+            for t in (*hk.facts.removed, *hk.facts.added)
+        )
+    ]
+    if not hunks:
+        return
+    loose = replace(old.options, import_runs=True)
+    old2 = Side(old.text, loose, old.tree)
+    new2 = Side(new.text, loose, new.tree)
+    for hk in hunks:
+        check(cancel)
+        h = hk.facts
+        olds, old_at, news, new_at = spans(h)
+        hk2 = _Hunk(h, _touches(old2, olds, old_at), _touches(new2, news, new_at), olds, news)
+        if _equal(old2, new2, hk2):
+            verdicts[h.index] = Verdict(h.index, IMPORTS)
 
 
 def _renames(

@@ -50,7 +50,7 @@ def _import_lines(text: str) -> set[int]:
 
 def _semantic(lines: list[str], imports: set[int]) -> Iterator[list[str]]:
     """Mutations that may change the program (checked against the tree by the caller); two
-    lines of imports are not swapped (reordering imports is cosmetic by design)."""
+    lines of imports are not swapped (the names of one from-import may be reordered)."""
     step = max(len(lines) // 12, 1)
     for i in range(0, len(lines), step):
         line = lines[i]

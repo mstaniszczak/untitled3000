@@ -8,7 +8,8 @@ Runs :func:`untitled3000.core.semantic_diff.analyze` for every document a diff t
   collapsed behind "cosmetic: N lines" (the page keeps it one click away and never folds the
   hunk under the cursor);
 * **rename** — "looks like rename X → Y (N places)" (a hint: no type information);
-* **moved** — "moved from …" / "moved to …" naming the other place.
+* **moved** — "moved from …" / "moved to …" naming the other place;
+* **imports reordered** — only the order of import statements changed (never folded).
 
 Results are cached by the content of the two sides (and of the other files of the diff),
 the hunks and the options — a refresh of the same diff costs a lookup. A run is cancelled
@@ -44,6 +45,7 @@ from untitled3000.core.review.annotations import (
 from untitled3000.core.semantic_diff import (
     BASIS_WHITESPACE,
     COSMETIC,
+    IMPORTS,
     MOVED,
     RENAME,
     Cancelled,
@@ -269,4 +271,10 @@ def to_annotations(
             out.append(HunkAnnotation(v.hunk, badges=(Badge(RENAME, text, tip),)))
         elif v.kind == MOVED and v.moves:
             out.append(HunkAnnotation(v.hunk, badges=(_move_badge(v.moves),)))
+        elif v.kind == IMPORTS:
+            tip = (
+                "Only the order of import statements changed (and formatting). Not cosmetic: "
+                "modules run when imported, so their side effects now run in another order."
+            )
+            out.append(HunkAnnotation(v.hunk, badges=(Badge(IMPORTS, "imports reordered", tip),)))
     return out

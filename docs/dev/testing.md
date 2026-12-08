@@ -31,7 +31,8 @@ whole closure). A test that opens wx windows some other way would need `@pytest.
 by hand (none does today). Pure tests under `tests/ui/` — models, fakes, wx constants —
 stay logic tests. Collecting (`--collect-only`) imports wx but never creates a `wx.App`.
 
-**Quiet windows** (`U3K_TEST_QUIET_WINDOWS`: `1` is the default on Windows, `0` elsewhere):
+**Quiet windows** (`U3K_TEST_QUIET_WINDOWS`: `1` is the default on Windows and macOS, `0` on
+Linux):
 the windows the fixtures open (`u3k`, `new_window`, `show()` in `tests/ui/conftest.py`) are
 
 - moved below every display, at the primary display's left edge (the size stays; the DPI
@@ -47,14 +48,20 @@ and placed relative to it); the dialogs the code under test asks are answered by
 `tests/ui/test_capture.py` (Windows; they keep their position, the popup menu test compares
 screen coordinates) and the native popup menu that test opens; a completion popup is
 clamped to a display horizontally but stays below it. `U3K_TEST_QUIET_WINDOWS=0` shows
-everything as the editor would (to watch a test). Off Windows, quiet windows are opt-in: on
-a bare X server (Xvfb) an off-screen window gets no Expose events and never paints.
+everything as the editor would (to watch a test). On Linux quiet windows are opt-in: on a
+bare X server (Xvfb) an off-screen window gets no Expose events and never paints. On macOS
+they are the default because a plain `Show()` activates the window there: a floating window
+opened by a test would become the active editor area, which the area tests do not expect
+(Cocoa may keep the window on a display instead of below it; it is still not activated).
 
 A test that really needs window activation (the OS focus, not just `SetFocus` inside the
 window) is marked `gui_focus` — its windows are shown normally and may take the focus —
-with a comment saying why. None is marked so far: `SetFocus` / `FindFocus` are expected to
-work inside the test process without the window taking the desktop's focus, and the Windows
-CI job runs every GUI test with quiet windows to show it.
+with a comment saying why. `SetFocus` / `FindFocus` are expected to work inside the test
+process without the window taking the desktop's focus, and the Windows CI job runs every
+GUI test with quiet windows to show it. On macOS they do not: `wx.Window.FindFocus` reads
+the *key* window's first responder, and a quiet window is never the key window, so it
+answers `None`. A test that asserts `FindFocus` is therefore marked
+`gui_focus(platforms=("darwin",))`: shown normally on macOS only, quiet everywhere else.
 
 **Memory cap** (`U3K_TEST_MEMORY_LIMIT_GB`, default `16`; `0` / `off` disables it): on
 Windows every pytest process puts itself into a Job Object at start (`tests/_memory_guard.py`,

@@ -51,17 +51,30 @@ NO_FORGE_CLI = [sys.executable, "-I", "-c", "import sys; sys.exit(1)"]
 
 # -- quiet windows ---------------------------------------------------------------------------
 #: ``U3K_TEST_QUIET_WINDOWS``: ``1`` = the tests' windows stay out of the way (the default on
-#: Windows), ``0`` = shown like the editor shows them (the default elsewhere: on a bare X
-#: server an off-screen window gets no Expose events, so it never paints)
-QUIET_WINDOWS = os.environ.get("U3K_TEST_QUIET_WINDOWS", "1" if sys.platform == "win32" else "0")
+#: Windows and macOS), ``0`` = shown like the editor shows them (the default on Linux: on a
+#: bare X server an off-screen window gets no Expose events, so it never paints). On macOS
+#: a plain ``Show()`` activates the window, which the tests of the active editor area do
+#: not expect (a new floating window would become the active area).
+QUIET_WINDOWS = os.environ.get(
+    "U3K_TEST_QUIET_WINDOWS", "1" if sys.platform in ("win32", "darwin") else "0"
+)
 QUIET_WINDOWS_ON = QUIET_WINDOWS == "1"
 _quiet = QUIET_WINDOWS_ON  # per test: off for gui_focus tests (_window_mode)
+
+
+def _needs_focus(mark: pytest.Mark | None) -> bool:
+    """A ``gui_focus`` mark applies here: always, or only on the ``sys.platform`` values it
+    names (``@pytest.mark.gui_focus(platforms=("darwin",))``)."""
+    if mark is None:
+        return False
+    platforms = mark.kwargs.get("platforms")
+    return platforms is None or sys.platform in platforms
 
 
 @pytest.fixture(autouse=True)
 def _window_mode(request: pytest.FixtureRequest) -> Iterator[None]:
     global _quiet
-    _quiet = QUIET_WINDOWS_ON and request.node.get_closest_marker("gui_focus") is None
+    _quiet = QUIET_WINDOWS_ON and not _needs_focus(request.node.get_closest_marker("gui_focus"))
     yield
     _quiet = QUIET_WINDOWS_ON
 

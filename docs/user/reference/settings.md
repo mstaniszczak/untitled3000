@@ -197,6 +197,7 @@ Defaults from `src/untitled3000/data/default_settings.jsonc`. Put overrides in y
 
 | Key | Default | Description |
 |---|---|---|
+| `review.warn_on_commit` | `true` | *review assist: labels, collapsed hunks, notes and the reviewed state on the hunks of the diff tabs.* after a commit, say in the status bar how many of the staged hunks were not marked reviewed (a warning only: the commit is never blocked) |
 | `review.enabled` | `true` | *review assist: labels, collapsed hunks, notes and the reviewed state on the hunks of the diff tabs.* work out the review assist's labels, collapsed hunks, notes and reviewed state for each diff tab (in the background, only while a diff tab is open) and show them on its hunks; false = none of it runs and the diff tabs show plain hunks |
 
 ## `debug`

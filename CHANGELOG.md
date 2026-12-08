@@ -15,6 +15,14 @@ minor versions may still change settings, commands and the plugin API.
   New setting `review.enabled` (default `true`) switches all of it off. Text from an agent
   is always shown as plain text.
 
+- **Review assist: the reviewed state of hunks.** Mark a hunk reviewed with the button on its
+  header in a diff tab; the mark follows the hunk's content (a changed hunk is unreviewed
+  again) and is shared by every diff of the same change. New commands `review.mark_hunk`,
+  `review.unmark_hunk`, `review.mark_file`, `review.clear_file`, `review.next_unreviewed`,
+  `review.prev_unreviewed`, context keys `review_hunk` and `review_unreviewed`, an "N/M
+  reviewed" status bar field and a non-blocking "N unreviewed hunks" note after a commit
+  (setting `review.warn_on_commit`, default `true`).
+
 ### Changed
 - **The Windows packages are code-signed.** `untitled3000.exe`, the setup and its
   uninstaller carry an Authenticode signature (Certum open source code-signing

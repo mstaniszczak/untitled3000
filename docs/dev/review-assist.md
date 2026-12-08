@@ -1,7 +1,7 @@
 # Review assist (0.9.0)
 
 > **Status:** the frame is built — the model, the provider registry, the per-hunk channel of
-> the diff tab and the page's rendering. No built-in provider yet: the reviewed state, the
+> the diff tab and the page's rendering. Built-in providers: the reviewed state (below); the
 > semantic diff and the agent's review guide each add one.
 > The message shapes, the provider contract and `review.enabled` are a contract: changes go
 > through the architect.
@@ -249,3 +249,45 @@ already gets the channel like every diff tab.
 - GUI (`-m gui`, CI): `tests/ui/diffview/test_review_assist_tab.py` — a real diff tab with
   the fake provider: badges, notes, folded hunk, *Show lines* / *Collapse*, *Mark reviewed*,
   the setting off, cancellation when the tab closes.
+
+## Reviewed state (the `reviewed` provider, order 10)
+
+| Module | What |
+|---|---|
+| `core/review/state.py` | `hunk_key`, `ReviewState` (marks, counts, `prune`, `prune_age`, `cap`, file form). Pure. |
+| `services/review/state_store.py` | `ReviewStore` (files), `ReviewService` (project lookup, states loaded once off the GUI thread, `set_reviewed`, saves on one worker thread). |
+| `services/review/reviewed.py` | `ReviewedProvider`, `set_keys` / `set_hunks` (what `on_action` and the commands call), `unreviewed_staged` (the commit warning). |
+| `ui/diffview/reviewed.py` | The `review.*` command bodies, context keys, status text; work on the channel's merged annotations. |
+| `ui/reviewed/subsystem.py` | The status field `review_state`, the context keys. |
+| `App.review_state` | The service, made on first use; a change posts `registry.changed("reviewed")`. |
+
+**Hunk key** (a contract): `sha256("u3k-review-hunk-v1 " + part(path) + "-" + n + " " +
+part(removed line)... + "+" + m + " " + part(added line)...)`, first 32 hex digits, where
+`part(s)` = `len(utf8(s)) ":" utf8(s)` and `path` is relative to the deepest open project root
+(`/` separators; without a root: the source's own path). No line numbers, no context. A
+diff's file comes from `DiffFacts.worktree` (so an agent diff, which names a file by its base
+name, still gets the same key); hunks with no changed line get no annotation.
+
+**Store file** (a contract): `<user data>/review/<project-id>.json`, the project id of the
+local history (`core.history_policy.project_id`, `_noproject` without a root):
+`{"version": 1, "hunks": {"<key>": {"t": <unix seconds, marked or last seen>, "p": "<path>"}}}`.
+Written atomically; a file that is corrupt, not version 1, nested too deep or over 16 MB is
+moved to `<project-id>.json.bak` and the project starts empty. On load marks older than 90
+days and beyond 50 000 (oldest first) are dropped; a mark seen in a shown diff is refreshed
+once a day. `ReviewState.prune(live)` exists for a caller that knows the keys of *every*
+current diff; nothing calls it, because one diff cannot tell (a hunk marked in an agent diff
+is absent from the working tree diff).
+
+**Counts.** The channel computes `(reviewed, with a state)` when it merges (one pass over the
+annotations it already holds) and tells the tab through `on_counts`; the status field and
+context keys read that — no rescan, no hashing on the GUI thread.
+
+**Commit warning.** `ui/git/bridge.py` `commit`: with `review.enabled` and
+`review.warn_on_commit`, inside the commit's coroutine (so off the GUI thread) and before the
+commit empties the index: `git diff --cached -U3` → `unreviewed_staged` (keys hashed on a
+worker thread, the project's state loaded on demand) with a 5 s limit (`REVIEW_CHECK_S`),
+then the commit; the status message says "— N unreviewed hunks". A failure is only logged.
+
+**Tests.** `tests/core/test_review_state.py`, `tests/services/review/test_review_state_store.py`,
+`tests/ui/diffview/test_reviewed_channel.py` (real provider, no window); scenario GUI tests
+`tests/ui/diffview/test_reviewed_scenarios_ui.py` (CI).

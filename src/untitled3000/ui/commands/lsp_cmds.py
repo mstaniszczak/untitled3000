@@ -141,6 +141,7 @@ def restart_servers(ctx: CommandContext) -> None:
     views = [
         v for v in ctx.window.all_views() if v.lsp_doc is not None and v.lsp_doc.project is proj
     ]
+    proj.manager.retry_missing()  # a program installed / upgraded since is looked for again
     for v in views:
         bridge.detach(v)
     for v in views:

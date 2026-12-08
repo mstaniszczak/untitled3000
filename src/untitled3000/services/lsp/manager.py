@@ -39,6 +39,7 @@ import asyncio
 import concurrent.futures
 import functools
 import logging
+import os
 import time
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from pathlib import Path
@@ -48,10 +49,11 @@ from untitled3000.core import bundled
 from untitled3000.core.async_bridge import AsyncRuntime
 from untitled3000.core.jsonrpc import ErrorCode, ResponseError
 from untitled3000.core.paths import normalize_path
+from untitled3000.services import process
 from untitled3000.services.lsp import capabilities as caps_mod
 from untitled3000.services.lsp import convert
 from untitled3000.services.lsp import types as T
-from untitled3000.services.lsp.client import LanguageClient
+from untitled3000.services.lsp.client import LanguageClient, ServerNotRunning
 from untitled3000.services.lsp.documents import DocumentMirror
 from untitled3000.services.lsp.events import (
     DiagnosticsEvent,
@@ -68,10 +70,14 @@ from untitled3000.services.lsp.mapping import Positions
 from untitled3000.services.lsp.requests import ORIGINS_LIMIT, Requests
 from untitled3000.services.lsp.server_requests import ServerRequests, StaleEditError
 from untitled3000.services.lsp.servers import (
+    TSC_OLD_MARK,
     ServerSpec,
     effective_command,
     effective_settings,
+    is_tsc,
+    parse_tsc_version,
     resolve_command,
+    tsc_too_old,
     wire_language_id,
 )
 from untitled3000.services.lsp.state import Doc, Server
@@ -83,6 +89,11 @@ log = logging.getLogger(__name__)
 LspError = ResponseError  # error responses surface as this exception
 MAX_CRASHES = 3  # within CRASH_WINDOW seconds, then the server stays down
 CRASH_WINDOW = 60.0
+CONTENT_MODIFIED = -32801  # LSP ErrorCodes
+SERVER_CANCELLED = -32802
+PULL_RETRY_DELAY = 0.2  # s before a pull is repeated after ContentModified / ServerCancelled
+REFRESH_DEBOUNCE = 0.2  # s: workspace/diagnostic/refresh requests are coalesced
+PULL_TIMEOUT = 60.0  # a pull of a big project may take a while; a newer pull cancels it anyway
 RESTART_BACKOFF = 0.5  # seconds, doubled per recent crash
 
 __all__ = [
@@ -102,12 +113,46 @@ type Sink = Callable[[LspEvent], None]
 type Triggers = tuple[frozenset[str], frozenset[str]]  # (completion, signature help)
 
 
+# npm packages behind the programs that are installed with npm (not uv / pipx)
+NPM_PACKAGES = {"tsc": "typescript", "typescript-language-server": "typescript-language-server"}
+
+
+def _retriable(e: ResponseError) -> bool:
+    """A pull the server could not answer now: ``ContentModified`` or ``ServerCancelled`` with
+    ``retriggerRequest``."""
+    if e.code == CONTENT_MODIFIED:
+        return True
+    return (
+        e.code == SERVER_CANCELLED
+        and isinstance(e.data, dict)
+        and bool(e.data.get("retriggerRequest"))
+    )
+
+
 def missing_message(name: str, exe: str) -> str:
     """Why a server did not start and how to fix it (status bar, details tab)."""
+    stem = os.path.splitext(os.path.basename(exe))[0].lower()
+    package = NPM_PACKAGES.get(stem)
+    if package is not None:
+        return (
+            f"{exe} not found (looked in the project's node_modules/.bin and PATH) — install it "
+            f"with npm: `npm install --save-dev {package}` in the project (or `npm install -g "
+            f"{package}`), or set lsp.servers.{name}.command"
+        )
     return (
         f"{exe} not found (looked in the project's virtual environment, PATH and the editor's "
         f"own folder) — install it, e.g. `uv tool install {exe}` or `pipx install {exe}` (or "
         f"into the project's .venv), or set lsp.servers.{name}.command"
+    )
+
+
+def tsc_old_message(name: str, exe: str, version: str) -> str:
+    """A ``tsc`` that has no ``--lsp`` (before TypeScript 7)."""
+    return (
+        f"{exe} is TypeScript {version}: its own language server {TSC_OLD_MARK} — "
+        f"upgrade with `npm install --save-dev typescript@latest` and run LSP: Restart Language "
+        f"Servers, or use typescript-language-server instead (set lsp.servers.{name}.command, "
+        f"see the language servers guide)"
     )
 
 
@@ -142,7 +187,11 @@ class LspManager:
         self._docs: dict[str, Doc] = {}
         self._pos = Positions(self._docs, self._loop)
         self._server_requests = ServerRequests(
-            loop=self._loop, emit=self._emit, doc=self._doc, pos=self._pos
+            loop=self._loop,
+            emit=self._emit,
+            doc=self._doc,
+            pos=self._pos,
+            refresh_diagnostics=self._pull_all,
         )
         self._requests = Requests(
             docs=self._docs,
@@ -155,10 +204,13 @@ class LspManager:
             timeout=lambda: self._timeout,
         )
         self._closed = False
+        # resolved tsc program → version (() = could not be read), see _check_tsc
+        self._tsc_versions: dict[str, tuple[int, ...]] = {}
         self._tasks: set[asyncio.Task[Any]] = set()
         # Snapshots readable from any thread (replaced, never mutated).
         self._states: dict[str, ServerState] = {s.name: "stopped" for s in specs}
-        self._triggers: dict[str, Triggers] = {}
+        # running server name → (spec, completion triggers, signature help triggers); replaced whole
+        self._triggers: dict[str, tuple[ServerSpec, frozenset[str], frozenset[str]]] = {}
         # settings overlays (name → (language, settings tree)), see set_overlay
         self._overlays: dict[str, tuple[str, Mapping[str, Any]]] = {}
 
@@ -271,9 +323,17 @@ class LspManager:
 
         return self._submit(snapshot())
 
-    def trigger_characters(self, language_id: str) -> Triggers:
-        """``(completion triggers, signature help triggers)`` of the running servers."""
-        return self._triggers.get(language_id, (frozenset(), frozenset()))
+    def trigger_characters(self, language_id: str, uri: str | None = None) -> Triggers:
+        """``(completion triggers, signature help triggers)`` of the running servers for a
+        file of syntax ``language_id`` (``uri``: the file; without one every server that
+        can serve some file of the syntax counts)."""
+        comp: set[str] = set()
+        sig: set[str] = set()
+        for spec, c, sg in self._triggers.values():
+            if spec.handles(language_id, uri) if uri else language_id in spec.syntax_ids:
+                comp |= c
+                sig |= sg
+        return frozenset(comp), frozenset(sig)
 
     # == GUI-thread API: requests ============================================================
     def completion(
@@ -437,19 +497,18 @@ class LspManager:
         self._emit(ServerStateEvent(srv.name, state, message, **kw))
 
     def _update_triggers(self) -> None:
-        out: dict[str, tuple[set[str], set[str]]] = {}
+        out: dict[str, tuple[ServerSpec, frozenset[str], frozenset[str]]] = {}
         for srv in self._servers.values():
             c = srv.ready_client()
             if c is None:
                 continue
             comp, sig = caps_mod.trigger_characters(c.capabilities)
-            for lang in srv.spec.languages:
-                a, b = out.setdefault(lang, (set(), set()))
-                if c.supports("completion"):
-                    a.update(comp)
-                if c.supports("signature_help"):
-                    b.update(sig)
-        self._triggers = {k: (frozenset(a), frozenset(b)) for k, (a, b) in out.items()}
+            out[srv.name] = (
+                srv.spec,
+                frozenset(comp) if c.supports("completion") else frozenset(),
+                frozenset(sig) if c.supports("signature_help") else frozenset(),
+            )
+        self._triggers = out
 
     def _server_of(self, client: LanguageClient) -> Server | None:
         srv = self._servers.get(client.name)
@@ -458,8 +517,8 @@ class LspManager:
     def _doc(self, uri: str) -> Doc | None:
         return self._docs.get(uri_key(uri))
 
-    def _servers_for(self, language_id: str) -> list[Server]:
-        return [s for s in self._servers.values() if s.spec.handles(language_id)]
+    def _servers_for(self, language_id: str, uri: str | None = None) -> list[Server]:
+        return [s for s in self._servers.values() if s.spec.handles(language_id, uri)]
 
     # == server lifecycle ===================================================================
     def _ensure_started(self, srv: Server) -> None:
@@ -468,6 +527,7 @@ class LspManager:
             or srv.client is not None
             or srv.gave_up
             or srv.restart_handle is not None
+            or srv.checking
             or not srv.spec.enabled
         ):
             return
@@ -479,6 +539,23 @@ class LspManager:
             srv.gave_up = True
             self._set_state(srv, "missing", missing_message(srv.name, srv.spec.command[0]))
             return
+        if is_tsc(argv):
+            version = self._tsc_versions.get(argv[0])
+            if version is None:
+                srv.checking = True
+                self._set_state(srv, "starting", f"checking {argv[0]} --version")
+                self._spawn(self._check_tsc(srv, argv))
+                return
+            if tsc_too_old(version or None):
+                srv.gave_up = True
+                self._set_state(srv, "missing", self._old_tsc(srv, argv, version))
+                return
+        self._launch(srv, argv)
+
+    def _old_tsc(self, srv: Server, argv: list[str], version: tuple[int, ...]) -> str:
+        return tsc_old_message(srv.name, srv.spec.command[0], ".".join(map(str, version)))
+
+    def _launch(self, srv: Server, argv: list[str]) -> None:
         settings = self._settings_for(srv.spec)
         client = LanguageClient(
             srv.spec, argv, self.root, self, settings=settings, single_file=self.single_file
@@ -487,6 +564,23 @@ class LspManager:
         srv.opened = set()
         self._set_state(srv, "starting", " ".join(argv))
         self._spawn(self._start(srv, client))
+
+    async def _check_tsc(self, srv: Server, argv: list[str]) -> None:
+        """``tsc --version`` once per resolved program (cached, also when it failed: an empty
+        tuple = unknown, then the server is tried anyway), then start or give up."""
+        version: tuple[int, ...] = ()
+        try:
+            res = await process.run([argv[0], "--version"], cwd=self.root, timeout=30)
+            version = parse_tsc_version(res.stdout.decode("utf-8", "replace")) or ()
+        except (OSError, TimeoutError) as e:
+            log.info("LSP %s: %s --version failed: %s", srv.name, argv[0], e)
+        finally:
+            srv.checking = False
+        self._tsc_versions[argv[0]] = version
+        if self._closed or srv.client is not None:
+            return
+        # resolve again: the folder's trust (so the program found) may have changed meanwhile
+        self._ensure_started(srv)
 
     async def _start(self, srv: Server, client: LanguageClient) -> None:
         t0 = time.perf_counter()
@@ -521,7 +615,7 @@ class LspManager:
         label = " ".join(x for x in (info.get("name"), info.get("version")) if x)
         self._set_state(srv, "running", label or client.name)
         for doc in list(self._docs.values()):
-            if srv.spec.handles(doc.language_id):
+            if srv.spec.handles(doc.language_id, doc.uri):
                 self._open_on(srv, client, doc)
 
     def on_exit(self, client: LanguageClient, returncode: int | None, message: str) -> None:
@@ -554,7 +648,7 @@ class LspManager:
 
     def _restart(self, srv: Server) -> None:
         srv.restart_handle = None
-        if any(srv.spec.handles(d.language_id) for d in self._docs.values()):
+        if any(srv.spec.handles(d.language_id, d.uri) for d in self._docs.values()):
             self._ensure_started(srv)
 
     def _clear_diagnostics(self, srv: Server) -> None:
@@ -565,6 +659,11 @@ class LspManager:
             self._emit(DiagnosticsEvent(uri, srv.name, None, []))
         srv.raw_diagnostics.clear()
         srv.diag_origin.clear()
+        for key in list(srv.pull_tasks) + list(srv.pull_ids):
+            self._drop_pull(srv, key)
+        if srv.refresh_handle is not None:
+            srv.refresh_handle.cancel()
+            srv.refresh_handle = None
 
     async def _stop_server(self, srv: Server) -> None:
         if srv.restart_handle is not None:
@@ -595,7 +694,7 @@ class LspManager:
         overlays = [
             tree
             for _name, (language, tree) in sorted(self._overlays.items())
-            if language in spec.languages
+            if language in spec.syntax_ids
         ]
         return effective_settings(
             spec, self.root, search_path=self._search_path, overlays=overlays, trusted=self._trusted
@@ -616,7 +715,7 @@ class LspManager:
         affected = {language} | ({old[0]} if old is not None else set())
         for srv in self._servers.values():
             c = srv.client
-            if c is None or not affected & set(srv.spec.languages):
+            if c is None or not affected & srv.spec.syntax_ids:
                 continue  # not started: the overlay is applied when it starts
             new = self._settings_for(srv.spec)
             if new == c.settings:
@@ -625,6 +724,18 @@ class LspManager:
                 self._send_settings(c, new)
             else:  # still starting: its workspace/configuration requests get the new tree
                 c.settings = new
+
+    def retry_missing(self) -> None:
+        """Forget what was learned about missing / too old programs (``tsc --version``, the
+        give-up of a server not found) so that the next ``open`` looks again: the user
+        installed or upgraded it and restarts the servers."""
+        self._post(self._retry_missing)
+
+    def _retry_missing(self) -> None:
+        self._tsc_versions.clear()
+        for srv in self._servers.values():
+            if srv.state == "missing":
+                srv.gave_up = False
 
     def _set_trusted(self, trusted: bool) -> None:
         if trusted == self._trusted:
@@ -642,7 +753,7 @@ class LspManager:
             srv.crashes.clear()
             self._set_state(srv, "stopped", "folder trust changed")
         for srv in self._servers.values():
-            if any(srv.spec.handles(d.language_id) for d in self._docs.values()):
+            if any(srv.spec.handles(d.language_id, d.uri) for d in self._docs.values()):
                 self._ensure_started(srv)
 
     def _update_specs(self, specs: list[ServerSpec]) -> None:
@@ -680,7 +791,7 @@ class LspManager:
         self._states = {n: s.state for n, s in servers.items()}
         self._update_triggers()
         for srv in servers.values():
-            if any(srv.spec.handles(d.language_id) for d in self._docs.values()):
+            if any(srv.spec.handles(d.language_id, d.uri) for d in self._docs.values()):
                 self._ensure_started(srv)
 
     # == document sync ======================================================================
@@ -694,7 +805,7 @@ class LspManager:
             self._close(uri)
         doc = Doc(uri, key, language_id, DocumentMirror(text), stamp=stamp, synced_stamp=stamp)
         self._docs[key] = doc
-        for srv in self._servers_for(language_id):
+        for srv in self._servers_for(language_id, uri):
             c = srv.ready_client()
             if c is not None:
                 self._open_on(srv, c, doc)
@@ -714,6 +825,7 @@ class LspManager:
         params: T.DidOpenTextDocumentParams = {"textDocument": item}
         client.notify("textDocument/didOpen", params)
         srv.opened.add(doc.key)
+        self._pull(srv, client, doc)
 
     def _change_many(
         self, uri: str, edits: list[tuple[int, int, str, str]], stamp: int | None = None
@@ -761,7 +873,7 @@ class LspManager:
         changes, doc.pending = doc.pending, []
         doc.version += 1
         doc.synced_stamp = doc.stamp
-        for _srv, c in self._opened_clients(doc):
+        for srv, c in self._opened_clients(doc):
             kind = caps_mod.sync_kind(c.capabilities)
             if kind == T.TextDocumentSyncKind.None_:
                 continue
@@ -778,6 +890,7 @@ class LspManager:
             else:
                 content = [{"text": doc.mirror.text}]
             self._send_change(c, doc, content)
+            self._pull(srv, c, doc)
 
     @staticmethod
     def _send_change(
@@ -803,9 +916,10 @@ class LspManager:
         doc.desynced = False
         doc.mirror.set_text(text)
         doc.version += 1
-        for _srv, c in self._opened_clients(doc):
+        for srv, c in self._opened_clients(doc):
             if caps_mod.sync_kind(c.capabilities) != T.TextDocumentSyncKind.None_:
                 self._send_change(c, doc, [{"text": text}])
+                self._pull(srv, c, doc)
 
     def _save(self, uri: str, text: str | None) -> None:
         doc = self._doc(uri)
@@ -814,7 +928,7 @@ class LspManager:
         self._flush(doc)
         if text is not None and text != doc.mirror.text:
             self._resync(uri, text)
-        for _srv, c in self._opened_clients(doc):
+        for srv, c in self._opened_clients(doc):
             send, include = caps_mod.save_options(c.capabilities)
             if not send:
                 continue
@@ -822,6 +936,7 @@ class LspManager:
             if include:
                 params["text"] = doc.mirror.text
             c.notify("textDocument/didSave", params)
+            self._pull(srv, c, doc)
 
     def _close(self, uri: str) -> None:
         doc = self._docs.pop(uri_key(uri), None)
@@ -837,6 +952,7 @@ class LspManager:
             srv.opened.discard(doc.key)
             srv.raw_diagnostics.pop(doc.key, None)
             srv.diag_origin.pop(doc.key, None)
+            self._drop_pull(srv, doc.key)
 
     def _files_changed(self, changes: list[tuple[str, int]]) -> None:
         for srv in self._servers.values():
@@ -902,13 +1018,28 @@ class LspManager:
     ) -> None:
         if not client.supports("diagnostics"):
             return
-        uri = params["uri"]
+        self._publish(srv, client, params["uri"], params.get("version"), params.get("diagnostics"))
+
+    def _publish(
+        self,
+        srv: Server,
+        client: LanguageClient,
+        uri: str,
+        version: int | None,
+        diagnostics: list[T.Diagnostic] | None,
+        *,
+        skip_same: bool = False,
+    ) -> None:
+        """Convert and emit one server's diagnostics of a document (replaces the previous
+        list). ``skip_same``: emit nothing when the server's list did not change (a pull
+        answering after a push of the same list)."""
         key = uri_key(uri)
-        raw = list(params.get("diagnostics") or [])
+        raw = list(diagnostics or [])
+        if skip_same and srv.raw_diagnostics.get(key) == raw:
+            return
         srv.raw_diagnostics[key] = raw
         seq = srv.diag_seq.get(key, 0) + 1
         srv.diag_seq[key] = seq
-        version = params.get("version")
 
         async def convert_and_emit() -> None:
             out = await self._pos.to_utf8(client, lambda m: convert.diagnostics(m, uri, raw))
@@ -919,6 +1050,98 @@ class LspManager:
             self._emit(DiagnosticsEvent(doc.uri if doc else uri, srv.name, version, out))
 
         self._spawn(convert_and_emit())
+
+    # -- pull diagnostics (LSP 3.17 textDocument/diagnostic) -------------------------------
+    def _drop_pull(self, srv: Server, key: str) -> None:
+        srv.pull_ids.pop(key, None)
+        task = srv.pull_tasks.pop(key, None)
+        if task is not None:
+            task.cancel()
+
+    def _pull_all(self, srv: Server, client: LanguageClient) -> None:
+        """``workspace/diagnostic/refresh``: ask again for every open document — once for a
+        burst of refreshes (a chatty server must not keep restarting slow pulls)."""
+        if srv.refresh_handle is not None:
+            return
+        srv.refresh_handle = self._loop.call_later(REFRESH_DEBOUNCE, self._refresh_now, srv, client)
+
+    def _refresh_now(self, srv: Server, client: LanguageClient) -> None:
+        srv.refresh_handle = None
+        if srv.client is not client:  # restarted meanwhile
+            return
+        for doc in list(self._docs.values()):
+            if doc.key in srv.opened:
+                self._pull(srv, client, doc)
+
+    def _pull(self, srv: Server, client: LanguageClient, doc: Doc) -> None:
+        """Request the document's diagnostics when the server pulls instead of pushing. Called
+        right after a ``didOpen`` / ``didChange`` / ``didSave`` was sent (changes are already
+        debounced); a request still in flight for the older text is cancelled."""
+        ident = caps_mod.pulls_diagnostics(client.capabilities)
+        if ident is None or not client.supports("diagnostics"):
+            return
+        old = srv.pull_tasks.pop(doc.key, None)
+        if old is not None:
+            old.cancel()  # $/cancelRequest goes out from client.request
+        task = asyncio.ensure_future(self._pull_one(srv, client, doc, ident))
+        srv.pull_tasks[doc.key] = task
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _pull_one(self, srv: Server, client: LanguageClient, doc: Doc, ident: str) -> None:
+        key, task = doc.key, asyncio.current_task()
+        version = doc.version
+        try:
+            report: Any = None
+            for attempt in (1, 2):
+                params: T.DocumentDiagnosticParams = {"textDocument": {"uri": doc.uri}}
+                if ident:
+                    params["identifier"] = ident
+                prev = srv.pull_ids.get(key)
+                if prev is not None:
+                    params["previousResultId"] = prev
+                try:
+                    report = await client.request(
+                        "textDocument/diagnostic", params, timeout=PULL_TIMEOUT
+                    )
+                    break
+                except ResponseError as e:
+                    # the server was busy or the text moved on: try once more, if it did not
+                    if attempt == 1 and _retriable(e):
+                        await asyncio.sleep(PULL_RETRY_DELAY)
+                        if self._pull_current(srv, doc, version):
+                            continue
+                    log.info("LSP %s: textDocument/diagnostic failed: %s", srv.name, e)
+                    return
+                except (ServerNotRunning, TimeoutError) as e:
+                    log.info("LSP %s: textDocument/diagnostic: %s", srv.name, e)
+                    return
+        finally:
+            if srv.pull_tasks.get(key) is task:
+                del srv.pull_tasks[key]
+        if not self._pull_current(srv, doc, version):
+            return  # the answer is for older text (a new pull follows)
+        if not isinstance(report, dict):
+            log.info("LSP %s: ignored a malformed diagnostic report: %r", srv.name, report)
+            return
+        kind, items, rid = report.get("kind"), report.get("items"), report.get("resultId")
+        if kind == "full" and isinstance(items, list):
+            self._publish(srv, client, doc.uri, version, items, skip_same=True)
+        elif kind != "unchanged":  # "unchanged": what was emitted before still holds
+            log.info("LSP %s: ignored a malformed diagnostic report: %r", srv.name, report)
+            return
+        if isinstance(rid, str):
+            srv.pull_ids[key] = rid
+
+    def _pull_current(self, srv: Server, doc: Doc, version: int) -> bool:
+        """The document is still open on ``srv`` with the text version ``version`` (nothing
+        waiting to be sent either)."""
+        return (
+            self._docs.get(doc.key) is doc
+            and doc.key in srv.opened
+            and doc.version == version
+            and not doc.pending
+        )
 
     async def on_request(self, client: LanguageClient, method: str, params: Any) -> Any:
         srv = self._server_of(client)

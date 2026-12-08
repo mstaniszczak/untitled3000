@@ -37,6 +37,7 @@ class Server:
     crashes: deque[float] = field(default_factory=deque)
     restart_handle: asyncio.TimerHandle | None = None
     gave_up: bool = False
+    checking: bool = False  # `tsc --version` is running before the first start
     opened: set[str] = field(default_factory=set)  # doc keys opened on the current client
     raw_diagnostics: dict[str, list[T.Diagnostic]] = field(default_factory=dict)
     # id(converted diagnostic) → server original, per doc key (code action context)
@@ -44,6 +45,11 @@ class Server:
         default_factory=dict
     )
     diag_seq: dict[str, int] = field(default_factory=dict)
+    # pull diagnostics (textDocument/diagnostic), per doc key: the last ``resultId`` the server
+    # gave (sent back as ``previousResultId``) and the request in flight
+    pull_ids: dict[str, str] = field(default_factory=dict)
+    refresh_handle: asyncio.TimerHandle | None = None  # a debounced workspace/diagnostic/refresh
+    pull_tasks: dict[str, asyncio.Task[None]] = field(default_factory=dict)
 
     @property
     def name(self) -> str:

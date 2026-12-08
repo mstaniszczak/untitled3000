@@ -23,6 +23,48 @@ status bar says **`ruff not installed`** (not "crashed") and the status message 
 to get it: e.g. `uv tool install ruff` / `uv tool install basedpyright` (or `pipx install …`,
 or into the project's `.venv`), or point `lsp.servers.<name>.command` at it.
 
+## JavaScript and TypeScript
+
+`.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.mts`, `.cts` and `.tsx` files get **TypeScript 7's own
+language server** (`tsc --lsp --stdio`): problems, completion, hover, go to definition,
+references, rename, symbols. It is not bundled; install it in the project with npm:
+
+```
+npm install --save-dev typescript
+```
+
+The editor looks for `tsc` in the project's `node_modules/.bin` first (only in a trusted
+folder), then on `PATH`. Without it the status bar says **`typescript not installed`** and the
+status message shows the npm command; a `tsc` older than 7 has no language server and is
+reported the same way (with the version found). Project options come from `tsconfig.json` /
+`jsconfig.json` (set `"allowJs": true, "checkJs": true` to get problems in `.js` files).
+
+For a project on **TypeScript 6**, or one that needs tsserver plugins (Vue, Svelte), which
+TypeScript 7 does not support, use **typescript-language-server** instead. Install it with
+`npm install --save-dev typescript-language-server typescript` and set, in the settings
+(or the project's `.untitled/project.json`):
+
+```jsonc
+"lsp.servers": {
+  "typescript": { "enabled": false },          // the built-in TypeScript 7 server
+  "tsserver": {
+    "command": ["typescript-language-server", "--stdio"],
+    "languages": ["typescript", "typescriptreact", "javascript", "javascriptreact"]
+  }
+}
+```
+
+**Already have an entry of your own** for typescript-language-server (or another server for
+the same files)? Turn the built-in one off with `"typescript": { "enabled": false }` as above,
+otherwise `.ts` files get two servers and every problem shows twice.
+
+`languages` accepts the editor's syntax id, `javascript` (all of these files are that one
+syntax: the server gets every `.js` / `.jsx` / `.ts` / `.tsx` file), or the **language id the
+server is sent** for a file: `typescript` for `.ts` / `.mts` / `.cts`, `typescriptreact` for
+`.tsx`, `javascriptreact` for `.jsx`, `javascript` for `.js` / `.mjs` / `.cjs`. So
+`["typescript"]` alone starts a server for TypeScript files only, and `["javascript"]` still
+serves everything. (Note `javascript` is both: in the list above it already covers every file.)
+
 ## What you get
 
 | Feature | How |

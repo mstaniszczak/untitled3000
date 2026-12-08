@@ -170,6 +170,15 @@
         "initialization_options": null, // passed to clangd as initializationOptions (lsp.clangd.fallback_flags is added here)
         "env": {}, // extra environment variables for clangd
       },
+      "typescript": {
+        "command": ["tsc", "--lsp", "--stdio"], // TypeScript 7's own language server (JavaScript, TypeScript, JSX, TSX); looked up in the project's node_modules/.bin (trusted folders only), then on PATH. Install it with `npm install --save-dev typescript` (a tsc older than 7 has no --lsp). For TypeScript 6 or tsserver plugins (Vue, Svelte) use typescript-language-server instead, see the language servers guide
+        "languages": ["javascript"], // syntaxes this server is started for (the one syntax covers .js .mjs .cjs .jsx .ts .tsx; the server is told each file's own language id)
+        "enabled": true, // false = never start this server
+        "disabled_features": [], // features not to take from this server (see basedpyright's list)
+        "settings": {}, // the server's own settings (workspace/configuration); project options go into tsconfig.json / jsconfig.json
+        "initialization_options": null, // passed as initializationOptions when the server starts
+        "env": {}, // extra environment variables for the server process
+      },
     },
     // --- C / C++ (clangd) --- (per project: "settings" in .untitled/project.json)
     "clangd": {

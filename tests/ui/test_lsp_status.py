@@ -115,3 +115,51 @@ def test_missing_server_is_not_a_crash() -> None:
     assert "crashed" not in text.text
     only = st.status({"ruff": missing}, [], ready_at=None, now=100.0)
     assert only.text == "LSP: ruff not installed"
+
+
+def test_missing_typescript_server_says_how_to_install_it_with_npm() -> None:
+    from untitled3000.services.lsp.manager import missing_message
+
+    ts = ServerDetails(
+        name="typescript",
+        state="missing",
+        languages=("javascript",),
+        command=("tsc", "--lsp", "--stdio"),
+        gave_up=True,
+    )
+    text = S.details_text(
+        "D:/proj", [ts], messages={"typescript": missing_message("typescript", "tsc")}
+    )
+    assert "typescript — missing (gave up)" in text
+    assert "not installed: tsc not found" in text and "npm install --save-dev typescript" in text
+    assert S.status(st(typescript="missing"), [], ready_at=None, now=0).text == (
+        "LSP: typescript not installed"
+    )
+
+
+def test_old_tsc_is_named_in_the_status_not_called_not_installed() -> None:
+    from untitled3000.services.lsp.manager import tsc_old_message
+
+    old = ServerStateEvent("typescript", "missing", tsc_old_message("typescript", "tsc", "6.0.3"))
+    absent = ServerStateEvent("ruff", "missing", "ruff not found")
+    running = ServerStateEvent("basedpyright", "running")
+    assert S.status({"typescript": old}, [], ready_at=None, now=0).text == (
+        "LSP: typescript: tsc older than 7"
+    )
+    both = S.status(
+        {"basedpyright": running, "typescript": old, "ruff": absent}, [], ready_at=None, now=100.0
+    )
+    assert both.text == "LSP: basedpyright · ruff not installed, typescript: tsc older than 7"
+
+
+def test_hub_matches_a_file_by_its_wire_id_when_the_file_is_known() -> None:
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from untitled3000.services.lsp.servers import ServerSpec
+    from untitled3000.ui.lsp.hub import LspHub
+
+    hub = SimpleNamespace(_specs=[ServerSpec("ts", ("tsc",), ("typescript",))])
+    assert LspHub.handles(hub, "javascript", Path("/p/a.ts"))  # type: ignore[arg-type]
+    assert not LspHub.handles(hub, "javascript", Path("/p/a.js"))  # type: ignore[arg-type]
+    assert LspHub.handles(hub, "javascript")  # no file: some file of the syntax may match  # type: ignore[arg-type]

@@ -15,6 +15,24 @@ minor versions may still change settings, commands and the plugin API.
   New setting `review.enabled` (default `true`) switches all of it off. Text from an agent
   is always shown as plain text.
 
+- **TypeScript / JavaScript language server.** `.js`, `.jsx`, `.ts`, `.tsx` (and `.mjs`,
+  `.cjs`, `.mts`, `.cts`) files now start TypeScript 7's own server (`tsc --lsp --stdio`,
+  built-in server `typescript` in `lsp.servers`), found in the project's `node_modules/.bin`
+  (trusted folders) or on `PATH`. Not installed, or older than 7: the status bar says so and
+  shows the npm command. Files are announced with their own language id (`typescript`,
+  `typescriptreact`, `javascriptreact`, `javascript`). The language servers guide shows how to
+  set up typescript-language-server for TypeScript 6 or tsserver plugins. If you already
+  have your own `lsp.servers` entry for typescript-language-server, set
+  `"typescript": {"enabled": false}` in `lsp.servers` so `.ts` files do not get two servers.
+- **Language servers that pull diagnostics now show their problems.** The LSP client
+  supports the 3.17 pull model (`textDocument/diagnostic`, `workspace/diagnostic/refresh`):
+  for a server that offers it, diagnostics are requested after a file opens, after typing
+  (debounced like the change notifications) and after a save, and appear in the Problems
+  pane and the margin like pushed ones. The editor now announces pull support to every
+  server, so a server that supports both models may switch to pull: **ruff server** does
+  (checked: its problems arrive after opening, editing and saving); basedpyright
+  still pushes. A server that only pushes is unchanged.
+
 ### Changed
 - **The Windows packages are code-signed.** `untitled3000.exe`, the setup and its
   uninstaller carry an Authenticode signature (Certum open source code-signing

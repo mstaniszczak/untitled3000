@@ -22,6 +22,8 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from untitled3000.services.lsp.servers import TSC_OLD_MARK
+
 READY_SECONDS = 3.0  # "LSP: ready" stays this long before the server names come back
 TICK_SECONDS = 0.4  # animation step of the dots
 _STARTING = ("starting", "initializing")
@@ -72,7 +74,12 @@ def status(
             return StatusText(f"LSP: {phase} {', '.join(names)}{dots(tick)}", TICK_SECONDS)
     running = [s for s, st in states.items() if st.state == "running"]
     missing = [s for s, st in states.items() if st.state == "missing"]
-    tail = f"{', '.join(missing)} not installed" if missing else ""
+    old = [s for s in missing if TSC_OLD_MARK in (getattr(states[s], "message", "") or "")]
+    absent = [s for s in missing if s not in old]
+    parts = ([f"{', '.join(absent)} not installed"] if absent else []) + [
+        f"{s}: tsc older than 7" for s in old
+    ]
+    tail = ", ".join(parts)
     if not running:
         return StatusText(f"LSP: {tail}" if tail else "")
     if ready_at is not None and now - ready_at < READY_SECONDS:

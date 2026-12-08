@@ -12,6 +12,12 @@ tests compare two implementations. Config keys (all optional):
   and exits with code 3 before answering ``initialize``.
 * ``init_delay``: seconds to sleep before answering ``initialize``.
 * ``stderr_noise``: lines to write to stderr at start.
+* ``pull``: announce ``diagnosticProvider`` and answer ``textDocument/diagnostic`` (``full``, or
+  ``unchanged`` when ``previousResultId`` is the current ``v<version>``) instead of publishing;
+  ``push_too`` publishes as well; ``pull_error`` answers the pull with an error; a document
+  containing the word ``hang`` never gets its pull answered (only cancelled), one containing
+  ``late`` gets it after 0.5 s; ``pull_errors``: error objects answering the next pulls, one
+  each; ``pull_result``: answers every pull with this literal result (a malformed report).
 * ``switch_source_header``: answer clangd's ``textDocument/switchSourceHeader`` (``x.cpp`` /
   ``x.c`` → ``x.h``, anything else → null); without it the method is unknown.
 
@@ -38,6 +44,7 @@ ENCODING = "utf-16"
 OUT_LOCK = threading.Lock()
 SERVER_REQUESTS: dict[str, Any] = {}  # our request id → callback(result, error)
 SLOW: dict[Any, float] = {}  # client request id → deadline
+HANG: set[Any] = set()  # pull requests waiting for a cancel
 _seq = 0
 
 
@@ -142,9 +149,8 @@ def word_at(text: str, line: int, col: int) -> tuple[str, dict[str, Any]] | None
     return None
 
 
-def publish(uri: str) -> None:
-    doc = DOCS[uri]
-    diags = [
+def diagnostics_of(doc: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
         {
             "range": r,
             "severity": 1,
@@ -155,6 +161,13 @@ def publish(uri: str) -> None:
         }
         for i, r in enumerate(word_ranges(doc["text"], "error"))
     ]
+
+
+def publish(uri: str) -> None:
+    if CONFIG.get("pull") and not CONFIG.get("push_too"):
+        return
+    doc = DOCS[uri]
+    diags = diagnostics_of(doc)
     notify(
         "textDocument/publishDiagnostics",
         {"uri": uri, "version": doc["version"], "diagnostics": diags},
@@ -192,6 +205,8 @@ def capabilities(client_caps: dict[str, Any]) -> dict[str, Any]:
                 "fake.progress",
                 "fake.log",
                 "fake.state",
+                "fake.refresh",
+                "fake.refresh_burst",
                 "fake.unknownRequest",
             ]
         },
@@ -201,6 +216,8 @@ def capabilities(client_caps: dict[str, Any]) -> dict[str, Any]:
         caps["positionEncoding"] = want
     else:
         ENCODING = "utf-16"
+    if CONFIG.get("pull"):
+        caps["diagnosticProvider"] = {"interFileDependencies": False, "workspaceDiagnostics": False}
     caps.update(CONFIG.get("capabilities", {}))
     return caps
 
@@ -251,6 +268,12 @@ def execute(rid: Any, cmd: str, args: list[Any]) -> None:
             },
             lambda res, err: respond(rid, "registered"),
         )
+    elif cmd == "fake.refresh":
+        server_request("workspace/diagnostic/refresh", None, lambda res, err: respond(rid, "ok"))
+    elif cmd == "fake.refresh_burst":
+        for _ in range(5):
+            server_request("workspace/diagnostic/refresh", None, lambda res, err: None)
+        respond(rid, "ok")
     elif cmd == "fake.crash":
         sys.stdout.flush()
         os._exit(3)
@@ -312,6 +335,9 @@ def handle(msg: dict[str, Any]) -> None:
         os._exit(0)  # not sys.exit: the daemon stdin reader would block finalisation
     elif method == "$/cancelRequest":
         cid = params.get("id")
+        if cid in HANG:
+            HANG.discard(cid)
+            respond(cid, error={"code": -32800, "message": "cancelled"})
         if cid in SLOW:
             del SLOW[cid]
             respond(cid, error={"code": -32800, "message": "cancelled"})
@@ -341,6 +367,28 @@ def handle(msg: dict[str, Any]) -> None:
         "initialized",
     ):
         pass
+    elif method == "textDocument/diagnostic":
+        doc = DOCS.get(params["textDocument"]["uri"])
+        result_id = f"v{doc['version']}" if doc else "none"
+        errors = CONFIG.get("pull_errors")
+        if errors:
+            respond(rid, error=errors.pop(0))
+        elif "pull_result" in CONFIG:
+            respond(rid, CONFIG["pull_result"])
+        elif CONFIG.get("pull_error"):
+            respond(rid, error={"code": -32603, "message": "pull failed"})
+        elif doc is not None and "hang" in doc["text"]:
+            HANG.add(rid)
+        elif doc is not None and "late" in doc["text"]:
+            items = diagnostics_of(doc)
+            threading.Timer(
+                0.5, respond, (rid, {"kind": "full", "resultId": result_id, "items": items})
+            ).start()
+        elif params.get("previousResultId") == result_id:
+            respond(rid, {"kind": "unchanged", "resultId": result_id})
+        else:
+            items = diagnostics_of(doc) if doc else []
+            respond(rid, {"kind": "full", "resultId": result_id, "items": items})
     elif method == "textDocument/hover":
         doc = DOCS.get(params["textDocument"]["uri"])
         p = params["position"]

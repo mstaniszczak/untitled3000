@@ -33,7 +33,9 @@ class ServerRequests:
         emit: Callable[[LspEvent], None],
         doc: Callable[[str], Doc | None],
         pos: Positions,
+        refresh_diagnostics: Callable[[Server, LanguageClient], None],
     ) -> None:
+        self._refresh_diagnostics = refresh_diagnostics
         self._loop = loop
         self._emit = emit
         self._doc = doc
@@ -43,6 +45,9 @@ class ServerRequests:
         """Answer a request ``client`` (the running client of ``srv``) sent to us."""
         if method == "workspace/applyEdit":
             return await self._apply_edit(srv, client, cast(T.ApplyWorkspaceEditParams, params))
+        if method == "workspace/diagnostic/refresh":
+            self._refresh_diagnostics(srv, client)
+            return None
         if method == "window/showMessageRequest":
             smr = cast(T.ShowMessageRequestParams, params)
             fut: asyncio.Future[Any] = self._loop.create_future()

@@ -145,7 +145,10 @@ class Completion:
         doc = self._doc(view)
         entries = self.bridge.plugin_providers("completion", view)
         if trigger is not None:
-            ask_lsp = doc is not None and trigger in doc.manager.trigger_characters(doc.language)[0]
+            ask_lsp = (
+                doc is not None
+                and trigger in doc.manager.trigger_characters(doc.language, doc.uri)[0]
+            )
             entries = [e for e in entries if trigger in e.trigger_characters]
         else:
             ask_lsp = doc is not None

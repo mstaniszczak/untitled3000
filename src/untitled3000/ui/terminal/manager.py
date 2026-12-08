@@ -32,6 +32,11 @@
   a line, the paths are mapped like the terminal sees them (WSL / container paths) and
   checked off the GUI thread (cached), a click opens the file at the line.
 
+The work is split over collaborators that hold the manager: ``launch.Launcher`` (profile
+resolving, launch hooks, spawning), ``prompts.PromptQueue`` (typing prompts, the waiting
+prompt, the turn watch), ``linkcheck.LinkChecker`` and ``tabviews.TabViews``; the value types
+are in ``model``. The public methods stay here and delegate.
+
 GUI thread only.
 """
 

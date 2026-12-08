@@ -6,6 +6,7 @@ workspaces), §9b (the terminal ↔ Claude Code seam), §11 (panes).
 ```
 core/terminal_profiles.py     profiles (parse, default per project, where they run, launch plan) — pure
 core/claude_target.py         the seam: make_target, launch_spec, TargetRegistry, PromptSink
+core/paths.py                 PathMapper (host ↔ claude target paths; re-exported by claude_target until 0.10.0)
 services/terminal/pty.py      PtyBackend: ConPTY (pywinpty) + job object / openpty + process group
 services/terminal/session.py  TerminalProcess: reader / writer threads, batched output, exit code
 services/terminal/prompt.py   IdleTracker (idle at Claude Code's prompt), ModeTracker, paste_payload
@@ -15,7 +16,12 @@ services/terminal/theme.py    editor theme → xterm.js theme
 platform/winjob.py            job object (kill_on_close for terminals)
 platform/posixpty.py          openpty / TIOCSWINSZ / TIOCSCTTY
 ui/terminal/subsystem.py      the window subsystem (pane, context key, workspace hook, menu, close)
-ui/terminal/manager.py        TerminalManager — frame.ext.get("terminal"): terminals, targets, PromptSink
+ui/terminal/manager.py        TerminalManager — frame.ext.get("terminal"): the public entry point (queries, pane / view, create / kill / close, page events); delegates to the next four
+ui/terminal/model.py          Terminal, Waiting, TabView (value types)
+ui/terminal/launch.py         Launcher: profile resolving off the GUI thread, launch hooks, spawning; LaunchHook, ProfileResolver
+ui/terminal/prompts.py        PromptQueue: PromptSink (send_when_idle, the waiting prompt, typing, before-prompt gate), turn watch
+ui/terminal/linkcheck.py      LinkChecker: Ctrl+click links (mapping, existence check, cache)
+ui/terminal/tabviews.py       TabViews: the views a tab shows in place of its console
 ui/terminal/view.py           TerminalView: the web view, JS bridge, batched writes
 ui/terminal/pane.py           TerminalPane: tab strip + view
 ui/terminal/commands.py       terminal.* commands
@@ -183,7 +189,10 @@ terminal_owns_key` (the REPL pane's pattern) and the page does not forward
 
 ## The manager (`ui/terminal/manager.py`)
 
-`frame.ext.get("terminal")` → `TerminalManager`. A `Terminal` goes `resolving` (profile,
+`frame.ext.get("terminal")` → `TerminalManager`, which keeps the public methods and delegates
+to collaborators that hold the manager (`m`) as their dependency: `Launcher` (`launch.py`),
+`PromptQueue` (`prompts.py`), `LinkChecker` (`linkcheck.py`) and `TabViews` (`tabviews.py`);
+the value types are in `model.py`. A `Terminal` goes `resolving` (profile,
 project.json, `PATH` lookup in the executor) → `waiting` (for the page's size and the launch
 hooks) → `running` → `exited` / `failed`.
 

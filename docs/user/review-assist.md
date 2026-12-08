@@ -33,7 +33,41 @@ then show plain hunks.
 
 ## Cosmetic changes, renames and moved code
 
-*Coming in 0.9.0.*
+The **semantic diff** reads both sides of a file and labels the hunks that change no code,
+so you can pass over them:
+
+- **cosmetic** — the hunk only changes formatting (spacing, line breaks, quotes, the
+  spelling of a number), comments, blank lines or the order of imports. For Python the code
+  on both sides is parsed and compared: the hunk is cosmetic only when the code it replaces
+  and the code it puts in are *exactly* the same program — any change of a name, an
+  operator, a constant, a string, a default value, a decorator or the order of statements
+  is not cosmetic. Imports count as reordered only when no name could end up meaning
+  something else. A cosmetic hunk is **folded** (*cosmetic: N lines*); **Show lines**
+  unfolds it, and it never folds while the cursor is inside it.
+- **looks like rename X → Y (N places)** — the code is the same after replacing one name
+  with another (and the new name was not in use there before). *N* counts the hunks of this
+  file with that rename. It is a hint: no type information is used and other files are not
+  checked. Renamed hunks stay unfolded.
+- **moved from … / moved to …** — the hunk only removes (or adds) whole functions or classes
+  that appear unchanged elsewhere in the same file (*line N*) or, when the diff knows its
+  other files, in another file (*file.py:N*). The tooltip names the definition and the
+  place. Moved hunks stay unfolded: the code is equal, but it now runs somewhere else.
+
+Files that are not Python, Python files that do not parse (a syntax error, Python 2, a
+template) and very big files (over a million characters) get a simpler rule: a hunk is
+cosmetic when its lines are equal ignoring whitespace, like *Ignore whitespace* in the diff
+view — except that the indentation counts for languages where it matters (Python, YAML,
+Makefiles, Markdown, plain text …). Its tooltip says so. An added or deleted file is never
+cosmetic, nor is a changed `#!` line or encoding declaration.
+
+Labels are **hints**, not a review: nothing is hidden for good, every folded hunk is one
+click away, and a hunk the analysis is not sure about gets no label at all. Settings
+(Preferences: Settings):
+
+- `"review.collapse_cosmetic": true` — fold cosmetic hunks (false: only the label);
+- `"review.comments_are_cosmetic": true` — false: a changed comment is not cosmetic;
+- `"review.docstrings_are_cosmetic": false` — true: a changed docstring is cosmetic (other
+  strings never are).
 
 ## The agent's review guide
 

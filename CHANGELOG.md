@@ -14,6 +14,13 @@ minor versions may still change settings, commands and the plugin API.
   open (docs/user/review-assist.md); the parts that fill them in follow in this release.
   New setting `review.enabled` (default `true`) switches all of it off. Text from an agent
   is always shown as plain text.
+- **Review assist: semantic diff.** Hunks that change no code are labelled *cosmetic* and
+  folded ("cosmetic: N lines", one click to show): for Python the two sides must be exactly
+  the same program (formatting, comments, import order); other files when equal ignoring
+  whitespace (indentation kept where it matters). Hunks get *looks like rename X → Y* and
+  *moved from / to* labels too. New settings `review.collapse_cosmetic` (default `true`),
+  `review.comments_are_cosmetic` (default `true`) and `review.docstrings_are_cosmetic`
+  (default `false`).
 
 ### Changed
 - **The Windows packages are code-signed.** `untitled3000.exe`, the setup and its

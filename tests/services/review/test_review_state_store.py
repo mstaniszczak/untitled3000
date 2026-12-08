@@ -1,0 +1,312 @@
+"""The reviewed state on disk (``services/review/state_store.py``): file per project, atomic
+write, a corrupt / oversized / foreign file starts empty and keeps a ``.bak``, the age and
+size caps, saving off the calling thread, one state for every diff of the same content."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+from pathlib import Path
+
+import pytest
+
+from untitled3000.core import history_policy as hp
+from untitled3000.core.diffdoc import from_texts
+from untitled3000.core.review.annotations import DiffFacts, facts_of
+from untitled3000.core.review.state import MAX_MARKS, Mark, ReviewState, hunk_key
+from untitled3000.services.review import state_store as ss
+from untitled3000.services.review.reviewed import ReviewedProvider, set_hunks
+from untitled3000.services.review.state_store import ReviewService, ReviewStore
+
+NOW = 1_000_000_000.0
+
+
+def store(tmp_path: Path, now: float = NOW) -> ReviewStore:
+    return ReviewStore(tmp_path / "review", clock=lambda: now)
+
+
+def service(tmp_path: Path, root: Path, **kw: object) -> ReviewService:
+    return ReviewService(store(tmp_path), lambda: [root], **kw)  # type: ignore[arg-type]
+
+
+def diff_facts(
+    root: Path, *, rel: str = "src/a.py", kind: str = "working", path: str = ""
+) -> DiffFacts:
+    old = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\n"
+    new = old.replace("b\n", "B\n").replace("k\n", "K\n")
+    doc = from_texts(old, new)
+    return facts_of(
+        doc,
+        path=path or rel,
+        kind=kind,
+        worktree=root / rel,
+        old_text=old,
+        new_text=new,
+    )
+
+
+# -- the files ------------------------------------------------------------------------------
+def test_missing_file_is_an_empty_state(tmp_path: Path) -> None:
+    assert len(store(tmp_path).load("p1")) == 0
+
+
+def test_save_and_load_round_trip(tmp_path: Path) -> None:
+    s = store(tmp_path)
+    st = ReviewState()
+    st.mark("a" * 32, "x.py", NOW)
+    s.save("p1", st)
+    back = s.load("p1")
+    assert back.get("a" * 32) == Mark(int(NOW), "x.py")
+    assert s.path("p1") == tmp_path / "review" / "p1.json"
+    # no temp file is left behind
+    assert [p.name for p in (tmp_path / "review").iterdir()] == ["p1.json"]
+
+
+def test_a_corrupt_file_starts_empty_and_keeps_a_bak(tmp_path: Path) -> None:
+    s = store(tmp_path)
+    s.path("p1").parent.mkdir(parents=True)
+    s.path("p1").write_text("{not json", encoding="utf-8")
+    assert len(s.load("p1")) == 0
+    assert not s.path("p1").exists()
+    assert s.path("p1").with_name("p1.json.bak").read_text(encoding="utf-8") == "{not json"
+    st = ReviewState()
+    st.mark("a" * 32, "x", NOW)
+    s.save("p1", st)  # the next save does not destroy the evidence
+    assert s.path("p1").with_name("p1.json.bak").exists()
+    assert len(s.load("p1")) == 1
+
+
+@pytest.mark.parametrize("text", ['{"version": 7, "hunks": {}}', "[1, 2]", '{"hunks": {}}'])
+def test_a_foreign_file_is_kept_aside(tmp_path: Path, text: str) -> None:
+    s = store(tmp_path)
+    s.path("p1").parent.mkdir(parents=True)
+    s.path("p1").write_text(text, encoding="utf-8")
+    assert len(s.load("p1")) == 0
+    assert s.path("p1").with_name("p1.json.bak").read_text(encoding="utf-8") == text
+
+
+def test_an_oversized_file_is_not_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ss, "MAX_FILE_BYTES", 100)
+    s = store(tmp_path)
+    s.path("p1").parent.mkdir(parents=True)
+    s.path("p1").write_text(json.dumps({"version": 1, "hunks": {}, "pad": "x" * 500}), "utf-8")
+    assert len(s.load("p1")) == 0
+    assert s.path("p1").with_name("p1.json.bak").exists()
+
+
+def test_old_marks_are_pruned_on_load(tmp_path: Path) -> None:
+    old, fresh = "a" * 32, "b" * 32
+    s = store(tmp_path)
+    st = ReviewState({old: Mark(int(NOW) - 100 * 86400), fresh: Mark(int(NOW) - 86400)})
+    s.save("p1", st)
+    assert list(s.load("p1")) == [fresh]
+
+
+def test_the_size_cap_applies_on_load(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ss, "MAX_MARKS", 3)
+    s = store(tmp_path)
+    s.save("p1", ReviewState({f"{i:032x}": Mark(int(NOW) - 100 + i) for i in range(6)}))
+    assert list(s.load("p1")) == [f"{i:032x}" for i in (3, 4, 5)]
+    assert MAX_MARKS >= 10_000  # the real cap is generous
+
+
+# -- the service ----------------------------------------------------------------------------
+def test_locate_uses_the_project_root_and_its_id(tmp_path: Path) -> None:
+    root = tmp_path / "proj"
+    svc = service(tmp_path, root)
+    assert svc.locate(root / "src" / "a.py", "ignored") == (hp.project_id(root), "src/a.py")
+    # not under any root: the id of "no project" and the source's own path
+    assert svc.locate(tmp_path / "other" / "b.py", "b.py") == (hp.NOPROJECT_ID, "b.py")
+    assert svc.locate(None, "x\\y.py") == (hp.NOPROJECT_ID, "x/y.py")
+
+
+def test_set_reviewed_needs_a_loaded_state(tmp_path: Path) -> None:
+    svc = service(tmp_path, tmp_path)
+    with pytest.raises(ValueError, match="not loaded"):
+        svc.set_reviewed("p", "f", ["a" * 32], True)
+
+
+def test_marks_reach_the_disk_on_a_worker_thread(tmp_path: Path) -> None:
+    svc = service(tmp_path, tmp_path)
+    svc.load("p1")
+    wrote: list[str] = []
+    real = svc.store.save
+
+    def save(project: str, st: ReviewState) -> None:
+        wrote.append(threading.current_thread().name)
+        real(project, st)
+
+    svc.store.save = save  # type: ignore[method-assign]
+    assert svc.set_reviewed("p1", "f.py", ["a" * 32, "b" * 32], True) == 2
+    assert svc.set_reviewed("p1", "f.py", ["a" * 32], True) == 0  # already marked
+    svc.flush()
+    assert wrote and all(n.startswith("review-state") for n in wrote)
+    assert threading.current_thread().name not in wrote
+    assert set(store(tmp_path).load("p1")) == {"a" * 32, "b" * 32}
+    assert svc.set_reviewed("p1", "f.py", ["a" * 32], False) == 1
+    svc.shutdown()
+    assert set(store(tmp_path).load("p1")) == {"b" * 32}
+
+
+def test_a_burst_of_marks_is_a_few_writes(tmp_path: Path) -> None:
+    svc = service(tmp_path, tmp_path)
+    svc.load("p1")
+    gate = threading.Event()
+    n = 0
+    real = svc.store.save
+
+    def save(project: str, st: ReviewState) -> None:
+        nonlocal n
+        n += 1
+        gate.wait(5)
+        real(project, st)
+
+    svc.store.save = save  # type: ignore[method-assign]
+    for i in range(50):
+        svc.set_reviewed("p1", "f", [f"{i:032x}"], True)
+    gate.set()
+    svc.shutdown()
+    assert n <= 3
+    assert len(store(tmp_path).load("p1")) == 50
+
+
+def test_changed_is_called_when_marks_change(tmp_path: Path) -> None:
+    calls: list[int] = []
+    svc = service(tmp_path, tmp_path, changed=lambda: calls.append(1))
+    svc.load("p")
+    svc.set_reviewed("p", "f", ["a" * 32], True)
+    svc.set_reviewed("p", "f", ["a" * 32], True)  # nothing changed
+    assert calls == [1]
+    svc.shutdown()
+
+
+def test_marked_refreshes_old_marks_in_use(tmp_path: Path) -> None:
+    s = store(tmp_path)
+    k = "a" * 32
+    s.save("p", ReviewState({k: Mark(int(NOW) - 30 * 86400, "f")}))
+    svc = ReviewService(s, lambda: [])
+    svc.load("p")
+    assert svc.marked("p", [k, "b" * 32]) == [True, False]
+    svc.shutdown()
+    assert s.load("p").get(k) == Mark(int(NOW), "f")
+
+
+def test_prune_is_explicit(tmp_path: Path) -> None:
+    svc = service(tmp_path, tmp_path)
+    svc.load("p")
+    svc.set_reviewed("p", "f", ["a" * 32, "b" * 32], True)
+    assert svc.prune("p", {"a" * 32}) == 1
+    svc.shutdown()
+    assert list(store(tmp_path).load("p")) == ["a" * 32]
+
+
+def test_states_load_once_off_the_calling_thread(tmp_path: Path) -> None:
+    svc = service(tmp_path, tmp_path)
+    store(tmp_path).save("p", ReviewState({"a" * 32: Mark(int(NOW))}))
+    threads: list[str] = []
+    real = svc.store.load
+
+    def load(project: str) -> ReviewState:
+        threads.append(threading.current_thread().name)
+        return real(project)
+
+    svc.store.load = load  # type: ignore[method-assign]
+
+    async def both() -> tuple[ReviewState, ReviewState]:
+        return await asyncio.gather(svc.state("p"), svc.state("p"))
+
+    a, b = asyncio.run(both())
+    assert a is b and "a" * 32 in a
+    assert len(threads) == 1 and threads[0] != threading.current_thread().name
+    svc.shutdown()
+
+
+# -- one state for every diff of the same content -------------------------------------------------
+def test_the_same_hunk_has_one_key_in_every_diff(tmp_path: Path) -> None:
+    root = tmp_path / "proj"
+    svc = service(tmp_path, root)
+    provider = ReviewedProvider(svc)
+    working = diff_facts(root, kind="working")
+    # an agent source names the file by its base name only: the key still follows the
+    # file's place under the project root
+    agent = diff_facts(root, kind="agent", path="a.py")
+    assert svc.locate(agent.worktree, agent.path) == svc.locate(working.worktree, working.path)
+
+    async def run() -> None:
+        before = await provider.annotate(working)
+        assert [a.reviewed for a in before] == [False, False]
+        assert [a.hunk for a in before] == [0, 1]
+        set_hunks(svc, working, [working.hunks[1]], True)
+        for facts in (working, agent):
+            anns = await provider.annotate(facts)
+            assert [a.reviewed for a in anns] == [False, True]
+            assert anns[1].actions[0].id == "unmark" and anns[0].actions[0].id == "mark"
+
+    asyncio.run(run())
+    svc.shutdown()
+    pid = hp.project_id(root)
+    keys = store(tmp_path).load(pid)
+    h = working.hunks[1]
+    assert list(keys) == [hunk_key("src/a.py", h.removed, h.added)]
+    assert keys.get(next(iter(keys))) == Mark(int(NOW), "src/a.py")
+
+
+def test_a_changed_hunk_is_unreviewed_again(tmp_path: Path) -> None:
+    root = tmp_path / "proj"
+    svc = service(tmp_path, root)
+    provider = ReviewedProvider(svc)
+    facts = diff_facts(root)
+
+    async def run() -> None:
+        await provider.annotate(facts)
+        set_hunks(svc, facts, list(facts.hunks), True)
+        assert [a.reviewed for a in await provider.annotate(facts)] == [True, True]
+        old = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\n"
+        edited = old.replace("b\n", "B2\n").replace("k\n", "K\n")  # the first hunk changed
+        again = facts_of(
+            from_texts(old, edited),
+            path="src/a.py",
+            kind="working",
+            worktree=root / "src/a.py",
+            old_text=old,
+            new_text=edited,
+        )
+        assert [a.reviewed for a in await provider.annotate(again)] == [False, True]
+
+    asyncio.run(run())
+    svc.shutdown()
+
+
+def test_hunks_with_no_changed_line_get_nothing(tmp_path: Path) -> None:
+    svc = service(tmp_path, tmp_path)
+    provider = ReviewedProvider(svc)
+    facts = diff_facts(tmp_path)
+    assert asyncio.run(provider.annotate(DiffFacts("a", "working", None, None, None, ()))) == []
+    assert facts.hunks and len(asyncio.run(provider.annotate(facts))) == len(facts.hunks)
+    svc.shutdown()
+
+
+def test_the_action_marks_and_unmarks(tmp_path: Path) -> None:
+    root = tmp_path / "proj"
+    changed: list[int] = []
+    svc = service(tmp_path, root, changed=lambda: changed.append(1))
+    provider = ReviewedProvider(svc)
+    facts = diff_facts(root)
+
+    async def run() -> None:
+        assert (
+            await provider.on_action("mark", facts.hunks[0], None, facts) == "Hunk marked reviewed"
+        )
+        assert [a.reviewed for a in await provider.annotate(facts)] == [True, False]
+        assert (
+            await provider.on_action("unmark", facts.hunks[0], None, facts)
+            == "Hunk marked unreviewed"
+        )
+        assert [a.reviewed for a in await provider.annotate(facts)] == [False, False]
+        with pytest.raises(ValueError):
+            await provider.on_action("nope", facts.hunks[0], None, facts)
+
+    asyncio.run(run())
+    assert changed == [1, 1]
+    svc.shutdown()

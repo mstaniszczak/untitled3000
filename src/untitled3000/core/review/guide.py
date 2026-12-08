@@ -57,6 +57,8 @@ from untitled3000.core.review.annotations import (
 )
 
 SCHEMA_VERSION = 1
+#: the tool an agent calls to submit a guide (``services/review/guide_tool.py``)
+TOOL_NAME = "submit_review_guide"
 
 #: caps (UTF-16 code units for texts, like the annotation channel; counts for lists)
 MAX_SUMMARY = 2000

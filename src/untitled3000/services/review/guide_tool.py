@@ -32,7 +32,7 @@ from untitled3000.services.review.guides import GuideStore, StoredGuide
 
 log = logging.getLogger(__name__)
 
-TOOL_NAME = "submit_review_guide"
+TOOL_NAME = G.TOOL_NAME
 #: the largest file read to anchor the notes (a bigger one is anchored by its hunk only)
 MAX_READ_BYTES = 4 * 1024 * 1024
 

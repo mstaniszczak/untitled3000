@@ -9,6 +9,13 @@ minor versions may still change settings, commands and the plugin API.
 ## [Unreleased]
 
 ### Added
+- **TypeScript / JavaScript language server.** `.js`, `.jsx`, `.ts`, `.tsx` (and `.mjs`,
+  `.cjs`, `.mts`, `.cts`) files now start TypeScript 7's own server (`tsc --lsp --stdio`,
+  built-in server `typescript` in `lsp.servers`), found in the project's `node_modules/.bin`
+  (trusted folders) or on `PATH`. Not installed, or older than 7: the status bar says so and
+  shows the npm command. Files are announced with their own language id (`typescript`,
+  `typescriptreact`, `javascriptreact`, `javascript`). The language servers guide shows how to
+  set up typescript-language-server for TypeScript 6 or tsserver plugins.
 - **Language servers that pull diagnostics now show their problems.** The LSP client
   supports the 3.17 pull model (`textDocument/diagnostic`, `workspace/diagnostic/refresh`):
   for a server that offers it, diagnostics are requested after a file opens, after typing

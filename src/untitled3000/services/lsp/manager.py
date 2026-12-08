@@ -39,6 +39,7 @@ import asyncio
 import concurrent.futures
 import functools
 import logging
+import os
 import time
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from pathlib import Path
@@ -48,6 +49,7 @@ from untitled3000.core import bundled
 from untitled3000.core.async_bridge import AsyncRuntime
 from untitled3000.core.jsonrpc import ErrorCode, ResponseError
 from untitled3000.core.paths import normalize_path
+from untitled3000.services import process
 from untitled3000.services.lsp import capabilities as caps_mod
 from untitled3000.services.lsp import convert
 from untitled3000.services.lsp import types as T
@@ -71,7 +73,10 @@ from untitled3000.services.lsp.servers import (
     ServerSpec,
     effective_command,
     effective_settings,
+    is_tsc,
+    parse_tsc_version,
     resolve_command,
+    tsc_too_old,
     wire_language_id,
 )
 from untitled3000.services.lsp.state import Doc, Server
@@ -103,12 +108,33 @@ type Sink = Callable[[LspEvent], None]
 type Triggers = tuple[frozenset[str], frozenset[str]]  # (completion, signature help)
 
 
+# npm packages behind the programs that are installed with npm (not uv / pipx)
+NPM_PACKAGES = {"tsc": "typescript", "typescript-language-server": "typescript-language-server"}
+
+
 def missing_message(name: str, exe: str) -> str:
     """Why a server did not start and how to fix it (status bar, details tab)."""
+    stem = os.path.splitext(os.path.basename(exe))[0].lower()
+    package = NPM_PACKAGES.get(stem)
+    if package is not None:
+        return (
+            f"{exe} not found (looked in the project's node_modules/.bin and PATH) — install it "
+            f"with npm: `npm install --save-dev {package}` in the project (or `npm install -g "
+            f"{package}`), or set lsp.servers.{name}.command"
+        )
     return (
         f"{exe} not found (looked in the project's virtual environment, PATH and the editor's "
         f"own folder) — install it, e.g. `uv tool install {exe}` or `pipx install {exe}` (or "
         f"into the project's .venv), or set lsp.servers.{name}.command"
+    )
+
+
+def tsc_old_message(name: str, exe: str, version: str) -> str:
+    """A ``tsc`` that has no ``--lsp`` (before TypeScript 7)."""
+    return (
+        f"{exe} is TypeScript {version}: its own language server needs TypeScript 7 or newer — "
+        f"upgrade with `npm install --save-dev typescript@latest`, or use typescript-language-"
+        f"server instead (set lsp.servers.{name}.command, see the language servers guide)"
     )
 
 
@@ -160,6 +186,8 @@ class LspManager:
             timeout=lambda: self._timeout,
         )
         self._closed = False
+        # resolved tsc program → version (() = could not be read), see _check_tsc
+        self._tsc_versions: dict[str, tuple[int, ...]] = {}
         self._tasks: set[asyncio.Task[Any]] = set()
         # Snapshots readable from any thread (replaced, never mutated).
         self._states: dict[str, ServerState] = {s.name: "stopped" for s in specs}
@@ -473,6 +501,7 @@ class LspManager:
             or srv.client is not None
             or srv.gave_up
             or srv.restart_handle is not None
+            or srv.checking
             or not srv.spec.enabled
         ):
             return
@@ -484,6 +513,23 @@ class LspManager:
             srv.gave_up = True
             self._set_state(srv, "missing", missing_message(srv.name, srv.spec.command[0]))
             return
+        if is_tsc(argv):
+            version = self._tsc_versions.get(argv[0])
+            if version is None:
+                srv.checking = True
+                self._set_state(srv, "starting", f"checking {argv[0]} --version")
+                self._spawn(self._check_tsc(srv, argv))
+                return
+            if tsc_too_old(version or None):
+                srv.gave_up = True
+                self._set_state(srv, "missing", self._old_tsc(srv, argv, version))
+                return
+        self._launch(srv, argv)
+
+    def _old_tsc(self, srv: Server, argv: list[str], version: tuple[int, ...]) -> str:
+        return tsc_old_message(srv.name, srv.spec.command[0], ".".join(map(str, version)))
+
+    def _launch(self, srv: Server, argv: list[str]) -> None:
         settings = self._settings_for(srv.spec)
         client = LanguageClient(
             srv.spec, argv, self.root, self, settings=settings, single_file=self.single_file
@@ -492,6 +538,26 @@ class LspManager:
         srv.opened = set()
         self._set_state(srv, "starting", " ".join(argv))
         self._spawn(self._start(srv, client))
+
+    async def _check_tsc(self, srv: Server, argv: list[str]) -> None:
+        """``tsc --version`` once per resolved program (cached, also when it failed: an empty
+        tuple = unknown, then the server is tried anyway), then start or give up."""
+        version: tuple[int, ...] = ()
+        try:
+            res = await process.run([argv[0], "--version"], cwd=self.root, timeout=30)
+            version = parse_tsc_version(res.stdout.decode("utf-8", "replace")) or ()
+        except (OSError, TimeoutError) as e:
+            log.info("LSP %s: %s --version failed: %s", srv.name, argv[0], e)
+        finally:
+            srv.checking = False
+        self._tsc_versions[argv[0]] = version
+        if self._closed or srv.client is not None:
+            return
+        if tsc_too_old(version or None):
+            srv.gave_up = True
+            self._set_state(srv, "missing", self._old_tsc(srv, argv, version))
+        else:
+            self._launch(srv, argv)
 
     async def _start(self, srv: Server, client: LanguageClient) -> None:
         t0 = time.perf_counter()

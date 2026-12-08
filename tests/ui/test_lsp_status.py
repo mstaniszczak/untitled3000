@@ -115,3 +115,23 @@ def test_missing_server_is_not_a_crash() -> None:
     assert "crashed" not in text.text
     only = st.status({"ruff": missing}, [], ready_at=None, now=100.0)
     assert only.text == "LSP: ruff not installed"
+
+
+def test_missing_typescript_server_says_how_to_install_it_with_npm() -> None:
+    from untitled3000.services.lsp.manager import missing_message
+
+    ts = ServerDetails(
+        name="typescript",
+        state="missing",
+        languages=("javascript",),
+        command=("tsc", "--lsp", "--stdio"),
+        gave_up=True,
+    )
+    text = S.details_text(
+        "D:/proj", [ts], messages={"typescript": missing_message("typescript", "tsc")}
+    )
+    assert "typescript — missing (gave up)" in text
+    assert "not installed: tsc not found" in text and "npm install --save-dev typescript" in text
+    assert S.status(st(typescript="missing"), [], ready_at=None, now=0).text == (
+        "LSP: typescript not installed"
+    )

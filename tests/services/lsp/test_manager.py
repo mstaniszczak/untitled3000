@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import concurrent.futures
+import json
+import sys
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -951,3 +953,93 @@ def test_push_only_server_is_never_pulled(
     m.save(uri)
     wait_diags(recorder, uri, n=0)  # "xerror" is no longer the word
     assert pulls(tmp_path) == []
+
+
+# -- TypeScript: tsc --lsp needs TypeScript 7 -------------------------------------------------
+def make_fake_tsc(tmp_path: Path, version: str, config: Path | None = None) -> Path:
+    """A ``tsc`` (``tsc.cmd`` on Windows) in its own folder: ``--version`` prints
+    ``Version <version>``, anything else runs the fake server; every call is appended to
+    ``calls.txt`` next to it. Returns the folder (the search path)."""
+    from lsp_helpers import FAKE_SERVER
+
+    bin_dir = tmp_path / "tscbin"
+    bin_dir.mkdir()
+    server = f'"{sys.executable}" "{FAKE_SERVER}" "{config}"' if config else "exit 1"
+    if sys.platform == "win32":
+        (bin_dir / "tsc.cmd").write_text(
+            "@echo off\r\n"
+            'echo %*>>"%~dp0calls.txt"\r\n'
+            f'if "%1"=="--version" (echo Version {version}& exit /b 0)\r\n'
+            f"{server}\r\n",
+            encoding="utf-8",
+        )
+    else:
+        script = bin_dir / "tsc"
+        script.write_text(
+            "#!/bin/sh\n"
+            'echo "$@" >> "$(dirname "$0")/calls.txt"\n'
+            f'if [ "$1" = "--version" ]; then echo "Version {version}"; exit 0; fi\n'
+            f"exec {server}\n",
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
+    return bin_dir
+
+
+def tsc_calls(bin_dir: Path) -> list[str]:
+    f = bin_dir / "calls.txt"
+    return [x.strip() for x in f.read_text().splitlines()] if f.exists() else []
+
+
+def tsc_spec() -> ServerSpec:
+    return ServerSpec("typescript", ("tsc", "--lsp", "--stdio"), ("python",))
+
+
+def test_tsc_before_7_is_reported_not_started(
+    make_manager: Callable[..., LspManager], recorder: Recorder, tmp_path: Path
+) -> None:
+    bin_dir = make_fake_tsc(tmp_path, "6.0.3")
+    m = make_manager(tsc_spec(), search_path=str(bin_dir))
+    uri = doc_uri(tmp_path)
+    m.open(uri, "python", "x\n")
+    ev = recorder.wait(ServerStateEvent, lambda e: e.state == "missing", TIMEOUT)
+    assert "TypeScript 6.0.3" in ev.message and "TypeScript 7" in ev.message
+    assert "npm install --save-dev typescript@latest" in ev.message
+    assert "lsp.servers.typescript.command" in ev.message
+    assert ev.will_restart is False
+    m.open(doc_uri(tmp_path, "b.py"), "python", "y\n")  # no second check, no start
+    time.sleep(0.5)
+    assert tsc_calls(bin_dir) == ["--version"]
+    assert [e.state for e in recorder.of(ServerStateEvent)].count("missing") == 1
+
+
+def test_tsc_7_starts_and_is_checked_once(
+    make_manager: Callable[..., LspManager],
+    fake_spec: Callable[..., ServerSpec],
+    recorder: Recorder,
+    tmp_path: Path,
+) -> None:
+    cfg = tmp_path / "cfg.json"
+    cfg.write_text(json.dumps({"pull": True}), encoding="utf-8")
+    bin_dir = make_fake_tsc(tmp_path, "7.0.2", cfg)
+    m = make_manager(tsc_spec(), search_path=str(bin_dir))
+    uri = doc_uri(tmp_path)
+    m.open(uri, "python", "error\n")  # the .cmd / script starts the fake server, which pulls
+    recorder.wait(ServerStateEvent, lambda e: e.state == "running", TIMEOUT)
+    wait_diags(recorder, uri, server="typescript", n=1)
+    assert tsc_calls(bin_dir) == ["--version", "--lsp --stdio"]
+    m.stop().result(TIMEOUT)
+    m.open(uri, "python", "error\n")  # a restart of the same manager reuses the answer
+    recorder.wait(ServerStateEvent, lambda e: e.state == "running", TIMEOUT)
+    assert tsc_calls(bin_dir).count("--version") == 1
+
+
+def test_tsc_with_an_unreadable_version_is_tried_anyway(
+    make_manager: Callable[..., LspManager], recorder: Recorder, tmp_path: Path
+) -> None:
+    cfg = tmp_path / "cfg.json"
+    cfg.write_text("{}", encoding="utf-8")
+    bin_dir = make_fake_tsc(tmp_path, "unknown", cfg)
+    m = make_manager(tsc_spec(), search_path=str(bin_dir))
+    m.open(doc_uri(tmp_path), "python", "x\n")
+    recorder.wait(ServerStateEvent, lambda e: e.state == "running", TIMEOUT)

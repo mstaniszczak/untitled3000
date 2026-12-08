@@ -23,6 +23,41 @@ status bar says **`ruff not installed`** (not "crashed") and the status message 
 to get it: e.g. `uv tool install ruff` / `uv tool install basedpyright` (or `pipx install …`,
 or into the project's `.venv`), or point `lsp.servers.<name>.command` at it.
 
+## JavaScript and TypeScript
+
+`.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.mts`, `.cts` and `.tsx` files get **TypeScript 7's own
+language server** (`tsc --lsp --stdio`): problems, completion, hover, go to definition,
+references, rename, symbols. It is not bundled; install it in the project with npm:
+
+```
+npm install --save-dev typescript
+```
+
+The editor looks for `tsc` in the project's `node_modules/.bin` first (only in a trusted
+folder), then on `PATH`. Without it the status bar says **`typescript not installed`** and the
+status message shows the npm command; a `tsc` older than 7 has no language server and is
+reported the same way (with the version found). Project options come from `tsconfig.json` /
+`jsconfig.json` (set `"allowJs": true, "checkJs": true` to get problems in `.js` files).
+
+For a project on **TypeScript 6**, or one that needs tsserver plugins (Vue, Svelte), which
+TypeScript 7 does not support, use **typescript-language-server** instead. Install it with
+`npm install --save-dev typescript-language-server typescript` and set, in the settings
+(or the project's `.untitled/project.json`):
+
+```jsonc
+"lsp.servers": {
+  "typescript": { "enabled": false },          // the built-in TypeScript 7 server
+  "tsserver": {
+    "command": ["typescript-language-server", "--stdio"],
+    "languages": ["javascript"]               // the one syntax of .js .jsx .ts .tsx
+  }
+}
+```
+
+`languages` lists the editor's syntax ids (all of these files are the `javascript` syntax);
+the server is told each file's own language id (`typescript`, `typescriptreact`,
+`javascriptreact` or `javascript`).
+
 ## What you get
 
 | Feature | How |

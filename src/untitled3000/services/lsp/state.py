@@ -37,6 +37,7 @@ class Server:
     crashes: deque[float] = field(default_factory=deque)
     restart_handle: asyncio.TimerHandle | None = None
     gave_up: bool = False
+    checking: bool = False  # `tsc --version` is running before the first start
     opened: set[str] = field(default_factory=set)  # doc keys opened on the current client
     raw_diagnostics: dict[str, list[T.Diagnostic]] = field(default_factory=dict)
     # id(converted diagnostic) → server original, per doc key (code action context)

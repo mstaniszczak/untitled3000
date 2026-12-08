@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from tests.core.semantic_diff.helpers import facts, kinds
 
 from untitled3000.core.review.annotations import DiffFacts
@@ -27,11 +28,40 @@ def test_languages() -> None:
 
 
 def test_line_key() -> None:
-    assert line_key("  a  =  1 ", keep_indent=False) == "a=1"
-    assert line_key("  a  =  1 ", keep_indent=True) == "  a=1"
+    assert line_key("  a  =  1 ", keep_indent=False) == "a = 1"
+    assert line_key("  a  =  1 ", keep_indent=True) == "  a = 1"
     assert line_key("    ", keep_indent=True) == ""
-    assert same_ignoring_whitespace(["a = 1"], ["a=1  "], keep_indent=True)
+    assert line_key('{ "a" : [1, 2] }', keep_indent=False, tight=True) == '{"a":[1,2]}'
+    # inside a string, on a line with a comment marker or an open string: kept
+    assert line_key('"a , b"', keep_indent=False, tight=True) == '"a , b"'
+    assert line_key('"x": 1, // c', keep_indent=False, tight=True) == '"x": 1, // c'
+    assert line_key('"a , \\"b , c', keep_indent=False, tight=True) == '"a , \\"b , c'
+    assert same_ignoring_whitespace(["a = 1"], ["a  =  1  "], keep_indent=True)
+    assert not same_ignoring_whitespace(["a = 1"], ["a=1"], keep_indent=True)
     assert not same_ignoring_whitespace(["a = 1"], ["a = 1", ""], keep_indent=True)
+
+
+# reviewer cases: whitespace inside a line separates words; never cosmetic
+WORD_SPLITS = [
+    ("rm -rf /tmp /foo\n", "rm -rf /tmp/foo\n", "clean.sh"),
+    ("name: John Smith\n", "name: JohnSmith\n", "people.yaml"),
+    ('{"greeting": "hello world"}\n', '{"greeting": "helloworld"}\n', "data.json"),
+    ('const s = "hello world";\n', 'const s = "helloworld";\n', "app.js"),
+    ("all:\n\techo a b\n", "all:\n\techo ab\n", "Makefile"),
+    ("print 'a b'\nx = 1\n", "print 'ab'\nx = 1\n", "legacy.py"),
+]
+
+
+@pytest.mark.parametrize(("old", "new", "path"), WORD_SPLITS, ids=[w[2] for w in WORD_SPLITS])
+def test_whitespace_between_words_is_not_cosmetic(old: str, new: str, path: str) -> None:
+    assert kinds(old, new, path=path) == [None]
+
+
+def test_layout_only_is_cosmetic() -> None:
+    assert kinds("rm  -rf /tmp   \n", "rm -rf /tmp\n", path="clean.sh") == [COSMETIC]
+    assert kinds('{"a": [1, 2]}\n', '{ "a" : [1,2] }\n', path="data.json") == [COSMETIC]
+    assert kinds("f(a, b);\n", "f(a,b);\n", path="app.js") == [None]  # not certain: kept
+    assert kinds("print 'a  b'\n", "print  'a  b'\n", path="legacy.py") == [COSMETIC]
 
 
 def test_indentation_free_languages() -> None:

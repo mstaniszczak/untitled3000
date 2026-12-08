@@ -211,7 +211,7 @@ class LspBridge:
         return (
             path is not None
             and self.hub.enabled()
-            and self.hub.handles(view.buffer.syntax)
+            and self.hub.handles(view.buffer.syntax, path)
             and not view.is_large()
         )
 

@@ -150,3 +150,16 @@ def test_old_tsc_is_named_in_the_status_not_called_not_installed() -> None:
         {"basedpyright": running, "typescript": old, "ruff": absent}, [], ready_at=None, now=100.0
     )
     assert both.text == "LSP: basedpyright · ruff not installed, typescript: tsc older than 7"
+
+
+def test_hub_matches_a_file_by_its_wire_id_when_the_file_is_known() -> None:
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from untitled3000.services.lsp.servers import ServerSpec
+    from untitled3000.ui.lsp.hub import LspHub
+
+    hub = SimpleNamespace(_specs=[ServerSpec("ts", ("tsc",), ("typescript",))])
+    assert LspHub.handles(hub, "javascript", Path("/p/a.ts"))  # type: ignore[arg-type]
+    assert not LspHub.handles(hub, "javascript", Path("/p/a.js"))  # type: ignore[arg-type]
+    assert LspHub.handles(hub, "javascript")  # no file: some file of the syntax may match  # type: ignore[arg-type]

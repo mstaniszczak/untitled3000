@@ -15,7 +15,9 @@ tests compare two implementations. Config keys (all optional):
 * ``pull``: announce ``diagnosticProvider`` and answer ``textDocument/diagnostic`` (``full``, or
   ``unchanged`` when ``previousResultId`` is the current ``v<version>``) instead of publishing;
   ``push_too`` publishes as well; ``pull_error`` answers the pull with an error; a document
-  containing the word ``hang`` never gets its pull answered (only cancelled).
+  containing the word ``hang`` never gets its pull answered (only cancelled), one containing
+  ``late`` gets it after 0.5 s; ``pull_errors``: error objects answering the next pulls, one
+  each; ``pull_result``: answers every pull with this literal result (a malformed report).
 * ``switch_source_header``: answer clangd's ``textDocument/switchSourceHeader`` (``x.cpp`` /
   ``x.c`` → ``x.h``, anything else → null); without it the method is unknown.
 
@@ -204,6 +206,7 @@ def capabilities(client_caps: dict[str, Any]) -> dict[str, Any]:
                 "fake.log",
                 "fake.state",
                 "fake.refresh",
+                "fake.refresh_burst",
                 "fake.unknownRequest",
             ]
         },
@@ -267,6 +270,10 @@ def execute(rid: Any, cmd: str, args: list[Any]) -> None:
         )
     elif cmd == "fake.refresh":
         server_request("workspace/diagnostic/refresh", None, lambda res, err: respond(rid, "ok"))
+    elif cmd == "fake.refresh_burst":
+        for _ in range(5):
+            server_request("workspace/diagnostic/refresh", None, lambda res, err: None)
+        respond(rid, "ok")
     elif cmd == "fake.crash":
         sys.stdout.flush()
         os._exit(3)
@@ -363,10 +370,20 @@ def handle(msg: dict[str, Any]) -> None:
     elif method == "textDocument/diagnostic":
         doc = DOCS.get(params["textDocument"]["uri"])
         result_id = f"v{doc['version']}" if doc else "none"
-        if CONFIG.get("pull_error"):
+        errors = CONFIG.get("pull_errors")
+        if errors:
+            respond(rid, error=errors.pop(0))
+        elif "pull_result" in CONFIG:
+            respond(rid, CONFIG["pull_result"])
+        elif CONFIG.get("pull_error"):
             respond(rid, error={"code": -32603, "message": "pull failed"})
         elif doc is not None and "hang" in doc["text"]:
             HANG.add(rid)
+        elif doc is not None and "late" in doc["text"]:
+            items = diagnostics_of(doc)
+            threading.Timer(
+                0.5, respond, (rid, {"kind": "full", "resultId": result_id, "items": items})
+            ).start()
         elif params.get("previousResultId") == result_id:
             respond(rid, {"kind": "unchanged", "resultId": result_id})
         else:

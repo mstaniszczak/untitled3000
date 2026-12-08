@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from untitled3000.core.fileops import is_inside
-from untitled3000.services.lsp.uris import uri_key
+from untitled3000.services.lsp.uris import path_to_uri, uri_key
 
 if TYPE_CHECKING:
     from untitled3000.core.diagnostics import DiagnosticStore
@@ -187,11 +187,18 @@ class LspHub:
             self.app.show_error(f"Invalid lsp.servers setting: {e}")
             return []
 
-    def handles(self, language: str) -> bool:
+    def handles(self, language: str, path: Path | None = None) -> bool:
+        """Some enabled server is for this file (``path``: matched by the file, so a
+        ``["typescript"]`` server does not claim a ``.js`` file); without a file the syntax
+        alone decides (a server for any file of the syntax counts)."""
+        if path is not None:
+            uri = path_to_uri(path)
+            return any(s.handles(language, uri) for s in self._specs)
         return any(s.enabled and language in s.syntax_ids for s in self._specs)
 
     def servers_for(self, language: str) -> list[str]:
-        """Names of the enabled servers configured for ``language``."""
+        """Names of the enabled servers configured for some file of the syntax ``language``
+        (no file is known here: only the self-test and status code ask this way)."""
         return [s.name for s in self._specs if s.enabled and language in s.syntax_ids]
 
     def _timing(self) -> tuple[float, float]:

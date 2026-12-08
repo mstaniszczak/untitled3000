@@ -48,6 +48,7 @@ class Server:
     # pull diagnostics (textDocument/diagnostic), per doc key: the last ``resultId`` the server
     # gave (sent back as ``previousResultId``) and the request in flight
     pull_ids: dict[str, str] = field(default_factory=dict)
+    refresh_handle: asyncio.TimerHandle | None = None  # a debounced workspace/diagnostic/refresh
     pull_tasks: dict[str, asyncio.Task[None]] = field(default_factory=dict)
 
     @property

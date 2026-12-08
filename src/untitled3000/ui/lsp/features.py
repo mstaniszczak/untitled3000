@@ -245,7 +245,7 @@ class LspFeatures:
         comp_chars: frozenset[str] = frozenset()
         sig_chars: frozenset[str] = frozenset()
         if doc is not None:
-            comp_chars, sig_chars = doc.manager.trigger_characters(doc.language)
+            comp_chars, sig_chars = doc.manager.trigger_characters(doc.language, doc.uri)
         triggers = ch in comp_chars or any(ch in e.trigger_characters for e in entries)
         if self._completion._busy_for(view) and not is_word_char(ch) and not triggers:
             self._completion._dismiss_completion()

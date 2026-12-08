@@ -17,7 +17,7 @@ from tests.ui.conftest import pump
 from tests.ui.test_agent_scenarios_ui import ONE, Scenario
 from untitled3000.core.paths import path_key
 
-pytestmark = pytest.mark.needs_webview
+pytestmark = [pytest.mark.gui, pytest.mark.needs_webview]
 
 NOTES = (
     "Array.prototype.map.call(document.querySelectorAll('.rv-notes'),"

@@ -88,8 +88,13 @@ class AgentReview:
         root = self.frame.project_root
         if root is None or not agent_guide_wanted(self.app.settings):
             return None
+        term = self.claude_terminal()
+        if term is None:
+            return None
         cp = self.model.checkpoint
-        return self.app.review_guides.newest(root, turn=cp.id if cp is not None else None)
+        return self.app.review_guides.for_terminal(
+            root, term.id, turn=cp.id if cp is not None else None
+        )
 
     def guide_received(self, root: Path, _stored: Any) -> None:
         """A guide was kept (GUI thread): the tour starts over from its first step."""
@@ -108,6 +113,11 @@ class AgentReview:
         self.tour_index = index
         self.push()
         step = steps[index]
+        if path_key(step.path) not in self.by_key:
+            self.frame.set_status_message(
+                f"Step {index + 1}: {step.rel} has no change in this checkpoint"
+            )
+            return
         self.open_diff(step.path, reveal_line=step.line)
 
     def tour_step(self, delta: int) -> None:

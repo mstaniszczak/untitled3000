@@ -317,6 +317,7 @@ class Bridge:
                     events=hooks,
                     mcp=self._mcp(ep) if guide else None,
                     mcp_enabled=self.guide_enabled,
+                    hosts=(placement.bind_host, placement.connect_host),
                 )
         self.endpoints[placement.key] = ep
         self.runtime.submit(self._start(ep))

@@ -36,12 +36,13 @@ def install_providers(app: Any, registry: ProviderRegistry) -> None:
     from untitled3000.services.review.guide_provider import ORDER, GuideProvider
 
     settings = app.settings
-    registry.register(
-        GuideProvider(app.review_guides, lambda: agent_guide_wanted(settings)), order=ORDER
-    )
+    # the provider runs on the runtime's loop: it reads a snapshot taken here, on the GUI thread
+    on = [agent_guide_wanted(settings)]
+    registry.register(GuideProvider(app.review_guides, lambda: on[0]), order=ORDER)
 
     def changed(keys: set[str]) -> None:
         if any(k in (ENABLED_SETTING, AGENT_GUIDE_SETTING, "review") for k in keys):
+            on[0] = agent_guide_wanted(settings)
             registry.changed("guide")
 
     # the registry lives as long as the application

@@ -83,6 +83,8 @@ MAX_NOTE_TEXT = MAX_NOTE - 100
 MAX_PATH = 1024
 #: the highest line number accepted
 MAX_LINE = 10_000_000
+#: the most characters of all texts and paths of one guide together
+MAX_GUIDE_CHARS = 200_000
 #: errors reported at once (the rest is counted)
 MAX_ERRORS = 8
 #: longest piece of input an error line quotes
@@ -131,6 +133,15 @@ class Guide:
     notes: tuple[GuideNote, ...] = ()
     attention: tuple[str, ...] = ()
     turn: str | None = None
+
+    def size(self) -> int:
+        """Characters held (texts and paths; the store's budget counts them)."""
+        return (
+            len(self.summary)
+            + sum(len(o.path) + len(o.rel) + len(o.why) for o in self.order)
+            + sum(len(n.path) + len(n.rel) + len(n.text) for n in self.notes)
+            + sum(len(a) for a in self.attention)
+        )
 
     def files(self) -> frozenset[str]:
         """:func:`~untitled3000.core.paths.path_key` of every file the guide names."""
@@ -295,6 +306,14 @@ def parse_guide(
         errors.append("turn must be a checkpoint id (letters, digits, _ . : -)")
         turn = None
 
+    total = (
+        len(summary)
+        + sum(len(o.rel) + len(o.why) for o in order)
+        + sum(len(n.rel) + len(n.text) for n in notes)
+        + sum(len(a) for a in attention)
+    )
+    if total > MAX_GUIDE_CHARS:
+        errors.append(f"the guide is too large ({total} characters, at most {MAX_GUIDE_CHARS})")
     if errors:
         more = len(errors) - MAX_ERRORS
         shown = errors[:MAX_ERRORS] + ([f"... and {more} more"] if more > 0 else [])

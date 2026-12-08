@@ -23,6 +23,8 @@ from untitled3000.core.review.guide import Guide
 
 MAX_TERMINALS = 16
 MAX_TURNS = 20
+#: characters of all guides kept together at most (about 4 MB; the oldest go first)
+MAX_BUDGET = 4_000_000
 
 
 @dataclass(eq=False)
@@ -66,7 +68,27 @@ class GuideStore:
             while len(self._latest) > MAX_TERMINALS:
                 old, _ = self._latest.popitem(last=False)
                 self._turns.pop(old, None)
+            self._evict(stored)
             return stored
+
+    def _evict(self, keep: StoredGuide) -> None:
+        """Drop the oldest guides until the budget holds (``keep`` always stays)."""
+        every = self._all()
+        used = sum(s.guide.size() for s in every)
+        for old in reversed(every):  # oldest first
+            if used <= MAX_BUDGET:
+                break
+            if old is keep:
+                continue
+            used -= old.guide.size()
+            for key in list(self._latest):
+                if self._latest[key] is old:
+                    del self._latest[key]
+            for key, turns in list(self._turns.items()):
+                for t in [t for t, s in turns.items() if s is old]:
+                    del turns[t]
+                if not turns:
+                    del self._turns[key]
 
     def _all(self) -> list[StoredGuide]:
         seen: dict[int, StoredGuide] = {}
@@ -111,10 +133,27 @@ class GuideStore:
         with self._lock:
             return next((dict(s.anchors) for s in self._all() if s.id == guide_id), {})
 
-    def drop_terminal(self, terminal: str) -> bool:
-        """Forget the guides of ``terminal`` (its terminal closed). True when any was kept."""
+    def for_terminal(
+        self, root: object, terminal: str, *, turn: str | None = None
+    ) -> StoredGuide | None:
+        """The guide the tour of ``terminal`` (project ``root``) follows: the one of
+        checkpoint ``turn`` when a guide matched it (from any terminal: a checkpoint id is
+        unique), else the newest of **this terminal** — never another terminal's."""
+        rk = path_key(str(root))
         with self._lock:
-            keys = [k for k in self._latest if k[1] == terminal]
+            mine = [s for s in self._all() if s.root == rk]
+            if turn is not None:
+                for s in mine:
+                    if s.turn == turn:
+                        return s
+            return next((s for s in mine if s.terminal == terminal), None)
+
+    def drop_terminal(self, terminal: str, root: object | None = None) -> bool:
+        """Forget the guides of ``terminal`` (its terminal closed; ``root``: only in that
+        project — terminal ids are per window). True when any was kept."""
+        rk = None if root is None else path_key(str(root))
+        with self._lock:
+            keys = [k for k in self._latest if k[1] == terminal and (rk is None or k[0] == rk)]
             for k in keys:
                 self._latest.pop(k, None)
                 self._turns.pop(k, None)

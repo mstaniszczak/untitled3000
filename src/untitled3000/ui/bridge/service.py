@@ -107,6 +107,10 @@ class ClaudeBridgeService:
         self._closed = False
         self._sub = registry.on_change(self._targets_changed)
         self._active_sub = registry.on_active_change(self._active_changed)
+        #: ``review.enabled`` and ``review.agent_guide`` as of the last change, taken on the
+        #: GUI thread: the endpoint's loop thread reads this, never the settings
+        self._guide_on = self._read_guide_setting()
+        self._settings_sub = frame.app.settings.subscribe(self._guide_setting_changed)
         self._waiting: dict[str, list[Callable[[], None]]] = {}  # terminal id → proceed()
         self._hooked = False
         #: ``fn(project_root, path, old_bytes, as_of_ms)`` when Claude Code proposes a change
@@ -116,8 +120,9 @@ class ClaudeBridgeService:
         self.open_diff_listeners: list[Callable[[Path, Path, bytes | None, int], None]] = []
         #: ``fn(project_root)`` when a Claude Code client of that project connected or left
         self.client_listeners: list[Callable[[Path], None]] = []
-        #: ``fn(project_root, stored_guide)`` when an agent's review guide was kept (GUI thread)
-        self.guide_listeners: list[Callable[[Path, StoredGuide], None]] = []
+        #: ``fn(project_root, stored_guide)`` when an agent's review guide was kept (GUI thread);
+        #: ``None`` for a terminal's guides dropped
+        self.guide_listeners: list[Callable[[Path, StoredGuide | None], None]] = []
         #: ``fn(terminal_id, project_root, event, done)``: a Claude Code hook event of a
         #: terminal's ``claude`` (``core/claude_hooks.py``); ``done()`` (once) answers it.
         #: Set by the agent changes review while it is enabled.
@@ -305,9 +310,16 @@ class ClaudeBridgeService:
     def guide_wanted(self) -> bool:
         """New Claude Code terminals get the review guide's MCP server, and the endpoint
         answers (``review.enabled`` and ``review.agent_guide``)."""
+        return self._guide_on
+
+    def _read_guide_setting(self) -> bool:
         from untitled3000.ui.review_assist import agent_guide_wanted
 
         return agent_guide_wanted(self.frame.app.settings)
+
+    def _guide_setting_changed(self, keys: set[str]) -> None:
+        if any(k == "review" or k.startswith("review.") for k in keys):
+            self._guide_on = self._read_guide_setting()
 
     def guide_received(self, bridge: Bridge, stored: StoredGuide) -> None:
         """BridgeHost: an agent's review guide was kept (GUI thread): the open diff tabs
@@ -370,6 +382,12 @@ class ClaudeBridgeService:
         )
 
     def _target_removed(self, target: ClaudeTarget) -> None:
+        if self.frame.app.review_guides.drop_terminal(target.terminal_id, target.project_root):
+            from untitled3000.ui.review_assist import guide_changed
+
+            guide_changed(self.frame.app)
+            for fn in list(self.guide_listeners):
+                fn(target.project_root, None)
         self.failures.pop(target.terminal_id, None)
         self._release_waiting(target.terminal_id)
         key = path_key(target.project_root)
@@ -787,6 +805,7 @@ class ClaudeBridgeService:
         self._closed = True
         self._sub.dispose()
         self._active_sub.dispose()
+        self._settings_sub.dispose()
         for tid in list(self._waiting):
             self._release_waiting(tid)
         if self._timer is not None:

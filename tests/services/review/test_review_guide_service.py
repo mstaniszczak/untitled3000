@@ -9,6 +9,8 @@ import dataclasses
 import os
 from pathlib import Path
 
+import pytest
+
 from untitled3000.core.diffdoc import from_texts
 from untitled3000.core.paths import PathMapper
 from untitled3000.core.review.annotations import facts_of, merge
@@ -193,3 +195,36 @@ def test_a_repeated_note_of_a_newer_guide_is_shown_once(tmp_path: Path) -> None:
     call({"summary": "2", "notes": [note, {**note, "start": 30, "text": "t"}]}, ctx)
     got = run(GuideProvider(store), facts(root / "src" / "a.py"))
     assert got is not None and sum(len(a.notes) for a in got) == 2
+
+
+def test_the_store_has_a_byte_budget_and_evicts_the_oldest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from untitled3000.services.review import guides
+
+    monkeypatch.setattr(guides, "MAX_BUDGET", 1000)
+    s = GuideStore()
+    for i in range(5):
+        s.put(tmp_path, f"t{i}", Guide("x" * 400))
+    kept = [g.terminal for g in s.guides()]
+    assert kept == ["t4", "t3"]  # newest first; the older ones were evicted
+    s.put(tmp_path, "t9", Guide("y" * 5000))  # larger than the budget: it alone stays
+    assert [g.terminal for g in s.guides()] == ["t9"]
+
+
+def test_the_tour_never_follows_another_terminals_guide(tmp_path: Path) -> None:
+    s = GuideStore()
+    mine = s.put(tmp_path, "t1", Guide("mine"))
+    other = s.put(tmp_path, "t2", Guide("other"), turn="cp-9")
+    assert s.for_terminal(tmp_path, "t1") is mine
+    assert s.for_terminal(tmp_path, "t3") is None
+    assert s.for_terminal(tmp_path, "t1", turn="cp-9") is other  # an exact checkpoint match
+    assert s.for_terminal(tmp_path, "t1", turn="cp-8") is mine
+
+
+def test_dropping_a_terminal_of_one_project_keeps_the_others(tmp_path: Path) -> None:
+    s = GuideStore()
+    s.put(tmp_path / "a", "t1", Guide("a"))
+    s.put(tmp_path / "b", "t1", Guide("b"))
+    assert s.drop_terminal("t1", tmp_path / "a")
+    assert [g.guide.summary for g in s.guides()] == ["b"]

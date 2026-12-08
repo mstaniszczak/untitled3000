@@ -145,7 +145,7 @@ def test_the_handshake_of_claude_code_in_its_order(mcp: Setup) -> None:
         body={"jsonrpc": "2.0", "method": "notifications/initialized"}, headers=sid
     )
     assert (status, doc) == (202, None)
-    # 4. GET (the optional SSE stream) -> 405: Claude Code goes on without it
+    # 4. GET (the optional SSE channel) -> 405: Claude Code goes on without it
     status, headers, _doc = mcp.send("GET", headers=sid)
     assert status == 405 and "POST" in headers["allow"]
     # 5. tools/list, 6. tools/call
@@ -372,3 +372,27 @@ def test_without_the_guide_the_listener_has_no_mcp(env: Any, tmp_path: Path) -> 
 def test_the_endpoint_flags_reach_the_launch(mcp: Setup) -> None:
     be = mcp.bridge.bridge_endpoint(mcp.ep)
     assert be.guide and be.hooks_events and be.hooks_port == mcp.port
+
+
+# -- defence in depth ----------------------------------------------------------------------------
+def test_an_unauthenticated_client_learns_nothing_about_the_paths(mcp: Setup) -> None:
+    for path in ("/mcp/t1", "/prompt/t1", "/nothing", "/mcpx"):
+        assert mcp.send(path=path, body={"id": 1}, token=None)[0] == 401, path
+        assert mcp.send(path=path, body={"id": 1}, token="wrong")[0] == 401, path
+
+
+def test_the_host_header_must_name_this_listener(mcp: Setup) -> None:
+    ping = {"jsonrpc": "2.0", "id": 1, "method": "ping"}
+    good = [f"127.0.0.1:{mcp.port}", f"localhost:{mcp.port}", f"[::1]:{mcp.port}"]
+    for host in good:
+        assert mcp.send(body=ping, headers={"Host": host})[0] == 200, host
+    for host in ("evil.example", f"evil.example:{mcp.port}", "127.0.0.1:1", "127.0.0.1"):
+        assert mcp.send(body=ping, headers={"Host": host})[0] == 403, host
+    prompt = {"hook_event_name": "UserPromptSubmit", "prompt": "hi", "cwd": "", "session_id": "s"}
+    assert mcp.send(path="/prompt/t1", body=prompt, headers={"Host": "evil.example"})[0] == 403
+
+
+def test_an_oversized_guide_is_refused(mcp: Setup) -> None:
+    big = {"summary": "s", "notes": [{"path": "src/app.py", "start": 1, "text": "x" * 3900}] * 60}
+    r = mcp.call(big)
+    assert r["isError"] is True and "too large" in r["content"][0]["text"]

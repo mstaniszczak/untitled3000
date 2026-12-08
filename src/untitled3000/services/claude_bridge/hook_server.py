@@ -16,8 +16,10 @@ it is done (the caller bounds the wait — Claude Code waits for the answer befo
 The same listener (same port, host, token, caps and connection limit) also serves the MCP
 endpoint of the agent's review guide on ``/mcp`` and ``/mcp/<terminal id>``
 (:class:`~untitled3000.services.claude_bridge.mcp_http.McpServer`, given as ``mcp``): the
-hooks' bearer token, a request with an ``Origin`` header refused (``403``: a browser page
-has no business here), then the protocol decides (``GET`` → ``405``, ``DELETE`` → ``200``,
+hooks' bearer token (checked before anything else: a client without it learns nothing about
+the paths; then ``Host`` must be an address of this listener, else ``403``), a request with an
+``Origin`` header refused (``403``: a browser page has no business here), then the protocol
+decides (``GET`` → ``405``, ``DELETE`` → ``200``,
 ``POST`` → a JSON body). ``events=False``: the hook paths answer ``404`` (only the guide is
 on); ``mcp=None`` or ``mcp_enabled()`` false: ``/mcp`` answers ``404``.
 """
@@ -29,7 +31,7 @@ import contextlib
 import logging
 import secrets
 import socket
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 
 from untitled3000.core.claude_hooks import (
@@ -97,12 +99,18 @@ class HookServer:
         events: bool = True,
         mcp: McpServer | None = None,
         mcp_enabled: Callable[[], bool] = lambda: True,
+        hosts: Collection[str] = (),
     ) -> None:
         self.sock = sock
         self.events = events
         self.mcp = mcp
         self._mcp_enabled = mcp_enabled
         self.port = int(sock.getsockname()[1])
+        bound = str(sock.getsockname()[0])
+        names = {"127.0.0.1", "localhost", "[::1]", _bracket(bound), *map(_bracket, hosts)}
+        #: the ``Host`` values a client may use: where this listener is bound and the
+        #: addresses ``claude`` is given for it (anything else, e.g. a rebinding page, is refused)
+        self.allowed_hosts = frozenset(f"{n}:{self.port}".lower() for n in names if n)
         self._token = f"Bearer {token}".encode()
         self._handle = handle
         self._server: asyncio.Server | None = None
@@ -188,22 +196,31 @@ class HookServer:
                 raise _Reject(400)
             headers[name.strip().lower()] = value.strip()
         path = target.split("?", 1)[0]
-        is_mcp, terminal = split_mcp_path(path)
-        if is_mcp:
-            if self.mcp is None or self.closed or not self._mcp_enabled():
-                raise _Reject(404)
-        elif not self.events or split_hook_path(path)[0] not in EVENTS:
-            raise _Reject(404)
-        elif method != "POST":
-            raise _Reject(405)
+        # the token first: a client without it learns nothing about the paths
         given = headers.get("authorization", "").encode("latin-1")
         if not secrets.compare_digest(given, self._token):
             log.warning("Claude Code hook listener: refused a request without the right token")
             raise _Reject(401)
-        if is_mcp and "origin" in headers:
+        host = headers.get("host")
+        if host is not None and host.lower() not in self.allowed_hosts:
+            log.warning("Claude Code hook listener: refused a request for host %r", host[:60])
             raise _Reject(403)
+        is_mcp, terminal = split_mcp_path(path)
+        if is_mcp:
+            if self.mcp is None or self.closed or not self._mcp_enabled():
+                raise _Reject(404)
+            if "origin" in headers:
+                raise _Reject(403)
+        elif not self.events or split_hook_path(path)[0] not in EVENTS:
+            raise _Reject(404)
+        elif method != "POST":
+            raise _Reject(405)
         body = await _read_body(reader, headers, required=not is_mcp)
         return _Request(method, path, body, is_mcp, terminal)
+
+
+def _bracket(host: str) -> str:
+    return f"[{host}]" if ":" in host and not host.startswith("[") else host
 
 
 async def _read_body(

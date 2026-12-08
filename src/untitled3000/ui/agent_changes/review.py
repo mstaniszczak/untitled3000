@@ -75,6 +75,55 @@ class AgentReview:
         self._timer: Any = None
         self._gen = 0
         self._dirty = True
+        #: the agent's review guide shown as the tour: its id and the current step
+        self._tour_guide = 0
+        self.tour_index: int | None = None
+
+    # -- the agent's review guide (the tour) ---------------------------------------------------
+    def tour_source(self) -> Any:
+        """The guide the tour follows: the newest of this project (that of the listed
+        checkpoint's turn when there is one); None when there is none or it is switched off."""
+        from untitled3000.ui.review_assist import agent_guide_wanted
+
+        root = self.frame.project_root
+        if root is None or not agent_guide_wanted(self.app.settings):
+            return None
+        cp = self.model.checkpoint
+        return self.app.review_guides.newest(root, turn=cp.id if cp is not None else None)
+
+    def guide_received(self, root: Path, _stored: Any) -> None:
+        """A guide was kept (GUI thread): the tour starts over from its first step."""
+        current = self.frame.project_root
+        if current is not None and path_key(current) == path_key(root):
+            self.tour_index = None
+            self.push()
+
+    def tour_go(self, index: int) -> None:
+        from untitled3000.core.review.guide import tour_steps
+
+        src = self.tour_source()
+        steps = tour_steps(src.guide) if src is not None else ()
+        if not 0 <= index < len(steps):
+            return
+        self.tour_index = index
+        self.push()
+        step = steps[index]
+        self.open_diff(step.path, reveal_line=step.line)
+
+    def tour_step(self, delta: int) -> None:
+        """``review.next_tour_step`` / ``review.prev_tour_step``."""
+        from untitled3000.core.review.guide import tour_steps
+
+        src = self.tour_source()
+        n = len(tour_steps(src.guide)) if src is not None else 0
+        if not n:
+            self.frame.set_status_message("No review guide with files to read first")
+            return
+        i = (0 if delta > 0 else n - 1) if self.tour_index is None else self.tour_index + delta
+        if not 0 <= i < n:
+            self.frame.set_status_message("Review guide: no more steps that way")
+            return
+        self.tour_go(i)
 
     @property
     def store(self) -> Any:
@@ -294,6 +343,12 @@ class AgentReview:
     def push(self) -> None:
         if not self.frame:
             return
+        from untitled3000.core.review.guide import tour_wire
+
+        src = self.tour_source()
+        if src is not None and src.id != self._tour_guide:
+            self._tour_guide, self.tour_index = src.id, None
+        self.model.tour = tour_wire(src.guide, self.tour_index) if src is not None else None
         state = self.model.wire()
         for view in self.views():
             view.show_state(state)
@@ -332,6 +387,8 @@ class AgentReview:
             self.push()  # Accept file / Revert file follow the selected row
         elif cmd.type == "open" and cmd.path:
             self.open_diff(cmd.path)
+        elif cmd.type == "tour":
+            self.tour_go(cmd.index)
         elif cmd.type == "checkpoint" and cmd.value:
             log.info("agent changes: the pane lists since %s (chosen)", cmd.value)
             self.model.selected_cp = cmd.value
@@ -415,7 +472,7 @@ class AgentReview:
         return None
 
     # -- open --------------------------------------------------------------------------------
-    def open_diff(self, path: str | None = None) -> None:
+    def open_diff(self, path: str | None = None, reveal_line: int | None = None) -> None:
         from untitled3000.ui import diffview
         from untitled3000.ui.diffview.agent import AgentDiff
         from untitled3000.ui.history.actions import find_open_view
@@ -448,7 +505,8 @@ class AgentReview:
             other: Any = tab.controller.source
             if other.key == source.key and isinstance(other, AgentDiff):
                 other.sync_buffer()
-        diffview.open_source(frame, source, None)
+        reveal = ("new", reveal_line) if reveal_line else None
+        diffview.open_source(frame, source, None, reveal=reveal)
 
     async def _ask_async(self, question: str) -> bool:
         """A yes / no question from the runtime (the diff source), answered on the GUI."""

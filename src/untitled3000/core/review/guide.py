@@ -60,6 +60,16 @@ SCHEMA_VERSION = 1
 #: the tool an agent calls to submit a guide (``services/review/guide_tool.py``)
 TOOL_NAME = "submit_review_guide"
 
+#: the snippet ``review.copy_agent_instructions`` puts on the clipboard for a project's
+#: ``CLAUDE.md`` (the editor never edits that file itself)
+AGENT_INSTRUCTIONS = (
+    "## Review guide\n"
+    "At the end of a turn that changed files, call the `submit_review_guide` tool once "
+    "(MCP server `untitled3000`): a short summary of what changed and why, the files or "
+    "line ranges to read first, short notes on specific lines, and what deserves extra "
+    "attention. Paths are relative to the project folder. Skip it when nothing changed.\n"
+)
+
 #: caps (UTF-16 code units for texts, like the annotation channel; counts for lists)
 MAX_SUMMARY = 2000
 MAX_WHY = 200

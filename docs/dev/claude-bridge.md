@@ -179,6 +179,15 @@ subagent handing back, a finished background task), `Stop` (a turn ended) and `P
   Code versions meeting an unknown hook type; two `--settings` flags; whether `Stop` fires
   after an Esc interrupt.
 
+## The review guide endpoint
+
+The hook listener also serves an MCP endpoint (`/mcp/<terminal id>`, `mcp_http.py`) with one
+tool, `submit_review_guide`; the launch adds an inline `--mcp-config` (server `untitled3000`,
+`Authorization: Bearer ${U3K_HOOK_TOKEN}`) and `permissions.allow` in the `--settings`
+document (`claude_argv`). Protocol subset, security and the tool contract:
+[review-assist](review-assist.md#the-agents-review-guide-c63). `--strict-mcp-config` is never
+passed.
+
 ## The protocol (`protocol.py`)
 
 Followed: coder/claudecode.nvim `PROTOCOL.md` and its `lua/claudecode/tools/*.lua` at

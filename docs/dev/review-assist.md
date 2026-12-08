@@ -227,12 +227,55 @@ attributes; no DOM, no HTML sink (guard in `test_page_files.py`).
 
 ## The Agent changes pane
 
-Not wired yet (it comes with the agent's review guide). The pane is a page of its own (`agent_changes.js`) listing
+The pane (the tour of the agent's review guide, below, is its only provider-like content). The pane is a page of its own (`agent_changes.js`) listing
 files, not hunks; when it needs the providers' results (the tour, grouping by risk) it should
 run the same `services.review` providers on the facts of each listed file (one
 `facts_of` per file diff) and merge with `core.review.annotations.merge` — not open a
 second protocol for the DIFF tab. The DIFF tab of an agent change (source kind `agent`)
 already gets the channel like every diff tab.
+
+## The agent's review guide (C6.3)
+
+A Claude Code terminal gets the guide through MCP, not through a file or a shim:
+
+| Piece | Where |
+|---|---|
+| Schema v1, validation, anchors, tour | `core/review/guide.py` (pure) |
+| The tool: definition + `handle(arguments, GuideContext)` | `services/review/guide_tool.py` (no HTTP: other agents register the same tool on their transport) |
+| Store (latest per terminal, one per matched turn; bounded in memory) | `services/review/guides.py`, `App.review_guides` |
+| Provider `guide` (order 30) | `services/review/guide_provider.py` |
+| MCP protocol subset | `services/claude_bridge/mcp_http.py` |
+| HTTP, auth, caps | `hook_server.HookServer` (the hook listener, path `/mcp/<terminal id>`) |
+| Launch flags | `core/claude_hooks.claude_argv` (`--mcp-config`, `permissions.allow`) |
+| Tour, commands | `ui/agent_changes/review.py` (`tour_*`), `review.next_tour_step` / `review.prev_tour_step` / `review.copy_agent_instructions` |
+
+**Schema v1 (a contract).** `summary` (required string), `order` (<= 30 items: `{path, start?,
+end?, why?}` or a path string), `notes` (<= 60: `{path, start, end?, text}`), `attention`
+(<= 10 strings), `turn` (a checkpoint id, normally omitted; only a known id files the guide
+under that turn). Texts go through `clean_text` and are cut (summary 2000, note about 3900,
+why 200, attention 300 UTF-16 units). Every path must resolve **inside the project**
+(`resolve_path`: `..`, other drives, shares, other WSL distributions are refused, mapped WSL
+paths accepted) or the whole guide is refused with short errors (`GuideError.errors`, at most
+8, input quoted at most 40 characters); nothing is kept then. The answer to the model is
+`Review guide received: N notes on M files.` or the errors (`isError`).
+
+**Anchors.** A note is shown on the first hunk whose new-side lines overlap its range. It is
+`outdated` when the digest of its lines changed since the guide arrived (taken from the file
+when the call was handled; files over 4 MB or outside the project are not read) or the hunk's
+removed + added lines differ from what the note first saw (remembered in the store).
+
+**Endpoint.** Streamable HTTP, JSON bodies only. `POST`: `initialize` (the client's protocol
+version when in `PROTOCOL_VERSIONS`, else the newest; `Mcp-Session-Id` issued, not enforced),
+notifications and client responses -> 202, `ping`, `tools/list`, `tools/call`; other methods
+(`server/discover`) -> JSON-RPC -32601; bad JSON -> 400 / -32700; batches -> 400 / -32600.
+`GET` -> 405, `DELETE` -> 200. Same bearer token (`U3K_HOOK_TOKEN`), header / body / read-time
+caps and connection limit as the hooks; a request with an `Origin` header -> 403. The listener
+is bound when the hooks or the guide are on (`BridgeEndpoint.hooks_events`, `.guide`); a
+guide-only listener answers hook paths with 404. `review.agent_guide` / `review.enabled` are
+asked per request (off -> 404) and decide the flags of terminals started afterwards.
+
+The `permissions.allow` rule `mcp__untitled3000__submit_review_guide` in the `--settings`
+document is **not verified in a real interactive session**.
 
 ## Tests
 

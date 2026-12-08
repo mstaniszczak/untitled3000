@@ -504,6 +504,8 @@ class PaneModel:
     busy: str = ""  # what runs now ("" = nothing)
     selected: str | None = None  # path_key of the selected row
     failures: dict[str, str] = field(default_factory=lambda: {})  # path_key -> why
+    #: the agent's review guide for the page (``core.review.guide.tour_wire``), None: none
+    tour: dict[str, Any] | None = None
 
     @property
     def checkpoint(self) -> Checkpoint | None:
@@ -576,6 +578,7 @@ class PaneModel:
             "busy": self.busy,
             "loaded": self.loaded,
             "enabled": self.enabled_actions(),
+            "tour": self.tour,
             "empty": "No files changed since this checkpoint."
             if cp is not None and self.loaded and not self.rows
             else "",
@@ -584,11 +587,12 @@ class PaneModel:
 
 @dataclass(frozen=True, slots=True)
 class PageCommand:
-    type: str  # select | open | checkpoint | action | menu
+    type: str  # select | open | checkpoint | action | menu | tour
     path: str | None = None
     value: str | None = None  # checkpoint id / action name
     x: int = 0
     y: int = 0
+    index: int = -1  # a tour step
 
 
 def parse_command(data: Any, known_paths: Mapping[str, str] | None = None) -> PageCommand | None:
@@ -604,6 +608,10 @@ def parse_command(data: Any, known_paths: Mapping[str, str] | None = None) -> Pa
         path = known_paths[path_key(path)]
     if kind in ("select", "open"):
         return PageCommand(kind, path) if path is not None or kind == "select" else None
+    if kind == "tour":
+        i = data.get("index")
+        ok = isinstance(i, int) and not isinstance(i, bool) and 0 <= i < 1000
+        return PageCommand(kind, index=i) if ok else None  # type: ignore[arg-type]
     if kind == "checkpoint":
         value = data.get("id")
         return PageCommand(kind, None, value) if isinstance(value, str) and value else None

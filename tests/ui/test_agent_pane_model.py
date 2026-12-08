@@ -586,3 +586,15 @@ def test_the_console_is_marked_only_while_it_is_covered_and_wants_the_user() -> 
     assert ar.console_marked("done", True) and ar.console_marked("waiting", True)
     assert not ar.console_marked("", True)  # Claude Code works again
     assert not ar.console_marked("done", False)  # the console is in view
+
+
+def test_the_tour_travels_in_the_state_and_its_command_is_validated() -> None:
+    from untitled3000.core.agent_review import PaneModel, parse_command
+
+    m = PaneModel()
+    assert m.wire()["tour"] is None
+    m.tour = {"summary": "s", "attention": [], "steps": [], "current": None}
+    assert m.wire()["tour"]["summary"] == "s"
+    assert parse_command({"type": "tour", "index": 2}, {}).index == 2  # type: ignore[union-attr]
+    for bad in (-1, True, "1", 5000, None):
+        assert parse_command({"type": "tour", "index": bad}, {}) is None

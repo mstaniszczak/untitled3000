@@ -443,6 +443,14 @@ Every feature is a named command. Run it from the command palette (**Ctrl+Shift+
 | `project.trust_folder` | Project: Trust This Folder |  | `path`: str | None = `None` | window | Trust the project folder (or ``path``): its `.untitled/project.json` may then choose the programs the editor runs (settings such as `search.rg_path`, `git.path`, language server commands, `"python"`), and its `.venv` / `venv` and launch configurations are used. Folders inside a trusted folder are trusted too. The project's settings apply at once and what was held back (language servers, git) starts again. |
 | `project.untrust_folder` | Project: Stop Trusting This Folder |  | `path`: str | None = `None` | window | Stop trusting the project folder (or ``path``): the settings of its project.json that choose programs are ignored again and its `.venv` is not used. When the folder is trusted because a parent folder is, that parent is no longer trusted either (the status bar names it). |
 
+## `review.*`
+
+| Command id | Title (palette) | Default keys | Args | Kind | Description |
+|---|---|---|---|---|---|
+| `review.copy_agent_instructions` | Review: Copy Agent Instructions |  |  | window | Copy a short snippet for your project's CLAUDE.md that asks the agent to call `submit_review_guide` at the end of a turn that changed files. The editor never edits CLAUDE.md itself: paste it where you want it. |
+| `review.next_tour_step` | Review: Next Tour Step |  |  | window | Go to the next file or line range of the agent's review guide (the tour in the Agent changes pane: what the agent says to read first, in its order) and open it as a diff. |
+| `review.prev_tour_step` | Review: Previous Tour Step |  |  | window | Go back to the previous step of the agent's review guide (see `review.next_tour_step`). |
+
 ## `sidebar.*`
 
 | Command id | Title (palette) | Default keys | Args | Kind | Description |

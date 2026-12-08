@@ -799,3 +799,155 @@ def test_switch_source_header_can_be_disabled(
     assert m.switch_source_header(src).result(TIMEOUT) is None
     log = read_log(tmp_path / "fake.jsonl")
     assert not [x for x in log if str(x.get("method", "")).endswith("SourceHeader")]
+
+
+# -- pull diagnostics (LSP 3.17 textDocument/diagnostic) ----------------------------------------
+def pulls(tmp_path: Path, name: str = "fake") -> list[dict[str, Any]]:
+    return [
+        x
+        for x in read_log(tmp_path / f"{name}.jsonl")
+        if x.get("method") == "textDocument/diagnostic"
+    ]
+
+
+def settle(m: LspManager) -> None:
+    """A round trip to the server, then a moment for answers still on their way."""
+    m.execute_command("fake.state").result(TIMEOUT)
+    time.sleep(0.3)
+
+
+def test_pull_full_report_is_emitted_like_a_push(
+    make_manager: Callable[..., LspManager],
+    fake_spec: Callable[..., ServerSpec],
+    recorder: Recorder,
+    tmp_path: Path,
+) -> None:
+    m = make_manager(fake_spec(pull=True))
+    uri = doc_uri(tmp_path)
+    m.open(uri, "python", TEXT)
+    ev = wait_diags(recorder, uri, n=2)
+    assert ev.version == 1
+    assert [d["range"]["start"] for d in ev.diagnostics] == [p(*ERR1_UTF8), p(2, 0)]
+    log = read_log(tmp_path / "fake.jsonl")
+    init = next(x for x in log if x.get("method") == "initialize")
+    caps = init["params"]["capabilities"]
+    assert caps["textDocument"]["diagnostic"] == {
+        "dynamicRegistration": False,
+        "relatedDocumentSupport": False,
+    }
+    assert caps["workspace"]["diagnostics"] == {"refreshSupport": True}
+    (req,) = pulls(tmp_path)
+    assert req["params"] == {"textDocument": {"uri": uri}}  # no previousResultId yet
+    # typing: debounced didChange, then one pull with the previous result id
+    m.change(uri, 2, 5, "", "!")
+    m.change(uri, 2, 6, "", "!")
+    wait_until(lambda: len(pulls(tmp_path)) == 2)
+    settle(m)
+    assert len(pulls(tmp_path)) == 2  # two edits, one debounced change, one pull
+    assert pulls(tmp_path)[1]["params"]["previousResultId"] == "v1"
+    m.change(uri, 0, 0, "x", "error")
+    ev = wait_diags(recorder, uri, n=3)
+    assert ev.version == 3
+
+
+def test_pull_unchanged_report_keeps_the_old_items(
+    make_manager: Callable[..., LspManager],
+    fake_spec: Callable[..., ServerSpec],
+    recorder: Recorder,
+    tmp_path: Path,
+) -> None:
+    m = make_manager(fake_spec(pull=True))
+    uri = doc_uri(tmp_path)
+    m.open(uri, "python", "error\n")
+    wait_diags(recorder, uri, n=1)
+    m.save(uri)  # the text did not change: the server answers "unchanged"
+    wait_until(lambda: len(pulls(tmp_path)) == 2)
+    settle(m)
+    assert pulls(tmp_path)[1]["params"]["previousResultId"] == "v1"
+    assert len(recorder.of(DiagnosticsEvent)) == 1  # nothing replaced, nothing cleared
+
+
+def test_pull_is_cancelled_by_a_newer_change(
+    make_manager: Callable[..., LspManager],
+    fake_spec: Callable[..., ServerSpec],
+    recorder: Recorder,
+    tmp_path: Path,
+) -> None:
+    m = make_manager(fake_spec(pull=True))
+    uri = doc_uri(tmp_path)
+    m.open(uri, "python", "hang error\n")  # the fake never answers a pull for "hang"
+    wait_until(lambda: len(pulls(tmp_path)) == 1)
+    first = pulls(tmp_path)[0]["id"]
+    m.change(uri, 0, 0, "hang", "fine")
+    ev = wait_diags(recorder, uri, n=1)
+    assert ev.version == 2
+    cancels = [
+        x["params"]["id"]
+        for x in read_log(tmp_path / "fake.jsonl")
+        if x.get("method") == "$/cancelRequest"
+    ]
+    assert cancels == [first]
+    assert len(recorder.of(DiagnosticsEvent)) == 1  # the outdated pull published nothing
+
+
+def test_pull_again_on_workspace_diagnostic_refresh(
+    make_manager: Callable[..., LspManager],
+    fake_spec: Callable[..., ServerSpec],
+    recorder: Recorder,
+    tmp_path: Path,
+) -> None:
+    m = make_manager(fake_spec(pull=True))
+    uri = doc_uri(tmp_path)
+    m.open(uri, "python", "error\n")
+    wait_diags(recorder, uri, n=1)
+    assert m.execute_command("fake.refresh").result(TIMEOUT) == "ok"  # the client answered it
+    wait_until(lambda: len(pulls(tmp_path)) == 2)
+    assert pulls(tmp_path)[1]["params"]["previousResultId"] == "v1"
+
+
+def test_pull_error_is_not_fatal(
+    make_manager: Callable[..., LspManager],
+    fake_spec: Callable[..., ServerSpec],
+    recorder: Recorder,
+    tmp_path: Path,
+) -> None:
+    m = make_manager(fake_spec(pull=True, pull_error=True))
+    uri = doc_uri(tmp_path)
+    m.open(uri, "python", "error\n")
+    wait_until(lambda: len(pulls(tmp_path)) == 1)
+    settle(m)
+    assert recorder.of(DiagnosticsEvent) == []
+    assert m.server_states() == {"fake": "running"}
+    m.change(uri, 0, 0, "", "x")  # the next change pulls again
+    wait_until(lambda: len(pulls(tmp_path)) == 2)
+
+
+def test_server_that_pulls_and_pushes_emits_once(
+    make_manager: Callable[..., LspManager],
+    fake_spec: Callable[..., ServerSpec],
+    recorder: Recorder,
+    tmp_path: Path,
+) -> None:
+    m = make_manager(fake_spec(pull=True, push_too=True))
+    uri = doc_uri(tmp_path)
+    m.open(uri, "python", "error\n")
+    wait_diags(recorder, uri, n=1)
+    wait_until(lambda: len(pulls(tmp_path)) == 1)
+    settle(m)
+    assert len(recorder.of(DiagnosticsEvent)) == 1  # the pull repeated the push: no duplicate
+
+
+def test_push_only_server_is_never_pulled(
+    make_manager: Callable[..., LspManager],
+    fake_spec: Callable[..., ServerSpec],
+    recorder: Recorder,
+    tmp_path: Path,
+) -> None:
+    m = make_manager(fake_spec())
+    uri = doc_uri(tmp_path)
+    m.open(uri, "python", "error\n")
+    wait_diags(recorder, uri, n=1)
+    m.change(uri, 0, 0, "", "x")
+    m.save(uri)
+    wait_diags(recorder, uri, n=0)  # "xerror" is no longer the word
+    assert pulls(tmp_path) == []

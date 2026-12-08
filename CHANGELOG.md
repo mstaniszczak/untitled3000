@@ -8,6 +8,13 @@ minor versions may still change settings, commands and the plugin API.
 
 ## [Unreleased]
 
+### Added
+- **Language servers that pull diagnostics now show their problems.** The LSP client
+  supports the 3.17 pull model (`textDocument/diagnostic`, `workspace/diagnostic/refresh`):
+  for a server that offers it, diagnostics are requested after a file opens, after typing
+  (debounced like the change notifications) and after a save, and appear in the Problems
+  pane and the margin like pushed ones. Servers that push are unchanged.
+
 ### Fixed
 - **Status bar fields keep their widths when the message field is not the first one.**
   The layout read the first field's width as the message field's: with the fields

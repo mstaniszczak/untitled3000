@@ -51,7 +51,7 @@ from untitled3000.core.paths import normalize_path
 from untitled3000.services.lsp import capabilities as caps_mod
 from untitled3000.services.lsp import convert
 from untitled3000.services.lsp import types as T
-from untitled3000.services.lsp.client import LanguageClient
+from untitled3000.services.lsp.client import LanguageClient, ServerNotRunning
 from untitled3000.services.lsp.documents import DocumentMirror
 from untitled3000.services.lsp.events import (
     DiagnosticsEvent,
@@ -83,6 +83,7 @@ log = logging.getLogger(__name__)
 LspError = ResponseError  # error responses surface as this exception
 MAX_CRASHES = 3  # within CRASH_WINDOW seconds, then the server stays down
 CRASH_WINDOW = 60.0
+PULL_TIMEOUT = 60.0  # a pull of a big project may take a while; a newer pull cancels it anyway
 RESTART_BACKOFF = 0.5  # seconds, doubled per recent crash
 
 __all__ = [
@@ -142,7 +143,11 @@ class LspManager:
         self._docs: dict[str, Doc] = {}
         self._pos = Positions(self._docs, self._loop)
         self._server_requests = ServerRequests(
-            loop=self._loop, emit=self._emit, doc=self._doc, pos=self._pos
+            loop=self._loop,
+            emit=self._emit,
+            doc=self._doc,
+            pos=self._pos,
+            refresh_diagnostics=self._pull_all,
         )
         self._requests = Requests(
             docs=self._docs,
@@ -565,6 +570,8 @@ class LspManager:
             self._emit(DiagnosticsEvent(uri, srv.name, None, []))
         srv.raw_diagnostics.clear()
         srv.diag_origin.clear()
+        for key in list(srv.pull_tasks) + list(srv.pull_ids):
+            self._drop_pull(srv, key)
 
     async def _stop_server(self, srv: Server) -> None:
         if srv.restart_handle is not None:
@@ -714,6 +721,7 @@ class LspManager:
         params: T.DidOpenTextDocumentParams = {"textDocument": item}
         client.notify("textDocument/didOpen", params)
         srv.opened.add(doc.key)
+        self._pull(srv, client, doc)
 
     def _change_many(
         self, uri: str, edits: list[tuple[int, int, str, str]], stamp: int | None = None
@@ -761,7 +769,7 @@ class LspManager:
         changes, doc.pending = doc.pending, []
         doc.version += 1
         doc.synced_stamp = doc.stamp
-        for _srv, c in self._opened_clients(doc):
+        for srv, c in self._opened_clients(doc):
             kind = caps_mod.sync_kind(c.capabilities)
             if kind == T.TextDocumentSyncKind.None_:
                 continue
@@ -778,6 +786,7 @@ class LspManager:
             else:
                 content = [{"text": doc.mirror.text}]
             self._send_change(c, doc, content)
+            self._pull(srv, c, doc)
 
     @staticmethod
     def _send_change(
@@ -803,9 +812,10 @@ class LspManager:
         doc.desynced = False
         doc.mirror.set_text(text)
         doc.version += 1
-        for _srv, c in self._opened_clients(doc):
+        for srv, c in self._opened_clients(doc):
             if caps_mod.sync_kind(c.capabilities) != T.TextDocumentSyncKind.None_:
                 self._send_change(c, doc, [{"text": text}])
+                self._pull(srv, c, doc)
 
     def _save(self, uri: str, text: str | None) -> None:
         doc = self._doc(uri)
@@ -814,7 +824,7 @@ class LspManager:
         self._flush(doc)
         if text is not None and text != doc.mirror.text:
             self._resync(uri, text)
-        for _srv, c in self._opened_clients(doc):
+        for srv, c in self._opened_clients(doc):
             send, include = caps_mod.save_options(c.capabilities)
             if not send:
                 continue
@@ -822,6 +832,7 @@ class LspManager:
             if include:
                 params["text"] = doc.mirror.text
             c.notify("textDocument/didSave", params)
+            self._pull(srv, c, doc)
 
     def _close(self, uri: str) -> None:
         doc = self._docs.pop(uri_key(uri), None)
@@ -837,6 +848,7 @@ class LspManager:
             srv.opened.discard(doc.key)
             srv.raw_diagnostics.pop(doc.key, None)
             srv.diag_origin.pop(doc.key, None)
+            self._drop_pull(srv, doc.key)
 
     def _files_changed(self, changes: list[tuple[str, int]]) -> None:
         for srv in self._servers.values():
@@ -902,13 +914,28 @@ class LspManager:
     ) -> None:
         if not client.supports("diagnostics"):
             return
-        uri = params["uri"]
+        self._publish(srv, client, params["uri"], params.get("version"), params.get("diagnostics"))
+
+    def _publish(
+        self,
+        srv: Server,
+        client: LanguageClient,
+        uri: str,
+        version: int | None,
+        diagnostics: list[T.Diagnostic] | None,
+        *,
+        skip_same: bool = False,
+    ) -> None:
+        """Convert and emit one server's diagnostics of a document (replaces the previous
+        list). ``skip_same``: emit nothing when the server's list did not change (a pull
+        answering after a push of the same list)."""
         key = uri_key(uri)
-        raw = list(params.get("diagnostics") or [])
+        raw = list(diagnostics or [])
+        if skip_same and srv.raw_diagnostics.get(key) == raw:
+            return
         srv.raw_diagnostics[key] = raw
         seq = srv.diag_seq.get(key, 0) + 1
         srv.diag_seq[key] = seq
-        version = params.get("version")
 
         async def convert_and_emit() -> None:
             out = await self._pos.to_utf8(client, lambda m: convert.diagnostics(m, uri, raw))
@@ -919,6 +946,68 @@ class LspManager:
             self._emit(DiagnosticsEvent(doc.uri if doc else uri, srv.name, version, out))
 
         self._spawn(convert_and_emit())
+
+    # -- pull diagnostics (LSP 3.17 textDocument/diagnostic) -------------------------------
+    def _drop_pull(self, srv: Server, key: str) -> None:
+        srv.pull_ids.pop(key, None)
+        task = srv.pull_tasks.pop(key, None)
+        if task is not None:
+            task.cancel()
+
+    def _pull_all(self, srv: Server, client: LanguageClient) -> None:
+        """``workspace/diagnostic/refresh``: ask again for every open document."""
+        for doc in list(self._docs.values()):
+            if doc.key in srv.opened:
+                self._pull(srv, client, doc)
+
+    def _pull(self, srv: Server, client: LanguageClient, doc: Doc) -> None:
+        """Request the document's diagnostics when the server pulls instead of pushing. Called
+        right after a ``didOpen`` / ``didChange`` / ``didSave`` was sent (changes are already
+        debounced); a request still in flight for the older text is cancelled."""
+        ident = caps_mod.pulls_diagnostics(client.capabilities)
+        if ident is None or not client.supports("diagnostics"):
+            return
+        old = srv.pull_tasks.pop(doc.key, None)
+        if old is not None:
+            old.cancel()  # $/cancelRequest goes out from client.request
+        task = asyncio.ensure_future(self._pull_one(srv, client, doc, ident))
+        srv.pull_tasks[doc.key] = task
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _pull_one(self, srv: Server, client: LanguageClient, doc: Doc, ident: str) -> None:
+        key, task = doc.key, asyncio.current_task()
+        params: T.DocumentDiagnosticParams = {"textDocument": {"uri": doc.uri}}
+        if ident:
+            params["identifier"] = ident
+        prev = srv.pull_ids.get(key)
+        if prev is not None:
+            params["previousResultId"] = prev
+        version = doc.version
+        try:
+            report = cast(
+                T.DocumentDiagnosticReport | None,
+                await client.request("textDocument/diagnostic", params, timeout=PULL_TIMEOUT),
+            )
+        except asyncio.CancelledError:
+            raise
+        except ResponseError as e:  # includes the server cancelling it (a newer pull follows)
+            log.info("LSP %s: textDocument/diagnostic failed: %s", srv.name, e)
+            return
+        except (ServerNotRunning, TimeoutError) as e:
+            log.info("LSP %s: textDocument/diagnostic: %s", srv.name, e)
+            return
+        finally:
+            if srv.pull_tasks.get(key) is task:
+                del srv.pull_tasks[key]
+        if not isinstance(report, dict) or doc.key not in srv.opened:
+            return
+        rid = report.get("resultId")
+        if isinstance(rid, str):
+            srv.pull_ids[key] = rid
+        if report["kind"] == "full":
+            self._publish(srv, client, doc.uri, version, report["items"], skip_same=True)
+        # "unchanged": what was emitted before still holds
 
     async def on_request(self, client: LanguageClient, method: str, params: Any) -> Any:
         srv = self._server_of(client)

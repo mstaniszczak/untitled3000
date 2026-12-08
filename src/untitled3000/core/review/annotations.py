@@ -51,8 +51,12 @@ MAX_NOTE = 4000
 MAX_STATUS = 200
 #: characters of note text in one diff (all hunks together); notes past it are dropped
 MAX_NOTE_TOTAL = 200_000
-#: note author kinds the page knows a label for; any other token is shown as it is
+#: note author kinds the page shows (a label each in review.js); a note of any other author
+#: is dropped
 AUTHORS = ("agent",)
+#: check marks a badge may not show: the reviewed indicator's look belongs to the page (so
+#: does the word "reviewed")
+CHECK_MARKS = frozenset(chr(c) for c in (0x2611, 0x2705, 0x2713, 0x2714))
 
 # ids of providers and actions, badge kinds, note authors: short lower-case tokens (they
 # end up in CSS classes and data attributes)
@@ -134,8 +138,9 @@ class Badge:
 
 @dataclass(frozen=True, slots=True)
 class Note:
-    """A note under the hunk. ``author`` is the kind of author (``agent``), not a name;
-    ``outdated``: written for an earlier version of the hunk."""
+    """A note under the hunk. ``author`` is the kind of author, not a name: one of
+    :data:`AUTHORS` (else the note is dropped); ``outdated``: written for an earlier version
+    of the hunk."""
 
     text: str
     author: str = "agent"
@@ -314,11 +319,16 @@ class _Acc:
     actions: list[tuple[str, HunkAction]] = field(default_factory=list)
 
 
+def imitates_reviewed(text: str) -> bool:
+    """A badge text that would pass for the page's reviewed indicator (the word, a check)."""
+    return "reviewed" in text.lower() or any(c in CHECK_MARKS for c in text)
+
+
 def _badge(b: object) -> Badge | None:
     if not isinstance(b, Badge):
         return None
     text = clean_text(b.text, MAX_SHORT)
-    if not text:
+    if not text or imitates_reviewed(text):
         return None
     kind = b.kind if is_token(b.kind) else "info"
     return Badge(kind, text, clean_text(b.tooltip, MAX_TOOLTIP))
@@ -349,8 +359,8 @@ def _clean_one(pid: str, a: object, hunk_count: int) -> MergedHunk | None:
         if not isinstance(n, Note):
             continue
         text = clean_text(n.text, MAX_NOTE, multiline=True)
-        if text:
-            notes.append(Note(text, n.author if is_token(n.author) else "agent", bool(n.outdated)))
+        if text and n.author in AUTHORS:
+            notes.append(Note(text, n.author, bool(n.outdated)))
     actions = [(pid, x) for x in map(_action, _seq(a.actions)[:MAX_ACTIONS]) if x is not None]
     return MergedHunk(
         hunk=h,

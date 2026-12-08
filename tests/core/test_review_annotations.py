@@ -65,6 +65,30 @@ def test_caps_count_utf16_units_and_never_split_a_character() -> None:
     assert ra.utf16_len(clean_text(smile * 30, ra.MAX_SHORT)) == ra.MAX_SHORT - 1
 
 
+def test_badges_cannot_imitate_the_reviewed_indicator() -> None:
+    check = chr(0x2713)
+    merged = merge(
+        [
+            (
+                "p",
+                [
+                    HunkAnnotation(
+                        0,
+                        badges=(
+                            Badge("x", check + " Reviewed"),
+                            Badge("x", "not REVIEWED yet"),
+                            Badge("x", "done " + chr(0x2714)),
+                            Badge("x", "review this"),
+                        ),
+                    )
+                ],
+            )
+        ],
+        1,
+    )
+    assert [b.text for b in merged[0].badges] == ["review this"]
+
+
 def test_clean_text_caps_and_ignores_non_strings() -> None:
     assert clean_text("x" * 50, 10) == "x" * 9 + "…"
     assert len(clean_text("y" * 5000, ra.MAX_NOTE, multiline=True)) == ra.MAX_NOTE
@@ -169,7 +193,7 @@ def test_merge_drops_bad_entries() -> None:
     assert m.key is None
     assert [(b.kind, b.text) for b in m.badges] == [("info", "kept as info")]
     assert [(p, a.id, a.label) for p, a in m.actions] == [("p", "ok", "Go")]
-    assert [(n.author, n.text) for n in m.notes] == [("agent", "t")]
+    assert m.notes == ()  # an author the page does not know: dropped
 
 
 def test_merge_caps_per_hunk_and_per_diff() -> None:

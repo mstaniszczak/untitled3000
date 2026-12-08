@@ -537,6 +537,14 @@ html.busy .act {
 .rv-state.rv-no {
   border-style: dashed;
 }
+/* a provider's badge: square and dotted, never the pill of the reviewed indicator */
+.rv-b {
+  border-radius: 2px;
+  border-style: dotted;
+}
+.rv-state {
+  font-weight: 600;
+}
 .rv-b.k-cosmetic,
 .rv-b.k-moved,
 .rv-b.k-rename {

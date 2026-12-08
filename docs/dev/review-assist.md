@@ -42,9 +42,12 @@ class HunkAnnotation:
 
 - `Badge.kind`, `HunkAction.id`, `Note.author` and provider ids are **tokens**
   (`[a-z0-9][a-z0-9_.-]{0,47}`): they end up in CSS classes and data attributes. A badge
-  with an invalid kind becomes `info`; an action with an invalid id is dropped; an invalid
-  author becomes `agent`. Known author labels: `agent` → "Agent" (`AUTHORS`; review.js
-  `AUTHORS`); other tokens are shown as they are.
+  with an invalid kind becomes `info`; an action with an invalid id is dropped. A note's
+  author must be one the page knows (`AUTHORS`, review.js `AUTHORS`: `agent` → "Agent"),
+  else the note is dropped — a provider cannot sign a note as somebody else.
+- **The reviewed indicator is the page's own.** A badge whose text contains "reviewed" (any
+  case) or a check mark (U+2611, U+2705, U+2713, U+2714) is dropped (`imitates_reviewed`;
+  review.js `imitates`); badges are drawn square and dotted, never like the indicator.
 - `key`: `[A-Za-z0-9_.:+/=-]{1,128}` (a hash in hex or base64), else dropped.
 - **Untrusted text.** Every text may come from an agent. `clean_text` removes C0 / C1
   controls (tab and newline kept in notes), invisible and direction marks (ALM U+061C,

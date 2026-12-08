@@ -106,7 +106,7 @@ def test_normalize_drops_what_the_page_cannot_use() -> None:
     assert one["key"] is None and one["reviewed"] is None
     assert one["badges"] == [{"kind": "info", "text": "t", "tooltip": ""}]
     assert [a["label"] for a in one["actions"]] == ["Go"]
-    assert one["notes"] == [{"author": "agent", "text": "n", "outdated": False}]
+    assert one["notes"] == []  # an author the page does not know (and an empty text)
 
 
 def test_header_and_buttons_escape_hostile_text() -> None:
@@ -230,3 +230,29 @@ def test_the_python_and_the_page_caps_agree() -> None:
         )
         == host
     )
+
+
+def test_only_known_authors_and_no_imitated_reviewed_state() -> None:
+    data = [
+        ann(
+            notes=[
+                {"author": "agent", "text": "kept"},
+                {"author": "maintainer", "text": "dropped"},
+                {"author": "Agent", "text": "dropped"},
+                {"text": "no author: dropped"},
+            ],
+            badges=[
+                {"kind": "x", "text": "\u2713 Reviewed"},
+                {"kind": "ok", "text": "reviewed"},
+                {"kind": "x", "text": "\u2705"},
+                {"kind": "x", "text": "\u2714 done"},
+                {"kind": "x", "text": "\u2611"},
+                {"kind": "x", "text": "review me"},
+            ],
+        )
+    ]
+    got = run("return R.normalize(data, 1)[0];", data)
+    assert [n["text"] for n in got["notes"]] == ["kept"]
+    assert [b["text"] for b in got["badges"]] == ["review me"]
+    html = run("return R.headHtml(R.normalize(data, 1)[0], false);", data)
+    assert html.count("rv-state") == 0 and "rv-b" in html  # reviewed is null: no indicator

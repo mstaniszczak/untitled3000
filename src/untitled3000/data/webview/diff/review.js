@@ -24,10 +24,14 @@
   var MAX_BADGES = 6;
   var MAX_NOTES = 20;
   var MAX_ACTIONS = 4;
+  // note author kinds the page shows (a note of any other author is dropped)
   var AUTHORS = { agent: "Agent" };
   // removed from every text, as the host does (core/review/annotations.py REMOVED; tab and
   // newline kept; surrogates: only lone ones are removed, below)
   var REMOVED = [[0x00, 0x08], [0x0b, 0x1f], [0x7f, 0x9f], [0x61c, 0x61c], [0x200b, 0x200f], [0x202a, 0x202e], [0x2060, 0x2060], [0x2066, 0x2069], [0xfeff, 0xfeff]];
+  // the reviewed indicator's look is the page's own: a badge may not imitate it
+  var CHECKS = String.fromCharCode(0x2611, 0x2705, 0x2713, 0x2714);
+  var REVIEWED = /reviewed/i;
 
   function removed(c) {
     for (var i = 0; i < REMOVED.length; i++) if (c >= REMOVED[i][0] && c <= REMOVED[i][1]) return true;
@@ -67,6 +71,13 @@
     return s.slice(0, end) + "…";
   }
 
+  /** A badge text that would pass for the reviewed indicator ("Reviewed", a check mark). */
+  function imitates(text) {
+    if (REVIEWED.test(text)) return true;
+    for (var i = 0; i < CHECKS.length; i++) if (text.indexOf(CHECKS.charAt(i)) >= 0) return true;
+    return false;
+  }
+
   function token(v) {
     return typeof v === "string" && TOKEN.test(v) ? v : "";
   }
@@ -91,11 +102,12 @@
     };
     list(a.badges, MAX_BADGES).forEach(function (b) {
       var text = b && str(b.text, MAX_SHORT);
-      if (text) out.badges.push({ kind: token(b.kind) || "info", text: text, tooltip: str(b.tooltip, MAX_TOOLTIP) });
+      if (text && !imitates(text)) out.badges.push({ kind: token(b.kind) || "info", text: text, tooltip: str(b.tooltip, MAX_TOOLTIP) });
     });
     list(a.notes, MAX_NOTES).forEach(function (n) {
       var text = n && str(n.text, MAX_NOTE, true);
-      if (text) out.notes.push({ author: token(n.author) || "agent", text: text, outdated: n.outdated === true });
+      var known = n && typeof n.author === "string" && Object.prototype.hasOwnProperty.call(AUTHORS, n.author);
+      if (text && known) out.notes.push({ author: n.author, text: text, outdated: n.outdated === true });
     });
     list(a.actions, MAX_ACTIONS).forEach(function (x) {
       var label = x && str(x.label, MAX_SHORT);
@@ -133,7 +145,7 @@
   }
 
   function authorLabel(author) {
-    return Object.prototype.hasOwnProperty.call(AUTHORS, author) ? AUTHORS[author] : author;
+    return Object.prototype.hasOwnProperty.call(AUTHORS, author) ? AUTHORS[author] : "Notes";
   }
 
   /** The hunk header's middle part: the reviewed state, the badges and (folded) the summary. */

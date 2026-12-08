@@ -605,6 +605,26 @@ def test_wire_language_id() -> None:
     assert wire_language_id("python", "file:///p/a.c") == "python"
 
 
+@pytest.mark.parametrize(
+    ("name", "wire"),
+    [
+        ("a.ts", "typescript"),
+        ("a.MTS", "typescript"),
+        ("a.cts", "typescript"),
+        ("a.tsx", "typescriptreact"),
+        ("a.jsx", "javascriptreact"),
+        ("a.js", "javascript"),
+        ("a.mjs", "javascript"),
+        ("a.cjs", "javascript"),
+        ("a.min.JS", "javascript"),
+        ("a.json5", "javascript"),  # not a known extension: the syntax id is kept
+        ("Makefile", "javascript"),
+    ],
+)
+def test_wire_language_id_of_the_javascript_family(name: str, wire: str) -> None:
+    assert wire_language_id("javascript", f"file:///p/{name}") == wire
+
+
 def test_switch_source_header_is_a_valid_disabled_feature(caplog: pytest.LogCaptureFixture) -> None:
     raw = {
         "c": {

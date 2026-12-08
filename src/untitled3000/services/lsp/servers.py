@@ -280,11 +280,28 @@ def effective_command(spec: ServerSpec, root: Path) -> tuple[str, ...]:
 
 
 # == language ids on the wire ===================================================================
+_JS_FAMILY_IDS = {
+    ".ts": "typescript",
+    ".mts": "typescript",
+    ".cts": "typescript",
+    ".tsx": "typescriptreact",
+    ".jsx": "javascriptreact",
+    ".js": "javascript",
+    ".mjs": "javascript",
+    ".cjs": "javascript",
+}
+
+
 def wire_language_id(language_id: str, uri: str) -> str:
     """The ``languageId`` sent in ``didOpen``: our syntax id, except that the one C/C++
-    syntax (``cpp``) is announced as ``c`` for ``.c`` files."""
-    if language_id == "cpp" and uri.lower().endswith(".c"):
+    syntax (``cpp``) is announced as ``c`` for ``.c`` files and the one JavaScript syntax as
+    ``typescript`` / ``typescriptreact`` / ``javascriptreact`` / ``javascript`` by extension.
+    (A server's ``languages`` are syntax ids; this only changes what is sent.)"""
+    low = uri.lower()
+    if language_id == "cpp" and low.endswith(".c"):
         return "c"
+    if language_id == "javascript":
+        return _JS_FAMILY_IDS.get(os.path.splitext(low)[1], language_id)
     return language_id
 
 

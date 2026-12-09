@@ -34,6 +34,6 @@ def apply_edits(
                 if start != end or text:
                     view.SetTargetRange(start, end)
                     view.ReplaceTarget(text)
-        if selections:
-            view.set_selections(list(plan.selections), main)
+    if selections:
+        view.set_selections(list(plan.selections), main)
     return list(plan.selections)

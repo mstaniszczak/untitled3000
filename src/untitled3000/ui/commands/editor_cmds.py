@@ -212,28 +212,24 @@ def _convert_case(v: EditorView, fn: Callable[[str], str]) -> None:
     Done in Python rather than with Scintilla's UpperCase/LowerCase so that all Unicode
     (Polish ą→Ą, ß→SS, ...) converts correctly.
     """
-    ranges = []
+    ranges: list[tuple[int, int, bool]] = []
     for a, c in v.selections():
         start, end = sorted((a, c))
         if start == end:
             start, end = v.WordStartPosition(start, True), v.WordEndPosition(start, True)
         ranges.append((start, end, a <= c))
-    # replace from the end so earlier positions stay valid; then shift for earlier edits
-    order = sorted(range(len(ranges)), key=lambda i: ranges[i][0], reverse=True)
-    deltas: dict[int, int] = {}
-    for i in order:
-        start, end, _ = ranges[i]
-        old = v.GetTextRange(start, end)
-        new = fn(old)
-        if new != old:
-            v.SetTargetRange(start, end)
-            v.ReplaceTarget(new)
-        deltas[i] = len(new.encode()) - (end - start)
-    moved = selection.shift_after_edits(
-        [(s, e) for s, e, _ in ranges], [deltas[i] for i in range(len(ranges))]
-    )
-    v.set_selections(
-        [(s, e) if f else (e, s) for (s, e), (_, _, f) in zip(moved, ranges, strict=True)], 0
+    edits: dict[tuple[int, int], Edit] = {}  # carets in one word: convert it once
+    for start, end, _ in ranges:
+        if (start, end) not in edits:
+            old = v.GetTextRange(start, end)
+            new = fn(old)
+            if new != old:
+                edits[start, end] = (start, end, new)
+    # the selections are the converted ranges, so they end up around the new text
+    apply_edits(
+        v,
+        edits.values(),
+        [(s, e) if forward else (e, s) for s, e, forward in ranges],
     )
 
 

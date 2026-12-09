@@ -3,8 +3,9 @@
 A language id is a syntax id of :mod:`untitled3000.core.syntax` (``python``, ``yaml`` …).
 Python has its own analyzer (:class:`~.python.PythonAnalyzer`); every other language gets the
 whitespace rule (:class:`~.whitespace.WhitespaceAnalyzer`) — with the indentation kept
-unless the language is in :data:`INDENT_FREE` (leading whitespace never changes what the
-code means there), and for JSON also without the spaces next to its punctuation.
+unless the language is in :data:`INDENT_FREE` (leading whitespace does not change what the
+code means there, a multi-line string apart), and for JSON also without the spaces next to
+its punctuation. Whitespace inside a line is never ignored.
 Another analyzer joins with :func:`register` (a later language pack);
 nothing of this is in the plugin API.
 """
@@ -41,6 +42,11 @@ _LOOSE = WhitespaceAnalyzer(keep_indent=False)
 _STRICT = WhitespaceAnalyzer(keep_indent=True)
 #: JSON: spaces next to its punctuation are layout too (outside strings)
 _JSON = WhitespaceAnalyzer(keep_indent=False, tight=True)
+#: languages where trailing whitespace may be a hard line break or data (the fallback knows)
+_TRAILING_AWARE = {
+    lang: WhitespaceAnalyzer(keep_indent=True, language=lang)
+    for lang in ("markdown", "yaml", "shell")
+}
 
 
 def register(language: str, analyzer: Analyzer) -> Disposable:
@@ -65,6 +71,8 @@ def analyzer_for(language: str) -> Analyzer:
         return got
     if language == "json":
         return _JSON
+    if language in _TRAILING_AWARE:
+        return _TRAILING_AWARE[language]
     return _LOOSE if language in INDENT_FREE else _STRICT
 
 

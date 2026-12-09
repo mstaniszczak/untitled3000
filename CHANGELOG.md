@@ -48,8 +48,11 @@ minor versions may still change settings, commands and the plugin API.
   the same program (formatting, ordinary comments, the order of names inside one
   `from x import (...)`); a changed tool directive comment (`# type:`, `# noqa`,
   `# pragma`, ...) is never cosmetic. Other files, unparseable Python and Python files
-  over 120 000 characters are cosmetic only when lines differ in trailing whitespace or the
-  amount of whitespace between words (indentation kept where it matters). Reordered import
+  over 120 000 characters are cosmetic only when lines differ in trailing whitespace, line
+  endings or — in JSON, JavaScript, CSS, C / C++ and SQL without a multi-line string —
+  indentation; whitespace inside a line is never cosmetic (it can sit in a string or a
+  regex), nor is trailing whitespace after a line-continuation backslash or a Markdown
+  hard break. Reordered import
   statements get *imports reordered* (not folded). Hunks get *looks like rename X → Y*
   (local names, or names defined in the file and replaced everywhere; never attributes,
   keywords, imported names or builtins) and *moved from / to* labels; a definition moved

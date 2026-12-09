@@ -288,12 +288,21 @@ names of one `from m import …` are a sorted set unless a name is bound twice o
   hunks that do not match the texts (a hunks-only document of other texts).
 
 **Whitespace rule** (`core/semantic_diff/whitespace.py`): a hunk whose removed and added
-lines have equal keys in order. A key (`line_key`): the leading whitespace kept for every
-language not in `registry.INDENT_FREE` (`json`, `javascript`, `css`, `cpp`, `sql`), trailing
-whitespace dropped, every inner run collapsed to one space (never removed: it can separate
-words). JSON only (`tight`): a space next to `{ } [ ] , :` outside strings is dropped, on a
-line without `//`, `/*`, `*/` and with balanced quotes (else the line keeps its spaces).
-Never for added / deleted files.
+lines have equal keys in order. "Cosmetic" folds a hunk, so the rule is strict: only
+whitespace that cannot change meaning. A key (`line_key`): the leading whitespace kept for
+every language not in `registry.INDENT_FREE` (`json`, `javascript`, `css`, `cpp`, `sql`) and,
+for those, in a file where `may_hold_multiline_literal` (a backtick, `R"`, a line with an odd
+number of unescaped quotes on either side: a string may span lines, its indentation is
+data); trailing whitespace dropped (CR / LF are never part of a line) except after a final
+`\` (continuation), as the Markdown hard break (two spaces, language `markdown`) and where
+`trailing_may_be_data` (Python with triple quotes, YAML with a `|` / `>` block, shell with
+`<<`); **inner whitespace untouched** (strings, regexes, templates, `content:` and word
+separators are indistinguishable without a lexer). JSON only (`tight`, strings cannot span
+lines): outside strings a run collapses and the spaces next to `{ } [ ] , :` drop, on a line
+without `//`, `/*`, `*/` and with balanced quotes (else the line is kept as it is). Indentation
+of YAML, Makefiles, unparsable Python is kept: a re-indentation there can change structure.
+Never for added / deleted files. `WhitespaceAnalyzer` / `whitespace_verdicts` take the
+language id for the trailing-whitespace cases.
 
 **Other files** (`DiffFacts.others`): the Agent changes diff source (`ui/diffview/agent.py`)
 of a Python file reads, off the GUI thread at each load, the checkpoint and current texts of

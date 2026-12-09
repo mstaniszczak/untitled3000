@@ -249,7 +249,7 @@ def test_cosmetic_only_from_the_exact_verdict() -> None:
 
 
 def test_whitespace_basis_reason() -> None:
-    r = one("a:   1\n", "a: 1\n", path="conf.yaml", semantic=True)
+    r = one("a: 1  \n", "a: 1\n", path="conf.yaml", semantic=True)
     assert r.kind == risk.COSMETIC_KIND
     assert "whitespace" in r.reasons[0]
 

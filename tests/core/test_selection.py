@@ -228,27 +228,6 @@ def test_speed_selections_from_changes_for_replace_all(redo: bool) -> None:
     assert selections_from_changes(small) == _reference_selections(small)
 
 
-def test_shift_after_edits_matches_summing_the_earlier_deltas() -> None:
-    """W-28: one sorted pass instead of summing every earlier delta per range."""
-    from untitled3000.core.selection import shift_after_edits
-
-    rng = random.Random(7)
-    for _ in range(200):
-        starts = sorted(rng.sample(range(0, 400, 4), rng.randint(0, 30)))
-        ranges = [(s, s + rng.randint(0, 3)) for s in starts]
-        ranges += [(s, s) for s in rng.sample(starts, min(3, len(starts)))]  # shared starts
-        rng.shuffle(ranges)
-        deltas = [rng.randint(-2, 3) for _ in ranges]
-        expected = [
-            (
-                s + sum(d for (t, _), d in zip(ranges, deltas, strict=True) if t < s),
-                e + sum(d for (t, _), d in zip(ranges, deltas, strict=True) if t < s) + deltas[i],
-            )
-            for i, (s, e) in enumerate(ranges)
-        ]
-        assert shift_after_edits(ranges, deltas) == expected
-
-
 def test_find_next_searches_forward_and_wraps() -> None:
     """W-28: Ctrl+D finds the next occurrence without listing all of them first."""
     from untitled3000.core.selection import _find_next

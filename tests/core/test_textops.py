@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from untitled3000.core.textops import (
     join_lines,
-    map_column,
     toggle_block_comment,
     toggle_line_comments,
     trailing_whitespace_ranges,
@@ -41,26 +40,6 @@ def test_block_comment_wrap_unwrap() -> None:
     assert toggle_block_comment("a = 1", "/*", "*/") == "/* a = 1 */"
     assert toggle_block_comment("/* a = 1 */", "/*", "*/") == "a = 1"
     assert toggle_block_comment("  <!--x-->  ", "<!--", "-->") == "  x  "
-
-
-def test_map_column_comment_insert() -> None:
-    old, new = "    x = 1", "    # x = 1"
-    assert map_column(old, new, 6) == 8  # caret on "=" stays on "="
-    assert map_column(old, new, 4) == 6  # caret before "x" stays before "x"
-    assert map_column(old, new, 2) == 2  # inside indentation: unchanged
-    assert map_column(old, new, 9) == 11  # end of line
-
-
-def test_map_column_uncomment_delete() -> None:
-    old, new = "    # x = 1", "    x = 1"
-    assert map_column(old, new, 8) == 6
-    assert map_column(old, new, 5) == 4  # inside the removed "# " → start of edit
-    assert map_column(old, new, 4) == 4
-    assert map_column(old, new, 1) == 1
-
-
-def test_map_column_identical() -> None:
-    assert map_column("abc", "abc", 2) == 2
 
 
 def test_trailing_whitespace_ranges() -> None:

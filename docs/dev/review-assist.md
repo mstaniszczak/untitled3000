@@ -401,11 +401,18 @@ status hint), makes a question id (`q` + 6 hex digits), opens the prompt box pre
 the `answer_review_question` tool (question_id: q3fa81c) ... My question: `) and sends the
 typed text with `send` (the `@path#L..` reference, `claude.auto_submit`, waiting while busy,
 the replace / append choice are unchanged; a pure deletion has no reference: its lines are of the
-old version). An unchanged prefill is not sent. When the prompt went out (not refused) the
-`Question` (terminal, project, file key, side + changed lines, the hunk's content digest) is
-added to the store and the ask provider runs again: the hunk shows the note *Asked - the answer
-will appear here; see the terminal*. The agent's call arrives on the loop (`ask_tool.handle`):
-the answer is cleaned and cut, the question is looked up **by terminal and project**, the
+old version). An unchanged prefill is not sent. The `Question` (window scope, terminal,
+project, file key, side + changed lines, the hunk's content digest) is added to the store only
+when the prompt actually went out: `send(..., on_delivered=)` calls back for `sent` and
+`queued` (also after the "input is not empty" choice; Cancel and a refused delivery keep
+nothing). A queued prompt's question is tracked per terminal and removed again when the
+terminal reports the waiting prompt `dropped` (replaced), `cancelled` or `expired`, or a sent
+one `failed` (`ClaudeActions._forget_question`). If the typed text no longer contains the
+question id the prompt is sent but no question is kept (status bar: the answer cannot be
+linked). With the question added the ask provider runs again: the hunk shows the note *Asked -
+the answer will appear here; see the terminal*. The agent's call arrives on the loop (`ask_tool.handle`):
+the answer is cleaned and cut, the question is looked up **by window, terminal and project**
+(terminal ids are per window: `Question.scope`, `Bridge.question_scope`, `ask_scope(frame)`), the
 answer is stored, the host is told on the GUI thread (`question_answered` ->
 `ask_changed` -> `registry.changed("ask")`) and the note becomes `Answer: ...`. A question is
 removed when its terminal closes (`_target_removed`), when it is older than 12 hours
@@ -413,11 +420,23 @@ removed when its terminal closes (`_target_removed`), when it is older than 12 h
 
 **Notes and anchors.** The note sits on the first hunk whose new-side lines (old side for a
 deletion) overlap the question's lines, with the guide's rules: `outdated` when the hunk's
-removed + added lines (`hunk_digest`) differ from the digest taken when the question was asked;
-an answer that names its own file and lines moves the question there and the digest is taken
-the first time that hunk is seen. A question no hunk touches any more shows nothing. The
+removed + added lines (`hunk_digest`) differ from the digest taken when the question was asked.
+The question's own hunk always stays its anchor: an answer that names a file and lines
+(`alt_*`) shows at the question as `Answer (about file:lines): ...` and **also**, plainly, on
+the first hunk those lines touch in the diff that is open (digest taken the first time it is
+seen); lines no hunk touches, or a file without a diff, change nothing. A question no hunk
+touches any more shows nothing.
+**Caps.** The merged annotation of a hunk is capped (`MAX_NOTES` 20, `MAX_ACTIONS` 4, note
+text per diff `MAX_NOTE_TOTAL`): with many notes from other providers the ask note, or the
+button when the other providers already offer four actions, can be dropped by `combine` (the
+earlier providers win; `ask` is last, order 50). The
 provider gives nothing when `review.agent_guide` / `review.enabled` is off or the diff has no
 file on disk (`DiffFacts.worktree`).
+
+**Terminal identity is not a security boundary.** The terminal id of a call comes from the
+URL (`/mcp/<terminal id>`) and the bearer token is shared by every terminal of the endpoint,
+exactly as for the guide: scoping a question to its terminal prevents mix-ups between agents,
+not a hostile process that holds the token (it can name any terminal of the endpoint).
 
 **Tool schema v1 (a contract).** `answer_review_question(question_id: string <= 32 chars
 [A-Za-z0-9_.:-], answer: string, path?: string, start?: int >= 1, end?: int)`; `path` needs
@@ -433,7 +452,8 @@ characters), nothing kept.
 **Tests.** `tests/core/test_review_ask.py`, `tests/services/review/test_review_ask_service.py`,
 `tests/services/claude_bridge/test_mcp_endpoint.py` (real listener: both tools listed, an
 answer reaches the store and the host), `tests/ui/diffview/test_ask_channel.py` (real provider
-through the channel, no window); scenario GUI tests `tests/ui/test_review_ask_scenarios_ui.py`
+through the channel, no window), `tests/ui/test_review_ask_actions.py` (which prompts keep their
+question; real `ClaudeActions` over a fake frame and terminal, no window); scenario GUI tests `tests/ui/test_review_ask_scenarios_ui.py`
 (CI).
 
 ## Tests

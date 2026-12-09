@@ -17,7 +17,15 @@ minor versions may still change settings, commands and the plugin API.
   `review.default_grouping`, default `"file"`); a click opens the diff at the hunk (of the shown turn's range when a turn is chosen).
   `.untitled/project.json` takes `"review": {"critical_paths", "sensitive_calls",
   "test_paths"}` (they only raise a hunk's risk). A heuristic: nothing is hidden because of
-  a class. Plugin API unchanged.
+  a class. Built in for non-Python files: a change in a CI workflow, Dockerfile, compose
+  file, shell / PowerShell / batch script, `.env` file, `setup.py` / `setup.cfg` /
+  `package.json` / `.npmrc` is at least "sensitive" (new setting
+  `review.default_critical_paths`, a list you can edit or set to `[]`; a machine setting, so
+  a folder you have not trusted cannot empty it), and text signals name `curl … | sh`,
+  `Invoke-Expression`, `powershell -enc`, `rm -rf` of an absolute path, unquoted secrets in
+  `.env` files, npm lifecycle scripts, `index-url`, a remote `<script src>` / `eval(` in HTML;
+  `install_requires` counts as a dependency; `.html` files and `CMakeLists.txt` are no longer
+  skipped as prose. Plugin API unchanged.
 - **Agent changes: review per turn.** The Agent changes list can show what the agent changed
   for **one prompt** — from the checkpoint before it to the moment it stopped — instead of
   everything since a checkpoint: *This turn* (the last complete one) and a list of turns

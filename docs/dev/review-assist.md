@@ -340,7 +340,7 @@ User side: [review-assist](../user/review-assist.md#risk-triage). Layers:
 
 | Module | What |
 |---|---|
-| `core/review/risk.py` | The rules, pure: `classify(facts, path=, verdicts=, rules=, first_party=, old_side=, new_side=)` -> `Risk(hunk, kind, reasons)`; `scan_python` (one side's defs, call / import / literal events with line spans, cached by the caller), `Rules` / `rules_from`, `path_matches`, `KINDS`, `TITLES`. |
+| `core/review/risk.py` | The rules, pure: `classify(facts, path=, verdicts=, rules=, first_party=, default_critical=, old_side=, new_side=)` -> `Risk(hunk, kind, reasons)`; `scan_python` (one side's defs, call / import / literal events with line spans, cached by the caller), `Rules` / `rules_from`, `path_matches`, `KINDS`, `TITLES`. |
 | `core/review/triage.py` | `HunkRef`, `refs_of`, `build(refs, cap)`: the groups for the pane (class order, `MAX_LISTED` 200, "N more"). |
 | `services/review/risk.py` | `RiskProvider` (`annotate`, and `risks(facts, stop)` that the pane calls too), `ContextSource` (the project's rules from `.untitled/project.json`, cached by its mtime / size, plus first-party module names, 30 s), a digest-keyed LRU of scanned sides. |
 | `ui/agent_changes/risk.py` | `triage` (coroutine: reads each listed file's two texts, `facts_of`, `RiskProvider.risks`) and `RiskView` (mode, state added to the page's, the click). |
@@ -351,6 +351,28 @@ a cosmetic verdict (the semantic provider's exact one) wins over the content rul
 path's hunk is `test` unless a dependency changed (its api findings are dropped, the built-in
 sensitive findings stay in the reasons and do not raise it, except in `conftest.py`; the
 project's `sensitive_calls` always raise); a critical path lifts to at least `sensitive`.
+
+**Built-in critical paths** (a contract: the setting key and its default). `review.default_critical_paths`
+(list; `DEFAULT_CRITICAL_PATHS` in `core/review/risk.py` is the same list, a test compares it
+with `default_settings.jsonc`) goes to `classify(default_critical=)` through
+`RiskProvider.default_critical`, a snapshot `ui/review_assist.install_risk` refreshes on a
+change of the setting (None / a non-list: the built-ins, so a wrong value never switches them
+off; `[]`: none, the user's choice). Globs as the project's (`path_matches`, case ignored);
+`!pattern` excludes. A hunk with a non-comment, non-blank changed line in a match gets the
+reason ``in critical path `x` (built-in default)`` as a *sensitive* one (so a cosmetic
+verdict and the test-path rule treat it as any built-in finding, unlike a project rule). The
+key is in `MACHINE_SCOPE` (`core/settings_scope.py`): an untrusted folder's project layer
+cannot empty it; the project rules (`critical_paths` ...) still only raise and are independent
+of it. `pyproject.toml` is deliberately not listed: it has no clean "build / index / scripts"
+split that a line-based pass could tell from the rest, its dependency sections are the
+`dependency` class (`_toml_dependency_lines`) and `index-url` / `[[tool.uv.index]]` are text
+signals. Text signals (`_TEXT_ANYWHERE` in every non-prose file, `_TEXT_SHELL` / `_risky_rm`
+in scripts: shell / PowerShell / batch suffixes, `.yml` / `.yaml`, Dockerfile / Makefile names;
+`_env_secret` in `.env*`; `_NPM_LIFECYCLE` in `package.json`; `_CMAKE`; `_HTML_SENSITIVE`
+for `.html` / `.htm`, which skip every other text pattern; `CMakeLists.txt` is not prose)
+are bounded quantifiers on a line cut at `MAX_SCAN_CHARS`; `rm` and the env line are parsed
+in code, not with a regular expression. `install_requires=` and friends in Python are a
+`dep-kw` event (`scan_python`), in `setup.cfg` `_ini_dependency_lines`.
 Python signals come from `ast`: `api` = a public def / class / method of a public chain whose
 header lines changed and whose signature (args, returns, decorators, bases) differs or which
 is gone; additions are not api changes; private modules and test files have none.

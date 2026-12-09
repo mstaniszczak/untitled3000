@@ -269,3 +269,11 @@ def test_without_a_trust_check_the_project_layer_is_untrusted(tmp_path: Path) ->
     assert s.get("search.rg_path") == "" and "search.rg_path" in loader.held_back
     loader.set_project_file(None)
     assert loader.held_back == [] and loader.project_trusted()
+
+
+def test_default_critical_paths_cannot_be_emptied_by_an_untrusted_folder() -> None:
+    assert is_machine_key("review.default_critical_paths")
+    layer = {"review": {"default_critical_paths": [], "default_grouping": "risk"}}
+    kept, held = split_tree(layer)
+    assert kept == {"review": {"default_grouping": "risk"}}
+    assert held == ["review.default_critical_paths"]

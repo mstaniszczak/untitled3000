@@ -22,6 +22,13 @@ Python is read with :mod:`ast` (both sides of the diff, :func:`scan_python`, cac
 caller); other languages and Python that cannot be parsed fall back to path rules and plain
 text patterns on the changed lines. Nothing here raises for odd input.
 
+**Built-in critical paths** (:data:`DEFAULT_CRITICAL_PATHS`, the setting
+``review.default_critical_paths``, which the user may change or empty): CI workflows, Dockerfiles,
+shell / PowerShell / batch scripts, ``.env`` files, ``setup.py`` / ``package.json`` and the like.
+A hunk with a code line (not only comments) in one is at least ``sensitive``; a ``!`` entry
+excludes a name (``.env.example``). The setting is machine-scoped, so a project file in a folder
+the user has not trusted cannot empty it (``core.settings_scope``).
+
 **Project rules** (:class:`Rules`, ``.untitled/project.json`` ``"review"``) only ever
 *raise* a hunk: ``critical_paths`` lift a hunk to at least ``sensitive``, ``sensitive_calls``
 add names to the sensitive list. ``test_paths`` can only add a note: moving a hunk down to
@@ -84,6 +91,35 @@ MAX_WILDCARDS = 8
 #: a call name longer than this is not matched against the project's patterns
 MAX_NAME_CHARS = 300
 
+#: files whose change is at least ``sensitive`` unless the user's setting
+#: ``review.default_critical_paths`` says otherwise (it must hold the same list: a test
+#: compares them). Globs as in the project rules; ``!pattern`` excludes a name; matched without
+#: regard to case. ``pyproject.toml`` is not here: its dependency sections are the dependency
+#: class and its index / build keys are found by text (``_INDEX_URL``)
+DEFAULT_CRITICAL_PATHS: tuple[str, ...] = (
+    ".github/workflows/**",
+    ".gitlab-ci.yml",
+    "Dockerfile*",
+    "docker-compose*.yml",
+    "docker-compose*.yaml",
+    "compose*.yml",
+    "compose*.yaml",
+    "*.sh",
+    "*.bash",
+    "*.ps1",
+    "*.psm1",
+    "*.bat",
+    "*.cmd",
+    ".env*",
+    "!.env.example",
+    "!.env.sample",
+    "!.env.template",
+    "setup.py",
+    "setup.cfg",
+    "package.json",
+    ".npmrc",
+)
+
 # -- project rules -------------------------------------------------------------------------------
 
 
@@ -135,6 +171,15 @@ def rules_from(raw: Any) -> Rules:
         sensitive_calls=_strings(obj.get("sensitive_calls")),
         test_paths=_strings(obj.get("test_paths")),
     )
+
+
+def paths_from(value: Any) -> tuple[str, ...] | None:
+    """The value of ``review.default_critical_paths`` as patterns (an empty list: none, the
+    user's choice); None for anything that is not a list of strings — the built-ins then
+    stay, so a wrong value never switches the safety net off."""
+    if not isinstance(value, list):
+        return None
+    return _strings(value)
 
 
 def wild_match(pattern: str, text: str) -> bool:
@@ -338,11 +383,74 @@ _TEXT_SENSITIVE: tuple[tuple[re.Pattern[str], str], ...] = tuple(
         ),
     )
 )
+#: patterns for scripts and CI / container files, run on top of ``_TEXT_SENSITIVE`` (every
+#: quantifier is bounded and the line is cut at ``MAX_SCAN_CHARS`` first, so they are cheap)
+_PIPE_TO = (
+    r"\|\s{0,8}(?:sudo\s{1,8})?"
+    r"(?:(?:ba|z|k|da|a)?sh|python3?|node|perl|ruby|iex|Invoke-Expression)\b"
+)
+_TEXT_ANYWHERE: tuple[tuple[re.Pattern[str], str], ...] = tuple(
+    (re.compile(p), label)
+    for p, label in (
+        (
+            r"(?i)\b(?:curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b[^|\n]{0,1000}"
+            + _PIPE_TO,
+            "a download piped into a shell or interpreter",
+        ),
+        (
+            r"\b(?:ba|z|k|da)?sh\b[^\n]{0,200}\$?\(\s{0,8}(?:curl|wget)\b",
+            "a download run in a shell",
+        ),
+        (r"(?i)\bInvoke-Expression\b", "PowerShell Invoke-Expression"),
+        (
+            r"(?i)\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]{0,200}?\s-(?:e|ec|enc)\b|\s-encodedcommand\b",
+            "an encoded PowerShell command",
+        ),
+        (r"(?i)\b(?:extra[-_])?index[-_]url\b|\[\[tool\.uv\.index\]\]", "a package index URL"),
+    )
+)
+#: scripts only (shell, PowerShell, batch, CI yaml, Dockerfile, Makefile): words that are
+#: ordinary elsewhere
+_TEXT_SHELL: tuple[tuple[re.Pattern[str], str], ...] = tuple(
+    (re.compile(p), label)
+    for p, label in (
+        (
+            r"(?i)\b(?:curl|wget)\s{1,8}(?:-|[\"']?(?:https?|ftp)://)",
+            "a network download (curl / wget)",
+        ),
+        (r"(?i)\biex\s{1,8}[(\$\"'\w]", "PowerShell iex"),
+    )
+)
+_RM = re.compile(r"\brm\s{1,8}([^;&|\n]{1,200})")
+_CMAKE: re.Pattern[str] = re.compile(
+    r"(?i)\b(?:execute_process|FetchContent_Declare|ExternalProject_Add)\b|\bfile\s{0,4}\(\s{0,4}DOWNLOAD\b"
+)
+_HTML_SENSITIVE: tuple[tuple[re.Pattern[str], str], ...] = tuple(
+    (re.compile(p), label)
+    for p, label in (
+        (
+            r"(?i)<script\b[^>]{0,300}?\bsrc\s{0,4}=\s{0,4}[\"']?(?:https?:)?//",
+            "a script loaded from a remote URL",
+        ),
+        (r"\beval\s{0,4}\(", "eval()"),
+    )
+)
+_ENV_LINE = re.compile(
+    r"^\s{0,20}(?:export\s{1,8})?([A-Za-z_][\w.]{0,80})\s{0,8}=\s{0,8}(.{0,300})$"
+)
+_ENV_SECRET_NAME = re.compile(r"(?i)token|secret|passw|key|api")
+_NPM_LIFECYCLE = re.compile(r'^\s{0,40}"(?:preinstall|install|postinstall|prepare)"\s{0,4}:')
 _PY_SUFFIXES = (".py", ".pyi", ".pyw")
 #: lines starting like this are comments in the common syntaxes
 _COMMENT_STARTS = ("#", "//", "/*", "* ", "*/", "--", "<!--")
 #: prose and data files: their text is never scanned for sensitive words
-_PROSE = (".md", ".rst", ".txt", ".adoc", ".csv", ".svg", ".html", ".htm", ".tex", ".po", ".lock")
+_PROSE = (".md", ".rst", ".txt", ".adoc", ".csv", ".svg", ".tex", ".po", ".lock")
+_HTML = (".html", ".htm", ".xhtml")
+_SHELL_SUFFIXES = (
+    ".sh", ".bash", ".zsh", ".ksh", ".ps1", ".psm1", ".bat", ".cmd", ".yml", ".yaml", ".mk",
+    ".dockerfile",
+)  # fmt: skip
+_SHELL_NAMES = ("dockerfile", "containerfile", "makefile", "gnumakefile")
 _STDLIB = frozenset(sys.stdlib_module_names)
 #: Node's own modules: importing one is not a new dependency
 _NODE_BUILTINS = frozenset(
@@ -406,7 +514,9 @@ _DEP_FILES = frozenset(
     }
 )
 #: files whose dependency sections count (the rest of the file does not)
-_DEP_SECTION_FILES = frozenset({"pyproject.toml", "cargo.toml", "package.json", "composer.json"})
+_DEP_SECTION_FILES = frozenset(
+    {"pyproject.toml", "cargo.toml", "package.json", "composer.json", "setup.cfg"}
+)
 _REQ_FILE = re.compile(r"^(?:requirements|constraints)[\w.-]*\.(?:txt|in)$", re.IGNORECASE)
 _TOML_HEADER = re.compile(r"^\s*\[\[?([^\]]*)\]\]?\s*(?:#.*)?$")
 #: longer lines are not looked at for a TOML header / array key (no real one is that long)
@@ -415,6 +525,13 @@ _TOML_ARRAY_KEY = re.compile(r"^\s*([A-Za-z_][\w.-]*|\"[^\"]+\")\s*=\s*\[")
 _TOML_KEY = re.compile(r"^\s*([A-Za-z_][\w.-]*)\s*=")
 _DEP_WORDS = re.compile(r"dependenc|requires|install_requires", re.IGNORECASE)
 _JSON_OPEN = re.compile(r'^(\s*)"([^"]+)"\s*:\s*[{\[]\s*$')
+_INI_DEP_KEY = re.compile(
+    r"^(?:install_requires|setup_requires|tests?_requires|extras_require|dependency_links)\s{0,8}[=:]"
+)
+_INI_DEP_SECTION = re.compile(r"^\[options\.(?:extras_require|install_requires)\]")
+_DEP_KEYWORDS = frozenset(
+    {"install_requires", "setup_requires", "tests_require", "extras_require", "dependency_links"}
+)
 _JSON_DEP = re.compile(r"ependencies$|^require(?:-dev)?$")
 
 _TEST_DIRS = frozenset({"test", "tests", "__tests__", "spec", "specs"})
@@ -474,7 +591,7 @@ class Def:
 @dataclass(frozen=True, slots=True)
 class Event:
     """Something sensitive-looking on lines ``start``..``end``: ``kind`` ``call`` / ``import``
-    / ``sql`` / ``secret`` / ``all`` (``__all__``)."""
+    / ``sql`` / ``secret`` / ``all`` (``__all__``) / ``dep-kw`` (``install_requires=`` …)."""
 
     start: int
     end: int
@@ -652,6 +769,15 @@ def scan_python(text: str | None, *, cancel: CancelCheck | None = None) -> Side 
         elif isinstance(node, ast.keyword):
             if node.arg:
                 _secret_assign([node.arg], node.value, events)
+                if node.arg in _DEP_KEYWORDS:  # setup(install_requires=[...])
+                    events.append(
+                        Event(
+                            node.value.lineno,
+                            node.value.end_lineno or node.lineno,
+                            "dep-kw",
+                            node.arg,
+                        )
+                    )
         elif isinstance(node, ast.Dict):
             for k, v in zip(node.keys, node.values, strict=False):
                 if isinstance(k, ast.Constant) and isinstance(k.value, str):
@@ -862,6 +988,31 @@ def _json_dependency_lines(lines: Sequence[str], cancel: CancelCheck | None) -> 
     return frozenset(out)
 
 
+def _ini_dependency_lines(lines: Sequence[str], cancel: CancelCheck | None) -> frozenset[int]:
+    """The 1-based lines of a ``setup.cfg`` that declare dependencies: the ``install_requires``
+    -like keys with their indented continuation lines, and the ``[options.extras_require]``
+    section — one forward pass."""
+    out: set[int] = set()
+    in_section = in_key = False
+    for n, line in enumerate(lines, 1):
+        if n % 2000 == 0:
+            check(cancel)
+        head = line[:_TOML_MAX_LINE]
+        if head.startswith("["):
+            in_section = _INI_DEP_SECTION.match(head) is not None
+            in_key = False
+            if in_section:
+                out.add(n)
+            continue
+        if head[:1] in (" ", "\t") and in_key:
+            out.add(n)
+            continue
+        in_key = _INI_DEP_KEY.match(head.lstrip()) is not None if head.strip() else in_key
+        if in_key or in_section:
+            out.add(n)
+    return frozenset(out)
+
+
 def _text_lines(text: str | None) -> list[str]:
     return normalise_newlines(text).split("\n") if text else []
 
@@ -874,7 +1025,13 @@ def _dependency_sections(
     low = rel.rsplit("/", 1)[-1].lower()
     if low not in _DEP_SECTION_FILES or is_dependency_file(rel):
         return None
-    probe = _toml_dependency_lines if low.endswith(".toml") else _json_dependency_lines
+    probe = (
+        _toml_dependency_lines
+        if low.endswith(".toml")
+        else _ini_dependency_lines
+        if low.endswith(".cfg")
+        else _json_dependency_lines
+    )
     return (
         probe(_text_lines(facts.new_text), cancel),
         probe(_text_lines(facts.old_text), cancel),
@@ -997,25 +1154,105 @@ def is_declared(top: str, declared: frozenset[str]) -> bool:
     return low in declared or _DIST_OF_IMPORT.get(top.lower(), "\0") in declared
 
 
-def _text_reasons(h: HunkFacts, rules: Rules) -> tuple[list[str], list[str]]:
+def _name_of(rel: str) -> str:
+    return rel.replace("\\", "/").rsplit("/", 1)[-1].lower()
+
+
+def _is_prose(rel: str) -> bool:
+    """A prose or data file: its text is never scanned (``CMakeLists.txt`` is code)."""
+    low = rel.lower()
+    return low.endswith(_PROSE) and _name_of(rel) != "cmakelists.txt"
+
+
+def _is_script(rel: str) -> bool:
+    """A shell, PowerShell, batch, CI yaml, Dockerfile or Makefile file."""
+    name = _name_of(rel)
+    return name.endswith(_SHELL_SUFFIXES) or name.startswith(_SHELL_NAMES)
+
+
+def _is_env_file(rel: str) -> bool:
+    name = _name_of(rel)
+    return name.startswith(".env") or name.endswith(".env")
+
+
+def _is_comment(stripped: str, script: bool) -> bool:
+    if stripped.startswith(_COMMENT_STARTS):
+        return True
+    return script and (stripped[:4].lower() == "rem " or stripped.startswith("::"))
+
+
+def _risky_rm(line: str) -> bool:
+    """``rm`` with a recursive flag on an absolute or home path (``rm -rf /``, ``rm -r ~/x``)."""
+    for m in _RM.finditer(line):
+        recursive = target = False
+        for tok in m.group(1).split():
+            if tok.startswith("-"):
+                recursive = (
+                    recursive
+                    or tok == "--recursive"
+                    or (not tok.startswith("--") and ("r" in tok or "R" in tok))
+                )
+            elif tok.strip("\"'").startswith(("/", "~", "$HOME", "${HOME}")):
+                target = True
+        if recursive and target:
+            return True
+    return False
+
+
+def _env_secret(line: str) -> bool:
+    """``API_TOKEN=abcdefgh`` in an env file: a secret-named key with a value of three or more
+    characters (as the quoted-literal rule); ``KEY=`` and ``KEY=${OTHER}`` are not."""
+    m = _ENV_LINE.match(line)
+    if m is None or _ENV_SECRET_NAME.search(m.group(1)) is None:
+        return False
+    value = m.group(2).strip()
+    if value[:1] in ("'", '"'):
+        end = value.find(value[0], 1)
+        value = value[1:end] if end > 0 else value[1:]
+    else:
+        value = value.split(" #", 1)[0].strip()
+    return len(value) >= 3 and not value.startswith("$")
+
+
+def _text_reasons(h: HunkFacts, rules: Rules, rel: str = "") -> tuple[list[str], list[str]]:
     """``(api reasons, sensitive reasons)`` of a hunk by plain text (files not parsed)."""
     api: list[str] = []
     sens: list[str] = []
-    for line in h.removed:
-        m = _PY_TOP_DEF.match(line) or _JS_EXPORT.match(line)
-        if m is not None:
-            api.append(f"changes or removes `{m.group(1)}` (read as text)")
-        elif line.lstrip().startswith("__all__"):
-            api.append("changes `__all__`")
+    html = rel.lower().endswith(_HTML)
+    script = _is_script(rel)
+    env = _is_env_file(rel)
+    name = _name_of(rel)
+    cmake = name == "cmakelists.txt" or name.endswith(".cmake")
+    npm = name == "package.json"
+    if not html:
+        for line in h.removed:
+            m = _PY_TOP_DEF.match(line) or _JS_EXPORT.match(line)
+            if m is not None:
+                api.append(f"changes or removes `{m.group(1)}` (read as text)")
+            elif line.lstrip().startswith("__all__"):
+                api.append("changes `__all__`")
     labels: dict[str, None] = {}
     for line in (*h.removed, *h.added):
         stripped = line.strip()
-        if not stripped or stripped.startswith(_COMMENT_STARTS):
+        if not stripped or _is_comment(stripped, script):
             continue
         line = line[:MAX_SCAN_CHARS]
-        for rx, label in _TEXT_SENSITIVE:
+        if html:
+            for rx, label in _HTML_SENSITIVE:
+                if rx.search(line):
+                    labels.setdefault(label, None)
+            continue
+        for rx, label in (*_TEXT_SENSITIVE, *_TEXT_ANYWHERE, *(_TEXT_SHELL if script else ())):
             if rx.search(line):
                 labels.setdefault(label, None)
+        if script and _risky_rm(line):
+            labels.setdefault("a recursive delete of an absolute or home path", None)
+        if env and _env_secret(line):
+            labels.setdefault("an unquoted secret value", None)
+        if npm and _NPM_LIFECYCLE.match(line):
+            labels.setdefault("an npm lifecycle script (runs on install)", None)
+        if cmake and _CMAKE.search(line):
+            labels.setdefault("a CMake command that runs or downloads something", None)
         if looks_like_sql(line):
             labels.setdefault("SQL", None)
         if rules.sensitive_calls:
@@ -1048,6 +1285,7 @@ def classify(
     rules: Rules | None = None,
     first_party: Iterable[str] = (),
     declared: frozenset[str] | None = None,
+    default_critical: Sequence[str] | None = None,
     old_side: Side | None = None,
     new_side: Side | None = None,
     cancel: CancelCheck | None = None,
@@ -1060,6 +1298,8 @@ def classify(
     project's own (an import of one is not a new dependency); ``declared``: the distributions
     its ``pyproject.toml`` / ``requirements*.txt`` declare (:func:`parse_declared`; None: none
     known — a third-party import then counts when the file did not import it before);
+    ``default_critical``: the built-in critical path patterns (the user's setting
+    ``review.default_critical_paths``; None: :data:`DEFAULT_CRITICAL_PATHS`, empty: none);
     ``old_side`` / ``new_side``: the
     :func:`scan_python` results when the caller cached them (None: scanned here — Python
     files only)."""
@@ -1076,6 +1316,10 @@ def classify(
     check(cancel)
     test_path = is_test_path(rel)
     critical = next((p for p in rules.critical_paths if path_matches(p, rel)), None)
+    default_hit = _default_critical(
+        DEFAULT_CRITICAL_PATHS if default_critical is None else default_critical, rel
+    )
+    script = _is_script(rel)
     test_rule = next((p for p in rules.test_paths if path_matches(p, rel)), None)
     known = frozenset(first_party) | {
         part.removesuffix(".py").removesuffix(".pyi") for part in rel.split("/")
@@ -1111,13 +1355,15 @@ def classify(
             reasons[API].extend(api_hits.get(h.index, ()))
             reasons[SENSITIVE].extend(sens_hits.get(h.index, ()))
         else:
-            text_api, text_sens = _text_reasons(h, rules)
-            if rel.lower().endswith(_PROSE):
+            text_api, text_sens = _text_reasons(h, rules, rel)
+            if _is_prose(rel):
                 text_api, text_sens = [], []
             reasons[API].extend(text_api)
             reasons[SENSITIVE].extend(text_sens)
             if not is_py:
                 reasons[DEPENDENCY].extend(_new_third_party_text(h, facts.old_text))
+        if default_hit is not None and _has_code_line(h, script):
+            reasons[SENSITIVE].insert(0, f"in critical path `{default_hit}` (built-in default)")
         notes: list[str] = []
         if test_path:
             reasons[API] = []
@@ -1139,6 +1385,30 @@ def classify(
             why = [*why, f"also matches the project's test_paths `{test_rule}` (not lowered)"]
         out.append(Risk(h.index, kind, _cap(why)))
     return tuple(out)
+
+
+def _default_critical(patterns: Sequence[str], rel: str) -> str | None:
+    """The built-in pattern that makes ``rel`` critical, else None. A ``!pattern`` excludes a
+    name wherever it stands in the list; matching ignores case."""
+    low = rel.lower()
+    hit: str | None = None
+    for pat in patterns:
+        if pat.startswith("!"):
+            if path_matches(pat[1:].lower(), low):
+                return None
+        elif hit is None and path_matches(pat.lower(), low):
+            hit = pat
+    return hit
+
+
+def _has_code_line(h: HunkFacts, script: bool) -> bool:
+    """A changed line that is neither blank nor a comment (a comment-only edit of a script
+    is not lifted by a built-in path)."""
+    for line in (*h.removed, *h.added):
+        stripped = line.strip()
+        if stripped and not _is_comment(stripped, script):
+            return True
+    return False
 
 
 def _pick(
@@ -1211,6 +1481,9 @@ def _python_signals(
         if n % 512 == 0:
             check(cancel)
         for hi in removed.hunks_in(ev.start, ev.end):
+            if ev.kind == "dep-kw":
+                dep.setdefault(hi, []).append(f"changes `{ev.name}` (the declared dependencies)")
+                continue
             if ev.kind not in ("call", "import") or ev.name in new_names.get(hi, ()):
                 if ev.kind == "all" and not private:
                     api.setdefault(hi, []).append("changes `__all__`")
@@ -1293,6 +1566,8 @@ def _event_reason(
                     "and the project does not contain"
                 )
         return None
+    if ev.kind == "dep-kw":
+        return DEPENDENCY, f"changes `{ev.name}` (the declared dependencies)"
     if removal:
         return None
     if ev.kind == "sql":

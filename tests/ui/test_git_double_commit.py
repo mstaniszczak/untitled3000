@@ -70,8 +70,9 @@ def test_second_commit_click_starts_no_second_commit(u3k: Any, staged: tuple[Any
         assert st.running("Committing…")
         u3k.git.commit(st, "first")  # the impatient second click
         u3k.git.commit(st, "first")
-        assert fake.calls == 1
         assert "already committing" in u3k.status.GetStatusText(0)
+        # the commit starts after the count of unreviewed staged hunks (off the GUI thread)
+        assert pump(lambda: fake.calls == 1)
     finally:
         fake.release.set()
     assert pump(lambda: not st.running("Committing…"))

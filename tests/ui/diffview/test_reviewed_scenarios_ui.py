@@ -17,7 +17,7 @@ from tests.ui.diffview.test_diff_tab import (  # noqa: F401 (_git_isolation: an 
     diff_tab,
     loaded,
 )
-from tests.ui.test_git_ui import TEXT, open_doc, write
+from tests.ui.test_git_ui import TEXT, open_doc, sh, wait_status, write
 
 pytestmark = pytest.mark.needs_webview
 
@@ -80,6 +80,7 @@ def test_the_field_is_hidden_without_a_diff_tab_and_when_off(u3k: Any, repo: Pat
 
 def test_the_commit_warns_about_unreviewed_staged_hunks(u3k: Any, repo: Path) -> None:
     open_diff(u3k, repo)
-    u3k.run_command("git.stage_file")
-    u3k.run_command("git.commit", {"message": "second"})
+    sh(repo, "add", "-A")  # both hunks staged, none marked reviewed
+    st = wait_status(u3k, repo, lambda s: bool(s.staged))
+    u3k.git.commit(st, "second")
     assert pump(lambda: "unreviewed hunk" in u3k.status.GetStatusText(0), timeout=30)

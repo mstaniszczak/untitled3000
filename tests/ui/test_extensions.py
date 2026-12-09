@@ -61,16 +61,18 @@ def test_status_field_after_the_builtin_ones(frame: Any, monkeypatch: pytest.Mon
     # ui/docker_packages) keep their places; the review requests counter (order 50,
     # ui/forge/inbox.py) comes after the dummy (also 50, registered earlier: subsystems are
     # installed before the forge bridge); the Claude actions' waiting prompt / active target
-    # field (41, ui/bridge/actions) comes before the dummy
-    assert (st.index("device"), st.index("debug"), st.index("dummy")) == (9, 11, 14)
+    # field (41, ui/bridge/actions) comes before the dummy; the reviewed hunks counter of a
+    # diff tab (26, ui/reviewed) right after the copy
+    assert (st.index("device"), st.index("debug"), st.index("dummy")) == (9, 11, 15)
     assert st.index("board") == 10  # the board of the active file (ui/micropython)
-    assert st.index("docker_packages") == 12 and st.index("claude_prompt") == 13
-    assert st.index("reviews") == 15
-    assert frame.status.GetFieldsCount() == 16
-    # the board, debug, the copy, the Claude prompt and the review counter: no room while empty
-    assert frame._status_widths[9:] == [170, 0, 0, 0, 0, 90, 0]
+    assert st.index("docker_packages") == 12 and st.index("review_state") == 13
+    assert st.index("claude_prompt") == 14 and st.index("reviews") == 16
+    assert frame.status.GetFieldsCount() == 17
+    # the board, debug, the copy, the reviewed counter, the Claude prompt and the review
+    # requests counter: no room while empty
+    assert frame._status_widths[9:] == [170, 0, 0, 0, 0, 0, 90, 0]
     st.set("dummy", "● 2 terminals")
-    assert frame.status.GetStatusText(14) == "● 2 terminals"
+    assert frame.status.GetStatusText(15) == "● 2 terminals"
     assert st.text("dummy") == "● 2 terminals"
 
     popped: list[list[tuple[str, str]]] = []
@@ -80,7 +82,7 @@ def test_status_field_after_the_builtin_ones(frame: Any, monkeypatch: pytest.Mon
         self._run_command(entries[0][1])
 
     monkeypatch.setattr(StatusFields, "_popup", popup)
-    rect = frame.status.GetFieldRect(14)
+    rect = frame.status.GetFieldRect(15)
     center = wx.Point(rect.x + rect.width // 2, rect.y + rect.height // 2)
     assert st.click(center)
     assert popped == [[("Ping", "dummy.ping")]]
@@ -95,18 +97,18 @@ def test_collapsing_field_takes_room_only_with_text(frame: Any) -> None:
         StatusField("late", 120, order=30, collapse_when_empty=True, on_click=clicks.append)
     )
     st = frame.ext.status
-    assert st.index("late") == 13 and st.index("dummy") == 15  # sorted by order
-    assert st.index("reviews") == 16
-    assert frame.status.GetFieldsCount() == 17
-    assert frame._status_widths[13] == 0
+    assert st.index("late") == 14 and st.index("dummy") == 16  # sorted by order
+    assert st.index("reviews") == 17
+    assert frame.status.GetFieldsCount() == 18
+    assert frame._status_widths[14] == 0
     st.set("late", "busy")
-    assert frame._status_widths[13] == 120
-    assert frame.status.GetStatusText(13) == "busy"
-    rect = frame.status.GetFieldRect(13)
+    assert frame._status_widths[14] == 120
+    assert frame.status.GetStatusText(14) == "busy"
+    rect = frame.status.GetFieldRect(14)
     assert st.click(wx.Point(rect.x + 2, rect.y + 2))
     assert len(clicks) == 1
     st.set("late", "")
-    assert frame._status_widths[13] == 0
+    assert frame._status_widths[14] == 0
 
 
 def test_status_fields_before_the_bar_exists() -> None:

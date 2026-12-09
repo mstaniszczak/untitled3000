@@ -32,8 +32,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 from untitled3000.core import agent_review as ar
+from untitled3000.core import agent_turns as at
 from untitled3000.core import history_ui
 from untitled3000.core.agent_changes import (
+    REASON_RANGE,
     REASON_STALE,
     UNHASHED,
     Change,
@@ -81,6 +83,14 @@ def read_failed(store: Any, change: Change) -> bool:
         return False
 
 
+async def end_bytes(store: AgentChanges, change: Change) -> bytes | None:
+    """The file's content at the end of the change's range: what a checkpoint recorded for
+    a turn (``target_bytes``), else the disk now (None: absent, or unreadable for a range)."""
+    if change.target_checkpoint_id is not None:
+        return await store.target_bytes(change)
+    return await read(Path(change.path))
+
+
 async def _counts(
     store: AgentChanges, change: Change, fallback: str
 ) -> tuple[tuple[int, int] | None, str]:
@@ -89,7 +99,9 @@ async def _counts(
     missing = ar.before_missing(change, before, read_failed=read_failed(store, change))
     if missing:
         return None, missing  # nothing to count against
-    now = await read(Path(change.path))
+    now = await end_bytes(store, change)
+    if now is None and change.target is not None and change.target.exists is not False:
+        return None, ""  # the end of a range is recorded but cannot be read now: no counts
     if max(len(before or b""), len(now or b"")) > ar.COUNT_MAX_BYTES:
         return None, ""
 
@@ -103,18 +115,24 @@ async def _counts(
 
 
 async def list_rows(
-    store: AgentChanges, root: Path, chosen: str | None, fallback: str
+    store: AgentChanges, root: Path, chosen: str | None, fallback: str, turn: str | None = None
 ) -> tuple[list[Checkpoint], ChangeSet | None, list[ar.FileRow]]:
     """The project's checkpoints (newest first), the changes since ``chosen`` (else
     ``ar.default_checkpoint``: the first prompt of the newest agent session) and the pane's
-    rows. The
+    rows. ``turn`` (``"last"`` or a turn's start id, ``core.agent_turns``): the changes of
+    that turn instead — between its two checkpoints; a turn that is gone lists since
+    ``chosen`` / the default. The
     first :data:`COUNT_FILES` rows get +/- counts and say when the content before the
     change cannot be read (``ar.before_missing``: no revert)."""
     cps = await store.checkpoints(root)
-    cp = next((c for c in cps if c.id == chosen), ar.default_checkpoint(cps))
+    picked = at.pick(at.pair_turns(cps), turn) if turn else None
+    cp = picked.start if picked is not None else None
+    cp = cp or next((c for c in cps if c.id == chosen), ar.default_checkpoint(cps))
     if cp is None:
         return cps, None, []
-    cs = await store.changes(cp)
+    cs = (
+        await store.changes(cp, until=picked.end) if picked is not None else await store.changes(cp)
+    )
     rows: list[ar.FileRow] = []
     for i, change in enumerate(cs.changes):
         counts, missing = None, ""
@@ -125,6 +143,30 @@ async def list_rows(
                 log.debug("agent changes: no line counts for %s", change.path, exc_info=True)
         rows.append(ar.row_for(change, str(root), counts, missing))
     return cps, cs, rows
+
+
+async def turn_stats(
+    store: AgentChanges, root: Path, which: str | None, fallback: str
+) -> tuple[at.Turn | None, at.TurnStats | None]:
+    """What a turn changed (``which``: ``"last"`` or a turn's start id): its files and the
+    +/- lines of the first :data:`COUNT_FILES` of them. ``(None, None)``: no such turn."""
+    turn = at.pick(at.pair_turns(await store.checkpoints(root)), which or "last")
+    if turn is None:
+        return None, None
+    cs = await store.changes(turn.start, until=turn.end)
+    added = removed = uncounted = 0
+    for i, change in enumerate(cs.changes):
+        counts: tuple[int, int] | None = None
+        if i < COUNT_FILES:
+            try:
+                counts, _missing = await _counts(store, change, fallback)
+            except Exception:
+                log.debug("agent changes: no line counts for %s", change.path, exc_info=True)
+        if counts is None:
+            uncounted += 1
+        else:
+            added, removed = added + counts[0], removed + counts[1]
+    return turn, at.TurnStats(len(cs.changes), added, removed, uncounted, cs.truncated)
 
 
 # -- the scan of an unwatched project ---------------------------------------------------------
@@ -202,6 +244,9 @@ async def accept_files(
     Returns the failures ``(path, why)``."""
     failed: list[tuple[str, str]] = []
     for c in changes:
+        if c.ranged:  # a range is read-only: its baseline is not the file's to accept into
+            failed.append((c.path, REASON_RANGE))
+            continue
         now = await read(Path(c.path))
         digest = None if now is None else hashlib.sha256(now).hexdigest()
         if c.current_digest != UNHASHED and digest != c.current_digest:

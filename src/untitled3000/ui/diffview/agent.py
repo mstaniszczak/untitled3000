@@ -17,6 +17,13 @@ selected lines (row operations, ``docs/dev/diffview.md``):
   without a tab being opened and saved (``BufferEdit.text`` None: nothing for the host
   to put into a buffer).
 
+**A turn** (``until`` given: the checkpoint where the agent stopped, ``core.agent_turns``): the
+tab shows the file at the turn's start against the file at its end (``target_bytes``; the
+disk when nothing recorded a later content). It is a range, never "now": the open buffer is
+ignored, the tab does not follow later edits, and *Accept* / *Revert* of hunks and lines are
+refused — an accept would change the baseline at the turn's start, a revert would put the
+start's content over everything that came after the turn.
+
 Both sides are decoded with one format (``core.agent_review.text_format``: the open tab's,
 else detected from the bytes like the editor opens a file) and a baseline is encoded with
 it. ``buffer_text`` / ``buffer_fmt`` are set on the GUI thread (``sync_buffer``) before
@@ -50,6 +57,10 @@ log = logging.getLogger(__name__)
 
 STATUS = {"added": "A", "modified": "M", "deleted": "D"}
 CHANGED = "The diff changed - try again"
+TURN_READ_ONLY = (
+    'A turn is a range between two checkpoints: choose "since" a checkpoint in the Agent '
+    "changes list to accept or revert"
+)
 NOT_EXACT = "This file's content cannot be shown as text exactly: accept the whole file"
 NOT_EXACT_REVERT = "This file's content cannot be shown as text exactly: revert the whole file"
 #: the other changed files a Python file's load reads for the review assist (code moved
@@ -74,10 +85,18 @@ class AgentDiff:
     kind = "agent"
     live = True
 
-    def __init__(self, store: AgentChanges, change: Change, checkpoint: Checkpoint) -> None:
+    def __init__(
+        self,
+        store: AgentChanges,
+        change: Change,
+        checkpoint: Checkpoint,
+        until: Checkpoint | None = None,
+    ) -> None:
         self.store = store
         self.change: Change | None = change
         self.checkpoint = checkpoint
+        self.until = until  # a turn's end: the tab shows the range, read-only
+        self.live = until is None  # a turn is over: nothing in it changes with the file
         self.file = Path(change.path)
         self.path = self.file.name
         self.buffer_text: str | None = None
@@ -103,12 +122,19 @@ class AgentDiff:
 
     @property
     def key(self) -> tuple[str, ...]:
-        return (self.kind, path_key(self.file), self.checkpoint.id)
+        key = (self.kind, path_key(self.file), self.checkpoint.id)
+        return (*key, self.until.id) if self.until is not None else key
 
     def suffix(self) -> str:
+        if self.until is not None:
+            return "turn " + history_ui.short_time(self.checkpoint.time_ms)
         return "agent " + history_ui.short_time(self.checkpoint.time_ms)
 
     def label(self) -> str:
+        if self.until is not None:
+            end = history_ui.short_time(self.until.time_ms)
+            text = f"Agent changes: this turn, {ar.checkpoint_text(self.checkpoint)} → {end}"
+            return f"{text} ({self.note})" if self.note else text
         text = f"Agent changes: {ar.checkpoint_text(self.checkpoint)} → current text"
         return f"{text} ({self.note})" if self.note else text
 
@@ -135,7 +161,39 @@ class AgentDiff:
         self.change = next((c for c in cs.changes if path_key(c.path) == key), None)
         return self.change
 
+    async def _range_texts(self) -> tuple[str | None, str | None, TextFormat, Change | None]:
+        """A turn: the file at its start and at its end — no buffer, no "now"."""
+        assert self.until is not None
+        cs = await self.store.changes(self.checkpoint, until=self.until)
+        self._listed = tuple(cs.changes)
+        key = path_key(self.file)
+        change = self.change = next((c for c in cs.changes if path_key(c.path) == key), None)
+        self.note, self.exact = "", False  # nothing is accepted or reverted from a turn
+        if change is None:  # the turn did not change it (any more)
+            now = await _read(self.file)
+            fmt = ar.text_format(now, None, self.fallback, None)
+            text = None if now is None else ar.decode(now, fmt)
+            return text, text, fmt, None
+        before = await self.store.pre_image_bytes(change)
+        after = await work.end_bytes(self.store, change)
+        fmt = ar.text_format(after, before, self.fallback, None)
+        old = None if before is None else ar.decode(before, fmt)
+        new = None if after is None else ar.decode(after, fmt)
+        if after is None and change.target is not None and change.target.exists is not False:
+            old, new = None, None  # recorded, but cannot be read now: show why, not a deletion
+            self.note = "the file's content at the end of the turn is no longer available"
+        elif before is None:
+            self.note = ar.before_missing(
+                change, before, read_failed=work.read_failed(self.store, change)
+            )
+            old = None
+        if old is not None and new is not None:
+            old = history_ui.text_for_buffer(old, new)
+        return old, new, fmt, change
+
     async def _texts(self) -> tuple[str | None, str | None, TextFormat, Change | None]:
+        if self.until is not None:
+            return await self._range_texts()
         now, buffer_text = await self._current()
         change = await self._fresh(now)
         before = await self.store.pre_image_bytes(change) if change is not None else None
@@ -188,8 +246,8 @@ class AgentDiff:
             facts,
             caps(
                 openInEditor=new is not None,
-                keep=exact,
-                undo=exact and change is not None and change.revertible,
+                keep=exact and self.until is None,
+                undo=exact and self.until is None and change is not None and change.revertible,
             ),
             computed=True,
             detail=self.label(),
@@ -213,7 +271,7 @@ class AgentDiff:
                 before = await self.store.pre_image_bytes(c)
                 if before is None and c.pre_image.exists is not False:
                     continue  # unknown or gone: not "did not exist"
-                now = await _read(path)
+                now = await (work.end_bytes(self.store, c) if self.until else _read(path))
                 size = len(before or b"") + len(now or b"")
                 if size > budget:
                     continue
@@ -231,9 +289,10 @@ class AgentDiff:
         if self.note:  # the left side is missing: never the whole file as added
             return f"Not compared: {self.note}.\n"
         when = history_ui.short_time(self.checkpoint.time_ms)
+        right = "end of the turn" if self.until is not None else "current"
         return await asyncio.to_thread(
             lambda: unified_text(
-                from_texts(old, new), f"{self.path} (checkpoint {when})", f"{self.path} (current)"
+                from_texts(old, new), f"{self.path} (checkpoint {when})", f"{self.path} ({right})"
             )
         )
 
@@ -246,6 +305,8 @@ class AgentDiff:
     async def apply_rows(
         self, op: str, doc: DiffDocument, loaded: Loaded, rows: Sequence[int]
     ) -> BufferEdit:
+        if self.until is not None:
+            raise ValueError(TURN_READ_ONLY)
         if op == "keep":
             return await self._accept_rows(doc, loaded, rows)
         if op == "undo":

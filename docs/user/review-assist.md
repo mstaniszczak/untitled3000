@@ -138,6 +138,11 @@ can hand you a **guide** to its work: a summary, the files or line ranges to rea
 - **The tour** is in the Agent changes pane, above the file list: the summary, the things
   to check and the reading order. Click a step to open that file's diff at its line;
   *Review: Next Tour Step* and *Review: Previous Tour Step* walk through it.
+- **A turn at a time.** Choose *This turn* (or *Review: Show Last Turn*) in the Agent
+  changes pane to see only what the agent changed for one prompt; the guide of that turn
+  and its tour apply, and the pane says how many lines and files the turn changed and warns
+  when a turn is unusually big (`review.turn_warn_lines`, `review.turn_warn_files`; `0` =
+  off). See [Agent changes](agent-changes.md#one-turn-at-a-time).
 - **Guide text is only taken** when every path in it is inside the project; otherwise the
   agent is told what was wrong and may try again.
 

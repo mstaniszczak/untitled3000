@@ -70,9 +70,42 @@ def test_manual_and_untagged_checkpoints_neither_start_nor_end_a_turn() -> None:
     assert not ts[0].shared
 
 
-def test_a_manual_checkpoint_does_not_close_the_turn_before_it() -> None:
+def test_a_late_end_does_not_stretch_a_turn_over_a_manual_checkpoint() -> None:
+    """A Stop that arrives after the user took a checkpoint would put the user's own edits
+    into the turn: the end stays where it was."""
     ts = turns(cp(1, "prompt"), cp(2, "turn_end"), cp(3, "manual", ""), cp(4, "turn_end"))
-    assert ids(ts) == [(1, 4)]  # the last end before the session's next prompt
+    assert ids(ts) == [(1, 2)]
+    # a manual checkpoint before the first end is spanned, as before
+    assert ids(turns(cp(1, "prompt"), cp(2, "manual", ""), cp(3, "turn_end"))) == [(1, 3)]
+    # a second end with nothing in between still extends it
+    assert ids(turns(cp(1, "prompt"), cp(2, "turn_end"), cp(3, "turn_end"))) == [(1, 3)]
+
+
+def test_a_late_end_does_not_stretch_a_turn_over_another_terminals_prompt() -> None:
+    ts = turns(cp(1, "prompt", A), cp(2, "turn_end", A), cp(3, "prompt", B), cp(4, "turn_end", A))
+    assert (1, 2) in ids(ts) and (1, 4) not in ids(ts)
+
+
+def test_a_turn_is_shared_when_the_other_terminals_work_overlaps_it() -> None:
+    # B's turn never ended (still running) but began inside A's turn
+    ts = turns(cp(1, "prompt", A), cp(2, "prompt", B), cp(3, "turn_end", A))
+    assert [t.shared for t in ts] == [True]
+    # B started before A's turn and is still running: overlap, no checkpoint of B inside
+    ts = turns(cp(1, "prompt", B), cp(2, "prompt", A), cp(3, "turn_end", A))
+    assert [t.shared for t in ts] == [True]
+    # B finished before A started: not shared
+    ts = turns(cp(1, "prompt", B), cp(2, "turn_end", B), cp(3, "prompt", A), cp(4, "turn_end", A))
+    assert [t.shared for t in ts] == [False, False]
+
+
+def test_the_same_millisecond_pairs_a_prompt_with_its_end() -> None:
+    t0 = 1_764_800_000_000
+    p = Checkpoint(f"cp-{t0}-ffffffffffff", t0, "/p", "", "prompt", A)  # sorts after the end
+    e = Checkpoint(f"cp-{t0}-000000000000", t0, "/p", "", "turn_end", A)
+    # whatever the random part of the ids says, and in either order given
+    for given in ([e, p], [p, e]):
+        (t,) = at.pair_turns(given)
+        assert (t.start, t.end) == (p, e)
 
 
 def test_two_terminals_pair_apart_and_are_marked_shared_when_they_overlap() -> None:
@@ -131,13 +164,5 @@ def test_limits_zero_is_off_and_only_going_over_warns() -> None:
 
 
 def test_a_setting_that_is_not_a_number_is_off() -> None:
-    assert [at.parse_limit(v) for v in (5, 5.9, 0, -3, "9", None, True, [1])] == [
-        5,
-        5,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-    ]
+    values = (5, 5.9, 0, -3, "9", None, True, [1], float("inf"), float("nan"), 1e999, 10**30)
+    assert [at.parse_limit(v) for v in values] == [5, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, at.LIMIT_MAX]

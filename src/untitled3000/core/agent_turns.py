@@ -16,17 +16,23 @@ turn, never what the user did before the prompt or after the end.
   was never seen, two prompts in a row) has no turn: where it stopped is unknown, and a
   range to the next prompt would hold the user's own edits; the newest prompt with no end
   yet is a turn that is still running;
+* a **late end** does not stretch a turn over the user's edits: once a ``manual``
+  checkpoint (or another session's prompt) was taken after the turn's end, a later
+  ``turn_end`` of the session is not taken as its end;
 * a ``turn_end`` with **no prompt** before it (the prompt was pruned, an older build) is
   skipped;
 * a checkpoint **without a session tag** (a manual one, an older build's) neither starts
   nor ends a turn, and one taken in the middle of a turn does not matter: the range spans
   it;
-* two terminals working at once: checkpoints of another session inside a turn's range mean
-  its changes may include that terminal's (``Turn.shared``), which the pane says.
+* two terminals working at once: when another session's work (its prompt up to its end,
+  or until now when it still runs) overlaps a turn's span, its changes may be in the
+  range (``Turn.shared``), which the pane says;
+* checkpoints taken in the same millisecond order as prompt, manual, turn end.
 """
 
 from __future__ import annotations
 
+import math
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -70,34 +76,72 @@ class Turn:
         return self.session.rsplit("-", 1)[0] if "-" in self.session else self.session
 
 
+#: the order of checkpoints taken in the same millisecond (the ids' random part must not
+#: decide it): a prompt before the turn end it belongs to
+_TIE = {"prompt": 0, "manual": 1, "turn_end": 2}
+#: ``review.turn_warn_*`` above this is an absurd value: read as this
+LIMIT_MAX = 10**9
+
+
+@dataclass(slots=True)
+class _Seg:
+    """One prompt of a session and what is known of its end (:func:`pair_turns`)."""
+
+    start: int
+    end: int | None = None  # the last turn end taken as this turn's
+    cut: bool = False  # a manual / another session's prompt came after ``end``: no later end
+    stop: int | None = None  # the session's next prompt
+
+
 def pair_turns(checkpoints: Sequence[Checkpoint]) -> list[Turn]:
     """The complete turns of ``checkpoints`` (newest first, as ``AgentChanges.checkpoints``
     gives them), newest first — by the rules in the module's doc."""
-    oldest = list(reversed(checkpoints))
-    pos = {cp.id: i for i, cp in enumerate(oldest)}
-    open_: dict[str, tuple[Checkpoint, Checkpoint | None]] = {}
-    found: list[tuple[Checkpoint, Checkpoint]] = []
-    for cp in oldest:
-        if not cp.session or cp.origin == "manual":
+    # oldest first; the same millisecond: prompt, manual, turn end (never the random id)
+    items = sorted(
+        enumerate(reversed(checkpoints)), key=lambda ic: (ic[1].time_ms, _TIE[ic[1].origin], ic[0])
+    )
+    oldest = [c for _i, c in items]
+    open_: dict[str, _Seg] = {}
+    segs: dict[str, list[_Seg]] = {}
+    for i, cp in enumerate(oldest):
+        if cp.origin == "manual":
+            # a user's checkpoint closes the door on a late end of every open turn
+            for seg in open_.values():
+                if seg.end is not None:
+                    seg.cut = True
+            continue
+        if not cp.session:
             continue
         cur = open_.get(cp.session)
         if cp.origin == "prompt":
-            if cur is not None and cur[1] is not None:
-                found.append((cur[0], cur[1]))
-            open_[cp.session] = (cp, None)
-        elif cur is not None:  # turn_end
-            open_[cp.session] = (cur[0], cp)
-    found.extend((s, e) for s, e in open_.values() if e is not None)
-    found.sort(key=lambda se: pos[se[0].id], reverse=True)
-    foreign = [
-        (i, cp.session) for i, cp in enumerate(oldest) if cp.session and cp.origin != "manual"
+            if cur is not None:
+                cur.stop = i
+            for sid, seg in open_.items():
+                if sid != cp.session and seg.end is not None:
+                    seg.cut = True  # another terminal's prompt: its edits follow
+            seg = open_[cp.session] = _Seg(i)
+            segs.setdefault(cp.session, []).append(seg)
+        elif cur is not None and not cur.cut:  # turn_end
+            cur.end = i
+    spans = [
+        (
+            sid,
+            seg.start,
+            seg.end if seg.end is not None else (seg.stop if seg.stop is not None else len(oldest)),
+        )
+        for sid, group in segs.items()
+        for seg in group
     ]
-    turns: list[Turn] = []
-    for start, end in found:
-        lo, hi = pos[start.id], pos[end.id]
-        shared = any(lo < i < hi and s != start.session for i, s in foreign)
-        turns.append(Turn(start, end, shared))
-    return turns
+    found: list[tuple[int, Turn]] = []
+    for sid, group in segs.items():
+        for seg in group:
+            if seg.end is None:
+                continue
+            lo, hi = seg.start, seg.end
+            # the other terminals' work (a prompt up to its end, or still running) overlaps
+            shared = any(o != sid and a < hi and z > lo for o, a, z in spans)
+            found.append((lo, Turn(oldest[lo], oldest[hi], shared)))
+    return [t for _lo, t in sorted(found, key=lambda lt: lt[0], reverse=True)]
 
 
 def pick(turns: Sequence[Turn], which: str | None) -> Turn | None:
@@ -168,10 +212,13 @@ def counter_text(stats: TurnStats, *, label: str = "This turn") -> str:
 
 
 def parse_limit(value: object) -> int:
-    """A ``review.turn_warn_*`` setting: a whole number, ``0`` (off) for anything else."""
+    """A ``review.turn_warn_*`` setting: a whole number up to :data:`LIMIT_MAX`; ``0`` (off)
+    for anything else (not a number, negative, ``NaN``, infinite)."""
     if isinstance(value, bool) or not isinstance(value, int | float):
         return 0
-    return max(0, int(value))
+    if isinstance(value, float) and not math.isfinite(value):
+        return 0
+    return min(LIMIT_MAX, max(0, int(value)))
 
 
 def over_limits(stats: TurnStats, warn_lines: int, warn_files: int) -> list[str]:

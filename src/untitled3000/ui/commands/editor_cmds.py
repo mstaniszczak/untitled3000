@@ -9,6 +9,8 @@ import wx.stc as stc
 
 from untitled3000.core import selection, textops
 from untitled3000.core.commands import CommandContext, CommandSet
+from untitled3000.core.multi_edit import Edit, diff_edit, fold_ranges
+from untitled3000.ui.editor.apply_edits import apply_edits
 from untitled3000.ui.editor.view import EditorView
 
 commands = CommandSet(owner="builtin")
@@ -44,14 +46,6 @@ def _line_text(v: EditorView, line: int) -> str:
     return v.GetTextRange(v.PositionFromLine(line), v.GetLineEndPosition(line))
 
 
-def _replace_lines(v: EditorView, first: int, last: int, lines: list[str]) -> None:
-    start = v.PositionFromLine(first)
-    end = v.GetLineEndPosition(last)
-    v.SetTargetRange(start, end)
-    eol = {stc.STC_EOL_CRLF: "\r\n", stc.STC_EOL_CR: "\r"}.get(v.GetEOLMode(), "\n")
-    v.ReplaceTarget(eol.join(lines))
-
-
 # -- comments ----------------------------------------------------------------------------------
 @commands.command("editor.toggle_comment", title="Edit: Toggle Comment", kind="text")
 def toggle_comment(ctx: CommandContext) -> None:
@@ -63,36 +57,17 @@ def toggle_comment(ctx: CommandContext) -> None:
         if block is not None:
             toggle_block_comment(ctx)
         return
-    saved = [(_line_col(v, a), _line_col(v, c)) for a, c in v.selections()]
-    changed: dict[int, tuple[bytes, bytes]] = {}  # line -> (old, new) as UTF-8 bytes
-    for first, last in reversed(_selected_line_blocks(v)):
+    edits: list[Edit] = []
+    for first, last in _selected_line_blocks(v):
         lines = [_line_text(v, i) for i in range(first, last + 1)]
         new = textops.toggle_line_comments(lines, token)
-        if new != lines:
-            _replace_lines(v, first, last, new)
-            for i, (o, n) in enumerate(zip(lines, new, strict=True)):
-                if o != n:
-                    changed[first + i] = (o.encode(), n.encode())
-    # Keep every caret/anchor on the same character it was on (line count is unchanged).
-    _restore_selections(v, saved, changed)
-
-
-def _line_col(v: EditorView, pos: int) -> tuple[int, int]:
-    line = v.LineFromPosition(pos)
-    return line, pos - v.PositionFromLine(line)
-
-
-def _restore_selections(
-    v: EditorView,
-    saved: list[tuple[tuple[int, int], tuple[int, int]]],
-    changed: dict[int, tuple[bytes, bytes]],
-) -> None:
-    def pos(line: int, col: int) -> int:
-        if line in changed:
-            col = textops.map_column(changed[line][0], changed[line][1], col)
-        return v.PositionFromLine(line) + col
-
-    v.set_selections([(pos(al, ac), pos(cl, cc)) for (al, ac), (cl, cc) in saved], 0)
+        for i, (old_line, new_line) in enumerate(zip(lines, new, strict=True)):
+            change = diff_edit(old_line, new_line)  # only the comment token (and its space)
+            if change is not None:
+                base = v.PositionFromLine(first + i)
+                edits.append((base + change[0], base + change[1], change[2]))
+    # Every caret / anchor stays on the character it was on; line endings are never touched.
+    apply_edits(v, edits, v.selections())
 
 
 @commands.command("editor.toggle_block_comment", title="Edit: Toggle Block Comment", kind="text")
@@ -102,15 +77,23 @@ def toggle_block_comment(ctx: CommandContext) -> None:
     tokens = v.block_comment_tokens()
     if tokens is None:
         return
-    start_tok, end_tok = tokens
-    sels = sorted((min(a, c), max(a, c)) for a, c in v.selections())
-    for start, end in reversed(sels):
+    # A caret wraps its whole line. Ranges that overlap (carets on one line, a caret in a
+    # selected line, a selection starting inside another's line) are wrapped once, as their
+    # union; none is dropped.
+    spans: list[tuple[int, int]] = []
+    for a, c in v.selections():
+        start, end = sorted((a, c))
         if start == end:
             line = v.LineFromPosition(start)
             start, end = v.PositionFromLine(line), v.GetLineEndPosition(line)
-        text = v.GetTextRange(start, end)
-        v.SetTargetRange(start, end)
-        v.ReplaceTarget(textops.toggle_block_comment(text, start_tok, end_tok))
+        spans.append((start, end))
+    apply_edits(
+        v,
+        [
+            (start, end, textops.toggle_block_comment(v.GetTextRange(start, end), *tokens))
+            for start, end in fold_ranges(spans)
+        ],
+    )
 
 
 # -- indentation -------------------------------------------------------------------------------
@@ -210,7 +193,8 @@ def insert_line_before(ctx: CommandContext) -> None:
 def join_lines(ctx: CommandContext) -> None:
     """Join the next line (or the selected lines) into one, single-spaced."""
     v = _view(ctx)
-    for first, last in reversed(_selected_line_blocks(v)):
+    edits: list[Edit] = []
+    for first, last in _selected_line_blocks(v):
         if first == last:
             last = first + 1
         if last >= v.GetLineCount():
@@ -218,9 +202,8 @@ def join_lines(ctx: CommandContext) -> None:
         text = _line_text(v, first)
         for line in range(first + 1, last + 1):
             text = textops.join_lines(text, _line_text(v, line))
-        start = v.PositionFromLine(first)
-        v.SetTargetRange(start, v.GetLineEndPosition(last))
-        v.ReplaceTarget(text)
+        edits.append((v.PositionFromLine(first), v.GetLineEndPosition(last), text))
+    apply_edits(v, edits)
 
 
 def _convert_case(v: EditorView, fn: Callable[[str], str]) -> None:
@@ -229,29 +212,27 @@ def _convert_case(v: EditorView, fn: Callable[[str], str]) -> None:
     Done in Python rather than with Scintilla's UpperCase/LowerCase so that all Unicode
     (Polish ą→Ą, ß→SS, ...) converts correctly.
     """
-    ranges = []
+    ranges: list[tuple[int, int, bool]] = []
     for a, c in v.selections():
         start, end = sorted((a, c))
         if start == end:
             start, end = v.WordStartPosition(start, True), v.WordEndPosition(start, True)
         ranges.append((start, end, a <= c))
-    # replace from the end so earlier positions stay valid; then shift for earlier edits
-    order = sorted(range(len(ranges)), key=lambda i: ranges[i][0], reverse=True)
-    deltas: dict[int, int] = {}
-    for i in order:
-        start, end, _ = ranges[i]
+    # Overlapping ranges (a caret widened to its word next to a selection) are converted as
+    # their union, once.
+    edits: list[Edit] = []
+    for start, end in fold_ranges((s, e) for s, e, _ in ranges):
         old = v.GetTextRange(start, end)
         new = fn(old)
         if new != old:
-            v.SetTargetRange(start, end)
-            v.ReplaceTarget(new)
-        deltas[i] = len(new.encode()) - (end - start)
-    moved = selection.shift_after_edits(
-        [(s, e) for s, e, _ in ranges], [deltas[i] for i in range(len(ranges))]
-    )
-    v.set_selections(
-        [(s, e) if f else (e, s) for (s, e), (_, _, f) in zip(moved, ranges, strict=True)], 0
-    )
+            edits.append((start, end, new))
+    # The selections are the converted ranges, so they end up around the new text.
+    sels = [(s, e) if forward else (e, s) for s, e, forward in ranges]
+    if all(len(new.encode()) == end - start for start, end, new in edits):
+        apply_edits(v, edits)  # nothing moves: keep the selections exactly (even nested ones)
+        v.set_selections(sels, 0)
+    else:
+        apply_edits(v, edits, sels)  # a point inside a grown / shrunk union goes to its end
 
 
 @commands.command("editor.upper_case", title="Edit: Convert to Upper Case", kind="text")

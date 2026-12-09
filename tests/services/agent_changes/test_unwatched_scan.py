@@ -444,6 +444,28 @@ def test_a_prompt_sent_during_the_turn_end_scan_comes_after_the_turn_end(
     turn2, turn1 = ranges
     assert _names(turn1) == {"a.py"}  # the scan's file belongs to turn 1
     assert _names(turn2) == {"b.py"}  # turn 2 starts after turn 1: a.py is not its change
+    # the prompt hook's own scan is left out: it follows the turn end being taken
+    assert prompt_scanned == []
+
+
+def test_a_prompt_on_its_own_scans_first(env: Env) -> None:
+    """A prompt hook's checkpoint with no other checkpoint being taken scans first: the
+    user's own edits since the turn end are noted against it."""
+    proj, svc = env.proj, env.svc
+    a = proj / "a.py"
+    calls: list[int] = []
+
+    async def go() -> tuple[Any, ...]:
+        end = await svc.new_checkpoint(proj, origin="turn_end", session=SID)
+        a.write_bytes(b"edited by the user\n")
+        p, outcome = await work.checkpoint_after_scan(
+            svc, proj, found(a, calls=calls), origin="prompt", session=SID
+        )
+        return end, p, outcome, await svc.changes(end, until=p)
+
+    end, p, outcome, between = asyncio.run(go())
+    assert calls == [end.time_ms] and outcome == work.ScanOutcome(end.id, True, 1)
+    assert p.origin == "prompt" and _names(between) == {"a.py"}
 
 
 def test_a_failed_or_cut_scan_still_gives_the_turn_end(

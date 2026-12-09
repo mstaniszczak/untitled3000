@@ -226,11 +226,24 @@ async def checkpoint_after_scan(
     for it and comes after it. The newest checkpoint stays the newest during the scan, the
     notes are queued first, so they belong to the range ending at the new checkpoint (the
     store applies them in order). The scan is awaited at most :data:`SCAN_CAP_S`; a scan
-    that fails or is cut still gives the checkpoint (the outcome says it is incomplete)."""
+    that fails or is cut still gives the checkpoint (the outcome says it is incomplete).
+
+    A ``prompt`` asked for while another checkpoint of the project is still being taken
+    (the prompt Claude Code sends right after ``Stop``: the turn end scans and captures)
+    does not scan: that one is published right before it, so the scan would only cover the
+    moment between the two — and the prompt's answer, which Claude Code waits for, would
+    wait for a second scan."""
     outcome = ScanOutcome(None)
+    follows = origin == "prompt" and store.checkpoint_pending(root)
 
     async def scan_first() -> None:
         nonlocal outcome
+        if follows:
+            log.info(
+                "agent changes: no scan before the prompt checkpoint: it follows one that"
+                " was being taken"
+            )
+            return
         cap = asyncio.timeout(SCAN_CAP_S)
         try:
             async with cap:

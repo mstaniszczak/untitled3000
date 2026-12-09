@@ -343,6 +343,7 @@ svc = AgentChanges(history, local_state=app.local_state, git_runner=runner,
 
 await svc.new_checkpoint(project_root, *, label="", origin="manual",
                          session="", before=None) -> Checkpoint   # one at a time per project
+svc.checkpoint_pending(project_root) -> bool               # loop thread: one is being taken
 svc.note_changed(project_root, *paths) -> None             # any thread, returns at once
 await svc.capture_before_write(project_root, path, *, deadline=None) -> bool
 await svc.record_pre_image(project_root, path, data: bytes | None, kind="source",
@@ -548,10 +549,16 @@ newest checkpoint are noted exactly like watcher events. A watched project never
   `find` through `wsl.exe`), at most the cap plus the checkpoint itself; the checkpoints
   themselves usually cost more (`test_e2e_wsl.py::test_wsl_prompt_sent_right_after_stop`
   on a busy machine: `find` 0.7–1.1 s, each checkpoint with the git facts of four
-  repositories 3–6 s: the prompt's checkpoint was ready 7–8 s after it was asked for).
-  Claude Code's prompt hook is answered after `PROMPT_ANSWER_CAP_S` (8 s) at the latest;
-  the prompt's checkpoint is then still taken, in its place, but late — what the agent writes before
-  it is published lands in the range before it (see "Known limits").
+  repositories 3–6 s: the prompt's checkpoint was ready 7–8 s after it was asked for —
+  as when the two scans overlapped). Claude Code's prompt hook is answered after
+  `PROMPT_ANSWER_CAP_S` (8 s) at the latest; the prompt's checkpoint is then still taken,
+  in its place, but late — what the agent writes before it is published lands in the range
+  before it (see "Known limits"). A **prompt that follows a checkpoint still being taken**
+  (`AgentChanges.checkpoint_pending` when it is asked for — the turn end above) does not
+  scan: that checkpoint is published right before it, its own scan would only cover the
+  moment between them and the answer Claude Code waits for would wait for a second scan.
+  So the prompt waits for: the rest of the turn end's scan + the turn-end checkpoint + its
+  own checkpoint.
 * **Which checkpoint**: the notes go to the checkpoint the scan was *for* — the newest when
   it began (`note_changed(..., checkpoint_id=…)`; pruned meanwhile: the newest). Before a
   checkpoint that is the newest until the new one; for the pane's scan a checkpoint can be

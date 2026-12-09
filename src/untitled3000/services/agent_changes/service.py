@@ -1194,6 +1194,12 @@ class AgentChanges:
                 await before()
             return await self._new_checkpoint_locked(root, label, origin, session)
 
+    def checkpoint_pending(self, project_root: str | os.PathLike[str]) -> bool:
+        """A checkpoint of the project is being taken (with its ``before``) or waits for its
+        turn now (loop thread)."""
+        lock = self._cp_locks.get(ac.file_key(hp.display_path(project_root)))
+        return lock is not None and lock.locked()
+
     async def _new_checkpoint_locked(
         self, root: str, label: str, origin: Origin, session: str
     ) -> Checkpoint:

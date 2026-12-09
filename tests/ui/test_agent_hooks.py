@@ -86,6 +86,9 @@ class Store:
         self.cps.insert(0, cp)
         return cp
 
+    def checkpoint_pending(self, _root: Any) -> bool:
+        return False  # every checkpoint here is taken at once
+
     async def capture_before_write(
         self, root: Any, path: Any, *, deadline: float | None = None
     ) -> bool:

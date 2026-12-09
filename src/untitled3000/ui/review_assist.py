@@ -7,6 +7,7 @@ provider here with its fixed ``order`` (the merge order of badges and notes):
 * 10 — reviewed state per hunk
 * 20 — semantic diff: cosmetic / rename / moved
 * 30 — the agent's review guide notes
+* 40 — risk triage: a badge with the risk class, the reasons in its tooltip
 
 A provider's module is imported here, inside the function, so its cost lands on the first
 diff tab and not on the editor's start.
@@ -38,6 +39,7 @@ def install_providers(app: Any, registry: ProviderRegistry) -> None:
     registry.register(ReviewedProvider(app.review_state), order=10)
     install_semantic(app, registry)
     install_guide(app, registry)
+    install_risk(app, registry)
 
 
 def install_semantic(app: Any, registry: ProviderRegistry) -> None:
@@ -82,6 +84,48 @@ def install_guide(app: Any, registry: ProviderRegistry) -> None:
 
     # the registry lives as long as the application
     settings.subscribe(changed)
+
+
+def install_risk(app: Any, registry: ProviderRegistry) -> None:
+    """Risk triage (order 40). It reads the semantic diff's exact cosmetic verdicts from that
+    provider's cache, so it runs again when the settings that change them do."""
+    from untitled3000.services.review.risk import ORDER, RiskProvider
+    from untitled3000.services.review.semantic import SETTINGS, SemanticProvider
+
+    semantic = registry.get("semantic")
+    provider = RiskProvider(
+        app.review_state, semantic if isinstance(semantic, SemanticProvider) else None
+    )
+    registry.register(provider, order=ORDER)
+
+    def on_settings(changed: set[str]) -> None:
+        if any(k == s or k.startswith(s + ".") for k in changed for s in SETTINGS):
+            registry.changed(provider.id)
+
+    app.settings.subscribe(on_settings)  # as long as the application (like the registry)
+
+    # the project's rules and dependency files: saving one makes the open diff tabs ask again
+    from untitled3000.core.events import BufferSaved
+
+    def saved(ev: BufferSaved) -> None:
+        if is_risk_input(ev.path):
+            provider.context.invalidate()
+            registry.changed(provider.id)
+
+    app.bus.on(BufferSaved, saved, owner="review-risk")
+
+
+def is_risk_input(path: Any) -> bool:
+    """``path`` is a file the risk triage reads: ``.untitled/project.json``, a
+    ``pyproject.toml`` or a ``requirements*.txt``."""
+    from pathlib import Path
+
+    from untitled3000.services.review.risk import _REQ_FILE  # pyright: ignore[reportPrivateUsage]
+
+    p = Path(str(path))
+    if p.name == "project.json":
+        return p.parent.name == ".untitled"
+    return p.name.lower() == "pyproject.toml" or bool(_REQ_FILE.match(p.name))
 
 
 def guide_changed(app: Any) -> None:

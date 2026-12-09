@@ -132,7 +132,7 @@ registry.changed(pid | None)                          # GUI thread: run pid (Non
 ```
 
 - Register in `ui/review_assist.install_providers` (once, on the first diff tab) with the
-  fixed order: **10 reviewed state, 20 semantic diff, 30 the agent's review guide**.
+  fixed order: **10 reviewed state, 20 semantic diff, 30 the agent's review guide, 40 risk triage**.
   Import the provider's module inside that function (the startup budget).
 - `annotate` runs on the `AsyncRuntime`'s loop thread, **never the GUI thread**, for every
   document a diff tab shows (each refresh, *Ignore whitespace*, a theme change rebuild).
@@ -324,16 +324,90 @@ replaces it when `review.comments_are_cosmetic`, `review.docstrings_are_cosmetic
 `review.collapse_cosmetic` or `files.associations` change, then calls
 `registry.changed("semantic")`.
 
+## Risk triage (provider `risk`, order 40)
+
+User side: [review-assist](../user/review-assist.md#risk-triage). Layers:
+
+| Module | What |
+|---|---|
+| `core/review/risk.py` | The rules, pure: `classify(facts, path=, verdicts=, rules=, first_party=, old_side=, new_side=)` -> `Risk(hunk, kind, reasons)`; `scan_python` (one side's defs, call / import / literal events with line spans, cached by the caller), `Rules` / `rules_from`, `path_matches`, `KINDS`, `TITLES`. |
+| `core/review/triage.py` | `HunkRef`, `refs_of`, `build(refs, cap)`: the groups for the pane (class order, `MAX_LISTED` 200, "N more"). |
+| `services/review/risk.py` | `RiskProvider` (`annotate`, and `risks(facts, stop)` that the pane calls too), `ContextSource` (the project's rules from `.untitled/project.json`, cached by its mtime / size, plus first-party module names, 30 s), a digest-keyed LRU of scanned sides. |
+| `ui/agent_changes/risk.py` | `triage` (coroutine: reads each listed file's two texts, `facts_of`, `RiskProvider.risks`) and `RiskView` (mode, state added to the page's, the click). |
+
+**Classes** (a contract: ids, order, badge kinds `risk-<class>`): `api`, `dependency`,
+`sensitive`, `logic`, `test`, `cosmetic`. The first matching class wins, with these rules:
+a cosmetic verdict (the semantic provider's exact one) wins over the content rules; a test
+path's hunk is `test` unless a dependency changed (its api findings are dropped, the built-in
+sensitive findings stay in the reasons and do not raise it, except in `conftest.py`; the
+project's `sensitive_calls` always raise); a critical path lifts to at least `sensitive`.
+Python signals come from `ast`: `api` = a public def / class / method of a public chain whose
+header lines changed and whose signature (args, returns, decorators, bases) differs or which
+is gone; additions are not api changes; private modules and test files have none.
+`sensitive` = a call whose resolved dotted name (import aliases resolved) is in the built-in
+lists or the project's, an import of a sensitive module, a secret-named literal, SQL text.
+`dependency` = a dependency file, a dependency section of `pyproject.toml` / `Cargo.toml` /
+`package.json` (found in one forward pass over the text), or an import whose top-level
+module is not stdlib, not the project's own (`first_party`: folders and `.py` files at the
+root and in `src/`, at most 2000 entries looked at, plus the file's own path parts) and not
+declared (`parse_declared` over `pyproject.toml` and `requirements*.txt`, read by
+`ContextSource`, import names mapped to distributions for the common mismatches; with no such
+file the old rule applies: not imported before in that file). Anything unparsed (non-Python, a syntax error, a
+side over `MAX_AST_CHARS`) uses `_text_reasons` (regexes on the changed lines, prose files
+skipped). Reasons: at most `MAX_REASONS` (5) then "+N more"; each cut at 120 characters.
+
+**Project rules** (a contract): `.untitled/project.json` `"review": {"critical_paths": [],
+"sensitive_calls": [], "test_paths": []}`, lists of strings (at most 100 entries of 200
+characters and 8 wildcards; other values ignored; `settings_check` reports the types).
+Matching never uses a regular expression (`wild_match`, `_segments_match`: loops over
+characters / segments), so a pattern cannot stall a thread. They may raise, never
+lower a hunk, in an untrusted folder too (they run nothing, so they are not machine-scoped);
+`test_paths` therefore only adds a note. The rules of a file's *open project* (deepest open
+root, `ReviewService.open_root`) are used; a changed `project.json` is picked up at the
+next run of the provider (a diff tab refresh), not pushed.
+
+**The provider** asks the semantic provider for the verdicts (`SemanticProvider.verdicts_for`,
+same cache, one analysis at a time behind a lock) so a diff is analysed once; the badge is
+`Badge("risk-<class>", "risk: <text>", "<Title>: <reasons>. A heuristic: it never hides a
+hunk.")` and a cosmetic hunk gets none (the semantic badge says it). The provider never sets
+`collapsed`. A change of the semantic settings runs it again (`ui/review_assist.install_risk`).
+
+**The pane** does not use the channel (it lists files, not hunks): `RiskView.refresh` runs
+`triage` for the listing's changes — up to 200 files, 2 MB per file, 25 s, each file in
+`asyncio.to_thread`, stopped by a `threading.Event` when a newer listing replaces it — and
+calls the *same* `RiskProvider.risks` the badges come from. Nothing is added to the DIFF
+page's protocol. Page messages: `{"type": "group", "value": "file"|"risk"}` and `{"type":
+"risk", "index": n, "gen": g}` (an index into the listed hunks of list `g`; the host maps it
+to the file and line, so the page names no path, and ignores a click whose `gen` is not the
+current list's); the state gains `grouping` and, in risk mode, `risk:
+{busy, note, groups: [{kind, title, count, more, items: [{i, rel, start, end, side,
+reason}]}]}`. A click calls `AgentReview.open_diff(path, reveal_line=, reveal_side=)` like a
+tour step. The mode is the window's choice (`review.group_by_risk` / `review.group_by_file`,
+or the page's switch), else the setting `review.default_grouping`; a listing whose `signature` (checkpoint,
+each file's recorded digest and stat, the project's rules and dependency files) is the last
+one's is not analysed again, and the list on screen stays until the new one is there. Saving
+`project.json`, `pyproject.toml` or a `requirements*.txt` runs the provider again in the open
+tabs (`ui/review_assist.install_risk`).
+
+Tests: `tests/core/test_review_risk.py` (vectors per class, project rules, caps, fallbacks),
+`tests/core/test_review_triage.py`, `tests/services/review/test_risk_provider.py`,
+`tests/ui/diffview/test_risk_channel.py` (real provider through the channel, no window),
+`tests/ui/test_agent_risk.py` (the pane's `triage`, no window); GUI (CI):
+`tests/ui/test_agent_risk_scenarios_ui.py`.
+
 ## The Agent changes pane
 
-The pane (the tour of the agent's review guide, below, is its only provider-like content;
-what a *turn* is, the pane's turn chooser and its size counter are in
-[agent-changes.md](agent-changes.md#the-pane-uiagent_changespanepy-reviewpy-workpy)). The pane is a page of its own (`agent_changes.js`) listing
-files, not hunks; when it needs the providers' results (the tour, grouping by risk) it should
-run the same `services.review` providers on the facts of each listed file (one
-`facts_of` per file diff) and merge with `core.review.annotations.merge` — not open a
-second protocol for the DIFF tab. The DIFF tab of an agent change (source kind `agent`)
-already gets the channel like every diff tab.
+The pane is a page of its own (`agent_changes.js`) listing files, not hunks. What it needs
+from the review assist it takes without a second protocol and without the DIFF tab's
+channel: the tour comes from the guide store, and "by risk" calls `RiskProvider.risks` — the
+very function the `risk` provider's badges come from — on the facts of each listed file
+(`ui/agent_changes/risk.py`, [Risk triage](#risk-triage-provider-risk-order-40)). A provider
+that wants to feed the pane the same way exposes a plain function next to `annotate`; the
+page's messages stay the pane's own. The DIFF tab of an agent change (source kind `agent`)
+gets the channel like every diff tab.
+What a *turn* is, the pane's turn chooser and its size counter are in
+[agent-changes.md](agent-changes.md#the-pane-uiagent_changespanepy-reviewpy-workpy); "by risk"
+lists the turn's own change when a turn is shown.
 
 ## The agent's review guide
 

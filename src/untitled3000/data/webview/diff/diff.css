@@ -551,6 +551,17 @@ html.busy .act {
   color: var(--dv-accent);
   border-color: var(--dv-accent);
 }
+/* risk triage badges: the classes that need attention are warm, the rest are quiet */
+.rv-b.k-risk-api,
+.rv-b.k-risk-dependency,
+.rv-b.k-risk-sensitive {
+  color: var(--dv-warning);
+  border-color: var(--dv-warning);
+}
+.rv-b.k-risk-logic,
+.rv-b.k-risk-test {
+  opacity: 0.75;
+}
 .hunk.rv-folded {
   border-bottom-style: dashed;
 }

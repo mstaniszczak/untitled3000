@@ -39,6 +39,7 @@ from untitled3000.core.async_bridge import run_async
 from untitled3000.core.paths import path_key
 from untitled3000.ui.agent_changes import work
 from untitled3000.ui.agent_changes.pane import PANE, AgentChangesPane
+from untitled3000.ui.agent_changes.risk import RiskView
 
 if TYPE_CHECKING:
     from untitled3000.core.agent_changes import Change, ChangeSet, Checkpoint
@@ -79,6 +80,8 @@ class AgentReview:
         #: the agent's review guide shown as the tour: its id and the current step
         self._tour_guide = 0
         self.tour_index: int | None = None
+        #: the "by risk" grouping of the list (``risk.py``)
+        self.risk = RiskView(self)
         #: review per turn: the counting job's generation, the turns already warned about
         #: in the status bar, and a ``review.show_last_turn`` waiting for the first listing
         self._count_gen = 0
@@ -287,6 +290,7 @@ class AgentReview:
     def workspace_shown(self, root: Path | None) -> None:
         self.model = ar.PaneModel(root=str(root) if root is not None else None)
         self.changeset, self.by_key = None, {}
+        self.risk.reset()
         self._dirty = True
         if self.is_shown() or self.label_shown():
             self.push()
@@ -350,6 +354,7 @@ class AgentReview:
                 "" if chosen else ", the default start",
             )
             self.push()
+            self.risk.refresh()
             self._turn_listed()
 
         run_async(
@@ -371,6 +376,7 @@ class AgentReview:
         self.model.tour = tour_wire(src.guide, self.tour_index) if src is not None else None
         self.model.warn_lines, self.model.warn_files = self.turn_limits()
         state = self.model.wire()
+        self.risk.decorate(state)
         for view in self.views():
             view.show_state(state)
         files = len(self.model.rows)
@@ -410,12 +416,17 @@ class AgentReview:
             self.open_diff(cmd.path)
         elif cmd.type == "tour":
             self.tour_go(cmd.index)
+        elif cmd.type == "group" and cmd.value:
+            self.risk.set_mode(cmd.value)
+        elif cmd.type == "risk":
+            self.risk.open(cmd.index, cmd.gen)
         elif cmd.type == "checkpoint" and cmd.value:
             log.info("agent changes: the pane lists %s (chosen)", cmd.value)
             self.model.choose(cmd.value)
             # the old list is not this checkpoint's: show "Loading…" until the new one came
             self.model.rows, self.model.loaded = [], False
             self.changeset, self.by_key = None, {}
+            self.risk.reset()
             self.push()
             self.refresh_now()
         elif cmd.type == "action" and cmd.value:
@@ -498,7 +509,9 @@ class AgentReview:
         return None
 
     # -- open --------------------------------------------------------------------------------
-    def open_diff(self, path: str | None = None, reveal_line: int | None = None) -> None:
+    def open_diff(
+        self, path: str | None = None, reveal_line: int | None = None, reveal_side: str = "new"
+    ) -> None:
         from untitled3000.ui import diffview
         from untitled3000.ui.diffview.agent import AgentDiff
         from untitled3000.ui.history.actions import find_open_view
@@ -531,7 +544,7 @@ class AgentReview:
             other: Any = tab.controller.source
             if other.key == source.key and isinstance(other, AgentDiff):
                 other.sync_buffer()
-        reveal = ("new", reveal_line) if reveal_line else None
+        reveal = (reveal_side, reveal_line) if reveal_line else None
         diffview.open_source(frame, source, None, reveal=reveal)
 
     async def _ask_async(self, question: str) -> bool:

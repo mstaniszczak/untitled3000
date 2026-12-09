@@ -180,6 +180,30 @@ def prev_tour_step(ctx: CommandContext) -> None:
         rv.tour_step(-1)
 
 
+@commands.command(
+    "review.group_by_risk", title="Review: Group Agent Changes by Risk", is_enabled=_has_project
+)
+def group_by_risk(ctx: CommandContext) -> None:
+    """List the Agent changes pane's hunks under their risk class (public API changes,
+    dependencies, sensitive code, logic, tests, cosmetic), each line with the file, the
+    lines and the reason; a click opens the diff at the hunk. The classes are heuristics:
+    the reason is always shown and no hunk is hidden because of its class."""
+    rv = _review(ctx)
+    if rv is not None:
+        rv.risk.set_mode("risk")
+
+
+@commands.command(
+    "review.group_by_file", title="Review: Group Agent Changes by File", is_enabled=_has_project
+)
+def group_by_file(ctx: CommandContext) -> None:
+    """List the Agent changes pane one row per changed file (the default; see
+    `review.group_by_risk` for the other way)."""
+    rv = _review(ctx)
+    if rv is not None:
+        rv.risk.set_mode("file")
+
+
 @commands.command("review.copy_agent_instructions", title="Review: Copy Agent Instructions")
 def copy_agent_instructions(ctx: CommandContext) -> None:
     """Copy a short snippet for your project's CLAUDE.md that asks the agent to call

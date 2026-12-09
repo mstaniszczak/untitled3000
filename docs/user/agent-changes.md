@@ -138,6 +138,13 @@ is not possible — why.
   (only the first 1000 are listed), when the search for changed files in a WSL or network
   project stopped early (see Limits) and when local history is off.
 
+**By file or by risk.** The *By file* / *By risk* switch above the list changes what it
+shows: *By risk* lists the changed hunks under the headings Public API, Dependencies,
+Sensitive code, Logic, Tests and Cosmetic (most important first), each with its file, lines
+and the reason; a click opens the diff at the hunk. While a turn is shown, *By risk* sorts
+what that turn changed (its end is the recorded one, not the file on disk now). See
+[Risk triage](review-assist.md#risk-triage).
+
 ## Accept or revert
 
 **Accept** means "this change is fine": the file leaves the list and stays as it is. In a

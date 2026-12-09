@@ -9,6 +9,15 @@ minor versions may still change settings, commands and the plugin API.
 ## [Unreleased]
 
 ### Added
+- **Review assist: risk triage.** Every hunk of a diff tab shows a badge with its risk class
+  (api change, dependency, sensitive, logic, test) and the reasons in its tooltip, worked out
+  from the code (Python is parsed; other languages by path and words on the changed lines).
+  The Agent changes list can group the changed hunks by risk (new commands
+  `review.group_by_risk` / `review.group_by_file`, a *By file* / *By risk* switch, setting
+  `review.default_grouping`, default `"file"`); a click opens the diff at the hunk (of the shown turn's range when a turn is chosen).
+  `.untitled/project.json` takes `"review": {"critical_paths", "sensitive_calls",
+  "test_paths"}` (they only raise a hunk's risk). A heuristic: nothing is hidden because of
+  a class. Plugin API unchanged.
 - **Agent changes: review per turn.** The Agent changes list can show what the agent changed
   for **one prompt** — from the checkpoint before it to the moment it stopped — instead of
   everything since a checkpoint: *This turn* (the last complete one) and a list of turns

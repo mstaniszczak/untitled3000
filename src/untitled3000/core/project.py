@@ -7,6 +7,9 @@
 * ``python`` — the project interpreter: a path / command / venv folder, or ``{"interpreter": …}``
   (used by the debugger, ``services/dap/python.py``; more keys for the Python plugin later)
 * ``lsp``, ``micropython`` — per-feature objects, passed through to their services
+* ``review`` — the risk triage rules (:func:`untitled3000.core.review.risk.rules_from`):
+  ``critical_paths``, ``sensitive_calls``, ``test_paths`` (lists of strings; they only raise
+  a hunk's risk and run nothing, so an untrusted folder's apply too)
 * ``settings``, ``syntax`` — the project settings layer (read by ``core.settings``)
 
 Unknown keys are kept in :attr:`ProjectConfig.raw` so plugins can read their own sections.
@@ -66,6 +69,10 @@ class ProjectConfig:
     @property
     def micropython(self) -> dict[str, Any]:
         return self._obj("micropython")
+
+    @property
+    def review(self) -> dict[str, Any]:
+        return self._obj("review")
 
     @property
     def settings(self) -> dict[str, Any]:

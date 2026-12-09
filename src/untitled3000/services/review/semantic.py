@@ -161,6 +161,9 @@ class SemanticProvider:
         self.settings = settings or SemanticSettings()
         self.cache = _Cache(CACHE_SIZE)
         self.runs = 0  # analyses actually run (tests)
+        #: one analysis at a time: the risk triage asks for the same verdicts at the same
+        #: moment, and the second asker must find them cached, not parse the files again
+        self._compute = threading.Lock()
 
     @property
     def id(self) -> str:
@@ -178,6 +181,14 @@ class SemanticProvider:
             raise
         return to_annotations(verdicts, facts, collapse=settings.collapse)
 
+    def verdicts_for(
+        self, facts: DiffFacts, stop: threading.Event | None = None
+    ) -> tuple[Verdict, ...]:
+        """The verdicts of ``facts`` (cached; computed here when missing) — blocking, any
+        thread but the GUI's. The risk triage (``services/review/risk.py``) reads the exact
+        ``cosmetic`` verdicts through this, so a diff is analysed once for both providers."""
+        return self._verdicts(facts, self.settings, stop or threading.Event())
+
     def _verdicts(
         self, facts: DiffFacts, settings: SemanticSettings, stop: threading.Event
     ) -> tuple[Verdict, ...]:
@@ -185,18 +196,22 @@ class SemanticProvider:
         got = self.cache.get(key)
         if got is not None:
             return got
-        self.runs += 1
-        try:
-            verdicts = analyze(
-                facts,
-                settings.options,
-                associations=dict(settings.associations),
-                cancel=stop.is_set,
-            )
-        except Cancelled:
-            return ()
-        self.cache.put(key, verdicts)
-        return verdicts
+        with self._compute:
+            got = self.cache.get(key)  # the other asker finished while this one waited
+            if got is not None:
+                return got
+            self.runs += 1
+            try:
+                verdicts = analyze(
+                    facts,
+                    settings.options,
+                    associations=dict(settings.associations),
+                    cancel=stop.is_set,
+                )
+            except Cancelled:
+                return ()
+            self.cache.put(key, verdicts)
+            return verdicts
 
 
 # -- verdicts → annotations ------------------------------------------------------------------------

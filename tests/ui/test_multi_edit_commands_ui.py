@@ -50,7 +50,7 @@ def test_toggle_comment_two_carets_keep_their_characters_and_undo_once(u3k, tmp_
 
 def test_toggle_comment_keeps_selected_text_selected(u3k, tmp_path) -> None:
     view = _view_with(u3k, tmp_path, "b.py", b"x = 1\ny = 2\nz = 3\n")
-    view.SetSelection(len("x = 1\ny"), len("x = 1\ny = 2\nz"))  # backwards would flip below
+    view.SetSelection(len("x = 1\n"), len("x = 1\ny = 2\nz"))  # "y = 2\nz": starts at the y
     assert u3k.run_command("editor.toggle_comment")
     assert view.GetText() == "x = 1\n# y = 2\n# z = 3\n"
     assert _sel_texts(view) == ["y = 2\n# z"]
@@ -93,9 +93,10 @@ def test_join_lines_without_selection_joins_the_next_line(u3k, tmp_path) -> None
 def test_join_lines_two_blocks_are_one_undo_step(u3k, tmp_path) -> None:
     view = _view_with(u3k, tmp_path, "g.txt", b"a\nb\nc\nd\ne\nf\n")
     view.SetSelection(0, len("a\nb\nc"))
-    view.AddSelection(len("a\nb\nc\nd\ne"), len("a\nb\nc\nd\n"))
+    # Lines 0-2 and 4-5 (line d between them keeps the blocks apart; adjacent blocks would merge).
+    view.AddSelection(len("a\nb\nc\nd\ne\nf"), len("a\nb\nc\nd\n"))
     assert u3k.run_command("editor.join_lines")
-    assert view.GetText() == "a b c\nd e\nf\n"
+    assert view.GetText() == "a b c\nd\ne f\n"
     assert u3k.run_command("editor.undo")
     assert view.GetText() == "a\nb\nc\nd\ne\nf\n"
 
@@ -111,8 +112,9 @@ def test_case_change_keeps_selection_direction_and_undoes_once(u3k) -> None:
     view = u3k.new_file()
     view.SetText("żółw abc def")
     n = len("żółw".encode())
-    view.SetSelection(n, 0)  # backwards: caret at the start
-    view.AddSelection(len("żółw abc def".encode()), len("żółw abc ".encode()))
+    # Backwards: caret at the start (the first one is the main selection).
+    view.set_selections([(n, 0), (len("żółw abc ".encode()), len("żółw abc def".encode()))])
+    assert (view.GetSelectionNAnchor(0), view.GetSelectionNCaret(0)) == (n, 0)
     assert u3k.run_command("editor.upper_case")
     assert view.GetText() == "ŻÓŁW abc DEF"
     assert (view.GetSelectionNAnchor(0), view.GetSelectionNCaret(0)) == (n, 0)

@@ -92,7 +92,7 @@ class AgentReview:
     def tour_source(self) -> Any:
         """The guide the tour follows: the newest of this project (that of the listed
         checkpoint's turn when there is one); None when there is none or it is switched off."""
-        from untitled3000.ui.review_assist import agent_guide_wanted
+        from untitled3000.ui.review_assist import agent_guide_wanted, ask_scope
 
         root = self.frame.project_root
         if root is None or not agent_guide_wanted(self.app.settings):
@@ -102,7 +102,7 @@ class AgentReview:
             return None
         cp = self.model.checkpoint
         return self.app.review_guides.for_terminal(
-            root, term.id, turn=cp.id if cp is not None else None
+            root, term.id, turn=cp.id if cp is not None else None, scope=ask_scope(self.frame)
         )
 
     def guide_received(self, root: Path, _stored: Any) -> None:

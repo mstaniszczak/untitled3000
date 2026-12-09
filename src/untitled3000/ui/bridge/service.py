@@ -405,7 +405,9 @@ class ClaudeBridgeService:
             from untitled3000.ui.review_assist import ask_changed
 
             ask_changed(self.frame.app)
-        if self.frame.app.review_guides.drop_terminal(target.terminal_id, target.project_root):
+        if self.frame.app.review_guides.drop_terminal(
+            target.terminal_id, target.project_root, scope=self._scope()
+        ):
             from untitled3000.ui.review_assist import guide_changed
 
             guide_changed(self.frame.app)

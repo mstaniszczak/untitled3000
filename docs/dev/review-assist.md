@@ -326,7 +326,9 @@ replaces it when `review.comments_are_cosmetic`, `review.docstrings_are_cosmetic
 
 ## The Agent changes pane
 
-The pane (the tour of the agent's review guide, below, is its only provider-like content). The pane is a page of its own (`agent_changes.js`) listing
+The pane (the tour of the agent's review guide, below, is its only provider-like content;
+what a *turn* is, the pane's turn chooser and its size counter are in
+[agent-changes.md](agent-changes.md#the-pane-uiagent_changespanepy-reviewpy-workpy)). The pane is a page of its own (`agent_changes.js`) listing
 files, not hunks; when it needs the providers' results (the tour, grouping by risk) it should
 run the same `services.review` providers on the facts of each listed file (one
 `facts_of` per file diff) and merge with `core.review.annotations.merge` — not open a

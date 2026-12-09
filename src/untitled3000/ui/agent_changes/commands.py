@@ -134,6 +134,17 @@ def revert_hunk(ctx: CommandContext) -> None:
             tab.controller.apply_selection("undo")
 
 
+@commands.command("review.show_last_turn", title="Review: Show Last Turn", is_enabled=_has_project)
+def show_last_turn(ctx: CommandContext) -> None:
+    """Show the Agent changes list on the last complete turn of the agent (from your prompt
+    to the moment it stopped): only what changed during that turn, read-only — Accept and
+    Revert work on "since a checkpoint". The list shows how many lines and files the turn
+    changed and warns when it is over `review.turn_warn_lines` / `review.turn_warn_files`."""
+    rv = _review(ctx)
+    if rv is not None:
+        rv.show_last_turn()
+
+
 def _has_tour(ctx: CommandContext) -> bool:
     rv = _review(ctx)
     return rv is not None and rv.tour_source() is not None

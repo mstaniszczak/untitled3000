@@ -9,6 +9,15 @@ minor versions may still change settings, commands and the plugin API.
 ## [Unreleased]
 
 ### Added
+- **Agent changes: review per turn.** The Agent changes list can show what the agent changed
+  for **one prompt** — from the checkpoint before it to the moment it stopped — instead of
+  everything since a checkpoint: *This turn* (the last complete one) and a list of turns
+  (time, terminal, start of the prompt) in the box next to **Since**; the diff tabs of a turn
+  compare the file at the turn's start with its end. A turn is read-only (Accept and Revert
+  stay with "since a checkpoint"). The pane says "This turn changed N lines in M files" and
+  quietly warns when a turn is over `review.turn_warn_lines` (new setting, default `1000`) or
+  `review.turn_warn_files` (new, default `20`); `0` = off; a hint in the status bar when a
+  turn ends over a limit. New command `review.show_last_turn`.
 - **Review assist: the groundwork.** Diff tabs can now show labels, a collapsed state,
   notes and a reviewed state on each hunk, worked out in the background while the tab is
   open (docs/user/review-assist.md); the parts that fill them in follow in this release.

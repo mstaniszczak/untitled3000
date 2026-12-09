@@ -698,10 +698,69 @@ turn's changes (**more shown, never less**).
 `turn_end` checkpoint stays in the store (the chain, the captures and the scan need it)
 but "since the end of a turn" holds nothing the agent did, and half the entries being empty
 by nature read as "the feature shows nothing". One is offered only when nothing else
-exists or it is the chosen one. The default start's entry is marked (`SESSION_START`) when
+exists or it is the chosen one. The turns, which use those end checkpoints as the end of a
+range, are a second group of the same box (below, "Review per turn"). The default start's entry is marked (`SESSION_START`) when
 it is not simply the newest prompt; labels of injected prompts come from
 `INJECTED_PROMPTS` (`prompt_label`). Picking an entry clears the rows and shows
 "Loading…" until its listing arrived (the previous checkpoint's rows were shown until then).
+
+**Review per turn** (`core/agent_turns.py`, pure). The chooser above hides the `turn_end`
+checkpoints on purpose — the list *since* one holds only what happened after the agent
+stopped. They are not lost: a turn is the pair *prompt checkpoint → turn-end checkpoint of
+the same session*, and the store already lists any range (`changes(start, until=end)`; an
+accept or revert is refused there, `REASON_RANGE`). Whether the pair is reliable is the
+question `pair_turns` answers; the rule (newest first, over `AgentChanges.checkpoints`):
+
+* a checkpoint carries `session` (`<terminal id>-<8 hex>`, one per `claude` process). Pairing
+  is **per session**: a `prompt` opens a turn, the **last** `turn_end` of that session before
+  its next prompt ends it. *Last*, not first: a heuristic end of a turn that paused is
+  followed by the real `Stop` (see "Turn ends"), and what the agent did between them is the
+  turn's;
+* **no end** before the session's next prompt (an interrupted turn whose `Stop` never came,
+  two prompts in a row) → **no turn**: where it stopped is unknown, and a range up to the
+  next prompt would hold the user's own edits. The newest prompt with no end yet is a turn
+  that is still running → none either (a turn exists only once it ended);
+* a `turn_end` with **no prompt** before it (pruned, or an older build) is skipped;
+* `manual` checkpoints and any checkpoint **without a session** (an older build's) neither
+  start nor end a turn; a manual one inside a turn does not matter — the range spans it;
+* another session's `prompt` / `turn_end` checkpoint **inside** a range (two terminals of
+  one project working at once): the turn is `shared` — git, the watcher and the scan cannot
+  tell whose edits are whose, so the range may hold the other agent's changes; the chooser
+  entry says so. Tool-hook notes would allow telling them apart; not used yet.
+
+What a turn leaves out (known limits): writes after `Stop` by background subagents land in
+the range after the turn's end (they are in "since", not in the turn); a deleted folder
+whose files got no events is found by the next capture, i.e. by the next turn; the end is
+the *last* `turn_end` seen before the next prompt, so an end that never came cuts a turn
+short rather than extending it.
+
+The pane (`PaneModel`): `turns` (`pair_turns`, set with the checkpoints), `selected_turn`
+(`"last"` — follows the newest complete turn — or a start id; None = "since", which a
+checkpoint choice sets), `turn` / `until` / `checkpoint` (a turn's start). The chooser
+values are `turn:last` and `turn:<start id>` (`at.LAST` / `at.PREFIX`) next to the plain
+checkpoint ids, so `parse_command` and the page protocol did not change; the wire state
+gained `turns`, `choice` (the select's value), `counter` (`{text, warning}`). A turn
+that disappears (pruned) falls back to the default list. `work.list_rows(…, turn=…)` lists
+`changes(start, until=end)`; counts of a range are taken against the end's bytes
+(`work.end_bytes`: `target_bytes`, else the disk). **A turn is read-only everywhere**:
+`PaneModel.enabled_actions` turns Accept / Revert off, `AgentReview.accept` / `revert` /
+`revert_file` refuse with a message (`refuse_turn`: the palette commands, the menu and the
+tour go through them), and `AgentDiff(…, until=end)` is a separate path (`_range_texts`):
+no buffer, no "now", no `live`, caps `keep` / `undo` off, `apply_rows` raises. An accept
+would move the baseline *at the turn's start*, a revert would write the start's content
+over everything that came after the turn — the wrong side.
+
+**The counter.** `work.turn_stats` lists the turn and counts +/- lines of its first
+`COUNT_FILES` files (≤ 2 MiB each) on the runtime — the GUI thread only compares the result
+(`AgentReview.count_turn`: one job at a time, a result of an older job is dropped; a turn
+already counted — same start and end — is not counted again; accept, revert and *Refresh*
+forget the numbers). Lines = removed + added; `TurnStats.uncounted` files make it "at
+least". It runs after a listing and when a checkpoint is taken (so the status bar hint also
+comes while the list is hidden, as long as a limit is on). Settings `review.turn_warn_lines`
+(1000) and `review.turn_warn_files` (20), `0` = off, read on every push: over a limit
+(`over_limits`: strictly more) → a line in the pane's notes, and — for the *last* turn only,
+once per turn — a status bar hint. Wording is neutral ("the task was probably too big for
+one review"); nothing is blocked.
 
 **Logging** (INFO, logger names under `untitled3000`, every line starts `agent changes:`;
 enough to reconstruct a report from `untitled3000.log` alone): each hook event and gate
@@ -727,7 +786,7 @@ files = `apply_on_disk` (the file must still be the planned bytes; the replaced 
 the local history as `revert`; write atomically / delete to the recycle bin where there is
 one). A revert while `claude_working` (connected and `turn_pending`) asks first.
 
-Commands (`commands.py`): `agent.new_checkpoint`, `agent.show_changes`, `agent.open_diff`,
+Commands (`commands.py`): `review.show_last_turn` (the list on the last complete turn), `agent.new_checkpoint`, `agent.show_changes`, `agent.open_diff`,
 `agent.accept_file`, `agent.revert_file`, `agent.accept_all`, `agent.revert_all`,
 `agent.accept_hunk`, `agent.revert_hunk` (no default keys). Context keys:
 `agent_changes_pane`, `agent_diff`, `agent_has_changes`. Menus: Claude → *Agent Changes*,
@@ -762,13 +821,13 @@ Rules of the UI:
 Known limits (not done yet): the default list is per session, not per turn, and holds the
 user's own edits made between turns when only the watcher / scan / `git status` saw them
 (no attribution there; tool-hook files are the agent's by construction, but the list does
-not mark which is which); every checkpoint captures the files of the previous one, so a
+not mark which is which — a turn leaves the user's edits out by its range); every checkpoint captures the files of the previous one, so a
 long session's captures grow with the files touched; `Stop` fires while background
 subagents still run (their writes are noted against the `turn_end` checkpoint — listed,
 since the default start is older); a tool hook whose answer was not held long enough
 (`PRE_TOOL_ANSWER_CAP_S`) leaves the file noted without its content before (`PostToolUse`'s
 `tool_response.originalFile` could fill that gap — text, not bytes; not used); the `buffer` pre-image before a reload replaces a clean buffer
-(see "Feed it" above); a range between two checkpoints in the pane; the diff tab lists the
+(see "Feed it" above); a range between two checkpoints in the pane other than a turn; the diff tab lists the
 whole checkpoint again on every load (`changes(cp, current=…)` hashes every tracked file —
 slow with about 1000 files); a deleted folder whose files get no per-file events is caught
 only by the next checkpoint's capture; openDiff's pre-image can race a late watcher note
@@ -776,7 +835,10 @@ only by the next checkpoint's capture; openDiff's pre-image can race a late watc
 event `sent` of a queued prompt is emitted when typing starts, before the gate's
 checkpoint is stored.
 
-Tests: `tests/ui/test_agent_hooks.py`, `test_agent_diff.py`, `test_agent_pane_model.py`
+Tests: `tests/core/test_agent_turns.py` (pairing, the odd cases, the counter),
+`tests/ui/test_agent_turns_model.py` (chooser, read-only, counter), `tests/services/agent_changes/test_turns.py`
+(the real store: a turn's range, counts, the diff source, GUI scenarios in
+`tests/ui/test_agent_scenarios_ui.py`, "review per turn"); `tests/ui/test_agent_hooks.py`, `test_agent_diff.py`, `test_agent_pane_model.py`
 (no wx: fakes of the store, the terminal, the bridge, the index); the scan:
 `tests/core/test_agent_scan.py`, `tests/services/agent_changes/test_unwatched_scan.py` (a
 fake `wsl.exe` runner: no distribution needed); nested repositories:

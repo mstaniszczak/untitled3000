@@ -77,21 +77,21 @@ def toggle_block_comment(ctx: CommandContext) -> None:
     tokens = v.block_comment_tokens()
     if tokens is None:
         return
-    ranges: list[tuple[int, int]] = []
-    for start, end in sorted((min(a, c), max(a, c)) for a, c in v.selections()):
+    # A caret wraps its whole line. Ranges that overlap (carets on one line, a caret in a
+    # selected line, a selection starting inside another's line) are wrapped once, as their
+    # union; none is dropped.
+    spans: list[tuple[int, int]] = []
+    for a, c in v.selections():
+        start, end = sorted((a, c))
         if start == end:
             line = v.LineFromPosition(start)
             start, end = v.PositionFromLine(line), v.GetLineEndPosition(line)
-        if ranges and start < ranges[-1][1]:
-            continue  # carets on one line (or a caret in a selected line): wrap it once
-        if ranges and ranges[-1] == (start, end):
-            continue
-        ranges.append((start, end))
+        spans.append((start, end))
     apply_edits(
         v,
         [
             (start, end, textops.toggle_block_comment(v.GetTextRange(start, end), *tokens))
-            for start, end in ranges
+            for start, end in fold_ranges(spans)
         ],
     )
 

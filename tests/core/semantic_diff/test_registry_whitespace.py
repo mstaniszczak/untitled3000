@@ -168,3 +168,14 @@ STILL_COSMETIC = [
 )
 def test_layout_changes_stay_cosmetic(old: str, new: str, path: str) -> None:
     assert kinds(old, new, path=path) == [COSMETIC]
+
+
+@pytest.mark.parametrize("path", ["a.js", "a.json", "a.yaml", "a.md", "a.sh", "a.py"])
+def test_hostile_lines_stay_fast(path: str) -> None:
+    import time
+
+    line = '"' * 50_000 + "\\" * 50_000 + " " * 50_000
+    f = facts("x\n", line + "\n", path=path)
+    t0 = time.perf_counter()
+    analyze(f, Options())
+    assert time.perf_counter() - t0 < 0.5

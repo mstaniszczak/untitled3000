@@ -73,6 +73,7 @@ ALSO_TYPES: Mapping[str, tuple[str, ...]] = {
 _CHOICES: Mapping[str, tuple[str | bool, ...]] = {
     "claude.enabled": ("auto", True, False),
     "diff.layout": ("unified", "split"),
+    "review.default_grouping": ("file", "risk"),
 }
 # Top-level keys of .untitled/project.json that are project config, not settings.
 PROJECT_KEYS = frozenset(

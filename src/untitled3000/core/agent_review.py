@@ -587,7 +587,7 @@ class PaneModel:
 
 @dataclass(frozen=True, slots=True)
 class PageCommand:
-    type: str  # select | open | checkpoint | action | menu | tour
+    type: str  # select | open | checkpoint | action | menu | tour | group | risk
     path: str | None = None
     value: str | None = None  # checkpoint id / action name
     x: int = 0
@@ -608,7 +608,10 @@ def parse_command(data: Any, known_paths: Mapping[str, str] | None = None) -> Pa
         path = known_paths[path_key(path)]
     if kind in ("select", "open"):
         return PageCommand(kind, path) if path is not None or kind == "select" else None
-    if kind == "tour":
+    if kind == "group":
+        value = data.get("value")
+        return PageCommand(kind, value=value) if value in ("file", "risk") else None
+    if kind in ("tour", "risk"):
         i = data.get("index")
         ok = isinstance(i, int) and not isinstance(i, bool) and 0 <= i < 1000
         return PageCommand(kind, index=i) if ok else None  # type: ignore[arg-type]

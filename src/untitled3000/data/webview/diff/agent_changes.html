@@ -19,6 +19,10 @@
   <label for="cp" class="muted">Since</label>
   <select id="cp" title="The checkpoint the list starts from (newest first)"></select>
   <span id="summary" class="muted"></span>
+  <span id="group" role="group" aria-label="Group the changes">
+    <button type="button" data-group="file" title="One row per file">By file</button>
+    <button type="button" data-group="risk" title="The changed hunks under their risk class: public API, dependencies, sensitive code, logic, tests, cosmetic">By risk</button>
+  </span>
 </header>
 <div id="notes" class="notice-bar" hidden></div>
 <div id="tour" class="notice-bar" hidden></div>

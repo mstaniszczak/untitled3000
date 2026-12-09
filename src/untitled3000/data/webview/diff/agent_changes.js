@@ -3,8 +3,9 @@
  * Host → page: u3k.onMessage({type: "state", checkpoints: [{id, text}], checkpoint, rows:
  * [{path, rel, kind, added, removed, revertible, state, failed}], selected, notes, busy,
  * loaded, enabled: {action: bool}, empty, tour: {summary, attention, steps: [{rel, line, text}],
- * current} | null}); the tour is the agent's review guide; page → host: u3k.post({type: select | open |
- * checkpoint | action | menu | tour {index}, …}) — validated by core/agent_review.parse_command.
+ * current} | null, grouping: "file" | "risk", risk: {busy, note, groups: [{kind, title, count,
+ * more, items: [{i, rel, start, end, side, reason}]}]}}); the tour is the agent's review guide; page → host: u3k.post({type: select | open |
+ * checkpoint | action | menu | tour {index} | group {value} | risk {index}, …}) — validated by core/agent_review.parse_command.
  * File names go into the DOM only through textContent, never innerHTML.
  */
 (function () {
@@ -66,8 +67,48 @@
     if (i !== null) post({ type: "tour", index: parseInt(i, 10) });
   });
 
+  function renderRisk(r) {
+    var list = $("list");
+    shown = null;
+    list.textContent = "";
+    if (r.busy) list.appendChild(el("div", "risk-note", "Looking at the changed hunks…"));
+    if (r.note) list.appendChild(el("div", "risk-note", r.note));
+    var groups = r.groups || [];
+    if (!groups.length && !r.busy) list.appendChild(el("div", "notice", "No changed hunks to list."));
+    groups.forEach(function (g) {
+      list.appendChild(el("div", "risk-head k-" + g.kind, g.title + " (" + g.count + ")"));
+      (g.items || []).forEach(function (it) {
+        var b = el("button", "risk-item");
+        b.type = "button";
+        b.setAttribute("data-risk", String(it.i));
+        var lines = it.start === it.end ? String(it.start) : it.start + "-" + it.end;
+        b.appendChild(el("span", "where", it.rel + ":" + lines + (it.side === "old" ? " (removed)" : "")));
+        b.appendChild(el("span", "why", it.reason || ""));
+        b.title = it.reason || "";
+        list.appendChild(b);
+      });
+      if (g.more) list.appendChild(el("div", "risk-more", g.more + " more"));
+    });
+  }
+
+  $("group").addEventListener("click", function (e) {
+    var g = e.target && e.target.getAttribute ? e.target.getAttribute("data-group") : null;
+    if (g && !(state && state.grouping === g)) post({ type: "group", value: g });
+  });
+
+  $("list").addEventListener("click", function (e) {
+    var t = e.target;
+    while (t && t !== this && !(t.getAttribute && t.getAttribute("data-risk") !== null)) t = t.parentElement;
+    var i = t && t.getAttribute ? t.getAttribute("data-risk") : null;
+    if (i !== null) post({ type: "risk", index: parseInt(i, 10) });
+  });
+
   function render(s) {
     state = s;
+    var gb = document.querySelectorAll("#group button");
+    for (var gi = 0; gi < gb.length; gi++) {
+      gb[gi].setAttribute("aria-pressed", String(gb[gi].getAttribute("data-group") === (s.grouping || "file")));
+    }
     renderTour(s.tour || null);
     var cp = $("cp");
     cp.textContent = "";
@@ -93,6 +134,10 @@
       buttons[i].disabled = !(s.enabled && s.enabled[name]);
     }
     var list = $("list");
+    if (s.grouping === "risk" && s.risk) {
+      renderRisk(s.risk);
+      return;
+    }
     var key = JSON.stringify(rows);
     if (rows.length && key === shown) {
       // the same rows (a selection, the buttons): the table stays, so the second click of
@@ -167,7 +212,7 @@
     var t = e.target;
     if (t && (t.tagName === "BUTTON" || t.tagName === "SELECT")) return;
     var rows = (state && state.rows) || [];
-    if (!rows.length) return;
+    if (!rows.length || (state && state.grouping === "risk")) return;
     var i = -1;
     for (var k = 0; k < rows.length; k++) if (rows[k].path === selected) i = k;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {

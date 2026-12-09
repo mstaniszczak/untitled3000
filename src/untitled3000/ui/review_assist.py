@@ -104,6 +104,29 @@ def install_risk(app: Any, registry: ProviderRegistry) -> None:
 
     app.settings.subscribe(on_settings)  # as long as the application (like the registry)
 
+    # the project's rules and dependency files: saving one makes the open diff tabs ask again
+    from untitled3000.core.events import BufferSaved
+
+    def saved(ev: BufferSaved) -> None:
+        if is_risk_input(ev.path):
+            provider.context.invalidate()
+            registry.changed(provider.id)
+
+    app.bus.on(BufferSaved, saved, owner="review-risk")
+
+
+def is_risk_input(path: Any) -> bool:
+    """``path`` is a file the risk triage reads: ``.untitled/project.json``, a
+    ``pyproject.toml`` or a ``requirements*.txt``."""
+    from pathlib import Path
+
+    from untitled3000.services.review.risk import _REQ_FILE  # pyright: ignore[reportPrivateUsage]
+
+    p = Path(str(path))
+    if p.name == "project.json":
+        return p.parent.name == ".untitled"
+    return p.name.lower() == "pyproject.toml" or bool(_REQ_FILE.match(p.name))
+
 
 def guide_changed(app: Any) -> None:
     """A guide arrived (GUI thread): the open diff tabs run the guide provider again. Does

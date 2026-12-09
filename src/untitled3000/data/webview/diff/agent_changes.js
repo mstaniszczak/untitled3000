@@ -3,9 +3,9 @@
  * Host → page: u3k.onMessage({type: "state", checkpoints: [{id, text}], checkpoint, rows:
  * [{path, rel, kind, added, removed, revertible, state, failed}], selected, notes, busy,
  * loaded, enabled: {action: bool}, empty, tour: {summary, attention, steps: [{rel, line, text}],
- * current} | null, grouping: "file" | "risk", risk: {busy, note, groups: [{kind, title, count,
+ * current} | null, grouping: "file" | "risk", risk: {busy, gen, note, groups: [{kind, title, count,
  * more, items: [{i, rel, start, end, side, reason}]}]}}); the tour is the agent's review guide; page → host: u3k.post({type: select | open |
- * checkpoint | action | menu | tour {index} | group {value} | risk {index}, …}) — validated by core/agent_review.parse_command.
+ * checkpoint | action | menu | tour {index} | group {value} | risk {index, gen}, …}) — validated by core/agent_review.parse_command.
  * File names go into the DOM only through textContent, never innerHTML.
  */
 (function () {
@@ -100,7 +100,7 @@
     var t = e.target;
     while (t && t !== this && !(t.getAttribute && t.getAttribute("data-risk") !== null)) t = t.parentElement;
     var i = t && t.getAttribute ? t.getAttribute("data-risk") : null;
-    if (i !== null) post({ type: "risk", index: parseInt(i, 10) });
+    if (i !== null && state && state.risk) post({ type: "risk", index: parseInt(i, 10), gen: state.risk.gen });
   });
 
   function render(s) {

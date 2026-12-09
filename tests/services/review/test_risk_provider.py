@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+import pytest
+
 from untitled3000.core.review.risk import Risk
 from untitled3000.services.review.risk import ContextSource, to_annotations
 from untitled3000.services.review.state_store import ReviewService, ReviewStore
@@ -47,3 +49,55 @@ def test_no_badge_for_cosmetic_and_text_is_bounded() -> None:
     assert [a.hunk for a in anns] == [1]
     assert anns[0].badges[0].kind == "risk-api"
     assert anns[0].collapsed is None
+
+
+def test_declared_dependencies_and_first_party_names_are_read(tmp_path: Path) -> None:
+    from untitled3000.services.review import risk as mod
+
+    root = tmp_path / "shop"
+    (root / "src" / "shop").mkdir(parents=True)
+    (root / "requirements").mkdir()
+    (root / "pyproject.toml").write_text(
+        '[project]\ndependencies = ["numpy>=1"]\n', encoding="utf-8"
+    )
+    (root / "requirements" / "dev.txt").write_text("pytest\n", encoding="utf-8")
+    (root / "requirements.txt").write_text("rich\n", encoding="utf-8")
+    ctx = source(tmp_path, root).context(root)
+    assert ctx.declared == {"numpy", "pytest", "rich"}
+    assert "shop" in ctx.first_party
+    assert mod.read_declared(tmp_path / "empty") is None
+
+
+def test_first_party_scan_stops_at_the_visit_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from untitled3000.services.review import risk as mod
+
+    root = tmp_path / "wide"
+    root.mkdir()
+    for i in range(30):
+        (root / f"m{i}.py").write_text("", encoding="utf-8")
+    monkeypatch.setattr(mod, "MAX_VISITED", 10)
+    assert len(mod.first_party_names(root)) == 10
+
+
+def test_stamp_changes_with_the_rules_and_dependency_files(tmp_path: Path) -> None:
+    root = tmp_path / "shop"
+    (root / ".untitled").mkdir(parents=True)
+    src = source(tmp_path, root)
+    before = src.stamp(root)
+    (root / ".untitled" / "project.json").write_text("{}", encoding="utf-8")
+    assert src.stamp(root) != before
+    again = src.stamp(root)
+    (root / "requirements.txt").write_text("a\n", encoding="utf-8")
+    assert src.stamp(root) != again
+
+
+def test_files_the_triage_reads() -> None:
+    from untitled3000.ui.review_assist import is_risk_input
+
+    assert is_risk_input("/p/.untitled/project.json")
+    assert is_risk_input("/p/pyproject.toml")
+    assert is_risk_input("/p/requirements-dev.txt")
+    assert not is_risk_input("/p/project.json")
+    assert not is_risk_input("/p/notes.txt")

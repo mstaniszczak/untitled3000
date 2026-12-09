@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import re
 import threading
 import time
 from collections import OrderedDict
@@ -41,6 +42,7 @@ from untitled3000.core.review.risk import (
     Rules,
     Side,
     classify,
+    parse_declared,
     rules_from,
     scan_python,
 )
@@ -57,9 +59,15 @@ ORDER = 40
 CACHE_SIZE = 64
 #: seconds a project's first-party names stay cached
 CONTEXT_TTL = 30.0
-#: first-party module names listed per project
+#: first-party module names listed per project, directory entries looked at
 MAX_FIRST_PARTY = 500
+MAX_VISITED = 2000
+#: dependency files read per project, bytes per file
+MAX_DEP_FILES = 12
+MAX_DEP_BYTES = 1_000_000
 PYTHON = (".py", ".pyi", ".pyw")
+_REQ_DIR_FILE = re.compile(r"^[\w.-]+\.(?:txt|in)$", re.IGNORECASE)
+_REQ_FILE = re.compile(r"^(?:requirements|constraints)[\w.-]*\.(?:txt|in)$", re.IGNORECASE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,15 +78,21 @@ class Context:
     rules: Rules = field(default_factory=Rules)
     #: top-level module names of the project itself (an import of one is not a dependency)
     first_party: frozenset[str] = frozenset()
+    #: the distributions its pyproject.toml / requirements files declare (None: no such file)
+    declared: frozenset[str] | None = None
 
 
 def first_party_names(root: Path) -> frozenset[str]:
     """The top-level folders and ``.py`` files of ``root`` and of ``root/src`` (names a
-    project's own imports use)."""
+    project's own imports use); at most :data:`MAX_VISITED` entries are looked at."""
     names: set[str] = set()
+    visited = 0
     for base in (root, root / "src"):
         try:
             for entry in base.iterdir():
+                visited += 1
+                if visited > MAX_VISITED or len(names) >= MAX_FIRST_PARTY:
+                    return frozenset(names)
                 name = entry.name
                 if name.startswith((".", "_")) and name != "__init__.py":
                     continue
@@ -86,23 +100,58 @@ def first_party_names(root: Path) -> frozenset[str]:
                     names.add(entry.stem)
                 elif "." not in name:
                     names.add(name)
-                if len(names) >= MAX_FIRST_PARTY:
-                    return frozenset(names)
         except OSError:
             continue
     return frozenset(names)
 
 
+def dependency_files(root: Path) -> list[Path]:
+    """The project's ``pyproject.toml`` and ``requirements*.txt`` (also in ``requirements/``)
+    that exist, at most :data:`MAX_DEP_FILES`."""
+    found: list[Path] = []
+    pyproject = root / "pyproject.toml"
+    if pyproject.is_file():
+        found.append(pyproject)
+    for base, pattern in ((root, _REQ_FILE), (root / "requirements", _REQ_DIR_FILE)):
+        try:
+            names = sorted(e.name for e in base.iterdir() if pattern.match(e.name))
+        except OSError:
+            continue
+        found.extend(base / n for n in names[:MAX_DEP_FILES] if (base / n).is_file())
+    return found[:MAX_DEP_FILES]
+
+
+def read_declared(root: Path) -> frozenset[str] | None:
+    """What the project declares (:func:`~untitled3000.core.review.risk.parse_declared`)."""
+    texts: list[tuple[str, str]] = []
+    for path in dependency_files(root):
+        try:
+            with path.open("rb") as fh:
+                data = fh.read(MAX_DEP_BYTES)
+            texts.append((path.name, data.decode("utf-8", "replace")))
+        except OSError:
+            continue
+    return parse_declared(texts)
+
+
+def _stat_stamp(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
 class ContextSource:
-    """The project rules and first-party names of a file, cached per project root (blocking
-    file reads: call off the GUI thread)."""
+    """The project rules, first-party names and declared dependencies of a file, cached per
+    project root (blocking file reads: call off the GUI thread)."""
 
     def __init__(self, service: ReviewService, clock: Callable[[], float] = time.monotonic) -> None:
         self.service = service
         self.clock = clock
         self._lock = threading.Lock()
-        #: root -> (project.json stat, rules, first-party names, time read)
-        self._cache: dict[str, tuple[tuple[int, int] | None, Rules, frozenset[str], float]] = {}
+        #: root -> (project.json stat, context, time read)
+        self._cache: dict[str, tuple[tuple[int, int] | None, Context, float]] = {}
         self.loads = 0  # project.json reads (tests)
 
     def of(self, worktree: Path | None, fallback: str) -> tuple[str, Context]:
@@ -115,20 +164,27 @@ class ContextSource:
             rel = self.service.locate(worktree, fallback)[1]
         return rel or fallback, self.context(root)
 
+    def invalidate(self) -> None:
+        """Forget everything read (a rules or dependency file was saved)."""
+        with self._lock:
+            self._cache.clear()
+
+    def stamp(self, root: Path) -> tuple[object, ...]:
+        """What changes when the project's rules or dependency files change (cheap stats):
+        for the "by risk" list to know its answer is stale."""
+        files = [root / CONFIG_DIR / CONFIG_FILE, *dependency_files(root)]
+        return tuple((f.name, _stat_stamp(f)) for f in files)
+
     def context(self, root: Path) -> Context:
         path = root / CONFIG_DIR / CONFIG_FILE
-        try:
-            st = path.stat()
-            stamp: tuple[int, int] | None = (st.st_mtime_ns, st.st_size)
-        except OSError:
-            stamp = None
+        stamp = _stat_stamp(path)
         key = str(root)
         now = self.clock()
         with self._lock:
             hit = self._cache.get(key)
-            if hit is not None and hit[0] == stamp and now - hit[3] < CONTEXT_TTL:
-                return Context(root, hit[1], hit[2])
-            kept = hit[1] if hit is not None and hit[0] == stamp else None
+            if hit is not None and hit[0] == stamp and now - hit[2] < CONTEXT_TTL:
+                return hit[1]
+            kept = hit[1].rules if hit is not None and hit[0] == stamp else None
         rules = kept if kept is not None else Rules()
         if kept is None and stamp is not None:
             self.loads += 1
@@ -137,10 +193,10 @@ class ContextSource:
                 rules = rules_from(config.review)
             else:
                 log.info("risk triage: %s: %s (no project rules)", path, error)
-        names = first_party_names(root)
+        ctx = Context(root, rules, first_party_names(root), read_declared(root))
         with self._lock:
-            self._cache[key] = (stamp, rules, names, now)
-        return Context(root, rules, names)
+            self._cache[key] = (stamp, ctx, now)
+        return ctx
 
 
 def _digest(text: str | None) -> str:
@@ -215,6 +271,7 @@ class RiskProvider:
             verdicts=verdicts,
             rules=ctx.rules,
             first_party=ctx.first_party,
+            declared=ctx.declared,
             old_side=old_side,
             new_side=new_side,
             cancel=stop.is_set if stop is not None else None,

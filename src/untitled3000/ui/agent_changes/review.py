@@ -408,7 +408,7 @@ class AgentReview:
         elif cmd.type == "group" and cmd.value:
             self.risk.set_mode(cmd.value)
         elif cmd.type == "risk":
-            self.risk.open(cmd.index)
+            self.risk.open(cmd.index, cmd.gen)
         elif cmd.type == "checkpoint" and cmd.value:
             log.info("agent changes: the pane lists since %s (chosen)", cmd.value)
             self.model.selected_cp = cmd.value

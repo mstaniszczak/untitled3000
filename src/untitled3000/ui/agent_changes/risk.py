@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 from untitled3000.core import agent_review as ar
 from untitled3000.core.async_bridge import run_async
 from untitled3000.core.diffdoc import from_texts
+from untitled3000.core.history_policy import looks_binary
 from untitled3000.core.review.annotations import facts_of
 from untitled3000.core.review.triage import BY_FILE, BY_RISK, GROUPINGS, HunkRef, build, refs_of
 from untitled3000.ui.agent_changes import work
@@ -99,6 +100,8 @@ async def _one(
     now = await work.read(Path(change.path))
     if max(len(before or b""), len(now or b"")) > ar.COUNT_MAX_BYTES:
         return None
+    if looks_binary(before or b"") or looks_binary(now or b""):
+        return None
     rel = ar.rel_path(change.path, root)
 
     def run() -> list[HunkRef] | None:
@@ -115,6 +118,24 @@ async def _one(
     return await asyncio.to_thread(run)
 
 
+def signature(changes: Sequence[Change], cp_id: str, root: str, provider: RiskProvider) -> str:
+    """What the by-risk list depends on, cheaply (stats, no reads of the files): the
+    checkpoint, each file's recorded and current state, the project's rules and dependency
+    files. Runs off the GUI thread."""
+    import hashlib
+
+    h = hashlib.blake2b(digest_size=16)
+    h.update(repr((cp_id, provider.context.stamp(Path(root)))).encode())
+    for c in changes:
+        try:
+            st = Path(c.path).stat()
+            stamp: tuple[int, int] | None = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            stamp = None
+        h.update(repr((c.path, c.kind, c.checkpoint_id, c.current_digest, stamp)).encode())
+    return h.hexdigest()
+
+
 class RiskView:
     """GUI-thread state of the grouping, one per :class:`AgentReview`."""
 
@@ -127,6 +148,8 @@ class RiskView:
         self.note = ""
         self.busy = False
         self._signature = ""
+        #: counts the lists shown: a click names the one it was made on
+        self.list_gen = 0
         self._gen = 0
         self._stop = threading.Event()
 
@@ -158,48 +181,60 @@ class RiskView:
         """The project or the checkpoint changed: forget the hunks."""
         self._cancel()
         self._signature = ""
+        self.list_gen += 1
         self.shown, self.wire, self.note = [], None, ""
 
-    def refresh(self, *, force: bool = False) -> None:
-        """List the hunks of the current listing by risk (nothing in the by-file mode); a
-        listing that shows the same files with the same counts as the last one is not
-        analysed again."""
+    def refresh(self) -> None:
+        """List the hunks of the current listing by risk (nothing in the by-file mode). The
+        answer is kept while nothing it depends on changed: the files' content (their
+        digests and stamps), the checkpoint, the project's rules and dependency files and
+        ``review.enabled``."""
         rv = self.review
         if self.mode() != BY_RISK:
             return
-        cp = rv.model.checkpoint
-        sig = repr(
-            (cp.id if cp else None, [(r.path, r.added, r.removed, r.why) for r in rv.model.rows])
-        )
-        if not force and sig == self._signature and (self.wire is not None or self.busy):
-            return
-        self._signature = sig
         self._cancel()
         cs, root = rv.changeset, rv.model.root
         if cs is None or root is None or not cs.changes:
             self.shown, self.wire, self.note = [], None, ""
+            self._signature = ""
+            self.list_gen += 1
             return
         provider = self._provider()
         if provider is None:
             self.shown, self.wire = [], None
+            self._signature = ""
+            self.list_gen += 1
             self.note = "Risk triage is off (setting review.enabled)."
             return
         self._stop = stop = threading.Event()
         gen = self._gen
-        self.busy = True
+        self.busy = self.wire is None  # a list on screen stays until the new one is there
         changes = list(cs.changes)
+        cp = rv.model.checkpoint
+        previous = self._signature if self.wire is not None else None
+        fallback = rv.fallback()
 
-        def done(out: Outcome) -> None:
+        async def job() -> tuple[str, Outcome | None]:
+            sig = await asyncio.to_thread(signature, changes, cp.id if cp else "", root, provider)
+            if sig == previous:
+                return sig, None
+            return sig, await triage(rv.store, changes, root, fallback, provider, stop)
+
+        def done(result: tuple[str, Outcome | None]) -> None:
             if gen != self._gen or not rv.frame:
                 return
+            sig, out = result
             self.busy = False
-            self.wire, self.shown = build(out.refs)
-            self.note = (
-                f"{out.skipped} file{'s' if out.skipped != 1 else ''} not analysed "
-                "(binary, too large, content before the change unknown or out of time)."
-                if out.skipped
-                else ""
-            )
+            if out is not None:
+                self._signature = sig
+                self.wire, self.shown = build(out.refs)
+                self.list_gen += 1
+                self.note = (
+                    f"{out.skipped} file{'s' if out.skipped != 1 else ''} not analysed "
+                    "(binary, too large, content before the change unknown or out of time)."
+                    if out.skipped
+                    else ""
+                )
             rv.push()
 
         def failed(exc: BaseException) -> None:
@@ -210,13 +245,7 @@ class RiskView:
             self.note = f"Risk triage failed ({exc})."
             rv.push()
 
-        run_async(
-            rv.app.runtime,
-            rv.app.dispatcher,
-            triage(rv.store, changes, root, rv.fallback(), provider, stop),
-            on_done=done,
-            on_error=failed,
-        )
+        run_async(rv.app.runtime, rv.app.dispatcher, job(), on_done=done, on_error=failed)
 
     def _provider(self) -> RiskProvider | None:
         from untitled3000.services.review.risk import RiskProvider
@@ -235,13 +264,17 @@ class RiskView:
         if mode == BY_RISK:
             state["risk"] = {
                 "busy": self.busy,
+                "gen": self.list_gen,
                 "note": self.note,
                 "groups": (self.wire or {}).get("groups", []),
             }
 
-    def open(self, index: int) -> None:
-        """A click on item ``index``: the file's diff at the hunk."""
-        if not 0 <= index < len(self.shown):
+    def open(self, index: int, gen: int = -1) -> None:
+        """A click on item ``index`` of list ``gen``: the file's diff at the hunk. A click on
+        a list that was replaced meanwhile is ignored (it would open another hunk)."""
+        if gen != self.list_gen or not 0 <= index < len(self.shown):
+            if self.review.frame:
+                self.review.frame.set_status_message("The list changed - click the hunk again")
             return
         ref = self.shown[index]
         self.review.open_diff(ref.path, reveal_line=ref.start, reveal_side=ref.side)

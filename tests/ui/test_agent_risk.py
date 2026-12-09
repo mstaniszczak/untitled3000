@@ -120,3 +120,66 @@ def test_a_stopped_or_out_of_time_run_does_not_analyse(tmp_path: Path) -> None:
         )
     )
     assert (late.files, late.skipped) == (0, 1)
+
+
+def test_a_binary_file_is_skipped_and_counted(tmp_path: Path) -> None:
+    root = tmp_path / "shop"
+    root.mkdir()
+    f = root / "a.bin"
+    f.write_bytes(b"\x00\x01\x02abc")
+    store = FakeStore({str(f): b"\x00\x01\x02abd"})
+    out = asyncio.run(
+        pane_risk.triage(
+            store,  # pyright: ignore[reportArgumentType]
+            [change(f)],
+            str(root),
+            "system",
+            provider(tmp_path, root),
+            threading.Event(),
+        )
+    )
+    assert (out.files, out.skipped) == (0, 1)
+
+
+def test_the_signature_follows_the_content_not_the_counts(tmp_path: Path) -> None:
+    import os
+
+    root = tmp_path / "shop"
+    root.mkdir()
+    f = root / "a.py"
+    f.write_text("x = 1\n", encoding="utf-8")
+    prov = provider(tmp_path, root)
+    c = change(f)
+    first = pane_risk.signature([c], "cp1", str(root), prov)
+    assert pane_risk.signature([c], "cp1", str(root), prov) == first
+    f.write_text("x = run(1)\n", encoding="utf-8")  # one line changed either way: same counts
+    os.utime(f, ns=(5, 5))
+    assert pane_risk.signature([c], "cp1", str(root), prov) != first
+    assert pane_risk.signature([c], "cp2", str(root), prov) != first
+    (root / ".untitled").mkdir()
+    (root / ".untitled" / "project.json").write_text("{}", encoding="utf-8")
+    assert pane_risk.signature([c], "cp1", str(root), prov) != first
+
+
+def test_a_click_on_a_replaced_list_is_ignored() -> None:
+    from types import SimpleNamespace
+
+    from untitled3000.core.review.triage import HunkRef
+
+    said: list[str] = []
+    opened: list[tuple[str, int, str]] = []
+    review = SimpleNamespace(
+        frame=SimpleNamespace(set_status_message=said.append),
+        open_diff=lambda path, reveal_line, reveal_side: opened.append(
+            (path, reveal_line, reveal_side)
+        ),
+    )
+    view = pane_risk.RiskView(review)  # pyright: ignore[reportArgumentType]
+    view.shown = [HunkRef("/p/a.py", "a.py", 0, "logic", 4, 5, "new", "r")]
+    view.list_gen = 3
+    view.open(0, 2)  # an older list
+    assert opened == [] and said
+    view.open(0, 3)
+    assert opened == [("/p/a.py", 4, "new")]
+    view.open(5, 3)  # no such item
+    assert len(opened) == 1

@@ -59,9 +59,11 @@ def test_page_messages_are_validated() -> None:
     assert parse_command({"type": "group", "value": "file"}) is not None
     assert parse_command({"type": "group", "value": "x"}) is None
     assert parse_command({"type": "group"}) is None
-    cmd = parse_command({"type": "risk", "index": 3})
+    cmd = parse_command({"type": "risk", "index": 3, "gen": 7})
     assert cmd is not None
-    assert (cmd.type, cmd.index) == ("risk", 3)
+    assert (cmd.type, cmd.index, cmd.gen) == ("risk", 3, 7)
+    assert parse_command({"type": "risk", "index": 3}) is None  # no list named
+    assert parse_command({"type": "risk", "index": 3, "gen": -1}) is None
     assert parse_command({"type": "risk", "index": -1}) is None
     assert parse_command({"type": "risk", "index": True}) is None
     assert parse_command({"type": "risk", "index": "1"}) is None

@@ -77,15 +77,23 @@ def toggle_block_comment(ctx: CommandContext) -> None:
     tokens = v.block_comment_tokens()
     if tokens is None:
         return
-    start_tok, end_tok = tokens
-    sels = sorted((min(a, c), max(a, c)) for a, c in v.selections())
-    for start, end in reversed(sels):
+    ranges: list[tuple[int, int]] = []
+    for start, end in sorted((min(a, c), max(a, c)) for a, c in v.selections()):
         if start == end:
             line = v.LineFromPosition(start)
             start, end = v.PositionFromLine(line), v.GetLineEndPosition(line)
-        text = v.GetTextRange(start, end)
-        v.SetTargetRange(start, end)
-        v.ReplaceTarget(textops.toggle_block_comment(text, start_tok, end_tok))
+        if ranges and start < ranges[-1][1]:
+            continue  # carets on one line (or a caret in a selected line): wrap it once
+        if ranges and ranges[-1] == (start, end):
+            continue
+        ranges.append((start, end))
+    apply_edits(
+        v,
+        [
+            (start, end, textops.toggle_block_comment(v.GetTextRange(start, end), *tokens))
+            for start, end in ranges
+        ],
+    )
 
 
 # -- indentation -------------------------------------------------------------------------------

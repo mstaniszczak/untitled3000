@@ -13,11 +13,16 @@ from typing import Any
 
 import pytest
 
+from tests.ui import test_agent_scenarios_ui as agent_scenarios
 from tests.ui.conftest import pump
 from tests.ui.test_agent_scenarios_ui import ONE, Scenario
 from untitled3000.core.paths import path_key
 
 pytestmark = [pytest.mark.gui, pytest.mark.needs_webview]
+
+# the fixture of the agent scenarios (a project with a running Claude Code terminal): pytest
+# finds fixtures by module attribute, an imported class alone does not bring it along
+sc = agent_scenarios.sc
 
 NOTES = (
     "Array.prototype.map.call(document.querySelectorAll('.rv-notes'),"

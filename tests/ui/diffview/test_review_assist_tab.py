@@ -37,7 +37,9 @@ def repo(tmp_path: Path) -> Path:
 @pytest.fixture
 def provider(u3k: Any) -> Iterator[FakeProvider]:
     p = FakeProvider()
-    handle = u3k.app.review_providers.register(p, order=10)
+    # before the built-in providers (the reviewed state is order 10): its reviewed state and
+    # its actions come first on each hunk
+    handle = u3k.app.review_providers.register(p, order=5)
     yield p
     handle.dispose()
 
@@ -71,7 +73,7 @@ def test_annotations_on_the_hunks_and_their_buttons(
     probe.value("document.querySelector('[data-a=hunk-toggle]').click()")
     stats_until(probe, lambda s: s["hidden"] > 0)
     # Mark reviewed: to the provider, then annotated again
-    probe.value("document.querySelector('[data-a=hunk-action]').click()")
+    probe.value("document.querySelector('[data-a=hunk-action][data-p=fake]').click()")
     assert pump(lambda: provider.actions == [("mark", 0, "k0")], timeout=15)
     probe.until(
         "(document.querySelector('.rv-state') || {}).textContent",

@@ -1,6 +1,7 @@
 """The semantic diff in a real diff tab (GUI, CI): a working-tree diff of a Python file with
-one formatting-only hunk and one real change — the cosmetic hunk arrives folded with its
-label, *Show lines* unfolds it, the real change stays plain; ``review.collapse_cosmetic``
+one real change and one formatting-only hunk after it (the page never folds the hunk under
+the cursor, which starts on the first) — the cosmetic hunk arrives folded with its label,
+*Show lines* unfolds it, the real change stays plain; ``review.collapse_cosmetic``
 off keeps the label without the fold. Real temporary repository (the helpers of
 ``test_diff_tab.py``); the built-in provider (``ui/review_assist.py``)."""
 
@@ -23,7 +24,7 @@ from tests.ui.test_git_ui import open_doc, write
 pytestmark = pytest.mark.needs_webview
 
 CODE = "def f(a):\n" + "".join(f"    x{i} = a+{i}\n" for i in range(20)) + "    return a\n"
-CHANGED = CODE.replace("x0 = a+0", "x0 = a + 0").replace("x19 = a+19", "x19 = a-19")
+CHANGED = CODE.replace("x0 = a+0", "x0 = a-0").replace("x19 = a+19", "x19 = a + 19")
 
 
 @pytest.fixture
@@ -45,30 +46,32 @@ def open_diff(u3k: Any, repo: Path) -> Probe:
 
 def test_cosmetic_hunk_folded_with_its_label(u3k: Any, repo: Path) -> None:
     probe = open_diff(u3k, repo)
-    s = probe.until("diffview.stats()", lambda s: s["annotated"] == 1 and s["hidden"] > 0)
+    # both hunks carry the reviewed state (the built-in provider), the second one the label
+    s = probe.until("diffview.stats()", lambda s: s["annotated"] == 2 and s["hidden"] > 0)
     assert s["hidden"] > 0
     labels = probe.value("Array.from(document.querySelectorAll('.rv-b')).map(e => e.textContent)")
     assert labels == ["cosmetic"]
     assert probe.value("document.querySelector('.rv-sum').textContent").startswith("cosmetic: ")
     # the real change is not folded: its new line is on the page
-    assert probe.value("document.body.textContent.includes('a-19')")
+    assert probe.value("document.body.textContent.includes('a-0')")
     # Show lines: unfolded, the label stays
     probe.value("document.querySelector('[data-a=hunk-toggle]').click()")
     probe.until("diffview.stats()", lambda s: s["hidden"] == 0)
-    assert probe.value("document.body.textContent.includes('a + 0')")
+    assert probe.value("document.body.textContent.includes('a + 19')")
     assert probe.value("document.querySelectorAll('.rv-b.k-cosmetic').length") == 1
 
 
 def test_label_without_the_fold_when_collapse_is_off(u3k: Any, repo: Path) -> None:
     from untitled3000.core.settings import parse_settings_object
 
+    probe = open_diff(u3k, repo)  # opening the file reloads the user layer: set it after
+    probe.until("diffview.stats()", lambda s: s["hidden"] > 0)
     u3k.app.settings.set_layer(
         "user", parse_settings_object({"review": {"collapse_cosmetic": False}})
     )
     try:
-        probe = open_diff(u3k, repo)
-        probe.until("diffview.stats()", lambda s: s["annotated"] == 1)
-        assert probe.value("diffview.stats()")["hidden"] == 0
+        # the setting change reruns the provider in the open tab: unfolded, still labelled
+        probe.until("diffview.stats()", lambda s: s["hidden"] == 0)
         assert probe.value("document.querySelectorAll('.rv-b.k-cosmetic').length") == 1
     finally:
         u3k.app.settings.set_layer("user", parse_settings_object({}))

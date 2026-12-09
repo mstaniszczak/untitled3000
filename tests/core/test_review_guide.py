@@ -5,6 +5,7 @@ lines or its hunk change)."""
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -65,7 +66,11 @@ def test_a_minimal_guide_needs_a_summary_only() -> None:
         "src/../../outside.py",
         "/etc/passwd",
         "C:\\Windows\\x",
-        "\\\\host\\s\\x",
+        # a UNC path is a plain relative name on POSIX
+        pytest.param(
+            "\\\\host\\s\\x",
+            marks=pytest.mark.skipif(sys.platform != "win32", reason="Windows path forms"),
+        ),
         "",
     ],
 )
@@ -94,6 +99,7 @@ def test_a_nul_and_a_huge_path_are_refused() -> None:
     assert "string" in errors({"summary": "s", "order": [{"path": 5}]})[0]
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="a WSL project is a Windows UNC folder")
 def test_a_wsl_project_maps_linux_paths() -> None:
     root = wsl_path("Ubuntu", "/home/me/demo")
     m = PathMapper("Ubuntu")

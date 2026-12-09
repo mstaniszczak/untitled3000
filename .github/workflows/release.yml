@@ -185,7 +185,8 @@ jobs:
     steps:
       - name: A signed dry run builds the ref it starts on
         if: inputs.sign && inputs.ref != ''
-        run: throw "sign=true with ref=$env:REF_INPUT is refused: start the run on that ref instead (gh workflow run release.yml --ref <ref> -f sign=true)"
+        run: |
+          throw "sign=true with ref=$env:REF_INPUT is refused: start the run on that ref instead (gh workflow run release.yml --ref <ref> -f sign=true)"
         env:
           REF_INPUT: ${{ inputs.ref }}
       - name: Check out with LF line endings (like the local checkouts)

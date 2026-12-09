@@ -21,6 +21,7 @@ from untitled3000.core.find import (
 )
 from untitled3000.core.keymap import key_label
 from untitled3000.core.theme import Theme
+from untitled3000.ui.editor.apply_edits import apply_edits
 from untitled3000.ui.editor.styling import colour
 
 if TYPE_CHECKING:
@@ -457,11 +458,8 @@ class FindPanel(wx.Panel):
             self._set_info("No results", error=True)
             return
         # one undo step; the language servers get all the changes in one message
-        with view.undo_group(), view.batched_text_changes():
-            for m, rep in reversed(pairs):
-                if rep != m.text:  # replacing a match with itself would only add undo work
-                    view.SetTargetRange(m.start, m.end)
-                    view.ReplaceTarget(rep)
+        # (a match replaced by itself would only add undo work)
+        apply_edits(view, [(m.start, m.end, rep) for m, rep in pairs if rep != m.text])
         self._clear_highlights()
         self.matches = []
         self._set_info(f"Replaced {len(pairs)}")

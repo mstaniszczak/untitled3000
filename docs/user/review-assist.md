@@ -136,13 +136,18 @@ hunk that matches several classes gets the first of this list:
 1. **api** — a changed signature or a removed public (non-underscore) function, method or
    class, a change of `__all__` (a public export of a JS / TS file in other languages);
 2. **dependency** — `pyproject.toml` dependencies, `requirements*.txt`, lock files,
-   `package.json` dependencies, a new third-party import;
+   `package.json` dependencies, an import of a third-party package that no `pyproject.toml`
+   or `requirements*.txt` of the project declares (the reason says which check applied; a
+   declared package imported somewhere new is not a dependency change);
 3. **sensitive** — subprocesses, SQL, file access, network, authentication, `eval` /
    `exec`, secrets (a literal given to `password` / `token` / `api_key`, a secret read from
    the environment). A call you removed is named too ("removes the call to …");
 4. **logic** — any other change of code;
-5. **test** — a change in a test file (a test folder, `test_*.py`, `*.spec.ts`, …), unless it
-   changes a dependency;
+5. **test** — a change in a test file (a `test` / `tests` / `__tests__` / `spec` folder,
+   `test_*.py`, `*_test.py`, `*.spec.ts`, …; not `scripts/test.sh`), unless it changes a
+   dependency. The reasons still say what the test code does ("in a test file; calls
+   `subprocess.run`"), and a `conftest.py` that does something sensitive is *sensitive*
+   because pytest runs it by itself;
 6. **cosmetic** — only when the semantic diff is *sure* the code did not change (the badge
    is its cosmetic one, and only that folds the hunk).
 
@@ -161,7 +166,8 @@ text". **These are heuristics.** The reason is always shown, a class is never a 
 }
 ```
 
-Rules only **raise** a hunk, never lower it, so a folder you have not trusted cannot use
+Patterns support `*`, `?` and `**` only (at most 8 wildcards in one entry; longer ones are
+ignored). Rules only **raise** a hunk, never lower it, so a folder you have not trusted cannot use
 them to make a change look harmless (they run nothing, so they apply there too). Because
 moving a hunk down to *test* would lower it, `test_paths` does not change a class; it only
 adds a note to the reason. Patterns use `*` (inside a name), `**` (any folders), a bare name
@@ -173,7 +179,8 @@ strings.
 **In the Agent changes list.** The *By file* / *By risk* switch above the list (or the
 commands *Review: Group Agent Changes by Risk* / *by File*) lists the changed **hunks**
 under the class headings, most important first; each line shows the file, the changed
-lines, and the reason, and a click opens the diff at the hunk. Beyond 200 hunks the rest of
+lines, and the reason, and a click opens the diff at the hunk (the list is checked again when a file changes, so a
+click on a list that was just replaced is ignored). Beyond 200 hunks the rest of
 each class is counted ("N more"); files whose content before the change is unknown, binary
 or very large are counted as not analysed. `"review.default_grouping": "risk"` starts the
 list that way.

@@ -338,23 +338,29 @@ User side: [review-assist](../user/review-assist.md#risk-triage). Layers:
 **Classes** (a contract: ids, order, badge kinds `risk-<class>`): `api`, `dependency`,
 `sensitive`, `logic`, `test`, `cosmetic`. The first matching class wins, with these rules:
 a cosmetic verdict (the semantic provider's exact one) wins over the content rules; a test
-path's hunk is `test` unless a dependency changed (its api / sensitive findings are dropped,
-the project's `sensitive_calls` still apply); a critical path lifts to at least `sensitive`.
+path's hunk is `test` unless a dependency changed (its api findings are dropped, the built-in
+sensitive findings stay in the reasons and do not raise it, except in `conftest.py`; the
+project's `sensitive_calls` always raise); a critical path lifts to at least `sensitive`.
 Python signals come from `ast`: `api` = a public def / class / method of a public chain whose
 header lines changed and whose signature (args, returns, decorators, bases) differs or which
 is gone; additions are not api changes; private modules and test files have none.
 `sensitive` = a call whose resolved dotted name (import aliases resolved) is in the built-in
 lists or the project's, an import of a sensitive module, a secret-named literal, SQL text.
 `dependency` = a dependency file, a dependency section of `pyproject.toml` / `Cargo.toml` /
-`package.json`, or an import whose top-level module is not stdlib, not the project's own
-(`first_party`: folders and `.py` files at the root and in `src/`, the file's own path parts)
-and not already imported in the old side. Anything unparsed (non-Python, a syntax error, a
+`package.json` (found in one forward pass over the text), or an import whose top-level
+module is not stdlib, not the project's own (`first_party`: folders and `.py` files at the
+root and in `src/`, at most 2000 entries looked at, plus the file's own path parts) and not
+declared (`parse_declared` over `pyproject.toml` and `requirements*.txt`, read by
+`ContextSource`, import names mapped to distributions for the common mismatches; with no such
+file the old rule applies: not imported before in that file). Anything unparsed (non-Python, a syntax error, a
 side over `MAX_AST_CHARS`) uses `_text_reasons` (regexes on the changed lines, prose files
 skipped). Reasons: at most `MAX_REASONS` (5) then "+N more"; each cut at 120 characters.
 
 **Project rules** (a contract): `.untitled/project.json` `"review": {"critical_paths": [],
 "sensitive_calls": [], "test_paths": []}`, lists of strings (at most 100 entries of 200
-characters; other values ignored; `settings_check` reports them). They may raise, never
+characters and 8 wildcards; other values ignored; `settings_check` reports the types).
+Matching never uses a regular expression (`wild_match`, `_segments_match`: loops over
+characters / segments), so a pattern cannot stall a thread. They may raise, never
 lower a hunk, in an untrusted folder too (they run nothing, so they are not machine-scoped);
 `test_paths` therefore only adds a note. The rules of a file's *open project* (deepest open
 root, `ReviewService.open_root`) are used; a changed `project.json` is picked up at the
@@ -371,13 +377,17 @@ hunk.")` and a cosmetic hunk gets none (the semantic badge says it). The provide
 `asyncio.to_thread`, stopped by a `threading.Event` when a newer listing replaces it — and
 calls the *same* `RiskProvider.risks` the badges come from. Nothing is added to the DIFF
 page's protocol. Page messages: `{"type": "group", "value": "file"|"risk"}` and `{"type":
-"risk", "index": n}` (an index into the listed hunks; the host maps it to the file and
-line, so the page names no path); the state gains `grouping` and, in risk mode, `risk:
+"risk", "index": n, "gen": g}` (an index into the listed hunks of list `g`; the host maps it
+to the file and line, so the page names no path, and ignores a click whose `gen` is not the
+current list's); the state gains `grouping` and, in risk mode, `risk:
 {busy, note, groups: [{kind, title, count, more, items: [{i, rel, start, end, side,
 reason}]}]}`. A click calls `AgentReview.open_diff(path, reveal_line=, reveal_side=)` like a
 tour step. The mode is the window's choice (`review.group_by_risk` / `review.group_by_file`,
-or the page's switch), else the setting `review.default_grouping`; a listing that shows the
-same files, counts and checkpoint as the last one is not analysed again.
+or the page's switch), else the setting `review.default_grouping`; a listing whose `signature` (checkpoint,
+each file's recorded digest and stat, the project's rules and dependency files) is the last
+one's is not analysed again, and the list on screen stays until the new one is there. Saving
+`project.json`, `pyproject.toml` or a `requirements*.txt` runs the provider again in the open
+tabs (`ui/review_assist.install_risk`).
 
 Tests: `tests/core/test_review_risk.py` (vectors per class, project rules, caps, fallbacks),
 `tests/core/test_review_triage.py`, `tests/services/review/test_risk_provider.py`,

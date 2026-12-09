@@ -451,6 +451,61 @@ def test_wsl_untrusted_project(wsl_proj: Wsl, apps: list[App], git_env: None) ->
     scenario(wsl_proj, apps, wsl_mode="inside", trusted=False, prompt_first=False)
 
 
+@pytest.mark.parametrize("via", ["gate", "hook"])
+def test_wsl_prompt_sent_right_after_stop(
+    wsl_proj: Wsl, apps: list[App], git_env: None, via: str
+) -> None:
+    """``Stop``, and milliseconds later the prompt the user typed while the agent worked —
+    through the editor's gate (no scan) or Claude Code's prompt hook — while the turn end's
+    ``find`` runs in the distribution: prompt 1 → turn end 1 → prompt 2, each turn lists only
+    its own files (2026-12-09: the turn end was skipped, two turns merged)."""
+    from untitled3000.core.agent_turns import pair_turns
+
+    w = wsl_proj
+    make_wsl_project(w)
+    a = App(w.root, wsl_mode="inside", trusted=True)
+    apps.append(a)
+    sid = "t1-00000000"
+    p1 = run(a.store.new_checkpoint(w.root, label="first", origin="prompt", session=sid))
+    w.edit(("put", "parcels/src/app.py", APP_V1), ("put", "README.md", b"crates!\n"))
+
+    async def stop_then_prompt() -> tuple[Any, ...]:
+        loop = asyncio.get_running_loop()
+        end = asyncio.ensure_future(
+            work.checkpoint_after_scan(a.store, w.root, a.scan, origin="turn_end", session=sid)
+        )
+        await asyncio.sleep(0)  # Stop came first
+        asked = loop.time()
+        if via == "gate":
+            nxt = asyncio.ensure_future(
+                a.store.new_checkpoint(w.root, label="second", origin="prompt", session=sid)
+            )
+        else:
+            nxt = asyncio.ensure_future(
+                work.checkpoint_after_scan(
+                    a.store, w.root, a.scan, label="second", origin="prompt", session=sid
+                )
+            )
+        got = await nxt
+        waited = loop.time() - asked
+        t1, outcome = await end
+        return t1, outcome, got[0] if isinstance(got, tuple) else got, waited
+
+    t1, outcome, p2, waited = run(stop_then_prompt())
+    assert t1 is not None and outcome.complete and outcome.checkpoint_id == p1.id
+    w.edit(("put", "exports/export.py", EXPORT_V2))
+    t2, _ = run(work.checkpoint_after_scan(a.store, w.root, a.scan, session=sid))
+    cps = run(a.store.checkpoints(w.root))
+    assert [c.id for c in reversed(cps)] == [p1.id, t1.id, p2.id, t2.id], cps
+    turns = pair_turns(cps)
+    assert [(t.start.id, t.end.id) for t in turns] == [(p2.id, t2.id), (p1.id, t1.id)]
+    turn2, turn1 = (run(a.store.changes(t.start, until=t.end)) for t in turns)
+    assert sorted(rel_of(w.root, c.path) for c in turn1) == ["README.md", "parcels/src/app.py"]
+    assert [rel_of(w.root, c.path) for c in turn2] == ["exports/export.py"]
+    assert waited < STEP_S, waited  # how long the prompt waited (-s / a failure shows it)
+    print(f"the prompt ({via}) waited {waited:.2f} s for the turn end")
+
+
 # ------------------------------------------------------------------ the control: a watched folder
 
 
@@ -771,14 +826,28 @@ def test_wsl_session_with_tool_hooks(wsl_proj: Wsl, apps: list[App], git_env: No
 
 def test_local_session_with_a_hand_back(tmp_path: Path, apps: list[App], git_env: None) -> None:
     """The same session on a local folder whose tree sends no events (the walk scan)."""
+    root = _local_project(tmp_path)
+    apps.append(App(root, wsl_mode="inside", trusted=True))
+    session_scenario(apps[-1], _local_edit(root))
+
+
+def _local_project(tmp_path: Path) -> Path:
+    """The test project on a local folder, its files dated a minute back: the walk scan
+    counts a file changed when it is newer than the checkpoint (with a little slack), and a
+    fast machine finishes this setup within that slack — the files would look changed by
+    the agent in the first turn."""
     root = tmp_path / "crates"
     for rel, data in ORIG.items():
         write(root / rel, data)
     for r in ("parcels", "exports", "util", "warehouse"):
         init_repo(root / r)
         commit_all(root / r, "init")
-    apps.append(App(root, wsl_mode="inside", trusted=True))
-    session_scenario(apps[-1], _local_edit(root))
+    past = os.path.getmtime(root) - 60
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d != ".git"]
+        for name in filenames:
+            os.utime(os.path.join(dirpath, name), (past, past))
+    return root
 
 
 def _local_edit(root: Path) -> Any:
@@ -790,11 +859,6 @@ def _local_edit(root: Path) -> Any:
 
 
 def test_local_session_with_tool_hooks(tmp_path: Path, apps: list[App], git_env: None) -> None:
-    root = tmp_path / "crates"
-    for rel, data in ORIG.items():
-        write(root / rel, data)
-    for r in ("parcels", "exports", "util", "warehouse"):
-        init_repo(root / r)
-        commit_all(root / r, "init")
+    root = _local_project(tmp_path)
     apps.append(App(root, wsl_mode="inside", trusted=True))
     tool_session_scenario(apps[-1], _local_edit(root), _restarter(apps, root))

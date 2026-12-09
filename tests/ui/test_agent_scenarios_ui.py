@@ -11,6 +11,7 @@ is a fake.
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -1050,6 +1051,46 @@ def test_a_prompt_typed_while_the_agent_worked_makes_its_own_turn(sc: Scenario) 
     assert [cp.origin for cp in oldest][-4:] == ["prompt", "turn_end", "prompt", "turn_end"]
     times = [cp.time_ms for cp in oldest]
     assert times == sorted(set(times))
+
+
+def test_a_prompt_typed_while_the_agent_worked_in_a_project_without_file_events(
+    sc: Scenario, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same in a project without file events (WSL, a share): the turn end first looks
+    for the changed files, which takes a while, and the next prompt's hook comes meanwhile.
+    It waits for that turn end: two turns, each listing only its own shell change."""
+    from untitled3000.services.agent_changes import scan as scan_mod
+
+    c = sc.claude
+    c.connect()
+    sc.without_file_events(monkeypatch)
+    real = scan_mod.modified_since
+    slow_next: list[bool] = []
+
+    async def modified_since(*args: Any, **kw: Any) -> Any:
+        got = await real(*args, **kw)
+        if slow_next:  # a find in a WSL distribution taking its time
+            slow_next.clear()
+            await asyncio.sleep(1.5)
+        return got
+
+    monkeypatch.setattr(scan_mod, "modified_since", modified_since)
+    c.prompt("first task")
+    c.bash(lambda: (sc.proj / "app.py").write_text(ONE, encoding="utf-8", newline=""))
+    slow_next.append(True)
+    c.stop()
+    c.prompt("second task")  # sent while the turn end's scan runs
+    c.bash(lambda: (sc.proj / "util.py").write_text(UTIL2, encoding="utf-8", newline=""))
+    c.stop()
+    sc.show_list()
+    assert pump(lambda: sum(cp.origin == "turn_end" for cp in sc.rv.model.checkpoints) == 2, 20)
+    oldest = list(reversed(sc.rv.model.checkpoints))
+    assert [cp.origin for cp in oldest] == ["prompt", "turn_end", "prompt", "turn_end"]
+    assert pump(lambda: len(sc.rv.model.turns) == 2, 20), sc.rv.model.checkpoints
+    _choose_turn(sc, "first task")
+    sc.wait_listed({"app.py": "modified"})
+    _choose_turn(sc, "second task")
+    sc.wait_listed({"util.py": "modified"})
 
 
 def _choose_turn(sc: Scenario, label: str) -> str:

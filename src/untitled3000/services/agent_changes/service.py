@@ -1167,6 +1167,7 @@ class AgentChanges:
         label: str = "",
         origin: Origin = "manual",
         session: str = "",
+        before: Callable[[], Awaitable[object]] | None = None,
     ) -> Checkpoint:
         """Take a checkpoint of the project now and make it the newest: record ``git
         status``, and the exact content (``disk``) of the files of the previous checkpoint
@@ -1174,7 +1175,14 @@ class AgentChanges:
         agent only after this returned — a file the agent changes meanwhile would be
         captured changed. Older checkpoints beyond ``agent_changes.keep_checkpoints`` are
         pruned. ``session``: the agent session it belongs to (``Checkpoint.session``; a
-        value that is no tag is dropped)."""
+        value that is no tag is dropped).
+
+        Checkpoints of one project are taken one at a time, in the order of the calls.
+        ``before()`` is awaited first, in that order too: no other checkpoint of the project
+        is taken until it returned, so the newest checkpoint stays the newest while it runs
+        (the scan of a project without file events, whose notes must belong to the range
+        ending at this checkpoint). It must be bounded and must not take a checkpoint of the
+        same project (it would wait for itself); when it raises, no checkpoint is taken."""
         if origin not in ac.ORIGINS:
             raise ValueError(f"unknown checkpoint origin {origin!r}")
         root = hp.display_path(project_root)
@@ -1182,7 +1190,15 @@ class AgentChanges:
         # checkpoint takes its time from the chain, so a second one must not read the chain
         # before the first is published (equal or swapped times would glue turns together)
         async with self._cp_locks.setdefault(ac.file_key(root), asyncio.Lock()):
+            if before is not None:
+                await before()
             return await self._new_checkpoint_locked(root, label, origin, session)
+
+    def checkpoint_pending(self, project_root: str | os.PathLike[str]) -> bool:
+        """A checkpoint of the project is being taken (with its ``before``) or waits for its
+        turn now (loop thread)."""
+        lock = self._cp_locks.get(ac.file_key(hp.display_path(project_root)))
+        return lock is not None and lock.locked()
 
     async def _new_checkpoint_locked(
         self, root: str, label: str, origin: Origin, session: str

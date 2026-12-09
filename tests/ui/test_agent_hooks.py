@@ -63,8 +63,16 @@ class Store:
         self.deadlines: list[float | None] = []
 
     async def new_checkpoint(
-        self, root: Any, *, label: str = "", origin: str = "manual", session: str = ""
+        self,
+        root: Any,
+        *,
+        label: str = "",
+        origin: str = "manual",
+        session: str = "",
+        before: Any = None,
     ) -> Any:
+        if before is not None:  # in the project's checkpoint order, like the store
+            await before()
         self.calls.append(("checkpoint", root, label, origin))
         self.sessions.append(session)
         cp = Checkpoint(
@@ -77,6 +85,9 @@ class Store:
         )
         self.cps.insert(0, cp)
         return cp
+
+    def checkpoint_pending(self, _root: Any) -> bool:
+        return False  # every checkpoint here is taken at once
 
     async def capture_before_write(
         self, root: Any, path: Any, *, deadline: float | None = None

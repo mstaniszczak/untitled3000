@@ -105,7 +105,13 @@ Checkpoints of one project are **serialised** (an `asyncio.Lock` per project, FI
 get their times in the order of the calls; unrelated projects do not wait for each other; a
 failed one releases the lock): the time is taken from the chain's newest entry, so a second
 checkpoint must not read the chain before the first is published — the Stop hook and the
-next prompt (typed while the agent worked) arrive milliseconds apart.
+next prompt (typed while the agent worked) arrive milliseconds apart. `new_checkpoint(...,
+before=fn)` awaits `fn()` inside that order, before the chain is read: the scan of a project
+without file events ([below](#projects-without-file-events-the-scan)) runs there, so the
+newest checkpoint stays the newest while it runs and a checkpoint asked for meanwhile comes
+after the new one. `fn` must be bounded and must not take a checkpoint of the same project
+(it would wait for itself); nothing else of the store waits for the order (listing, accept,
+notes, `capture_before_write`, other projects).
 
 **Changes git saw, noted late** (`_note_from_status`, on the writer before the capture):
 every file the new status lists as changed / untracked (not ignored) that the previous
@@ -336,7 +342,8 @@ svc = AgentChanges(history, local_state=app.local_state, git_runner=runner,
 # or AgentChanges.from_settings(settings, history, local_state=..., git_runner=...)
 
 await svc.new_checkpoint(project_root, *, label="", origin="manual",
-                         session="") -> Checkpoint
+                         session="", before=None) -> Checkpoint   # one at a time per project
+svc.checkpoint_pending(project_root) -> bool               # loop thread: one is being taken
 svc.note_changed(project_root, *paths) -> None             # any thread, returns at once
 await svc.capture_before_write(project_root, path, *, deadline=None) -> bool
 await svc.record_pre_image(project_root, path, data: bytes | None, kind="source",
@@ -523,15 +530,39 @@ at all. For those the review **scans**: the files whose modification time is aft
 newest checkpoint are noted exactly like watcher events. A watched project never scans.
 
 * **When** (`AgentHooks.unwatched_scan`; `core.agent_scan.needs_scan`): before the
-  turn-end checkpoint (`work.checkpoint_after_scan`: scan, `note_changed`, then
-  `new_checkpoint` — the notes are queued on the store's FIFO writer first; when a newer
-  checkpoint, the next prompt's, appeared during the scan, the turn-end checkpoint is not
-  taken, it would fall in the next turn) and when the pane lists the changes (`refresh_now`: `work.scan_and_note`
-  before `list_rows`, only while the pane is shown, like every refresh). No timer. Not
-  before a prompt or a manual checkpoint (the prompt gate must stay fast).
+  turn-end checkpoint and before the checkpoint of Claude Code's prompt hook
+  (`work.checkpoint_after_scan`), and when the pane lists the changes (`refresh_now`:
+  `work.scan_and_note` before `list_rows`, only while the pane is shown, like every
+  refresh). No timer. Not before the editor's prompt gate or a manual checkpoint (the gate
+  must stay fast).
+* **Scan + checkpoint are one unit** (`checkpoint_after_scan` → `new_checkpoint(...,
+  before=scan)`): the scan and its `note_changed` run inside the project's checkpoint
+  order, so the turn's boundary is fixed when `Stop` arrives, not when the scan ends. A
+  prompt sent right after `Stop` (typed while the agent worked: Claude Code submits it
+  milliseconds later) waits for the scan and the turn end — prompt 1 → turn end 1 →
+  prompt 2, the scan's files in turn 1, turn 2 starting from the state the turn end
+  captured. (Before 0.9.0 the turn end was skipped when another checkpoint came during its
+  scan, and a prompt hook's checkpoint when the turn end came during the prompt's scan:
+  two turns merged into one.) The scan is awaited at most `work.SCAN_CAP_S` (20 s); a
+  scan that fails or is cut still gives the checkpoint, with the outcome incomplete. **The
+  cost**: the next checkpoint waits for the scan — typically a second or two on WSL (the
+  `find` through `wsl.exe`), at most the cap plus the checkpoint itself; the checkpoints
+  themselves usually cost more (`test_e2e_wsl.py::test_wsl_prompt_sent_right_after_stop`
+  on a busy machine: `find` 0.7–1.1 s, each checkpoint with the git facts of four
+  repositories 3–6 s: the prompt's checkpoint was ready 7–8 s after it was asked for —
+  as when the two scans overlapped). Claude Code's prompt hook is answered after
+  `PROMPT_ANSWER_CAP_S` (8 s) at the latest; the prompt's checkpoint is then still taken,
+  in its place, but late — what the agent writes before it is published lands in the range
+  before it (see "Known limits"). A **prompt that follows a checkpoint still being taken**
+  (`AgentChanges.checkpoint_pending` when it is asked for — the turn end above) does not
+  scan: that checkpoint is published right before it, its own scan would only cover the
+  moment between them and the answer Claude Code waits for would wait for a second scan.
+  So the prompt waits for: the rest of the turn end's scan + the turn-end checkpoint + its
+  own checkpoint.
 * **Which checkpoint**: the notes go to the checkpoint the scan was *for* — the newest when
-  it began (`note_changed(..., checkpoint_id=…)`; pruned meanwhile: the newest). A file the
-  agent changed after a checkpoint taken during the scan is found by the next scan, since
+  it began (`note_changed(..., checkpoint_id=…)`; pruned meanwhile: the newest). Before a
+  checkpoint that is the newest until the new one; for the pane's scan a checkpoint can be
+  taken meanwhile, and a file the agent changed after it is found by the next scan, since
   that one. The watcher keeps noting against the newest.
 * **One scan per project at a time** (`scan.ScanGate`): a request while one runs waits for
   it — the same start time gets its result, another one runs after it. Every scan is
@@ -857,7 +888,12 @@ slow with about 1000 files); a deleted folder whose files get no per-file events
 only by the next checkpoint's capture; openDiff's pre-image can race a late watcher note
 (the store then keeps whichever its rules allow, more shown, never less); the prompt
 event `sent` of a queued prompt is emitted when typing starts, before the gate's
-checkpoint is stored.
+checkpoint is stored; a prompt whose checkpoint is not published within
+`PROMPT_ANSWER_CAP_S` (8 s: a slow `git status`, a slow scan of the turn end before it in a
+project without file events) is answered without it — the checkpoint is still taken, in
+order, but the agent may already write: those first writes belong to the range before it
+(the previous turn, or between the turns) and the prompt's capture may hold their new
+content.
 
 Tests: `tests/core/test_agent_turns.py` (pairing, the odd cases, the counter),
 `tests/ui/test_agent_turns_model.py` (chooser, read-only, counter), `tests/services/agent_changes/test_turns.py`

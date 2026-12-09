@@ -6,7 +6,8 @@ whole files, and the scan of a project whose tree is not watched. Coroutines for
 :func:`scan_and_note` looks for files modified since the project's newest checkpoint and
 notes them (``note_changed``: queued on the store's FIFO writer, so a listing or a new
 checkpoint asked after it sees them); :func:`checkpoint_after_scan` does that first and
-then takes the checkpoint — unless a newer checkpoint (a prompt) came meanwhile.
+then takes the checkpoint, both in the project's checkpoint order (a checkpoint asked for
+meanwhile — the next prompt — comes after it).
 
 **Revert** follows the store's one call order (``docs/dev/agent-changes.md``, "Accept and
 revert"): :func:`plan_reverts` reads, right before planning, the bytes about to be
@@ -59,6 +60,12 @@ log = logging.getLogger(__name__)
 
 #: files whose +/- lines are counted per listing (the rest show no counts)
 COUNT_FILES = 200
+#: seconds the scan before a checkpoint is awaited at most (``checkpoint_after_scan``): the
+#: project's next checkpoint — a prompt sent right after ``Stop`` — waits for it. The scan's
+#: own bounds (``services/agent_changes/scan.py``) are a few seconds normally; only a
+#: ``find`` and the ignore filter that both run to their limits, or a wait for another scan
+#: of the project, come near this.
+SCAN_CAP_S = 20.0
 
 
 def _read(path: Path) -> bytes | None:
@@ -212,27 +219,59 @@ async def checkpoint_after_scan(
     label: str = "",
     origin: Origin = "turn_end",
     session: str = "",
-) -> tuple[Checkpoint | None, ScanOutcome]:
-    """:func:`scan_and_note`, then a new checkpoint: the notes are queued first, so they
-    belong to the checkpoint that was the newest (the store applies them in order). When
-    another checkpoint (a prompt) was taken during the scan, none is taken: it would fall
-    in the middle of the next turn."""
-    try:
-        outcome = await scan_and_note(store, root, scan)
-    except Exception:
-        log.exception("agent changes: the scan before a checkpoint failed")
-        outcome = ScanOutcome(None, complete=False)
-    if outcome.checkpoint_id is not None:
-        cps = await store.checkpoints(root)
-        if cps and cps[0].id != outcome.checkpoint_id:
+) -> tuple[Checkpoint, ScanOutcome]:
+    """:func:`scan_and_note`, then a new checkpoint — one unit in the project's checkpoint
+    order (``new_checkpoint(before=…)``): its place is fixed when this is called, so a
+    checkpoint asked for during the scan (the next prompt, sent right after ``Stop``) waits
+    for it and comes after it. The newest checkpoint stays the newest during the scan, the
+    notes are queued first, so they belong to the range ending at the new checkpoint (the
+    store applies them in order). The scan is awaited at most :data:`SCAN_CAP_S`; a scan
+    that fails or is cut still gives the checkpoint (the outcome says it is incomplete).
+
+    A ``prompt`` asked for while another checkpoint of the project is still being taken
+    (the prompt Claude Code sends right after ``Stop``: the turn end scans and captures)
+    does not scan: that one is published right before it, so the scan would only cover the
+    moment between the two — and the prompt's answer, which Claude Code waits for, would
+    wait for a second scan."""
+    outcome = ScanOutcome(None)
+    follows = origin == "prompt" and store.checkpoint_pending(root)
+
+    async def scan_first() -> None:
+        nonlocal outcome
+        if follows:
             log.info(
-                "agent changes: no %s checkpoint: %s was taken during the scan",
-                origin,
-                cps[0].id,
+                "agent changes: no scan before the prompt checkpoint: it follows one that"
+                " was being taken"
             )
-            return None, outcome
-    cp = await store.new_checkpoint(root, label=label, origin=origin, session=session)
+            return
+        cap = asyncio.timeout(SCAN_CAP_S)
+        try:
+            async with cap:
+                outcome = await scan_and_note(store, root, scan)
+        except Exception:
+            if cap.expired():
+                log.warning(
+                    "agent changes: the scan before a %s checkpoint took over %g s: cut",
+                    origin,
+                    SCAN_CAP_S,
+                )
+            else:
+                log.exception("agent changes: the scan before a checkpoint failed")
+            outcome = await _cut(store, root)
+
+    cp = await store.new_checkpoint(
+        root, label=label, origin=origin, session=session, before=scan_first
+    )
     return cp, outcome
+
+
+async def _cut(store: AgentChanges, root: Path) -> ScanOutcome:
+    """The outcome of a scan that did not end: incomplete, for the newest checkpoint."""
+    try:
+        cps = await store.checkpoints(root)
+    except Exception:
+        cps = []
+    return ScanOutcome(cps[0].id if cps else None, complete=False)
 
 
 # -- accept ----------------------------------------------------------------------------------

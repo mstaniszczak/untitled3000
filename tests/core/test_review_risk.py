@@ -591,3 +591,39 @@ def test_dependency_sections_of_a_big_file_are_one_pass() -> None:
     edits = "\n".join(f'    "p{i}": "2",' if i % 2 else f'    "p{i}": "1",' for i in range(4000))
     f = make_facts(pk, pk.replace(many, edits), path="package.json", context=0)
     assert timed(lambda: risk.classify(f), 1.0)[0].kind == risk.DEPENDENCY  # type: ignore[index]
+
+
+# -- project call rules: text mode matches the names parsed mode does ------------------------------
+WILD_RULES = risk.Rules(sensitive_calls=("billing.*", "send_*", "shop.order", "notify?"))
+# (an added line, matches a rule)
+CALL_LINES = [
+    ("billing.charge(a)", True),
+    ("billing.invoices.create(a)", True),
+    ("send_mail(a)", True),
+    ("shop.order(a)", True),
+    ("notify1(a)", True),
+    ("billingx.charge(a)", False),
+    ("resend_mail(a)", False),
+    ("mail.send_mail(a)", False),
+    ("shop.orders(a)", False),
+    ("notify12(a)", False),
+    ("emit(a)", False),
+]
+
+
+@pytest.mark.parametrize(("line", "hit"), CALL_LINES)
+def test_wildcard_sensitive_calls_match_alike_in_parsed_and_text_mode(line: str, hit: bool) -> None:
+    for path, new in (
+        ("pkg/app.py", f"def f(a):\n    {line}\n"),
+        ("web/app.js", f"{line};\n"),
+        ("pkg/broken.py", f"{line} (\n"),  # does not parse: read as text
+    ):
+        got = classify("x = 1\n", new, path=path, rules=WILD_RULES)
+        kinds = {r.kind for r in got}
+        assert (risk.SENSITIVE in kinds) is hit, (path, line, got)
+
+
+def test_wildcard_reason_names_the_rule_once_per_line() -> None:
+    r = one("x;\n", "billing.a(billing.b(1));\n", path="web/app.js", rules=WILD_RULES)
+    assert r.kind == risk.SENSITIVE
+    assert r.reasons == ("uses `billing.*` (project rule)",)

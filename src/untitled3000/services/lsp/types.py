@@ -359,6 +359,31 @@ class PublishDiagnosticsParams(TypedDict):
     diagnostics: list[Diagnostic]
 
 
+# pull diagnostics (textDocument/diagnostic)
+class DocumentDiagnosticParams(TypedDict):
+    textDocument: TextDocumentIdentifier
+    identifier: NotRequired[str]
+    previousResultId: NotRequired[str]
+
+
+class FullDocumentDiagnosticReport(TypedDict):
+    kind: Literal["full"]
+    resultId: NotRequired[str]
+    items: list[Diagnostic]
+
+
+class UnchangedDocumentDiagnosticReport(TypedDict):
+    kind: Literal["unchanged"]
+    resultId: str
+
+
+type DocumentDiagnosticReport = FullDocumentDiagnosticReport | UnchangedDocumentDiagnosticReport
+
+
+class DiagnosticServerCancellationData(TypedDict):
+    retriggerRequest: bool
+
+
 # -- requests: params ---------------------------------------------------------------------------
 class TextDocumentPositionParams(TypedDict):
     textDocument: TextDocumentIdentifier
@@ -796,6 +821,12 @@ class CodeActionOptions(TypedDict):
     workDoneProgress: NotRequired[bool]
 
 
+class DiagnosticOptions(TypedDict):
+    identifier: NotRequired[str]
+    interFileDependencies: bool
+    workspaceDiagnostics: bool
+
+
 class RenameOptions(TypedDict):
     prepareProvider: NotRequired[bool]
     workDoneProgress: NotRequired[bool]
@@ -835,6 +866,7 @@ class ServerCapabilities(TypedDict):
     documentFormattingProvider: NotRequired[bool | dict[str, Any]]
     documentRangeFormattingProvider: NotRequired[bool | dict[str, Any]]
     renameProvider: NotRequired[bool | RenameOptions]
+    diagnosticProvider: NotRequired[DiagnosticOptions]
     executeCommandProvider: NotRequired[ExecuteCommandOptions]
     workspace: NotRequired[WorkspaceOptions]
     experimental: NotRequired[LSPAny]
@@ -894,6 +926,10 @@ class ExecuteCommandClientCapabilities(TypedDict):
     dynamicRegistration: NotRequired[bool]
 
 
+class DiagnosticWorkspaceClientCapabilities(TypedDict):
+    refreshSupport: NotRequired[bool]
+
+
 class WorkspaceClientCapabilities(TypedDict):
     applyEdit: NotRequired[bool]
     workspaceEdit: NotRequired[WorkspaceEditClientCapabilities]
@@ -903,6 +939,7 @@ class WorkspaceClientCapabilities(TypedDict):
     executeCommand: NotRequired[ExecuteCommandClientCapabilities]
     workspaceFolders: NotRequired[bool]
     configuration: NotRequired[bool]
+    diagnostics: NotRequired[DiagnosticWorkspaceClientCapabilities]
 
 
 class ClientShowMessageActionItemOptions(TypedDict):
@@ -1060,6 +1097,15 @@ class PublishDiagnosticsClientCapabilities(TypedDict):
     dataSupport: NotRequired[bool]
 
 
+class DiagnosticClientCapabilities(TypedDict):
+    dynamicRegistration: NotRequired[bool]
+    relatedDocumentSupport: NotRequired[bool]
+    relatedInformation: NotRequired[bool]
+    tagSupport: NotRequired[ClientDiagnosticsTagOptions]
+    codeDescriptionSupport: NotRequired[bool]
+    dataSupport: NotRequired[bool]
+
+
 class TextDocumentClientCapabilities(TypedDict):
     synchronization: NotRequired[TextDocumentSyncClientCapabilities]
     completion: NotRequired[CompletionClientCapabilities]
@@ -1076,6 +1122,7 @@ class TextDocumentClientCapabilities(TypedDict):
     rangeFormatting: NotRequired[DocumentRangeFormattingClientCapabilities]
     rename: NotRequired[RenameClientCapabilities]
     publishDiagnostics: NotRequired[PublishDiagnosticsClientCapabilities]
+    diagnostic: NotRequired[DiagnosticClientCapabilities]
 
 
 class ClientCapabilities(TypedDict):

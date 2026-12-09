@@ -67,6 +67,7 @@ def install(frame: MainFrame) -> None:
             MenuContribution("Terminal", "terminal.new", caption="New Terminal…"),
             MenuContribution("Terminal", "terminal.new_default", caption="New Default Terminal"),
             MenuContribution("Terminal", "terminal.new_claude", caption="New Claude Code"),
+            MenuContribution("Terminal", "terminal.run_script", caption="Run Project Script…"),
             MenuContribution("Terminal", "terminal.clear", caption="Clear"),
             MenuContribution("Terminal", "terminal.kill", caption="Kill Terminal"),
         ]

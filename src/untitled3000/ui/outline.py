@@ -1,7 +1,9 @@
 """Outline pane: the symbol tree of the active tab (dockable AUI pane ``outline``).
 
-Symbols come from ``ui/symbol_source.py`` (LSP ``documentSymbol``, or the Python ``ast``
-outline). The tree follows the active tab, refreshes shortly after edits, highlights the
+Symbols come from ``ui/symbol_source.py`` (LSP ``documentSymbol``, or our own outline for
+Python, Markdown and PHP). Items show the name with its signature / type when known
+(:func:`core.symbols.outline_label`) and a visibility dot on the kind badge (PHP members).
+The tree follows the active tab, refreshes shortly after edits, highlights the
 symbol under the caret, and filters by a fuzzy query typed into the box at the top.
 Enter / click goes to a symbol.
 """
@@ -15,7 +17,7 @@ import wx
 from untitled3000.core.async_bridge import Cancellable
 from untitled3000.core.document import live_view
 from untitled3000.core.fuzzy import match_prepared, prepare
-from untitled3000.core.symbols import Symbol, outline_shape, symbol_at
+from untitled3000.core.symbols import Symbol, outline_label, outline_shape, symbol_at
 from untitled3000.core.theme import Theme
 from untitled3000.ui.deferred import post_alive
 from untitled3000.ui.editor.styling import colour
@@ -232,8 +234,10 @@ class OutlinePane(wx.Panel):
     def _add(self, parent: wx.TreeItemId, symbols: list[Symbol], collapsed: set[str]) -> None:
         assert self.images is not None
         for sym in symbols:
-            label = f"{sym.name}{sym.detail}" if sym.detail.startswith("(") else sym.name
-            item = self.tree.AppendItem(parent, label, self.images.index(sym.kind_label))
+            label = outline_label(sym)
+            item = self.tree.AppendItem(
+                parent, label, self.images.index(sym.kind_label, sym.visibility)
+            )
             self.tree.SetItemData(item, sym)
             self._items[id(sym)] = item
             if sym.children:
@@ -253,7 +257,9 @@ class OutlinePane(wx.Panel):
                 scored.append((-m.score, i, flat.symbol))
         for _, _, sym in sorted(scored)[:500]:
             label = sym.qualified
-            item = self.tree.AppendItem(root, label, self.images.index(sym.kind_label))
+            item = self.tree.AppendItem(
+                root, label, self.images.index(sym.kind_label, sym.visibility)
+            )
             self.tree.SetItemData(item, sym)
             self._items[id(sym)] = item
         first, _ = self.tree.GetFirstChild(root)

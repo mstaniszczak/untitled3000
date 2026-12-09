@@ -330,6 +330,59 @@ Measured: `start()` → stopped at the first breakpoint ≈ 0.6 s; a step ≈ 1-
 launch `program`, `args`, `cwd`, `env`, `stopAtBeginningOfMainSubprogram`, `stopOnEntry`;
 attach `pid`, `program`, `target` (passed to `target remote`: gdbserver, OpenOCD for ESP32).
 
+## PHP and Node.js (`web.py`, `bridges/`)
+
+Neither runtime speaks DAP, and the usual adapters (vscode-php-debug, vscode-js-debug) are
+Node programs that are not published as packages one could depend on; js-debug also needs
+`startDebugging` (one child session per target), which the client does not have. So the
+editor ships **its own adapters**: small DAP servers in `services/dap/bridges/`, started as
+`sys.executable -m untitled3000.services.dap.bridges.<name>` over stdio (an installed build
+answers that itself: `__main__.FROZEN_PYTHON_MODULES`). To the session they are adapters
+like any other — nothing in `session.py` / `manager.py` knows them.
+
+| Module | Role |
+|---|---|
+| `bridges/server.py` | `DapServer`: stdin thread → loop, `on_<command>(args)` handlers (the returned dict is the response body, `DapFailure` a failed response), optional `after_<command>()` once the response is out, `event()`, `output()`, `spawn()` |
+| `bridges/dbgp.py` | sans-IO DBGp: packet parser, command lines, `<property>` → `Property`, file URIs, `PathMap` |
+| `bridges/php.py` | `PhpBridge`: Xdebug 3 |
+| `bridges/node.py` | `NodeBridge`: V8 inspector (CDP over WebSocket, `websockets`) |
+| `web.py` | `PhpAdapter` (`type: php`), `NodeAdapter` (`type: node`): find the runtime (`runtimeExecutable` → `debug.php_path` / `debug.node_path` → `PATH`; a configured path is never a fallback), build the arguments |
+
+**PHP.** Xdebug connects *to* the bridge: it listens on `hostname`:`port` (127.0.0.1; a free
+port for a launched script, 9003 otherwise) and every connection is a DAP thread. With
+`program` it starts `php -dxdebug.mode=debug -dxdebug.start_with_request=yes
+-dxdebug.client_host=127.0.0.1 -dxdebug.client_port=N program` (and `XDEBUG_MODE=debug`,
+which would otherwise win over `-d`), forwards stdout / stderr as `output` events and ends
+with the process (`exited`, `terminated`; a script Xdebug never joined gets a hint).
+Without `program` the session lives until it is stopped; stopping detaches running requests
+(`detach`), a launched script is killed. Both are sent as DAP `launch` (`core/launch.py`
+lets a `php` configuration have no `program`). DBGp has one answer per command and `run` /
+`step_*` answer at the *next stop*, so each connection runs them in a task
+(`PhpBridge._run`): `status="break"` → `stopped` (reason from the command, `exception` when
+the `<xdebug:message>` names one; a line with a logpoint prints and runs on),
+`stopping` / `stopped` → the thread ends. Xdebug reads no commands while the script runs,
+hence: breakpoints are synchronised per connection only in the break state (`_sync`, the
+tuple of a file's breakpoints is the change marker), `pause` fails with an explanation,
+and `breakpoint_resolved` notifications become `breakpoint` events. `eval` has no frame
+(Xdebug ignores `-d` for it): an expression that only names a value (`_VARIABLE`) is read
+with `property_get -d <level>`, which also makes it pageable and side-effect free — a
+`hover` evaluates nothing else. Children are paged with `property_get -p`
+(`max_children` 100 per page, at most 20 pages).
+
+**Node.** `launch` runs `node --inspect-brk=127.0.0.1:0 …`, reads the WebSocket URL from
+stderr (the inspector's own lines are filtered out of the output) and connects; `attach`
+asks `http://host:port/json/list`. `initialized` is sent after the `launch` / `attach`
+response — the inspector must be connected before breakpoints can be set — and
+`configurationDone` sends `Runtime.runIfWaitingForDebugger`; the `--inspect-brk` pause is
+resumed silently unless `stopOnEntry`. Breakpoints are `Debugger.setBreakpointByUrl` with a
+`urlRegex` (Windows paths match case-insensitively), a logpoint is a condition that calls
+`console.log` and is false. One thread (id 1); scopes are the frame's `scopeChain`,
+variables `Runtime.getProperties`, a `hover` evaluates with `throwOnSideEffect`. Node's
+own modules (`node:…`) are blackboxed for stepping and shown through `source`
+(`Debugger.getScriptSource`). When the main context is destroyed the bridge closes the
+socket (Node waits for the debugger to leave), then reports the exit code. Not done:
+source maps, workers / child processes (`Target.*`), hit counts, path mapping for attach.
+
 ## "build" before the session (`build.py`)
 
 `LaunchConfig.build` (`"build"` in launch.json: a shell command line, or a non-empty list =
@@ -387,6 +440,17 @@ handshake done ≈ 0.8 s, **stopped at the first breakpoint ≈ 0.95 s** after `
   the four that stop a program in the debugger (and the C++ GUI test) skip when
   `DevToolsSecurity -status` says Developer Mode is disabled — lldb-dap may not control a
   process then, and they would only time out (`tests/lldb_helpers.py`, asked once per run).
+- `tests/services/dap/test_dap_bridges.py` — the bridges without PHP or Node: DBGp packets
+  / command lines / properties / path mappings, inspector URLs and value formatting, the
+  adapters' arguments and errors, `launch.json` rules and built-in configurations.
+- `tests/services/dap/test_dap_web.py` — real PHP + Xdebug and real Node through the
+  bridges (marker `dap_integration`; skipped without `php -m` listing xdebug / without
+  `node`): breakpoint → stack → locals → evaluate (also in an outer frame) → step → exit
+  code; condition + logpoint + exception; PHP listening for a request under mapped paths;
+  a PHP without Xdebug says so; Node attach → pause → detach keeps it running. ≈ 12 s.
+- `tests/ui/test_debug_web_ui.py` — the GUI path for both: a composer / npm project's built-in
+  *Current File* configuration → breakpoint margin → stop marks, Call Stack, Variables,
+  Watch, step, continue, exit code in the console.
 - `tests/services/dap/test_dap_units.py` (native part) — lookup order, launch / attach
   arguments, `env: null`, errors, gdb command line and `target`, the Python DLL logic
   (monkeypatched); `test_dap_session.py` — the `build` step with the fake adapter (output,
@@ -566,6 +630,8 @@ Plugins start and follow sessions through `ctx.debug` (guide: [plugins](plugins.
   (lldb-dap supports them), a process picker for attach (`${input:pid}` asks for a number),
   `runInTerminal` (programs that read stdin), problem matchers for build output, gdb tested
   against a real GDB (≥ 14, e.g. in WSL or ESP-IDF's `xtensa-esp32-elf-gdb`).
+- PHP / Node.js: see the end of [PHP and Node.js](#php-and-nodejs-webpy-bridges); the real
+  bridges are tested on Linux with Xdebug 3.2 and Node 22 only.
 - UI: switching projects while a session runs keeps the session but hands it the shown
   project's breakpoints; one session per window; no function-breakpoint editor (the store
   supports them); console results are text (no expandable tree); frames without a local

@@ -30,7 +30,7 @@ lines).
 | **Ctrl+K, Ctrl+D** | `editor.skip_occurrence` | Drop the occurrence just added and jump to the next one. |
 | **Ctrl+U** | `editor.undo_selection` | Step back: undo the last Ctrl+D / Alt+F3 / skip / add-caret step. The history resets when you click or move the selection yourself. |
 | **Ctrl+Alt+Up / Down** (or **Alt+Shift+Up / Down**) | `editor.add_caret_above` / `…_below` | Add a caret on the line above/below, keeping the column (also through shorter lines). If Ctrl+Alt+arrows do nothing, your graphics driver probably uses them to rotate the screen — use Alt+Shift or turn off the driver's hotkeys. |
-| **Ctrl+click** | — | Add a caret. |
+| **Ctrl+click** | — | Add a caret. With `"editor.ctrl_click": "definition"` Ctrl+click goes to the definition instead (like F12) and **Ctrl+Alt+click** adds a caret. |
 | **Alt+drag** | — | Column (rectangular) selection. |
 | **Escape** | `editor.single_selection` | Back to a single caret. |
 

@@ -48,6 +48,7 @@ def fake_spec(tmp_path: Path) -> Callable[..., ServerSpec]:
         languages: tuple[str, ...] = ("python",),
         settings: dict[str, Any] | None = None,
         disabled_features: frozenset[str] = frozenset(),
+        pull_diagnostics: bool = False,
         **config: Any,
     ) -> ServerSpec:
         config.setdefault("log", str(tmp_path / f"{name}.jsonl"))
@@ -59,6 +60,7 @@ def fake_spec(tmp_path: Path) -> Callable[..., ServerSpec]:
             languages=languages,
             settings=settings or {},
             disabled_features=disabled_features,
+            pull_diagnostics=pull_diagnostics,
         )
 
     return make

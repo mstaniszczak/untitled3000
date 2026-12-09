@@ -50,7 +50,14 @@ def command_line_paths(files: list[str]) -> list[Path]:
 
 
 #: Modules an installed build runs for ``<exe> -m <module>`` (it has no separate Python).
-FROZEN_PYTHON_MODULES = frozenset({"debugpy.adapter"})
+FROZEN_PYTHON_MODULES = frozenset(
+    {
+        "debugpy.adapter",
+        # the editor's own debug adapters (services/dap/web.py)
+        "untitled3000.services.dap.bridges.php",
+        "untitled3000.services.dap.bridges.node",
+    }
+)
 
 
 def python_module_request(argv: list[str], *, frozen: bool) -> tuple[str, list[str]] | None:

@@ -145,6 +145,8 @@ class EditorView(stc.StyledTextCtrl):
         # right-click / menu key: (view, client point or None for the keyboard) — our own
         # menu (ui/editor_menu.py) instead of Scintilla's
         self.on_context_menu: Callable[[EditorView, wx.Point | None], None] | None = None
+        # Ctrl+click on code (ui/editor/ctrl_click.py): the window runs Go to Definition
+        self.on_goto_definition: Callable[[EditorView], None] | None = None
         self.on_text_changed: TextChangeListener | None = None  # LSP document sync
         self._text_batch: list[TextEdit] | None = None  # see batched_text_changes
         self._batch_depth = 0
@@ -222,6 +224,9 @@ class EditorView(stc.StyledTextCtrl):
         self.Bind(wx.EVT_WINDOW_DESTROY, self._on_destroy)
         self.Bind(wx.EVT_SET_FOCUS, self._on_set_focus)
         self.Bind(wx.EVT_KILL_FOCUS, self._on_kill_focus)
+        from untitled3000.ui.editor.ctrl_click import CtrlClick
+
+        self._ctrl_click = CtrlClick(self)  # Ctrl+click → go to definition (editor.ctrl_click)
 
     # -- per-buffer state (core/document.py) ------------------------------------------------
     @property
@@ -272,6 +277,7 @@ class EditorView(stc.StyledTextCtrl):
         from untitled3000.ui.find_panel import define_find_indicator
 
         define_find_indicator(self, theme)
+        self._ctrl_click.define()
 
         tab = int(get("editor.tab_size", 4))
         self.SetTabWidth(tab)

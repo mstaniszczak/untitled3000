@@ -235,7 +235,9 @@ def test_probe_of_an_unknown_distribution() -> None:
     need_distro()
     res = run(WslPrograms().probe("NoSuchDistro-u3k", "git"))
     assert not res.ok
-    assert "distribution" in res.detail.lower()
+    # what wsl.exe said, in the language of the system ("There is no distribution with the
+    # supplied name", "Brak dystrybucji o podanej nazwie")
+    assert res.detail.strip()
 
 
 def _pr(number: int, *, branch: str, fork: str = "") -> ChangeRequest:

@@ -9,6 +9,11 @@ and files above `files.large_file_threshold_mb` are not sent to them.
 C and C++ files get **clangd** (see [C and C++](cpp.md) for `compile_commands.json`,
 cross compilers and the `lsp.clangd` settings).
 
+PHP, Twig, JavaScript, TypeScript, CSS / SCSS / Less and HTML files get **intelephense**,
+**twiggy**, TypeScript 7's **tsc --lsp** and the **vscode-langservers-extracted** servers,
+once you install them (Node.js based, not bundled); see
+[PHP, Symfony and web projects](php-web.md).
+
 The servers are looked up in the project's `.venv` / `venv` first, then on `PATH`, then
 among the programs **bundled with the installed editor**, then next to the editor (clangd
 also in the LLVM install folder). The installed editor (Windows setup and portable zip,
@@ -31,7 +36,7 @@ or into the project's `.venv`), or point `lsp.servers.<name>.command` at it.
 | Completion | pops up while you type a name or after `.`; **Ctrl+Space** asks explicitly; ↑/↓ choose, **Enter** / **Tab** insert, **Esc** closes; the box below the list shows the documentation |
 | Signature help | the parameters of a call appear after `(` and `,`, the current one highlighted; **Ctrl+Shift+Space** |
 | Hover | rest the mouse over a name (`lsp.hover_delay_ms`) or **Ctrl+K, Ctrl+I**: type, documentation and any problem there |
-| Go to definition | **F12**; **Ctrl+F12** implementation; *Code* menu: declaration, type definition. Several targets → a list with preview (Esc returns) |
+| Go to definition | **F12**, or **Ctrl+click** with `"editor.ctrl_click": "definition"` (holding Ctrl then underlines the name under the mouse); **Ctrl+F12** implementation; *Code* menu: declaration, type definition. Several targets → a list with preview (Esc returns). PHP, Twig, HTML, CSS / SCSS and JavaScript also work without a server ([built-in go to definition](php-web.md#go-to-definition-ctrlclick)) |
 | Find references | **Shift+F12** — a list of every use, previewed as you move through it |
 | Rename | **F2** — renames everywhere; when it changes more than one file the [Edit Preview](#edit-preview) shows the changes first; each open tab changes in one undo step, other files of the project are edited on disk (see [edits from the servers](#edits-from-the-servers)) |
 | Format | **Shift+Alt+F** whole file (ruff); *LSP: Format Selection* for the selected lines |

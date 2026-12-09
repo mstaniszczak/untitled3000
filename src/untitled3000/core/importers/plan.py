@@ -376,7 +376,7 @@ def build_plan(
             sconv = convert_settings(obj, per_syntax=True)
             plan.skipped.setdefault(f"{stem} settings", []).extend(sconv.skipped)
             spath = targets.syntax_dir / f"{sid}.jsonc"
-            pending = syntax_changes.get(spath)  # e.g. JavaScript and TypeScript → javascript
+            pending = syntax_changes.get(spath)  # e.g. JavaScript and JSX → javascript
             sbefore = pending.before if pending else _read(spath)
             stext = pending.after if pending else (sbefore or DEFAULT_SETTINGS_TEMPLATE)
             slines: list[str] = []

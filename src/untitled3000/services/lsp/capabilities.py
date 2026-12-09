@@ -207,15 +207,32 @@ def initialize_params(
     initialization_options: Any = None,
     process_id: int | None = None,
     single_file: bool = False,
+    pull_diagnostics: bool = False,
 ) -> T.InitializeParams:
     """``single_file``: no workspace (``rootUri`` / ``workspaceFolders`` null, the spec's
     "no folder open"): the server works on the open documents only — for loose files in a
-    folder too broad to index, such as the home folder (``core.paths.is_broad_folder``)."""
+    folder too broad to index, such as the home folder (``core.paths.is_broad_folder``).
+
+    ``pull_diagnostics``: announce ``textDocument/diagnostic`` (and the server's refresh
+    request) — only to servers configured for it: a server that can do both, such as
+    basedpyright, stops publishing the diagnostics of files that are not open when the client
+    can pull."""
+    caps = client_capabilities()
+    if pull_diagnostics:
+        caps.setdefault("textDocument", {})["diagnostic"] = {
+            "dynamicRegistration": False,
+            "relatedDocumentSupport": False,
+            "relatedInformation": True,
+            "tagSupport": {"valueSet": [T.DiagnosticTag.Unnecessary, T.DiagnosticTag.Deprecated]},
+            "codeDescriptionSupport": True,
+            "dataSupport": True,
+        }
+        caps.setdefault("workspace", {})["diagnostics"] = {"refreshSupport": True}
     params: T.InitializeParams = {
         "processId": os.getpid() if process_id is None else process_id,
         "clientInfo": {"name": "Untitled 3000", "version": __version__},
         "rootUri": None if single_file else path_to_uri(root),
-        "capabilities": client_capabilities(),
+        "capabilities": caps,
         "trace": "off",
         "workspaceFolders": None if single_file else workspace_folders(root),
     }

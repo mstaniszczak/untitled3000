@@ -230,6 +230,8 @@ def hover_expression(line: str, col: int) -> tuple[str, int, int] | None:
         if line[j].isdigit():
             break
         left = j
+    if left > 0 and line[left - 1] == "$":  # PHP: the sigil is part of the name ($total)
+        left -= 1
     expr = line[left:end]
     if expr in _KEYWORDS:
         return None
@@ -240,12 +242,13 @@ _KEYWORDS = frozenset(keyword.kwlist)
 
 _NAME = r"[^\W\d]\w*"
 _INDEX = rf"""\[\s*(?:-?\d+|{_NAME}|'[^'\\\n]*'|"[^"\\\n]*")\s*\]"""
-_HOVERABLE = re.compile(rf"{_NAME}(?:\s*(?:\.|->)\s*{_NAME}|\s*{_INDEX})*")
+_HOVERABLE = re.compile(rf"\$?{_NAME}(?:\s*(?:\.|->)\s*{_NAME}|\s*{_INDEX})*")
 
 
 def hoverable_selection(text: str) -> bool:
     """A selection the hover may evaluate in the debuggee: a name, attributes and simple
-    indexes (``a``, ``self.items[0]``, ``d["key"]``, ``p->next``, ``rows[i].name``). Never
+    indexes (``a``, ``self.items[0]``, ``d["key"]``, ``p->next``, ``rows[i].name``, PHP's
+    ``$this->items``). Never
     calls, operators or assignments: hovering must not run code the user only selected
     (``os.remove(x)``, ``q.pop()``)."""
     text = text.strip()

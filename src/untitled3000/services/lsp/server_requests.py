@@ -1,6 +1,8 @@
 """Requests language servers send to the editor (``workspace/applyEdit``,
-``window/showMessageRequest``), see :class:`~untitled3000.services.lsp.manager.LspManager`.
-They are answered by the UI through the event sink (a reply callback in the event)."""
+``window/showMessageRequest``, ``workspace/diagnostic/refresh``),
+see :class:`~untitled3000.services.lsp.manager.LspManager`. The first two are answered by
+the UI through the event sink (a reply callback in the event); a refresh asks the server
+again for its diagnostics (:mod:`~untitled3000.services.lsp.pull`)."""
 
 from __future__ import annotations
 
@@ -24,7 +26,9 @@ log = logging.getLogger(__name__)
 
 class ServerRequests:
     """Answers the server-initiated requests of one project's manager: ``doc`` looks an open
-    document up by URI, ``emit`` hands an event to the sink, ``pos`` converts positions."""
+    document up by URI, ``emit`` hands an event to the sink, ``pos`` converts positions,
+    ``refresh_diagnostics`` asks a server again for the diagnostics of its open documents
+    (a no-op for servers whose diagnostics are not pulled)."""
 
     def __init__(
         self,
@@ -33,14 +37,19 @@ class ServerRequests:
         emit: Callable[[LspEvent], None],
         doc: Callable[[str], Doc | None],
         pos: Positions,
+        refresh_diagnostics: Callable[[Server, LanguageClient], None] = lambda srv, c: None,
     ) -> None:
         self._loop = loop
         self._emit = emit
         self._doc = doc
         self._pos = pos
+        self._refresh_diagnostics = refresh_diagnostics
 
     async def handle(self, srv: Server, client: LanguageClient, method: str, params: Any) -> Any:
         """Answer a request ``client`` (the running client of ``srv``) sent to us."""
+        if method == "workspace/diagnostic/refresh":
+            self._refresh_diagnostics(srv, client)
+            return None
         if method == "workspace/applyEdit":
             return await self._apply_edit(srv, client, cast(T.ApplyWorkspaceEditParams, params))
         if method == "window/showMessageRequest":

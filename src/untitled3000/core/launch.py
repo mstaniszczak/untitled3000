@@ -80,6 +80,11 @@ KNOWN_KEYS = frozenset(
 )
 # C/C++ adapters (services/dap/native.py): attach by "pid" / gdb "target", checked there
 NATIVE_TYPES = frozenset({"lldb-dap", "gdb"})
+# PHP / Node.js adapters (services/dap/web.py): "php" without "program" listens for Xdebug,
+# a "node" attach has a default port; checked there
+WEB_TYPES = frozenset({"php", "node"})
+XDEBUG_PORT = 9003
+NODE_INSPECT_PORT = 9229
 DEFAULT_ATTACH_HOST = "localhost"
 DEFAULT_ATTACH_PORT = 5678
 
@@ -365,8 +370,12 @@ def _config_from_json(
     if request == "launch":
         if program and module:
             raise _KeyError("module", 'give either "program" or "module", not both')
-        if not program and not module and not pytest:
+        if not program and not module and not pytest and typ != "php":
             raise _KeyError(None, 'a "launch" configuration needs "program" or "module"')
+        if typ in WEB_TYPES and raw.get("port") is not None:
+            port = raw["port"]  # where the bridge listens for Xdebug
+            if not _is_int(port) or not 0 < port < 65536:
+                raise _KeyError("port", "invalid port")
     else:
         connect = raw.get("connect")
         if connect is not None:
@@ -377,7 +386,7 @@ def _config_from_json(
             h, p = raw.get("host", DEFAULT_ATTACH_HOST), raw.get("port")
         if not isinstance(h, str) or not h:
             raise _KeyError("connect", "the attach host must be a string")
-        if p is None and "processId" not in raw and typ not in NATIVE_TYPES:
+        if p is None and "processId" not in raw and typ not in NATIVE_TYPES | WEB_TYPES:
             raise _KeyError(None, 'an "attach" configuration needs "connect": {"port": …}')
         if p is not None and (not _is_int(p) or not 0 < p < 65536):
             raise _KeyError("connect" if connect is not None else "port", "invalid port")
@@ -549,12 +558,50 @@ def cpp_configs(root: Path | None) -> list[LaunchConfig]:
     ]
 
 
+def is_php_project(root: Path) -> bool:
+    return (root / "composer.json").is_file()
+
+
+def is_node_project(root: Path) -> bool:
+    return (root / "package.json").is_file()
+
+
+def php_configs() -> list[LaunchConfig]:
+    """The built-in PHP configurations (Xdebug): run the current script, and listen for
+    requests that a web server or ``bin/console`` start."""
+    return [
+        LaunchConfig("PHP: Current File", type="php", program="${file}", builtin=True),
+        LaunchConfig("PHP: Listen for Xdebug", type="php", port=XDEBUG_PORT, builtin=True),
+    ]
+
+
+def node_configs() -> list[LaunchConfig]:
+    """The built-in Node.js configurations: run the current script, attach to
+    ``node --inspect``."""
+    return [
+        LaunchConfig("Node: Current File", type="node", program="${file}", builtin=True),
+        LaunchConfig(
+            f"Node: Attach ({DEFAULT_ATTACH_HOST}:{NODE_INSPECT_PORT})",
+            type="node",
+            request="attach",
+            port=NODE_INSPECT_PORT,
+            builtin=True,
+        ),
+    ]
+
+
 def default_configs(root: Path | None = None) -> tuple[LaunchConfig, ...]:
-    """Built-in configurations used when the project has no ``launch.json`` (a C / C++
-    project, :func:`untitled3000.core.cpp.is_cpp_project`, gets :func:`cpp_configs` first)."""
+    """Built-in configurations used when the project has no ``launch.json``. What the project
+    is comes first: C / C++ (:func:`untitled3000.core.cpp.is_cpp_project`,
+    :func:`cpp_configs`), PHP (``composer.json``, :func:`php_configs`), Node.js
+    (``package.json``, :func:`node_configs`); the Python ones are always there."""
     from untitled3000.core.cpp import is_cpp_project
 
     out = cpp_configs(root) if root is not None and is_cpp_project(root) else []
+    if root is not None and is_php_project(root):
+        out += php_configs()
+    if root is not None and is_node_project(root):
+        out += node_configs()
     out += [
         LaunchConfig("Python: Current File", program="${file}", builtin=True),
         LaunchConfig(
@@ -617,20 +664,61 @@ _CPP_STARTER = """
     // }},"""
 
 
+_PHP_STARTER = """
+    {{
+      "name": "PHP: Current File",
+      "type": "php", // Xdebug 3 (php: setting debug.php_path, else PATH)
+      "request": "launch",
+      "program": "${{file}}",
+      "args": [],
+      "cwd": "${{workspaceFolder}}",
+      // "runtimeArgs": ["-dmemory_limit=-1"],
+    }},
+    {{
+      "name": "PHP: Listen for Xdebug", // web requests, bin/console, PHPUnit …: no "program"
+      "type": "php",
+      "request": "launch",
+      "port": 9003, // = xdebug.client_port; PHP needs xdebug.mode=debug
+      // "hostname": "0.0.0.0", // listen on every interface (PHP in a container / VM)
+      // "pathMappings": {{"/var/www/html": "${{workspaceFolder}}"}}, // server path: local
+    }},"""
+
+_NODE_STARTER = """
+    {{
+      "name": "Node: Current File",
+      "type": "node", // node: setting debug.node_path, else PATH
+      "request": "launch",
+      "program": "${{file}}",
+      "args": [],
+      "cwd": "${{workspaceFolder}}",
+      // "runtimeArgs": ["--enable-source-maps"],
+    }},
+    {{
+      "name": "Node: Attach (localhost:9229)", // to "node --inspect app.js"
+      "type": "node",
+      "request": "attach",
+      "port": 9229,
+    }},"""
+
+
 def starter_text(root: Path | None = None) -> str:
     """A commented ``launch.json`` with the default configurations (for "create file")."""
     django = root is not None and (root / "manage.py").is_file()
     from untitled3000.core.cpp import guess_program, is_cpp_project
 
-    cpp = (
+    project = (
         _CPP_STARTER.format(program=guess_program(root))
         if root is not None and is_cpp_project(root)
         else ""
     )
+    if root is not None and is_php_project(root):
+        project += _PHP_STARTER.format()
+    if root is not None and is_node_project(root):
+        project += _NODE_STARTER.format()
     cpp_inputs = (
         """
     {"id": "pid", "description": "Process id to attach to", "default": ""},"""
-        if cpp
+        if root is not None and is_cpp_project(root)
         else ""
     )
     dj = (
@@ -651,7 +739,7 @@ def starter_text(root: Path | None = None) -> str:
 // ${{relativeFile}}, ${{env:NAME}}, ${{input:ID}} (asked when the configuration starts).
 // Interpreter: "python" if given, else the project's .venv / venv, else python on PATH.
 {{
-  "configurations": [{cpp}
+  "configurations": [{project}
     {{
       "name": "Python: Current File",
       "type": "python",

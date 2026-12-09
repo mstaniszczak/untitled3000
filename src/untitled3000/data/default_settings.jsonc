@@ -44,6 +44,7 @@
     "trim_trailing_whitespace_on_save": false, // remove spaces/tabs at line ends when saving
     "ensure_newline_at_eof_on_save": false, // add a final line break when saving if missing
     "multi_paste": "each", // with several carets: "each" pastes one clipboard line per caret when the counts match, "once" pastes everything at every caret
+    "ctrl_click": "add_caret", // what Ctrl+click on code does: "add_caret" = add a caret (as in Sublime Text; F12 goes to the definition); "definition" = go to the definition of the clicked name (like F12; holding Ctrl underlines it), Ctrl+Alt+click then adds a caret
   },
 
   "files": {
@@ -135,6 +136,7 @@
     "request_timeout_s": 10, // stop waiting for a language server's answer after this many seconds
     "auto_complete": true, // completions pop up while you type an identifier or after a trigger character such as "."; false = not while you type an identifier (a trigger character such as "." still opens it; Ctrl+Space always)
     "hover_delay_ms": 500, // show type / documentation when the mouse rests over code this long (0 = never; Ctrl+K Ctrl+I shows it at the caret)
+    "builtin_definitions": true, // go to definition (F12, Ctrl+click) also without a language server, or when it and the plugins find nothing: PHP classes / members / variables (Composer autoload), CSS classes and ids in Twig / HTML → the stylesheet, SCSS variables / mixins, JavaScript functions (the project's files are read; docs/user/php-web.md). Framework names — Symfony routes, Twig functions, templates, translation keys — come from plugins (Symfony Map)
     // --- language servers ---
     "servers": { // the language servers by name (add your own: "name": {"command": [...], "languages": [...]}); merged with the built-in servers field by field
       "basedpyright": {
@@ -169,6 +171,146 @@
         "settings": {}, // clangd has no workspace/configuration settings; per-project options go into a .clangd file
         "initialization_options": null, // passed to clangd as initializationOptions (lsp.clangd.fallback_flags is added here)
         "env": {}, // extra environment variables for clangd
+      },
+      "intelephense": {
+        "command": ["intelephense", "--stdio"], // PHP language server (completion, diagnostics, hover, go to definition, references, formatting; rename and a few more need a licence); runs on Node.js; looked up in a trusted project's node_modules/.bin, then on PATH
+        "languages": ["php"], // syntaxes this server is started for
+        "enabled": true, // false = never start intelephense (e.g. when you use phpactor instead)
+        "install": "npm install -g intelephense", // shown when the server is not found
+        "disabled_features": [], // features not to take from intelephense (see basedpyright's list)
+        "settings": { // intelephense's own settings (intelephense.*), e.g. {"intelephense": {"environment": {"phpVersion": "8.3.0"}}}
+          "intelephense": {
+            "files": {
+              "maxSize": 5000000, // larger PHP files are not indexed (bytes)
+            },
+          },
+        },
+        "initialization_options": null, // e.g. {"licenceKey": "…"} for intelephense premium
+        "env": {}, // extra environment variables for the server process
+      },
+      "phpactor": {
+        "command": ["phpactor", "language-server"], // free PHP language server, an alternative to intelephense: turn it on here and intelephense off; looked up in vendor/bin, then on PATH. Note: phpactor loads the project's Composer autoloader
+        "languages": ["php"], // syntaxes this server is started for
+        "enabled": false, // true = start phpactor (set lsp.servers.intelephense.enabled to false)
+        "trusted_only": true, // phpactor runs code of the project (its Composer autoloader): never started in a folder that is not trusted
+        "install": "composer global require phpactor/phpactor, or the phpactor.phar from https://phpactor.readthedocs.io", // shown when the server is not found
+        "disabled_features": [], // features not to take from phpactor
+        "settings": {}, // phpactor reads its settings from .phpactor.json in the project
+        "initialization_options": null, // phpactor configuration keys, e.g. {"language_server_phpstan.enabled": true}
+        "env": {}, // extra environment variables for the server process
+      },
+      "twiggy": {
+        "command": ["twiggy-language-server", "--stdio"], // Twig language server: completion of variables, functions, filters, routes and templates, go to definition of templates and blocks, hover; knows Symfony
+        "languages": ["twig"], // syntaxes this server is started for
+        "enabled": true, // false = never start twiggy
+        "install": "npm install -g twiggy-language-server", // shown when the server is not found
+        "disabled_features": [], // features not to take from twiggy
+        "settings": { // twiggy's own settings; it reads the routes, functions and globals of a Symfony app by running bin/console — only in a trusted folder (otherwise framework is "ignore")
+          "twiggy": {
+            "framework": "symfony", // "symfony", "craft", "twig" (plain Twig: set vanillaTwigEnvironmentPath) or "ignore"
+            "phpExecutable": "php", // the PHP that runs bin/console
+            "symfonyConsolePath": "./bin/console", // relative to the project
+          },
+        },
+        "initialization_options": null, // passed as initializationOptions when the server starts
+        "env": {}, // extra environment variables for the server process
+      },
+      "typescript": {
+        "command": ["tsc", "--lsp", "--stdio"], // TypeScript 7's own language server, also for JavaScript; the project's node_modules/.bin/tsc first, then PATH. For TypeScript 6 or older turn this off and typescript-language-server on
+        "languages": ["javascript", "typescript"], // syntaxes this server is started for (.jsx / .tsx files are announced as javascriptreact / typescriptreact)
+        "enabled": true, // false = never start the TypeScript server
+        "install": "npm install --save-dev typescript (7 or newer) in the project, or npm install -g typescript", // shown when the server is not found
+        "pull_diagnostics": true, // TypeScript 7 reports problems only when asked (textDocument/diagnostic); the editor asks after each pause in typing
+        "disabled_features": [], // features not to take from the TypeScript server
+        "settings": {}, // the server's own settings (workspace/configuration); the project's tsconfig.json / jsconfig.json decide the rest
+        "initialization_options": null, // passed as initializationOptions when the server starts
+        "env": {}, // extra environment variables for the server process
+      },
+      "typescript-language-server": {
+        "command": ["typescript-language-server", "--stdio"], // for projects on TypeScript 6 or older (it drives their tsserver); turn lsp.servers.typescript off when you turn this on
+        "languages": ["javascript", "typescript"], // syntaxes this server is started for
+        "enabled": false, // true = start it (set lsp.servers.typescript.enabled to false)
+        "trusted_only": true, // it runs the project's own tsserver (node_modules/typescript): never started in a folder that is not trusted
+        "install": "npm install -g typescript-language-server typescript@6", // shown when the server is not found
+        "disabled_features": [], // features not to take from typescript-language-server
+        "settings": {}, // the server's own settings (workspace/configuration)
+        "initialization_options": null, // e.g. {"tsserver": {"path": "…/node_modules/typescript/lib"}}
+        "env": {}, // extra environment variables for the server process
+      },
+      "css": {
+        "command": ["vscode-css-language-server", "--stdio"], // CSS, SCSS and Less: completion of properties and values, colours, diagnostics, go to definition of variables and mixins, formatting
+        "languages": ["css", "scss", "less"], // syntaxes this server is started for
+        "enabled": true, // false = never start the CSS server
+        "install": "npm install -g vscode-langservers-extracted", // shown when the server is not found
+        "disabled_features": [], // features not to take from the CSS server
+        "settings": { // the server's own settings: css.*, scss.*, less.* (e.g. "lint": {"emptyRules": "ignore"})
+          "css": {
+            "validate": true, // report CSS problems
+          },
+          "scss": {
+            "validate": true, // report SCSS problems
+          },
+          "less": {
+            "validate": true, // report Less problems
+          },
+        },
+        "initialization_options": { // passed as initializationOptions when the server starts
+          "provideFormatter": true, // the server formats (Shift+Alt+F)
+        },
+        "env": {}, // extra environment variables for the server process
+      },
+      "html": {
+        "command": ["vscode-html-language-server", "--stdio"], // HTML: completion of tags and attributes, CSS and JavaScript inside the page, formatting
+        "languages": ["html"], // syntaxes this server is started for
+        "enabled": true, // false = never start the HTML server
+        "install": "npm install -g vscode-langservers-extracted", // shown when the server is not found
+        "disabled_features": [], // features not to take from the HTML server
+        "settings": { // the server's own settings: html.*, css.*, javascript.*
+          "html": {
+            "validate": {
+              "scripts": true, // report problems in <script> blocks
+              "styles": true, // report problems in <style> blocks
+            },
+          },
+        },
+        "initialization_options": { // passed as initializationOptions when the server starts
+          "provideFormatter": true, // the server formats (Shift+Alt+F)
+          "embeddedLanguages": {
+            "css": true, // completion, hover … inside <style>
+            "javascript": true, // completion, hover … inside <script>
+          },
+        },
+        "env": {}, // extra environment variables for the server process
+      },
+      "json": {
+        "command": ["vscode-json-language-server", "--stdio"], // JSON: validation against JSON schemas (composer.json, package.json, tsconfig.json …), completion, hover, formatting; off by default: the editor's own settings files are checked by the editor
+        "languages": ["json"], // syntaxes this server is started for (.jsonc files are announced as jsonc)
+        "enabled": false, // true = start the JSON server; it downloads the schemas listed below from the network (getcomposer.org, json.schemastore.org …) when a matching file is opened
+        "install": "npm install -g vscode-langservers-extracted", // shown when the server is not found
+        "disabled_features": [], // features not to take from the JSON server
+        "settings": { // the server's own settings: json.*
+          "json": {
+            "validate": {
+              "enable": true, // check files against their schema
+            },
+            "format": {
+              "enable": true, // the server formats (Shift+Alt+F)
+            },
+            "schemas": [ // file name globs → schema (the server downloads it)
+              {"fileMatch": ["composer.json"], "url": "https://getcomposer.org/schema.json"},
+              {"fileMatch": ["package.json"], "url": "https://json.schemastore.org/package.json"},
+              {"fileMatch": ["tsconfig.json", "tsconfig.*.json"], "url": "https://json.schemastore.org/tsconfig.json"},
+              {"fileMatch": ["jsconfig.json"], "url": "https://json.schemastore.org/jsconfig.json"},
+              {"fileMatch": [".eslintrc", ".eslintrc.json"], "url": "https://json.schemastore.org/eslintrc.json"},
+              {"fileMatch": [".prettierrc", ".prettierrc.json"], "url": "https://json.schemastore.org/prettierrc.json"},
+            ],
+          },
+        },
+        "initialization_options": { // passed as initializationOptions when the server starts
+          "provideFormatter": true, // the server formats (Shift+Alt+F)
+          "handledSchemaProtocols": ["file", "http", "https"], // the server fetches http(s) schemas itself
+        },
+        "env": {}, // extra environment variables for the server process
       },
     },
     // --- C / C++ (clangd) --- (per project: "settings" in .untitled/project.json)
@@ -230,6 +372,8 @@
     "lldb_dap_path": "", // lldb-dap executable for launch configurations with "type": "lldb-dap"; empty = PATH, then the LLVM install folder (C:/Program Files/LLVM/bin, Homebrew llvm, Xcode)
     "lldb_python_dir": "", // Windows: folder with the python3XY.dll that LLVM's lldb is built against (LLVM 21: python310.dll from Python 3.10); empty = PATH and the usual Python install folders
     "gdb_path": "", // gdb executable for "type": "gdb" (GDB 14 or newer, built with Python; e.g. a cross gdb such as "xtensa-esp32-elf-gdb"); empty = gdb on PATH
+    "php_path": "", // php executable for launch configurations with "type": "php" that run a script (PHP with the Xdebug 3 extension); empty = php on PATH
+    "node_path": "", // node executable for launch configurations with "type": "node"; empty = node on PATH
     // --- Docker (debugging Python inside docker compose containers) ---
     "docker_port": 5678, // debugpy's port in the container for new Docker debug configurations; published on 127.0.0.1 with the same number (one-off pytest / script runs use the next one, 5679)
     "docker_start_timeout_s": 120, // after starting the debug container, wait this long for debugpy to listen in it (the first start may also build the image: that time does not count)

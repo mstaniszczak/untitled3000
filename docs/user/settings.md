@@ -52,8 +52,9 @@ layers' value as a whole.
 
 or one file per syntax: `%APPDATA%\Untitled3000\syntax\python.jsonc` (same format as a
 `"syntax"` entry). Syntax ids: see **View: Set Syntax…** (`python`, `json`, `markdown`,
-`yaml`, `toml`, `ini`, `html`, `xml`, `css`, `javascript`, `cpp`, `shell`, `batch`,
-`powershell`, `sql`, `makefile`, `diff`, `dockerfile`, `gitignore`, `plain`).
+`yaml`, `toml`, `ini`, `dotenv`, `html`, `twig`, `php`, `xml`, `css`, `scss`, `less`,
+`javascript`, `typescript`, `cpp`, `shell`, `batch`, `powershell`, `sql`, `makefile`, `diff`,
+`dockerfile`, `gitignore`, `plain`).
 `dockerfile` covers `Dockerfile`, `Containerfile`, `Dockerfile.*` (e.g. `Dockerfile.dev`)
 and `*.dockerfile`; compose files are YAML.
 

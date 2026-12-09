@@ -21,6 +21,31 @@ _JS_KEYWORDS = (
     "this throw try typeof var void while with yield of get set"
 )
 _JS_WORD2 = "true false null undefined NaN Infinity console window document"
+_TS_KEYWORDS = (
+    f"{_JS_KEYWORDS} abstract as asserts declare enum implements infer interface is keyof "
+    "module namespace override private protected public readonly satisfies type unique"
+)
+_TS_WORD2 = f"{_JS_WORD2} any bigint boolean never number object string symbol unknown"
+# PHP keywords for the HTML lexer's PHP part (lower case: the lexer matches them so)
+_PHP_KEYWORDS = (
+    "abstract and array as break callable case catch class clone const continue declare "
+    "default do echo else elseif empty enddeclare endfor endforeach endif endswitch endwhile "
+    "enum eval exit extends final finally fn for foreach function global goto if implements "
+    "include include_once instanceof insteadof interface isset list match namespace new or "
+    "print private protected public readonly require require_once return static switch throw "
+    "trait try unset use var while xor yield from self parent true false null int float bool "
+    "string void mixed never iterable object __class__ __dir__ __file__ __function__ __line__ "
+    "__method__ __namespace__ __trait__"
+)
+# Twig tags, tests and operators for the HTML lexer's template part (its Python keyword list)
+_TWIG_KEYWORDS = (
+    "apply autoescape block cache deprecated do embed endapply endautoescape endblock endcache "
+    "endembed endfor endif endmacro endsandbox endset endspaceless endverbatim endwith extends "
+    "flush for from if import include macro sandbox set spaceless use verbatim with "
+    "and or not in is b-and b-or b-xor matches starts ends with as only ignore missing "
+    "defined empty even odd iterable null none same divisible by true false loop _self "
+    "trans endtrans form_theme stimulus_controller"
+)
 _CPP_KEYWORDS = (
     "alignas alignof and asm auto bool break case catch char char8_t char16_t char32_t class "
     "concept const consteval constexpr constinit const_cast continue co_await co_return "
@@ -206,21 +231,45 @@ LEXERS["javascript"] = LexerDef(
     _C_STYLES,
     {"fold": "1", "fold.comment": "1", "lexer.cpp.backquoted.strings": "1"},
 )
-LEXERS["css"] = LexerDef(
-    "STC_LEX_CSS",
-    (),
-    {
-        "STC_CSS_DEFAULT": "default",
-        "STC_CSS_COMMENT": "comment",
-        "STC_CSS_TAG": "tag",
-        "STC_CSS_CLASS": "class",
-        "STC_CSS_IDENTIFIER": "attribute",
-        "STC_CSS_VALUE": "string",
-        "STC_CSS_OPERATOR": "operator",
-        "STC_CSS_DOUBLESTRING": "string",
-        "STC_CSS_SINGLESTRING": "string",
-    },
-    {"fold": "1"},
+LEXERS["typescript"] = LexerDef(
+    "STC_LEX_CPP",
+    (_TS_KEYWORDS, _TS_WORD2),
+    _C_STYLES,
+    {"fold": "1", "fold.comment": "1", "lexer.cpp.backquoted.strings": "1"},
+)
+_CSS_STYLES = {
+    "STC_CSS_DEFAULT": "default",
+    "STC_CSS_COMMENT": "comment",
+    "STC_CSS_TAG": "tag",
+    "STC_CSS_CLASS": "class",
+    "STC_CSS_ID": "class",
+    "STC_CSS_IDENTIFIER": "attribute",
+    "STC_CSS_IDENTIFIER2": "attribute",
+    "STC_CSS_IDENTIFIER3": "attribute",
+    "STC_CSS_EXTENDED_IDENTIFIER": "attribute",
+    "STC_CSS_UNKNOWN_IDENTIFIER": "attribute",  # no property lists: every property is "unknown"
+    "STC_CSS_ATTRIBUTE": "attribute",
+    "STC_CSS_PSEUDOCLASS": "keyword2",
+    "STC_CSS_UNKNOWN_PSEUDOCLASS": "keyword2",
+    "STC_CSS_PSEUDOELEMENT": "keyword2",
+    "STC_CSS_EXTENDED_PSEUDOCLASS": "keyword2",
+    "STC_CSS_EXTENDED_PSEUDOELEMENT": "keyword2",
+    "STC_CSS_VALUE": "string",
+    "STC_CSS_OPERATOR": "operator",
+    "STC_CSS_DOUBLESTRING": "string",
+    "STC_CSS_SINGLESTRING": "string",
+    "STC_CSS_IMPORTANT": "keyword",
+    "STC_CSS_DIRECTIVE": "keyword",  # @media, @import, @mixin, @include …
+    "STC_CSS_VARIABLE": "identifier.variable",  # $name (SCSS), @name (Less)
+    "STC_CSS_GROUP_RULE": "keyword",
+}
+LEXERS["css"] = LexerDef("STC_LEX_CSS", (), _CSS_STYLES, {"fold": "1"})
+# the CSS lexer knows SCSS and Less: nesting, variables, // comments
+LEXERS["scss"] = LexerDef(
+    "STC_LEX_CSS", (), _CSS_STYLES, {"fold": "1", "lexer.css.scss.language": "1"}
+)
+LEXERS["less"] = LexerDef(
+    "STC_LEX_CSS", (), _CSS_STYLES, {"fold": "1", "lexer.css.less.language": "1"}
 )
 _HTML_STYLES = {
     "STC_H_DEFAULT": "default",
@@ -237,8 +286,84 @@ _HTML_STYLES = {
     "STC_H_XMLSTART": "tag",
     "STC_H_XMLEND": "tag",
     "STC_H_CDATA": "string",
+    "STC_H_SGML_DEFAULT": "tag",  # <!DOCTYPE html>
+    "STC_H_SGML_COMMAND": "tag",
+    "STC_H_QUESTION": "preprocessor",  # <?php, <?=, ?>
+    "STC_H_ASP": "preprocessor",  # Twig's {{ }} / {% %} delimiters
+    "STC_H_ASPAT": "preprocessor",
+    "STC_H_VALUE": "string",
+    # <script> blocks (and JavaScript inside attributes)
+    "STC_HJ_START": "default",
+    "STC_HJ_DEFAULT": "default",
+    "STC_HJ_COMMENT": "comment",
+    "STC_HJ_COMMENTLINE": "comment",
+    "STC_HJ_COMMENTDOC": "docstring",
+    "STC_HJ_NUMBER": "number",
+    "STC_HJ_WORD": "default",
+    "STC_HJ_KEYWORD": "keyword",
+    "STC_HJ_DOUBLESTRING": "string",
+    "STC_HJ_SINGLESTRING": "string",
+    "STC_HJ_TEMPLATELITERAL": "string",
+    "STC_HJ_SYMBOLS": "operator",
+    "STC_HJ_STRINGEOL": "invalid",
+    "STC_HJ_REGEX": "regex",
 }
-LEXERS["html"] = LexerDef("STC_LEX_HTML", (), _HTML_STYLES, {"fold": "1", "fold.html": "1"})
+# PHP between <?php and ?>
+_PHP_STYLES = {
+    "STC_HPHP_DEFAULT": "default",
+    "STC_HPHP_HSTRING": "string",
+    "STC_HPHP_SIMPLESTRING": "string",
+    "STC_HPHP_WORD": "keyword",
+    "STC_HPHP_NUMBER": "number",
+    "STC_HPHP_VARIABLE": "identifier.variable",
+    "STC_HPHP_HSTRING_VARIABLE": "identifier.variable",
+    "STC_HPHP_COMPLEX_VARIABLE": "identifier.variable",
+    "STC_HPHP_COMMENT": "comment",
+    "STC_HPHP_COMMENTLINE": "comment",
+    "STC_HPHP_OPERATOR": "operator",
+}
+# Template code ({{ … }}, {% … %}): the HTML lexer's Django mode styles it as Python
+_TEMPLATE_STYLES = {
+    f"STC_{prefix}_{name}": scope
+    for prefix in ("HP", "HPA")
+    for name, scope in {
+        "START": "default",
+        "DEFAULT": "default",
+        "COMMENTLINE": "comment",
+        "NUMBER": "number",
+        "STRING": "string",
+        "CHARACTER": "string",
+        "WORD": "keyword",
+        "TRIPLE": "string",
+        "TRIPLEDOUBLE": "string",
+        "CLASSNAME": "class",
+        "DEFNAME": "function",
+        "OPERATOR": "operator",
+        "IDENTIFIER": "identifier",
+    }.items()
+}
+_HTML_PROPS = {"fold": "1", "fold.html": "1"}
+# the HTML lexer's keyword lists: 0 HTML (empty: no tag is "unknown"), 1 JavaScript,
+# 2 VBScript, 3 Python (Twig in Django mode), 4 PHP, 5 SGML (<!DOCTYPE …>)
+_SGML = "DOCTYPE doctype"
+LEXERS["html"] = LexerDef(
+    "STC_LEX_HTML",
+    ("", _JS_KEYWORDS, "", "", "", _SGML),
+    {**_HTML_STYLES, **_PHP_STYLES},
+    _HTML_PROPS,
+)
+LEXERS["php"] = LexerDef(
+    "STC_LEX_HTML",
+    ("", _JS_KEYWORDS, "", "", _PHP_KEYWORDS, _SGML),
+    {**_HTML_STYLES, **_PHP_STYLES},
+    {**_HTML_PROPS, "fold.html.preprocessor": "1", "fold.hypertext.comment": "1"},
+)
+LEXERS["twig"] = LexerDef(
+    "STC_LEX_HTML",
+    ("", _JS_KEYWORDS, "", _TWIG_KEYWORDS, "", _SGML),
+    {**_HTML_STYLES, **_TEMPLATE_STYLES},
+    {**_HTML_PROPS, "lexer.html.django": "1"},
+)
 LEXERS["xml"] = LexerDef("STC_LEX_XML", (), _HTML_STYLES, {"fold": "1", "fold.html": "1"})
 LEXERS["shell"] = LexerDef(
     "STC_LEX_BASH",
@@ -277,6 +402,7 @@ LEXERS["dockerfile"] = LexerDef(
     LEXERS["shell"].styles,
     {"fold": "0"},
 )
+LEXERS["dotenv"] = LexerDef("STC_LEX_PROPERTIES", (), LEXERS["ini"].styles)
 LEXERS["toml"] = LexerDef("STC_LEX_TOML", ("true false",), {}, {"fold": "1"})
 LEXERS["makefile"] = LexerDef("STC_LEX_MAKEFILE", (), {})
 LEXERS["batch"] = LexerDef("STC_LEX_BATCH", (), {})

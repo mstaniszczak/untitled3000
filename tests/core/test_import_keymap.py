@@ -75,7 +75,12 @@ def test_unsupported_keys(key: str) -> None:
         ([{"key": "auto_complete_visible"}], "completion_visible"),
         ([{"key": "selector", "operand": "source.python"}], "syntax == 'python'"),
         ([{"key": "selector", "operand": "source.python.django"}], "syntax == 'python'"),
-        ([{"key": "selector", "operand": "source.js, source.ts"}], "syntax == 'javascript'"),
+        ([{"key": "selector", "operand": "source.js, source.jsx"}], "syntax == 'javascript'"),
+        (
+            [{"key": "selector", "operand": "source.js, source.ts"}],
+            "(syntax == 'javascript' || syntax == 'typescript')",
+        ),
+        ([{"key": "selector", "operand": "text.html.twig"}], "syntax == 'twig'"),
         (
             [{"key": "selector", "operand": "source.python | text.html.markdown"}],
             "(syntax == 'python' || syntax == 'markdown')",

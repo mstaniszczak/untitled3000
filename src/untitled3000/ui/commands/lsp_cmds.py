@@ -42,8 +42,11 @@ def hover(ctx: CommandContext) -> None:
 @commands.command("lsp.goto_definition", title="LSP: Go to Definition", kind="text")
 def goto_definition(ctx: CommandContext) -> None:
     """Jump to where the symbol at the caret is defined (several places → a list with
-    preview). Plugins' definition providers add their targets — also in files without a
-    language server."""
+    preview; Ctrl+click does the same with `"editor.ctrl_click": "definition"`). Plugins'
+    definition providers add their targets — also in files without a language server.
+    When neither finds anything (or there is no server), the built-in lookup reads the
+    project: PHP, CSS classes and JavaScript functions in HTML / Twig, CSS / SCSS and
+    JavaScript (`lsp.builtin_definitions`)."""
     if ctx.view is not None:
         _features(ctx).goto(ctx.view, "definition")
 

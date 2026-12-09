@@ -210,6 +210,60 @@ def test_profile_picker(term: Any, u3k: Any) -> None:
     assert pump(lambda: any(t.profile and t.profile.id == "once" for t in term.terminals.values()))
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in npm is a shell script")
+def test_run_project_script_starts_the_package_manager(
+    term: Any, u3k: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "web"
+    root.mkdir()
+    (root / "package.json").write_text(
+        '{"scripts": {"build": "encore production", "dev": "encore dev --watch"}}', "utf-8"
+    )
+    (root / "composer.json").write_text(
+        '{"scripts": {"post-install-cmd": ["@auto-scripts"], "lint": "phpstan analyse"}}', "utf-8"
+    )
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for tool in ("npm", "composer"):
+        exe = bin_dir / tool
+        exe.write_text(f'#!/bin/sh\necho "{tool} got: $* in $(pwd)"\n', "utf-8")
+        exe.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    u3k.workspace.load(root)
+    wait_project(u3k)
+
+    u3k.run_command("terminal.run_script")
+    panel = u3k.palette
+    assert pump(lambda: panel is not None and panel.IsShown())
+    assert [it.text for it in panel.items] == [
+        "npm run build",
+        "npm run dev",
+        "composer run-script lint",  # Composer's own event hooks are not offered
+    ]
+    assert panel.items[0].detail == "encore production"
+    panel._accept()
+    assert pump(lambda: term.current() is not None)
+    t: Any = term.current()
+    assert pump(lambda: t.state == "exited", timeout=15), (t.state, t.error)
+    assert f"npm got: run build in {normalize_path(root)}" in t.process.transcript
+    assert t.label == "npm run build" and t.id in term.terminals  # the output is kept
+
+    u3k.run_command("terminal.run_script", {"name": "lint"})
+    assert pump(lambda: term.current() is not t)
+    t2: Any = term.current()
+    assert pump(lambda: t2.state == "exited", timeout=15), (t2.state, t2.error)
+    assert "composer got: run-script lint" in t2.process.transcript
+
+    # a script is a program the project chose: not in a folder that is not trusted
+    u3k.app.trust.store.untrust(root)
+    count = len(term.terminals)
+    said: list[str] = []
+    monkeypatch.setattr(u3k, "set_status_message", lambda text, *a, **k: said.append(text))
+    u3k.run_command("terminal.run_script", {"name": "build"})
+    assert len(term.terminals) == count
+    assert said == ["Run Project Script: this folder is not trusted"]
+
+
 def test_park_and_resume_keep_the_process_alive(term: Any, u3k: Any, tmp_path: Path) -> None:
     a, b = tmp_path / "pa", tmp_path / "pb"
     a.mkdir()

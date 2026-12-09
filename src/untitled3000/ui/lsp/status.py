@@ -121,6 +121,8 @@ def details_text(
             lines.append(f"  last error: {msg.splitlines()[-1]}")
         elif msg and d.state == "missing":
             lines.append(f"  not installed: {msg.splitlines()[-1]}")
+        elif msg and d.state == "stopped" and d.gave_up:
+            lines.append(f"  not started: {msg.splitlines()[-1]}")
         for p in progress:
             if p.server == d.name:
                 parts = [x for x in (p.title, p.message) if x]

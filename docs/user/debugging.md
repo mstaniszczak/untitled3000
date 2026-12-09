@@ -2,8 +2,9 @@
 
 Untitled 3000 debugs Python programs with **debugpy**, which comes with the editor — your
 project does not need to install it. C and C++ programs are debugged with **lldb-dap** (or
-gdb): see [C and C++](cpp.md#debugging); everything below about breakpoints, panes and keys
-applies to them too. The program runs with your project's Python (see
+gdb): see [C and C++](cpp.md#debugging); PHP (Xdebug) and Node.js with adapters that are
+part of the editor: see [PHP and web projects](php-web.md#debugging). Everything below about
+breakpoints, panes and keys applies to them too. The program runs with your project's Python (see
 "Which Python?" below). Everything is in the **Debug** menu; the keys are the ones VS Code
 uses.
 
@@ -135,6 +136,9 @@ these built-in ones:
 In a C / C++ project (a `CMakeLists.txt`, `compile_commands.json` or C / C++ sources) two
 more come first: *C++: Launch program (lldb-dap)* (asks for the program) and *C++: Attach
 to process (lldb-dap)* (asks for the process id) — see [C and C++](cpp.md#debugging).
+A project with a `composer.json` gets *PHP: Current File* and *PHP: Listen for Xdebug*, one
+with a `package.json` *Node: Current File* and *Node: Attach (localhost:9229)* — see
+[PHP and web projects](php-web.md#debugging).
 
 To define your own, run **Debug → Open launch.json**: it creates `.untitled/launch.json` in
 the project folder with the built-in configurations (commented) and opens it. It is JSON
@@ -307,7 +311,8 @@ See the `debug` section in the [settings reference](reference/settings.md):
 `debug.save_before_start`, `debug.open_panes_on_start`, `debug.focus_on_stop`,
 `debug.breakpoint_margin`, `debug.hover`, `debug.console_max_lines`,
 `debug.adapter_timeout_s`, `debug.request_timeout_s`; C / C++: `debug.lldb_dap_path`,
-`debug.lldb_python_dir`, `debug.gdb_path`; Docker: `debug.docker_port`,
+`debug.lldb_python_dir`, `debug.gdb_path`; PHP / Node.js: `debug.php_path`,
+`debug.node_path`; Docker: `debug.docker_port`,
 `debug.docker_start_timeout_s`, `debug.docker_after_stop`.
 
 ## Sessions started by plugins
@@ -327,4 +332,6 @@ Debugging child processes (`multiprocessing`, Django's auto-reloader — hence
 function breakpoints in the UI, an expandable tree for results in the Debug Console,
 disassembly (sources without a file are shown read-only — e.g. libraries inside a
 container), a task system (only a
-configuration's `"build"` command, see [C and C++](cpp.md#debugging)).
+configuration's `"build"` command, see [C and C++](cpp.md#debugging)). PHP and Node.js: source
+maps, worker threads, pausing a running PHP script (see
+[PHP and web projects](php-web.md#debugging)).

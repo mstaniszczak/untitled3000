@@ -79,6 +79,52 @@ def new(ctx: CommandContext, profile: str | None = None) -> None:
     )
 
 
+@COMMANDS.command("terminal.run_script", title="Terminal: Run Project Script…")
+def run_script(ctx: CommandContext, name: str | None = None, runner: str | None = None) -> None:
+    """Run one of the project's scripts in a new terminal: pick it from the ``"scripts"``
+    of ``package.json`` (run with the project's package manager: npm, pnpm, yarn or bun)
+    and of ``composer.json`` (``composer run-script``). The tab keeps the output when the
+    script ends. Only in a trusted folder: a script is a program the project chose."""
+    from untitled3000.core.project_scripts import Script, read_scripts
+    from untitled3000.core.terminal_profiles import Profile
+    from untitled3000.ui.palette import QuickItem
+
+    w = ctx.window
+    root = w.project_root
+    if root is None:
+        w.set_status_message("Run Project Script: open a project folder first")
+        return
+    if not w.app.trust.is_trusted(root):
+        w.set_status_message("Run Project Script: this folder is not trusted")
+        return
+    scripts = read_scripts(root)
+    if not scripts:
+        w.set_status_message("No scripts in package.json or composer.json")
+        return
+
+    def start(script: Script) -> None:
+        profile = Profile(
+            f"script:{script.runner}:{script.name}",
+            script.title,
+            command=(script.argv[0],),
+            args=script.argv[1:],
+        )
+        _term(ctx).new_terminal(profile=profile, root=root, close_on_exit="never")
+
+    if name:
+        wanted = [s for s in scripts if s.name == name and runner in (None, "", s.runner)]
+        if wanted:
+            start(wanted[0])
+        else:
+            w.set_status_message(f"No project script {name!r}")
+        return
+    w.quick_panel().show(
+        [QuickItem(s.title, payload=s, detail=s.detail) for s in scripts],
+        lambda it: start(it.payload),
+        placeholder="Run project script…",
+    )
+
+
 @COMMANDS.command("terminal.new_default", title="Terminal: New Terminal (Default Profile)")
 def new_default(ctx: CommandContext) -> None:
     """Start a new terminal with the project's default profile (``.untitled/project.json``

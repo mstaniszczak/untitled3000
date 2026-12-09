@@ -23,6 +23,14 @@ class SyntaxDef:
     #: lower-case globs for names that neither ``filenames`` nor a known extension match
     #: (``dockerfile.*`` → ``Dockerfile.dev``); matched case-insensitively
     patterns: tuple[str, ...] = ()
+    #: ``(extension, LSP language id)``: files of this syntax a language server knows as
+    #: another language (``.c`` files of the one C/C++ syntax are ``c``); others are the id
+    lsp_ids: tuple[tuple[str, str], ...] = ()
+
+    def lsp_language_id(self, name: str) -> str:
+        """The LSP ``languageId`` of the file ``name`` (a path or URI) of this syntax."""
+        ext = PurePath(name).suffix.lower().lstrip(".")
+        return next((lid for e, lid in self.lsp_ids if e == ext), self.id)
 
 
 SYNTAXES: tuple[SyntaxDef, ...] = (
@@ -31,26 +39,59 @@ SYNTAXES: tuple[SyntaxDef, ...] = (
     SyntaxDef(
         "json",
         "JSON",
-        ("json", "jsonc", "sublime-settings", "sublime-keymap", "code-workspace"),
-        (".babelrc",),
+        ("json", "jsonc", "json5", "sublime-settings", "sublime-keymap", "code-workspace"),
+        (".babelrc", ".eslintrc", ".prettierrc", ".stylelintrc", "composer.lock", "symfony.lock"),
         "//",
         ("/*", "*/"),
+        lsp_ids=(("jsonc", "jsonc"),),  # JSON with comments
     ),
     SyntaxDef("markdown", "Markdown", ("md", "markdown", "mdown"), (), None, ("<!--", "-->")),
     SyntaxDef("toml", "TOML", ("toml",), ("Pipfile",), "#"),
-    SyntaxDef("yaml", "YAML", ("yaml", "yml"), (), "#"),
+    # NEON (PHPStan's phpstan.neon) is close enough to YAML for colours and comments
+    SyntaxDef("yaml", "YAML", ("yaml", "yml", "neon"), (), "#"),
     SyntaxDef(
         "ini",
         "INI",
         ("ini", "cfg", "conf", "properties", "editorconfig"),
-        (".editorconfig", ".gitconfig"),
+        (".editorconfig", ".gitconfig", ".npmrc"),
         ";",
     ),
+    # .env, .env.local, .env.test … (Symfony, Laravel, Node): KEY=value with # comments
+    SyntaxDef("dotenv", "Dotenv", ("env",), (".env",), "#", patterns=(".env.*",)),
     SyntaxDef("html", "HTML", ("html", "htm", "xhtml", "jinja", "j2"), (), None, ("<!--", "-->")),
-    SyntaxDef("xml", "XML", ("xml", "xsd", "xsl", "svg", "csproj"), (), None, ("<!--", "-->")),
-    SyntaxDef("css", "CSS", ("css", "scss", "less"), (), None, ("/*", "*/")),
+    # Twig templates (Symfony): HTML with {{ … }}, {% … %} and {# … #}; also *.html.twig
+    SyntaxDef("twig", "Twig", ("twig",), (), None, ("{#", "#}")),
+    # PHP files: HTML outside <?php … ?>, PHP inside
+    SyntaxDef("php", "PHP", ("php", "phtml", "php8", "phpt"), (), "//", ("/*", "*/")),
     SyntaxDef(
-        "javascript", "JavaScript", ("js", "mjs", "cjs", "jsx", "ts", "tsx"), (), "//", ("/*", "*/")
+        "xml",
+        "XML",
+        ("xml", "xsd", "xsl", "svg", "csproj", "xlf", "xliff"),
+        (),
+        None,
+        ("<!--", "-->"),
+        patterns=("*.xml.dist",),  # phpunit.xml.dist, phpcs.xml.dist
+    ),
+    SyntaxDef("css", "CSS", ("css",), (), None, ("/*", "*/")),
+    SyntaxDef("scss", "SCSS", ("scss",), (), "//", ("/*", "*/")),
+    SyntaxDef("less", "Less", ("less",), (), "//", ("/*", "*/")),
+    SyntaxDef(
+        "javascript",
+        "JavaScript",
+        ("js", "mjs", "cjs", "jsx"),
+        (),
+        "//",
+        ("/*", "*/"),
+        lsp_ids=(("jsx", "javascriptreact"),),
+    ),
+    SyntaxDef(
+        "typescript",
+        "TypeScript",
+        ("ts", "mts", "cts", "tsx"),
+        (),
+        "//",
+        ("/*", "*/"),
+        lsp_ids=(("tsx", "typescriptreact"),),
     ),
     SyntaxDef(
         "cpp",
@@ -59,6 +100,7 @@ SYNTAXES: tuple[SyntaxDef, ...] = (
         (),
         "//",
         ("/*", "*/"),
+        lsp_ids=(("c", "c"),),
     ),
     SyntaxDef("shell", "Shell", ("sh", "bash", "zsh"), (".bashrc", ".profile"), "#"),
     SyntaxDef("batch", "Batch", ("bat", "cmd"), (), "REM"),

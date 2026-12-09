@@ -551,9 +551,12 @@ class TerminalManager:
         title: str = "",
         close_on_exit: str | None = None,
         options: dict[str, Any] | None = None,
+        profile: Profile | None = None,
     ) -> Terminal | None:
         """Start a terminal with ``profile_id`` (default: the project's default profile, or
         its Claude Code profile with ``claude``) in ``folder`` (default: the project).
+        ``profile`` is a profile made for this one terminal (a command to run: it is not in
+        ``terminal.profiles`` and wins over ``profile_id``).
 
         ``title`` replaces the profile's name on the tab, ``close_on_exit`` the setting
         ``terminal.close_on_exit`` (``"never"`` keeps a command's output), ``options`` go
@@ -574,7 +577,10 @@ class TerminalManager:
             close_on_exit=close_on_exit,
             options=dict(options or {}),
         )
-        if profile_id is not None:
+        if profile is not None:
+            profile_id = profile.id
+            t.profile = profile
+        elif profile_id is not None:
             prof = self.profiles().get(profile_id)
             if prof is not None:
                 t.profile = prof
@@ -595,7 +601,7 @@ class TerminalManager:
             cols, rows = self._size_hint()
             view.call("create", tid, {"cols": cols, "rows": rows})
         self.refresh()
-        self._resolve(t, profile_id)
+        self._resolve(t, profile_id, profile)
         return t
 
     def start_claude(self, root: Path | None = _CURRENT, *, focus: bool = True) -> Terminal | None:
@@ -620,8 +626,10 @@ class TerminalManager:
                 return t.size
         return DEFAULT_SIZE
 
-    def _resolve(self, t: Terminal, profile_id: str | None) -> None:
+    def _resolve(self, t: Terminal, profile_id: str | None, one_off: Profile | None = None) -> None:
         profiles = self.profiles()
+        if one_off is not None:
+            profiles = {**profiles, one_off.id: one_off}
         user_default = str(self.setting("default_profile", "") or "")
         user_claude = str(self.setting("claude_profile", "claude") or "claude")
         env = dict(os.environ)

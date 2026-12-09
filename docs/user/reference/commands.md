@@ -341,7 +341,7 @@ Every feature is a named command. Run it from the command palette (**Ctrl+Shift+
 | `lsp.format_document` | LSP: Format Document | `Alt+Shift+F` |  | text | Format the whole file with the language server's formatter (e.g. ruff for Python). |
 | `lsp.format_selection` | LSP: Format Selection |  |  | text | Format only the selected lines (the whole file without a selection). |
 | `lsp.goto_declaration` | LSP: Go to Declaration |  |  | text | Jump to the declaration of the symbol at the caret (where the server distinguishes it from the definition). |
-| `lsp.goto_definition` | LSP: Go to Definition | `F12` |  | text | Jump to where the symbol at the caret is defined (several places → a list with preview). Plugins' definition providers add their targets — also in files without a language server. |
+| `lsp.goto_definition` | LSP: Go to Definition | `F12` |  | text | Jump to where the symbol at the caret is defined (several places → a list with preview; Ctrl+click does the same with `"editor.ctrl_click": "definition"`). Plugins' definition providers add their targets — also in files without a language server. When neither finds anything (or there is no server), the built-in lookup reads the project: PHP, CSS classes and JavaScript functions in HTML / Twig, CSS / SCSS and JavaScript (`lsp.builtin_definitions`). |
 | `lsp.goto_implementation` | LSP: Go to Implementation | `Ctrl+F12` |  | text | Jump to the implementations of the symbol at the caret (e.g. of an abstract method). |
 | `lsp.goto_type_definition` | LSP: Go to Type Definition |  |  | text | Jump to the definition of the type of the symbol at the caret. |
 | `lsp.hover` | LSP: Show Hover Info | `Ctrl+K, Ctrl+I` |  | text | Show the type / documentation of the symbol at the caret and any problem there (the same appears when the mouse rests over code; `lsp.hover_delay_ms`). Plugins' hover providers add their text — also in files without a language server. |
@@ -482,6 +482,7 @@ Every feature is a named command. Run it from the command palette (**Ctrl+Shift+
 | `terminal.new_powershell` | Terminal: New PowerShell |  |  | window | Start PowerShell in the project folder (PowerShell 7 ``pwsh.exe`` when installed, else Windows PowerShell). |
 | `terminal.new_shell` | Terminal: New Shell |  |  | window | Start your login shell (``$SHELL``) in the project folder (Linux, macOS). |
 | `terminal.new_wsl` | Terminal: New WSL |  |  | window | Start a WSL shell: for a project inside WSL in its own distribution and Linux folder, else the default distribution in the project folder. |
+| `terminal.run_script` | Terminal: Run Project Script… |  | `name`: str | None = `None`<br>`runner`: str | None = `None` | window | Run one of the project's scripts in a new terminal: pick it from the ``"scripts"`` of ``package.json`` (run with the project's package manager: npm, pnpm, yarn or bun) and of ``composer.json`` (``composer run-script``). The tab keeps the output when the script ends. Only in a trusted folder: a script is a program the project chose. |
 | `terminal.toggle` | Terminal: Toggle Terminal | `` Ctrl+` `` |  | window | Show the Terminal pane and put the keyboard focus into it (with ``terminal.start_on_show`` a project without a terminal gets one with its default profile); hide the pane when the terminal already has the focus. |
 
 ## `view.*`

@@ -22,6 +22,9 @@ class DebugSettings:
     lldb_dap_path: str = ""
     lldb_python_dir: str = ""  # folder with the python3XY.dll liblldb needs (Windows)
     gdb_path: str = ""
+    # PHP / Node.js (services/dap/web.py); "" = php / node on PATH
+    php_path: str = ""
+    node_path: str = ""
 
 
 def settings_from(get: Callable[[str, Any], Any]) -> DebugSettings:

@@ -29,9 +29,9 @@ DEFAULTS = default_tree_from_text((DATA / "default_settings.jsonc").read_text(en
 
 # a setting whose name says it may name a program, a command line, its environment or a folder
 _SHAPE = re.compile(
-    r"(^|\.)(path|[a-z_]*_path|[a-z_]*command[a-z_]*|args|[a-z_]*_args|env|[a-z_]*_env|"
-    r"env_[a-z_]*|[a-z_]*_dir|[a-z_]*driver[a-z_]*|program|interpreter|executable|"
-    r"[a-z_]*_root|profiles?)$"
+    r"(^|\.)(path|[a-z_]*_path|[a-zA-Z]*Path|[a-z_]*command[a-z_]*|args|[a-z_]*_args|env|"
+    r"[a-z_]*_env|env_[a-z_]*|[a-z_]*_dir|[a-z_]*driver[a-z_]*|program|interpreter|"
+    r"[a-zA-Z_]*[eE]xecutable|[a-z_]*_root|profiles?|install)$"
 )
 
 

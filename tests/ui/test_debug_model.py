@@ -37,6 +37,9 @@ def test_hover_expression_takes_the_dotted_name_up_to_the_mouse() -> None:
     assert hover_expression("if x:", 0) is None  # keyword
     assert hover_expression("zażółć = 1", 2) == ("zażółć", 0, 6)
     assert hover_expression("", 0) is None
+    php = "$sum = $this->items + $total;"
+    assert hover_expression(php, php.index("total")) == ("$total", 22, 28)
+    assert hover_expression(php, php.index("items"))[0] == "$this->items"  # type: ignore[index]
     assert hover_expression("a", 5) is None
 
 

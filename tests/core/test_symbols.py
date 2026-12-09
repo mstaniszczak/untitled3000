@@ -442,3 +442,24 @@ def test_outline_of_too_deeply_nested_source_falls_back_to_the_scan() -> None:
     text = "def f():\n    x = " + "(" * 5000 + ")" * 5000 + "\n"
     names = [s.name for s in python_outline(text)]
     assert names == ["f"]
+
+
+def test_outline_label_shows_signatures_types_and_values() -> None:
+    from untitled3000.core.symbols import Symbol, outline_label
+    from untitled3000.core.textpos import Pos, Span
+
+    sp = Span(Pos(0, 0), Pos(0, 1))
+    assert outline_label(Symbol("f", 12, sp, sp, "(a, b): int")) == "f(a, b): int"
+    assert outline_label(Symbol("p", 7, sp, sp, ": ?Foo")) == "p: ?Foo"
+    assert outline_label(Symbol("C", 14, sp, sp, " = 1")) == "C = 1"
+    assert outline_label(Symbol("x", 13, sp, sp, "some server text")) == "x"
+
+
+def test_outline_shape_includes_visibility() -> None:
+    from untitled3000.core.symbols import Symbol, outline_shape
+    from untitled3000.core.textpos import Pos, Span
+
+    sp = Span(Pos(0, 0), Pos(0, 1))
+    pub = Symbol("m", 6, sp, sp, visibility="public")
+    priv = Symbol("m", 6, sp, sp, visibility="private")
+    assert outline_shape([pub]) != outline_shape([priv])

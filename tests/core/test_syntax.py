@@ -43,3 +43,44 @@ def test_comment_tokens() -> None:
     assert get_syntax("python").line_comment == "#"
     assert get_syntax("json").block_comment == ("/*", "*/")
     assert get_syntax("bogus").id == "plain"
+
+
+def test_web_and_php_files() -> None:
+    cases = {
+        "src/Controller/HomeController.php": "php",
+        "templates/base.html.twig": "twig",
+        "templates/_form.twig": "twig",
+        "assets/styles/app.scss": "scss",
+        "assets/styles/theme.less": "less",
+        "assets/styles/app.css": "css",
+        "assets/app.js": "javascript",
+        "assets/App.jsx": "javascript",
+        "vite.config.mjs": "javascript",
+        "assets/app.ts": "typescript",
+        "assets/App.tsx": "typescript",
+        "vite.config.mts": "typescript",
+        "composer.lock": "json",
+        "symfony.lock": "json",
+        ".prettierrc": "json",
+        "phpstan.neon": "yaml",
+        "phpunit.xml.dist": "xml",
+        "translations/messages.fr.xlf": "xml",
+        ".npmrc": "ini",
+    }
+    for name, sid in cases.items():
+        assert detect_syntax(name) == sid, name
+
+
+def test_dotenv_files() -> None:
+    for name in (".env", ".env.local", ".env.test", ".env.dist", ".env.prod.local", "app.env"):
+        assert detect_syntax(name) == "dotenv", name
+    assert get_syntax("dotenv").line_comment == "#"
+
+
+def test_web_comment_tokens() -> None:
+    assert get_syntax("php").line_comment == "//"
+    assert get_syntax("twig").block_comment == ("{#", "#}")
+    assert get_syntax("twig").line_comment is None
+    assert get_syntax("scss").line_comment == "//"
+    assert get_syntax("css").line_comment is None
+    assert get_syntax("typescript").block_comment == ("/*", "*/")

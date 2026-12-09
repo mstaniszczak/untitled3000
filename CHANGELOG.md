@@ -8,6 +8,75 @@ minor versions may still change settings, commands and the plugin API.
 
 ## [Unreleased]
 
+### Added
+- **Go to definition also without a language server, and on Ctrl+click as an option.**
+  With `"editor.ctrl_click": "definition"` Ctrl+click on a name opens its definition, like
+  F12, and holding Ctrl underlines it like a link (the default stays: Ctrl+click adds a
+  caret). When the
+  language server finds nothing — or is not installed or still indexing — the editor reads
+  the project itself (`lsp.builtin_definitions`): PHP classes through Composer's autoload,
+  methods / properties / constants in the class, its parents and traits, variables to their
+  first appearance; CSS classes and ids in Twig / HTML to the stylesheet rule (SCSS nesting
+  followed); SCSS variables, mixins, functions and placeholders through `@use` / `@import`;
+  JavaScript functions in `onclick` / `<script>`. What a framework adds comes from plugins'
+  definition providers, asked first: the **Symfony Map** plugin answers route names, Twig
+  functions and filters, templates, translation keys and Stimulus controllers.
+  In that mode Ctrl+Alt+click adds a caret.
+- **Outline pane for PHP, like JetBrains' Structure view.** PHP files get an outline of
+  their own, with or without a language server: classes, interfaces, traits and enums with
+  their constants, properties (promoted constructor parameters included), enum cases and
+  methods, plus top-level functions and constants. Members show their signature or type
+  (`teamAction(request: Request, id: int): Response`, `foo: ?Foo`, `CSRF = '…'`) and a
+  coloured dot for their visibility (green public, amber protected, red private). Also
+  used by `@` in Goto Anything (**Ctrl+R**). For other languages, a language server that
+  fails or finds no symbols now falls back to the editor's own outline (Python, Markdown).
+- **Terminal: Run Project Script…** lists the `"scripts"` of the project's `package.json`
+  (run with its package manager — npm, pnpm, yarn or bun, told by the lock file or
+  `"packageManager"`) and of `composer.json` (`composer run-script`; Composer's own event
+  hooks are left out) and runs the chosen one in a new terminal tab that keeps the output.
+  Only in a trusted folder. Also in the Terminal menu.
+- **Debugging PHP (Xdebug) and Node.js.** Two new launch configuration types whose debug
+  adapters are part of the editor — nothing to install besides PHP with Xdebug 3, or Node.
+  `"type": "php"` runs a script (*PHP: Current File*) or listens for Xdebug on port 9003
+  (*PHP: Listen for Xdebug*: web requests, `bin/console`, PHPUnit, PHP in a container with
+  `pathMappings`; each request is a thread). `"type": "node"` runs a script (*Node: Current
+  File*) or attaches to `node --inspect` (*Node: Attach*). Breakpoints with conditions and
+  logpoints (PHP: hit counts too), exception breakpoints, stepping, Call Stack, Variables,
+  Watch, hover and the Debug Console work as for Python. The built-in configurations appear
+  in projects with a `composer.json` / `package.json`; `*.php`, JavaScript and TypeScript
+  files have the breakpoint margin. New settings `debug.php_path`, `debug.node_path`. Not
+  yet: source maps, Node worker threads, pausing a running PHP script. See
+  [PHP and web projects](docs/user/php-web.md#debugging).
+- **PHP, Twig, SCSS, Less, TypeScript and `.env` files.** New syntaxes with their own
+  colours and comment tokens: PHP (`*.php`, `*.phtml`: HTML outside `<?php … ?>`, PHP keywords
+  and variables inside), Twig (`*.twig`, `*.html.twig`: HTML with the `{{ }}` / `{% %}` code
+  coloured and `{# #}` comments), SCSS and Less (variables, nesting, `//` comments), TypeScript
+  (`*.ts`, `*.tsx`, `*.mts`, `*.cts`, its own keywords; was JavaScript) and Dotenv (`.env`,
+  `.env.local`, `.env.*`). HTML pages now colour the JavaScript in `<script>` and the PHP in
+  `<?php … ?>`. More file names: `composer.lock`, `symfony.lock`, `.prettierrc`, `.eslintrc`,
+  `*.json5` (JSON), `phpstan.neon` (YAML), `phpunit.xml.dist`, `*.xlf` (XML), `.npmrc` (INI).
+  Importing settings and key bindings from Sublime Text maps its SCSS, Less, TypeScript, PHP
+  and Twig syntaxes to these.
+- **Language servers for PHP, Twig, JavaScript / TypeScript, CSS and HTML** in the default
+  `lsp.servers`, started once installed: `intelephense` (PHP; `phpactor` as an alternative,
+  off), `twiggy` (Twig, with Symfony routes and functions in a trusted folder), `typescript`
+  (TypeScript 7's `tsc --lsp --stdio`, also for JavaScript; `typescript-language-server` for
+  TypeScript 6 and older, off), `css` (CSS, SCSS, Less) and `html`
+  (vscode-langservers-extracted); `json` with the composer.json / package.json / tsconfig
+  schemas, off. See docs/user/php-web.md.
+  - Language servers are looked for in a trusted project's `node_modules/.bin` and
+    `vendor/bin` too (after its `.venv`), so a project's own TypeScript or phpactor wins.
+  - A new `lsp.servers.<name>.install` setting: the command shown when the server is not
+    found (`npm install -g intelephense` …, instead of `uv tool install`).
+  - A new `lsp.servers.<name>.trusted_only` setting: a server that runs code of the project
+    (phpactor, typescript-language-server) is started only in a trusted folder. twiggy runs
+    `bin/console` only in a trusted folder.
+  - **Pull diagnostics**: `lsp.servers.<name>.pull_diagnostics` makes the editor ask the
+    server for a file's problems (`textDocument/diagnostic`) after it opens and after each
+    pause in typing, for servers that do not publish them (TypeScript 7).
+  - `.jsx` / `.tsx` / `.jsonc` files are announced to servers as `javascriptreact` /
+    `typescriptreact` / `jsonc`.
+
 ## [0.8.1] - 2026-12-08
 
 ### Added

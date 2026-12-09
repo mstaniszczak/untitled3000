@@ -16,9 +16,10 @@ with ``connect`` talks TCP to the adapter that ``python -m debugpy --listen …`
 ``debugpy.listen()``) started next to the debuggee (:class:`AdapterSocket`); debugpy's stdio
 adapter cannot connect out to it.
 
-C/C++: ``lldb-dap`` and ``gdb`` (:mod:`~untitled3000.services.dap.native`, added on first
-use). More adapters: implement the protocol (``adapter_id``, ``prepare``) and
-:func:`register_adapter` it; nothing else in the service is language-specific.
+C/C++: ``lldb-dap`` and ``gdb`` (:mod:`~untitled3000.services.dap.native`); PHP and Node.js:
+``php`` and ``node`` (:mod:`~untitled3000.services.dap.web`) — all added on first use. More
+adapters: implement the protocol (``adapter_id``, ``prepare``) and :func:`register_adapter`
+it; nothing else in the service is language-specific.
 """
 
 from __future__ import annotations
@@ -206,14 +207,16 @@ _native_loaded = False
 
 
 def _load_native() -> None:
-    """Add the C/C++ adapters (``lldb-dap``, ``gdb``: ``native.py``) on first use."""
+    """Add the C/C++ adapters (``lldb-dap``, ``gdb``: ``native.py``) and the PHP / Node.js
+    ones (``php``, ``node``: ``web.py``) on first use."""
     global _native_loaded
     if _native_loaded:
         return
     _native_loaded = True
     from untitled3000.services.dap.native import NATIVE_ADAPTERS
+    from untitled3000.services.dap.web import WEB_ADAPTERS
 
-    for adapter in NATIVE_ADAPTERS:
+    for adapter in (*NATIVE_ADAPTERS, *WEB_ADAPTERS):
         _ADAPTERS.setdefault(adapter.type, adapter)
 
 

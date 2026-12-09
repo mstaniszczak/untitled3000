@@ -12,6 +12,12 @@ tests compare two implementations. Config keys (all optional):
   and exits with code 3 before answering ``initialize``.
 * ``init_delay``: seconds to sleep before answering ``initialize``.
 * ``stderr_noise``: lines to write to stderr at start.
+* ``pull``: diagnostics only on request (``textDocument/diagnostic``, ``resultId`` = the
+  document version; ``previousResultId`` equal to it → ``unchanged``), never published;
+  ``fake.refresh`` sends ``workspace/diagnostic/refresh``. Every pull is counted in
+  ``fake.state`` (``pulls``). ``pull_cancel``: the first N pulls are answered with
+  ServerCancelled (``retriggerRequest``: true); ``inter_file``: announce
+  ``interFileDependencies``.
 * ``switch_source_header``: answer clangd's ``textDocument/switchSourceHeader`` (``x.cpp`` /
   ``x.c`` → ``x.h``, anything else → null); without it the method is unknown.
 
@@ -142,7 +148,23 @@ def word_at(text: str, line: int, col: int) -> tuple[str, dict[str, Any]] | None
     return None
 
 
+def diagnostics_of(doc: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {
+            "range": r,
+            "severity": 1,
+            "message": "found error",
+            "source": "fake",
+            "code": "E1",
+            "data": {"n": i},
+        }
+        for i, r in enumerate(word_ranges(doc["text"], "error"))
+    ]
+
+
 def publish(uri: str) -> None:
+    if CONFIG.get("pull"):
+        return
     doc = DOCS[uri]
     diags = [
         {
@@ -192,10 +214,16 @@ def capabilities(client_caps: dict[str, Any]) -> dict[str, Any]:
                 "fake.progress",
                 "fake.log",
                 "fake.state",
+                "fake.refresh",
                 "fake.unknownRequest",
             ]
         },
     }
+    if CONFIG.get("pull"):
+        caps["diagnosticProvider"] = {
+            "interFileDependencies": bool(CONFIG.get("inter_file")),
+            "workspaceDiagnostics": False,
+        }
     if want != "none" and want in offered:
         ENCODING = want
         caps["positionEncoding"] = want
@@ -274,7 +302,13 @@ def execute(rid: Any, cmd: str, args: list[Any]) -> None:
         notify("window/showMessage", {"type": 2, "message": "a warning"})
         respond(rid, "logged")
     elif cmd == "fake.state":
-        respond(rid, {u: {"text": d["text"], "version": d["version"]} for u, d in DOCS.items()})
+        extra = (lambda d: {"pulls": d.get("pulls", 0)}) if CONFIG.get("pull") else (lambda d: {})
+        respond(
+            rid,
+            {u: {"text": d["text"], "version": d["version"], **extra(d)} for u, d in DOCS.items()},
+        )
+    elif cmd == "fake.refresh":
+        server_request("workspace/diagnostic/refresh", None, lambda res, err: respond(rid, "ok"))
     else:
         respond(rid, error={"code": -32601, "message": f"unknown command {cmd}"})
 
@@ -462,6 +496,20 @@ def handle(msg: dict[str, Any]) -> None:
         respond(rid, [{"name": params["query"], "kind": 12, "location": {"uri": "file:///x"}}])
     elif method == "workspace/executeCommand":
         execute(rid, params["command"], params.get("arguments") or [])
+    elif method == "textDocument/diagnostic" and CONFIG.get("pull"):
+        doc = DOCS[params["textDocument"]["uri"]]
+        doc["pulls"] = doc.get("pulls", 0) + 1
+        result_id = str(doc["version"])
+        if CONFIG.get("pull_cancel", 0) > 0:
+            CONFIG["pull_cancel"] -= 1
+            respond(
+                rid,
+                error={"code": -32802, "message": "busy", "data": {"retriggerRequest": True}},
+            )
+        elif params.get("previousResultId") == result_id:
+            respond(rid, {"kind": "unchanged", "resultId": result_id})
+        else:
+            respond(rid, {"kind": "full", "resultId": result_id, "items": diagnostics_of(doc)})
     elif method == "textDocument/switchSourceHeader" and CONFIG.get("switch_source_header"):
         uri = params["uri"]  # clangd extension: a TextDocumentIdentifier, answers a URI
         stem, _, ext = uri.rpartition(".")

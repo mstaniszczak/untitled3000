@@ -168,6 +168,29 @@ routing), `window/workDoneProgress/create`, `workspace/workspaceFolders`; anythi
   desynced (further edits ignored) and `ResyncNeededEvent` is emitted.
 - A server that becomes ready (first start or restart) gets `didOpen` with the current text
   of every open document of its languages.
+- `languageId` in `didOpen` (`servers.wire_language_id`): our syntax id, except where one
+  syntax is several LSP languages, by extension — `SyntaxDef.lsp_ids` in `core/syntax.py`:
+  `.c` → `c` (syntax `cpp`), `.jsx` → `javascriptreact`, `.tsx` → `typescriptreact`,
+  `.jsonc` → `jsonc`.
+- **Pull diagnostics** (`services/lsp/pull.py`, `ServerSpec.pull_diagnostics`,
+  `lsp.servers.*.pull_diagnostics`; on for TypeScript 7, which never publishes the
+  diagnostics of a source file): only such a server is told `textDocument.diagnostic` and
+  `workspace.diagnostics.refreshSupport` in `initialize` (announcing pull to every server
+  would make basedpyright stop publishing the diagnostics of files that are not open).
+  After `didOpen` and every `didChange` (each flush, each resync) `DiagnosticPulls.pull`
+  sends `textDocument/diagnostic` (the provider's `identifier`, the last `resultId` as
+  `previousResultId`); one request per (server, document) — a newer one cancels the running
+  one (`$/cancelRequest`) — with the manager's request timeout. A `full` report goes through
+  `_on_diagnostics` like a published list (tagged with the version it was asked for, so
+  `diag_seq` and the code-action origins work as usual), `unchanged` keeps what is shown;
+  an answer for an older version, a document the server no longer has open or an earlier
+  process is dropped. `ServerCancelled` (unless `retriggerRequest: false`) and
+  `ContentModified` are retried after `pull.RETRY_DELAYS`; other errors are logged.
+  `interFileDependencies`: a change asks again for the server's other open documents after
+  3 × `change_debounce`. `workspace/diagnostic/refresh` (answered in `ServerRequests`, also
+  for servers that publish) asks again from scratch; `didClose` emits an empty
+  `DiagnosticsEvent` for a pulled file. `Server.pull_*` belongs to one process:
+  `DiagnosticPulls.forget` drops it on crash, stop, start and trust change.
 - **Watched files**: the project's tree watch (`ui/project_index.py`, the same events as the
   file index; ignored paths and remote roots send none) calls `LspHub.tree_event`, which
   queues `watched.file_changes(ev)` per project and sends them after `FS_EVENTS_DELAY`
@@ -206,12 +229,19 @@ routing), `window/workDoneProgress/create`, `workspace/workspaceFolders`; anythi
 - `describe()` → future of `ServerDetails` (state, pid, resolved command, server name /
   version, position encoding, stderr tail) for the details tab.
 - `argv[0]` resolution (`servers.resolve_command`): a command with a directory part is used
-  as is (never replaced) → project `.venv` / `venv` (`Scripts` / `bin`) → `PATH` → the
+  as is (never replaced) → project `.venv` / `venv` (`Scripts` / `bin`) → the project's
+  `node_modules/.bin` and `vendor/bin` (`servers.PROJECT_BIN_DIRS`; like the venv only in a
+  trusted folder) → `PATH` → the
   programs **bundled** with an installed build (`core.bundled.program`: `ruff` →
   `<tools>/ruff/ruff[.exe]`, `basedpyright-langserver` → `<tools>/node/node[.exe]
   <tools>/basedpyright/langserver.index.js`, the configured arguments appended; nothing
   when running from source) → the editor's own environment (directory of `sys.executable`)
-  → LLVM folders (clangd). Not found → `missing`, no retries. `ServerDetails.bundled` marks
+  → LLVM folders (clangd). Not found → `missing`, no retries; the message
+  (`manager.missing_message`) lists the places searched (the project's own folders only in a
+  trusted one) and names the spec's `install` command when it has one
+  (`lsp.servers.*.install`, machine scope: it is shown as the editor's advice, e.g. `npm
+  install -g intelephense`), else `uv tool` / `pipx`.
+  `ServerDetails.bundled` marks
   a server that runs from the bundle (details tab: `source: bundled with the editor`).
 - **Settings overlays** (`set_overlay(name, tree, language=…)`): settings the editor
   adds for one project on top of the spec — Docker support puts the copied container
@@ -225,6 +255,15 @@ routing), `window/workDoneProgress/create`, `workspace/workspaceFolders`; anythi
   the settings with `workspace/didChangeConfiguration` (a server still starting gets
   them in its `workspace/configuration` answers) — no restart; basedpyright re-reads
   its configuration and re-resolves the imports.
+- twiggy (`servers.is_twiggy`: by its program, like `is_clangd` — a project can change a
+  server's `languages`, not its `command`) gets `twiggy.framework: "ignore"` in a folder
+  that is not trusted (`servers.effective_settings`): it would otherwise run the project's
+  `bin/console` to learn its Symfony routes and Twig functions.
+- `trusted_only` servers (`lsp.servers.*.trusted_only`, machine scope; phpactor and
+  typescript-language-server, which load the project's autoloader / tsserver) are not
+  started in a folder that is not trusted: state `stopped` with the reason
+  (`manager.untrusted_message`, shown once as a `ShowMessageEvent`, *not started:* in the
+  details tab); trusting the folder starts them.
 - Python servers get `python.pythonPath` in their settings (unless set) — the key
   basedpyright reads via `workspace/configuration`: the project venv's interpreter; without
   one nothing when `python` is on `PATH` (the server finds it), else the bundled Python
@@ -302,8 +341,10 @@ Measured (Windows 11, clangd 21.1.4, the 3-file project of `test_real_clangd.py`
    `// description`), run `uv run python tools/gen_docs.py`.
 2. If it needs something non-generic (an interpreter path, special initialization
    options), put it in `servers.effective_settings` / the spec, not in the client.
-3. Add an integration test to `tests/services/lsp/test_real_servers.py` that skips when the
-   executable is missing.
+3. Give it an `install` command (shown when it is not found) unless `uv tool install
+   <program>` is right.
+4. Add an integration test to `tests/services/lsp/test_real_servers.py` (or
+   `test_real_web_servers.py`) that skips when the executable is missing.
 
 ## Testing
 
@@ -314,7 +355,7 @@ Measured (Windows 11, clangd 21.1.4, the 3-file project of `test_real_clangd.py`
 | `tests/services/lsp/test_types_vs_lsprotocol.py` | every TypedDict vs the same-named lsprotocol class; enum constants; payload and client-capability round trips through lsprotocol's converter; no runtime import of lsprotocol |
 | `tests/services/lsp/test_documents.py` | mirror edits, CRLF widening, randomised edits replayed through the LSP ranges in all encodings |
 | `tests/services/lsp/test_units.py` | globs, specs, command resolution, conversion shapes, URIs, default settings |
-| `tests/services/lsp/test_manager.py` | the manager against `fake_server.py` (subprocess): lifecycle (incl. the `starting → initializing → running` phases and `describe()`), sync, every request, server requests, crash/restart/give-up, cancel/timeout, routing with two servers, `update_specs` |
+| `tests/services/lsp/test_manager.py` | the manager against `fake_server.py` (subprocess): lifecycle (incl. the `starting → initializing → running` phases and `describe()`), sync, every request, server requests, crash/restart/give-up, cancel/timeout, routing with two servers, `update_specs`, pull diagnostics (refresh, `unchanged`, retries, restart, dependent documents), `trusted_only` |
 | `tests/ui/test_lsp_status.py` | status field texts (phases, progress with / without %, ready → usual, crash) and the details text |
 | `tests/core/test_workspace_edit.py` | edit grouping, the policy (project root, trust, confirmation), encoding round trip, links out of the project, atomic writes with restore, reading closed files for a preview |
 | `tests/core/test_edit_preview.py`, `tests/core/test_edit_preview_session.py`, `tests/core/test_multi_edit_undo.py` | the edit preview's pure core: per-file diffs, selection, wire form; the pane's state machine and page-message validation; the undo check |
@@ -325,6 +366,7 @@ Measured (Windows 11, clangd 21.1.4, the 3-file project of `test_real_clangd.py`
 | `tests/ui/test_lsp_workspace_edit.py`, `tests/ui/test_lsp_completion_requests.py` (GUI) | applying edits in the editor; incomplete completion lists, accepting after Backspace |
 | `tests/services/lsp/test_real_servers.py` | `basedpyright-langserver --stdio` and `ruff server` from the environment, marker `lsp_integration` (`-m "not lsp_integration"` to skip) |
 | `tests/services/lsp/test_real_clangd.py` | real clangd on a temp C++ project with `build/debug/compile_commands.json` (found by the discovery): utf-8, diagnostics, hover / definition / declaration / references with Polish identifiers, completion, symbols, rename, formatting, switch header/source, a C file; marker `lsp_integration`, skipped without clangd |
+| `tests/services/lsp/test_real_web_servers.py` | the default `intelephense`, `twiggy` (trusted and not), `typescript` (TypeScript 7, pull diagnostics, a `.tsx` file), `css` (SCSS), `html` and `json` (`.jsonc` allows comments) entries against the real servers; marker `lsp_integration`, each skipped when its program is missing |
 | `tests/core/test_cpp.py`, `tests/core/test_toolchain.py` | compile_commands discovery, header/source pairs, LLVM / program lookup |
 
 `fake_server.py` has its own framing and position arithmetic (independent of the client);

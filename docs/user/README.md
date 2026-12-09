@@ -23,6 +23,7 @@
 21. [Project configuration: every key of `.untitled/project.json`](project-json.md)
 22. [Local history: versions of your files, compare and restore](local-history.md)
 23. [Agent changes: review, accept or revert what Claude Code changed](agent-changes.md)
+24. [PHP, Symfony and web projects (PHP, Twig, JavaScript / TypeScript, CSS / SCSS)](php-web.md)
 
 Reference (generated): [commands](reference/commands.md) ·
 [default key bindings](reference/keybindings.md) · [settings](reference/settings.md)

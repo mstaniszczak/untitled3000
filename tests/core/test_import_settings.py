@@ -156,7 +156,10 @@ def test_per_syntax_color_scheme_is_skipped() -> None:
     [
         ("Python", "python"),
         ("JavaScript", "javascript"),
-        ("TypeScriptReact", "javascript"),
+        ("TypeScriptReact", "typescript"),
+        ("SCSS", "scss"),
+        ("PHP", "php"),
+        ("Twig", "twig"),
         ("C++", "cpp"),
         ("Markdown", "markdown"),
         ("MultiMarkdown", "markdown"),

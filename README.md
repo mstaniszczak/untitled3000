@@ -94,6 +94,13 @@ Ready to use with:
 |---|---|
 | Python | basedpyright + Ruff |
 | C / C++ | clangd |
+| PHP | Intelephense (or Phpactor) |
+| Twig | Twiggy |
+| JavaScript / TypeScript | TypeScript 7 (`tsc --lsp`) |
+| CSS / SCSS / Less, HTML, JSON | vscode-langservers-extracted |
+
+The PHP and web servers are installed with npm / Composer — see
+[PHP, Symfony and web projects](docs/user/php-web.md).
 
 Let the language server discover your mistakes before your colleagues do.
 

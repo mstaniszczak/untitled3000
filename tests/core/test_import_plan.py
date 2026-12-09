@@ -329,11 +329,11 @@ def test_platform_preferences_override_the_general_ones(env: dict[str, Any]) -> 
 def test_two_sublime_syntaxes_for_one_of_ours_share_one_file(env: dict[str, Any]) -> None:
     user = env["index"].install.user_dir
     (user / "JavaScript.sublime-settings").write_text('{"tab_size": 2}', encoding="utf-8")
-    (user / "TypeScript.sublime-settings").write_text('{"rulers": [100]}', encoding="utf-8")
+    (user / "JSX.sublime-settings").write_text('{"rulers": [100]}', encoding="utf-8")
     index = resources.scan(env["index"].install)
     plan = P.build_plan(index, env["targets"], parts=["settings"], base_theme=env["base"])
     [js] = [c for c in plan.changes if c.path.name == "javascript.jsonc"]
-    assert js.title == "JavaScript settings + TypeScript"
+    assert js.title == "JSX settings + JavaScript"
     P.apply_plan(plan)
     s = effective(env["paths"])
     assert s.get("editor.tab_size", syntax="javascript") == 2

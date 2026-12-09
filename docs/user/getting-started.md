@@ -397,7 +397,10 @@ project: to the built-in one); **View: Reset Default Pane Layout** forgets your 
 
 Lists the classes, functions, methods and module/class variables of the active tab as a
 tree, from the language server when there is one, otherwise (Python) from Python's own
-parser. It follows the caret (the symbol you are in is highlighted) and refreshes shortly
+parser. PHP files always use the editor's own PHP outline, like JetBrains' *Structure*
+view: constants, properties (promoted constructor parameters too), enum cases and methods
+with their signatures (`teamAction(request: Request, id: int): Response`, `CSRF: string =
+'…'`) and a coloured dot for the visibility — green public, amber protected, red private. It follows the caret (the symbol you are in is highlighted) and refreshes shortly
 after you edit. Click or Enter goes to a symbol; type in the box at the top to filter
 (**View: Focus Outline Filter**; ↓ moves into the list, Esc back to the editor).
 

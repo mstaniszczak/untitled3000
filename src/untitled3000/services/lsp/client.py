@@ -168,6 +168,7 @@ class LanguageClient:
             self.root,
             initialization_options=self.spec.initialization_options,
             single_file=self.single_file,
+            pull_diagnostics=self.spec.pull_diagnostics,
         )
         try:
             result = await self._request("initialize", params, self.init_timeout)

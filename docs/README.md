@@ -50,6 +50,9 @@
 - [C and C++](user/cpp.md) — clangd (`compile_commands.json`, CMake, ESP-IDF / cross
   compilers), switch header / source (Alt+O), debugging with lldb-dap (launch, attach,
   `build` before launch, Python 3.10 for lldb on Windows, PDB / DWARF) and gdb
+- [PHP, Symfony and web projects](user/php-web.md) — PHP, Twig, JavaScript, TypeScript, CSS /
+  SCSS / Less and `.env` files; intelephense / phpactor, twiggy, TypeScript 7, the CSS /
+  HTML / JSON servers: installing them, where they are looked for, settings
 - [Claude Code](user/claude-code.md) — Claude Code in the terminal connected to the editor:
   it sees your selection and problems, opens files, proposes changes in diff tabs (accept /
   reject); the connection status, WSL projects, privacy (local only, a token per session)

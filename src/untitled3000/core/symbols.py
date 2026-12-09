@@ -97,6 +97,9 @@ class Symbol:
     container: str = ""  # qualified path of the parent ("" at top level)
     children: tuple[Symbol, ...] = ()
     deprecated: bool = False
+    # "public" / "protected" / "private" when the outline knows it (the PHP outline; LSP
+    # ``documentSymbol`` has no field for it), "" otherwise
+    visibility: str = ""
 
     @property
     def qualified(self) -> str:
@@ -504,11 +507,22 @@ def python_outline(text: str) -> list[Symbol]:
     return [n.freeze("") for n in nodes]
 
 
+def outline_label(sym: Symbol) -> str:
+    """What the Outline pane shows for ``sym``: the name, followed by its detail when that
+    is a signature ``(a, b): T``, a type ``: T`` or a value `` = 1`` (other details, such
+    as a server's free text, are left out)."""
+    if sym.detail.startswith(("(", ": ", " = ")):
+        return sym.name + sym.detail
+    return sym.name
+
+
 def outline_shape(symbols: Sequence[Symbol]) -> tuple[Any, ...]:
     """What an outline tree shows of ``symbols``: names, kinds, details and nesting, without
     positions. Equal shapes = the same tree (only the ranges moved): the Outline pane then
     keeps its items and swaps their data instead of rebuilding."""
-    return tuple((s.name, s.kind, s.detail, outline_shape(s.children)) for s in symbols)
+    return tuple(
+        (s.name, s.kind, s.detail, s.visibility, outline_shape(s.children)) for s in symbols
+    )
 
 
 # -- Goto @ / # matcher ----------------------------------------------------------------------

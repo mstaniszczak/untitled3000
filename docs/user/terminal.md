@@ -11,6 +11,7 @@ any number of terminals — PowerShell, a WSL shell, your own shells and program
 | New terminal, choose the profile | *Terminal: New Terminal…* (or **▾** in the pane) |
 | New PowerShell / WSL / shell | *Terminal: New PowerShell*, *New WSL*, *New Shell* |
 | Start Claude Code | *Terminal: New Claude Code* |
+| Run a script of the project (`package.json`, `composer.json`) | *Terminal: Run Project Script…* |
 | Kill the shown terminal (its whole process tree) | *Terminal: Kill Terminal* (or **✕**) |
 | Clear the screen and scrollback | *Terminal: Clear* |
 
@@ -19,6 +20,25 @@ terminal, middle-click to kill it (an ended one: to close it), right-click for i
 starts the default profile. When a program ends, its tab says *(exited)* and keeps the output
 (setting `terminal.close_on_exit`: by default a tab closes by itself only when its program
 ended with exit code 0).
+
+## Project scripts
+
+*Terminal: Run Project Script…* lists the `"scripts"` of the project's `package.json` and
+`composer.json` and runs the one you pick in a new terminal tab named after its command
+(`npm run build`, `composer run-script lint`). The tab stays when the script ends, so the
+output can be read; a watcher (`npm run dev`) runs until you kill the tab.
+
+- `package.json` scripts run with the project's package manager: the one whose lock file is
+  in the project (`pnpm-lock.yaml`, `yarn.lock`, `bun.lock`), else the `"packageManager"`
+  field, else npm.
+- `composer.json` scripts run with `composer run-script`; Composer's event hooks
+  (`post-install-cmd` …) are not listed, a `scripts-descriptions` text is shown.
+- The command works only in a [trusted folder](settings.md#trusted-folders): a script is a program
+  the project chose. For a project inside WSL the script runs in its distribution.
+
+To bind a script to a key, pass its name:
+`{"keys": "f7", "command": "terminal.run_script", "args": {"name": "build"}}` (add
+`"runner": "composer"` when both files have a script of that name).
 
 ## Keys inside the terminal
 

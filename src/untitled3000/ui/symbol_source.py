@@ -1,7 +1,10 @@
 """Document symbols for the Outline pane and Goto Anything ``@``.
 
 One per window. Symbols come from the language server (``documentSymbol``) when the LSP
-bridge provides them, otherwise from ``core.symbols.python_outline`` for Python. Results
+bridge provides them, otherwise from an outline of our own (Python, Markdown, PHP). For PHP
+our own outline comes first (``_PREFER_OWN``): it has visibility and full signatures, which
+the PHP servers do not report, and needs no server. A server that fails or answers with no
+symbols at all falls back to our own outline too. Results
 are cached per view and text version (``EditorView.change_counter``); computing runs off
 the GUI thread (``ast.parse`` takes ~20 ms for 5000 lines).
 """
@@ -33,11 +36,20 @@ def _markdown_outline(text: str) -> list[Symbol]:
     return markdown_outline(text)
 
 
+def _php_outline(text: str) -> list[Symbol]:
+    from untitled3000.core.php_outline import php_outline
+
+    return php_outline(text)
+
+
 # syntaxes with an outline of our own (no language server needed)
 _OWN_OUTLINES: dict[str, Callable[[str], list[Symbol]]] = {
     "python": python_outline,
     "markdown": _markdown_outline,
+    "php": _php_outline,
 }
+# syntaxes whose own outline is used even when a language server could answer
+_PREFER_OWN = frozenset({"php"})
 
 
 def _document(view: EditorView) -> object:
@@ -126,14 +138,19 @@ class SymbolSource:
                 symbols = f.result() or []
             except Exception:
                 log.debug("document symbols failed", exc_info=True)
-                alt = fallback() if lsp else None  # server failed: Python's own parser
+                symbols = []
+                failed = True
+            else:
+                failed = False
+            if lsp and (failed or not symbols):
+                alt = fallback()  # server failed or found nothing: our own outline
                 if alt is not None:
                     alt.add_done_callback(lambda g: done(g, lsp=False))
                     return
-                symbols = []
             self.frame.app.dispatcher.post(lambda: self._deliver(view, version, symbols))
 
-        fut = self.lsp(view) if self.lsp is not None else None
+        hook = None if own is not None and syntax in _PREFER_OWN else self.lsp
+        fut = hook(view) if hook is not None else None
         if fut is not None:
             fut.add_done_callback(lambda f: done(f, lsp=True))
             return

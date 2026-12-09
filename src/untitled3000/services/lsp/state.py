@@ -44,6 +44,12 @@ class Server:
         default_factory=dict
     )
     diag_seq: dict[str, int] = field(default_factory=dict)
+    # pull diagnostics (services/lsp/pull.py), of the current process: the last resultId per
+    # doc key (sent back as previousResultId), the request running per doc key, the timer
+    # that asks again for the other documents (interFileDependencies)
+    pull_result_ids: dict[str, str] = field(default_factory=dict)
+    pull_tasks: dict[str, asyncio.Task[Any]] = field(default_factory=dict)
+    pull_dependents: asyncio.TimerHandle | None = None
 
     @property
     def name(self) -> str:

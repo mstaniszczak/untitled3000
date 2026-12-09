@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from untitled3000.core.providers import Stamp, Target, is_stale, merge_targets
-from untitled3000.core.textpos import Span, span_from_lsp
+from untitled3000.core.textpos import Pos, Span, span_from_lsp
 from untitled3000.services.lsp.uris import uri_to_path
 from untitled3000.ui.lsp.helpers import _pos, _select_payload, line_text
 from untitled3000.ui.palette import QuickItem
@@ -58,7 +58,8 @@ class Navigation:
         text changed or another tab became active."""
         doc = self._doc(view)
         entries = self.bridge.plugin_providers("definition", view) if kind == "definition" else []
-        if doc is None and not entries:
+        builtin = kind == "definition" and self._builtin_applies(view)
+        if doc is None and not entries and not builtin:
             self.frame.set_status_message("No language server for this tab")
             return
         if doc is not None:
@@ -96,6 +97,13 @@ class Navigation:
                 plugin_targets,
                 case_sensitive=os.name != "nt",
             )
+            if not targets and builtin:
+                # nothing from the server / the plugins (or none of them): the built-in
+                # lookup reads the project's files (core/definitions)
+                if exc is not None:
+                    log.info("%s: %s", label, exc)
+                self._builtin_goto(view, offset, stamp, label)
+                return
             if exc is not None and not targets:
                 self._report(label.title(), exc)
                 return
@@ -124,6 +132,56 @@ class Navigation:
             run = self._plugin_run(entries, view, offset, plugins_done)
             self._goto_run = run
             run.start()
+        if not any(waiting.values()):
+            finish()
+
+    # -- built-in definitions (core/definitions) ----------------------------------------------
+    def _builtin_applies(self, view: EditorView) -> bool:
+        from untitled3000.core import definitions
+
+        if not definitions.supports(view.buffer.syntax) or view.is_large():
+            return False
+        return bool(view.setting("lsp.builtin_definitions", True))
+
+    def _builtin_goto(self, view: EditorView, offset: int, stamp: Stamp, label: str) -> None:
+        """Ask the built-in lookup in a worker thread; show its targets if the tab, the
+        text and the caret are still the same."""
+        from untitled3000.core import definitions
+        from untitled3000.core.async_bridge import run_async
+        from untitled3000.ui.plugins.wx_positions import to_char
+
+        root = self.frame.project_root
+        path = view.buffer.path
+        req = definitions.Request(
+            syntax=view.buffer.syntax,
+            text=view.GetText(),
+            offset=to_char(view, offset),
+            path=str(path) if path is not None else None,
+            root=str(root) if root is not None else None,
+        )
+        self.frame.set_status_message(f"Looking for the {label}…")
+
+        async def work() -> list[definitions.Location]:
+            import asyncio
+
+            loop = asyncio.get_running_loop()
+            return await loop.run_in_executor(None, definitions.find_definitions, req)
+
+        def found(locs: list[definitions.Location]) -> None:
+            if not self.frame or not view or is_stale(stamp, self._stamp(view, False)):
+                return
+            if self.frame.active_view() is not view:
+                return
+            self.frame.set_status_message("")
+            self._show_targets(_builtin_targets(locs), f"No {label} found", label)
+
+        def failed(exc: BaseException) -> None:
+            log.warning("built-in %s lookup failed: %s", label, exc)
+            if self.frame:
+                self.frame.set_status_message(f"No {label} found")
+
+        app = self.frame.app
+        run_async(app.runtime, app.dispatcher, work(), on_done=found, on_error=failed)
 
     def references(self, view: EditorView) -> None:
         doc = self._doc(view)
@@ -301,3 +359,23 @@ class Navigation:
 
         app = self.frame.app
         run_async(app.runtime, app.dispatcher, work(), on_done=found)
+
+
+def _builtin_targets(locs: Sequence[Any]) -> list[Target]:
+    """``core.definitions.Location`` → targets (UTF-8 columns: the language servers'
+    payload), the same line once."""
+    out: list[Target] = []
+    seen: set[tuple[str, int]] = set()
+    for loc in locs:
+        key = (os.path.normcase(loc.path), loc.line)
+        if key in seen:
+            continue
+        seen.add(key)
+        start = Pos(loc.line, loc.col)
+        end = Pos(loc.line, loc.end_col) if loc.end_col is not None else start
+        out.append(
+            Target(
+                loc.path, loc.line, loc.col, loc.title, payload=("pos", Path(loc.path), start, end)
+            )
+        )
+    return out

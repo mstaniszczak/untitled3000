@@ -2,13 +2,13 @@
 
 Groups of named commands, separated by lines: undo / redo, the clipboard, code intelligence
 (only while a language server has the file; without one *Go to Definition* alone when a
-plugin's definition provider applies), git hunks (only on a changed line) and code
-review (only for a file of the checked-out pull / merge request: *Comment on Line /
-Selection…*, plus the thread actions when the line has a review thread), then the groups
-contributed by subsystems (``frame.ext.add_editor_menu``, e.g. the *Claude* submenu). A
-right-click outside the selection first moves the caret to the clicked spot, so line-based
-commands act on the clicked line; inside the selection it is kept (comment on the selected
-lines).
+plugin's definition provider or the built-in lookup, ``core/definitions``, applies), git
+hunks (only on a changed line) and code review (only for a file of the checked-out pull /
+merge request: *Comment on Line / Selection…*, plus the thread actions when the line has a
+review thread), then the groups contributed by subsystems (``frame.ext.add_editor_menu``,
+e.g. the *Claude* submenu). A right-click outside the selection first moves the caret to the
+clicked spot, so line-based commands act on the clicked line; inside the selection it is
+kept (comment on the selected lines).
 
 :func:`entries` decides what is shown (tested); :func:`show` turns it into a ``wx.Menu``.
 """
@@ -80,7 +80,8 @@ def entries(frame: MainFrame, view: EditorView) -> list[Entry | None]:
                 Entry("lsp.code_actions", writable),
             ]
         )
-    elif frame.lsp.plugin_providers("definition", view):  # a plugin's (API 1.2.0)
+    elif frame.lsp.plugin_providers("definition", view) or _builtin_definitions(view):
+        # a plugin's (API 1.2.0) or the built-in lookup (core/definitions)
         groups.append([Entry("lsp.goto_definition")])
     if writable and _git_change_here(view):
         groups.append([Entry("git.stage_hunk"), Entry("git.discard_hunk")])
@@ -181,3 +182,11 @@ def _fill(frame: MainFrame, menu: wx.Menu, items: Sequence[Entry | None], ctx: A
             ),
             item,
         )
+
+
+def _builtin_definitions(view: EditorView) -> bool:
+    from untitled3000.core import definitions
+
+    return definitions.supports(view.buffer.syntax) and bool(
+        view.setting("lsp.builtin_definitions", True)
+    )

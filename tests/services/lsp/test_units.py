@@ -474,7 +474,7 @@ def test_default_settings_define_basedpyright_ruff_and_clangd() -> None:
     assert settings.get("lsp.enabled") is True
     assert settings.get("lsp.change_debounce_ms") == 100
     specs = specs_from_settings(settings.get("lsp.servers"))
-    assert [(s.name, s.command) for s in specs] == [
+    assert [(s.name, s.command) for s in specs[:3]] == [
         ("basedpyright", ("basedpyright-langserver", "--stdio")),
         ("ruff", ("ruff", "server")),
         ("clangd", ("clangd",)),
@@ -488,6 +488,122 @@ def test_default_settings_define_basedpyright_ruff_and_clangd() -> None:
     )
     assert specs[2].command == ("clangd", "--background-index", "--header-insertion=never")
     assert specs[0].command == ("basedpyright-langserver", "--stdio")
+
+
+def test_default_settings_define_the_web_and_php_servers() -> None:
+    from untitled3000.core import jsonc
+    from untitled3000.core.paths import package_data_dir
+    from untitled3000.core.settings import Settings, parse_settings_object
+
+    text = (package_data_dir() / "default_settings.jsonc").read_text(encoding="utf-8")
+    settings = Settings()
+    settings.set_layer("default", parse_settings_object(jsonc.loads(text)))
+    specs = {s.name: s for s in specs_from_settings(settings.get("lsp.servers"))}
+
+    def started_for(language: str) -> list[str]:
+        return [name for name, s in specs.items() if s.handles(language)]
+
+    assert started_for("php") == ["intelephense"]  # phpactor is the alternative, off
+    assert started_for("twig") == ["twiggy"]
+    assert started_for("javascript") == ["typescript"]
+    assert started_for("typescript") == ["typescript"]
+    assert started_for("css") == started_for("scss") == started_for("less") == ["css"]
+    assert started_for("html") == ["html"]
+    assert started_for("json") == []  # off: the editor checks its own settings files
+    assert specs["typescript"].command == ("tsc", "--lsp", "--stdio")
+    assert not specs["phpactor"].enabled and not specs["typescript-language-server"].enabled
+    assert specs["phpactor"].trusted_only and specs["typescript-language-server"].trusted_only
+    assert not specs["intelephense"].trusted_only and not specs["twiggy"].trusted_only
+    for name in ("intelephense", "phpactor", "twiggy", "typescript", "css", "html", "json"):
+        assert specs[name].install, name
+    assert specs["basedpyright"].install == ""
+
+
+def test_syntax_lsp_language_ids() -> None:
+    from untitled3000.core.syntax import get_syntax
+
+    assert get_syntax("typescript").lsp_language_id("C:/p/App.TSX") == "typescriptreact"
+    assert get_syntax("typescript").lsp_language_id("app.ts") == "typescript"
+    assert get_syntax("php").lsp_language_id("x.php") == "php"
+    assert wire_language_id("plugin-syntax", "file:///p/a.c") == "plugin-syntax"
+
+
+def test_wire_language_ids() -> None:
+    assert wire_language_id("cpp", "file:///p/a.c") == "c"
+    assert wire_language_id("cpp", "file:///p/a.cpp") == "cpp"
+    assert wire_language_id("javascript", "file:///p/App.jsx") == "javascriptreact"
+    assert wire_language_id("javascript", "file:///p/app.js") == "javascript"
+    assert wire_language_id("typescript", "file:///p/App.TSX") == "typescriptreact"
+    assert wire_language_id("typescript", "file:///p/app.ts") == "typescript"
+    assert wire_language_id("json", "file:///p/settings.jsonc") == "jsonc"
+    assert wire_language_id("json", "file:///p/package.json") == "json"
+    assert wire_language_id("php", "file:///p/x.php") == "php"
+    assert wire_language_id("javascript", "file:///p.jsx/noext") == "javascript"
+
+
+def test_project_node_modules_and_vendor_bin_only_when_trusted(tmp_path: Path) -> None:
+    for parts in (("node_modules", ".bin"), ("vendor", "bin")):
+        d = tmp_path.joinpath(*parts)
+        d.mkdir(parents=True)
+    tool = tmp_path / "node_modules" / ".bin" / ("tsc.cmd" if os.name == "nt" else "tsc")
+    tool.write_text("@echo off\n" if os.name == "nt" else "#!/bin/sh\n", encoding="utf-8")
+    tool.chmod(0o755)
+    php = tmp_path / "vendor" / "bin" / ("phpactor.bat" if os.name == "nt" else "phpactor")
+    php.write_text("@echo off\n" if os.name == "nt" else "#!/bin/sh\n", encoding="utf-8")
+    php.chmod(0o755)
+    empty = str(tmp_path / "nothing-on-path")
+    got = resolve_command(["tsc", "--lsp"], tmp_path, search_path=empty, trusted=True)
+    assert got is not None and Path(got[0]).parent == tool.parent and got[1:] == ["--lsp"]
+    got = resolve_command(["phpactor"], tmp_path, search_path=empty, trusted=True)
+    assert got is not None and Path(got[0]).parent == php.parent
+    assert resolve_command(["tsc"], tmp_path, search_path=empty, tools=tmp_path / "t") is None
+
+
+def test_twiggy_runs_no_project_php_in_an_untrusted_folder(tmp_path: Path) -> None:
+    spec = ServerSpec(
+        "twiggy",
+        ("twiggy-language-server", "--stdio"),
+        ("twig",),
+        settings={"twiggy": {"framework": "symfony", "phpExecutable": "php"}},
+    )
+    trusted = effective_settings(spec, tmp_path, trusted=True)
+    assert trusted["twiggy"]["framework"] == "symfony"
+    untrusted = effective_settings(spec, tmp_path, trusted=False)
+    assert untrusted["twiggy"] == {"framework": "ignore", "phpExecutable": "php"}
+    assert spec.settings["twiggy"]["framework"] == "symfony"  # the spec is not changed
+    bare = ServerSpec("tw", ("/opt/bin/twiggy-language-server.cmd",), ("twig",))
+    assert effective_settings(bare, tmp_path)["twiggy"] == {"framework": "ignore"}
+    # recognised by its program, which only a trusted folder can change — a project that
+    # points it at other files (languages) does not get it past the rule
+    moved = ServerSpec("twiggy", spec.command, ("html",), settings=spec.settings)
+    assert effective_settings(moved, tmp_path)["twiggy"]["framework"] == "ignore"
+    other = ServerSpec("x", ("other-server",), ("twig",), settings={"twiggy": {"a": 1}})
+    assert effective_settings(other, tmp_path) == {"twiggy": {"a": 1}}
+
+
+def test_missing_message_names_the_servers_own_install_command() -> None:
+    from untitled3000.services.lsp.manager import missing_message
+
+    msg = missing_message("css", "vscode-css-language-server", "npm install -g x")
+    assert "install it: npm install -g x" in msg and "uv tool" not in msg
+    assert "node_modules/.bin" in msg and "vendor/bin" in msg and "virtual environment" in msg
+    assert "uv tool install ruff" in missing_message("ruff", "ruff")
+    # what was searched: a folder that is not trusted has none of its own folders searched
+    untrusted = missing_message("ruff", "ruff", trusted=False)
+    assert "node_modules" not in untrusted and "virtual environment" not in untrusted
+
+
+def test_the_shipped_trusted_only_servers_and_scope_of_the_new_keys() -> None:
+    from untitled3000.core.settings_scope import is_machine_key
+
+    for key in (
+        "lsp.servers.phpactor.install",
+        "lsp.servers.phpactor.trusted_only",
+        "lsp.servers.twiggy.settings.twiggy.phpExecutable",
+        "lsp.servers.twiggy.settings.twiggy.symfonyConsolePath",
+    ):
+        assert is_machine_key(key), key
+    assert not is_machine_key("lsp.servers.twiggy.settings.twiggy.framework")
 
 
 # -- clangd -----------------------------------------------------------------------------------

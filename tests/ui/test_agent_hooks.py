@@ -63,8 +63,16 @@ class Store:
         self.deadlines: list[float | None] = []
 
     async def new_checkpoint(
-        self, root: Any, *, label: str = "", origin: str = "manual", session: str = ""
+        self,
+        root: Any,
+        *,
+        label: str = "",
+        origin: str = "manual",
+        session: str = "",
+        before: Any = None,
     ) -> Any:
+        if before is not None:  # in the project's checkpoint order, like the store
+            await before()
         self.calls.append(("checkpoint", root, label, origin))
         self.sessions.append(session)
         cp = Checkpoint(

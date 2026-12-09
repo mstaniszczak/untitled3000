@@ -17,7 +17,6 @@ import pytest
 from tests.services.agent_changes.test_agent_changes_service import Env
 
 from untitled3000.core import agent_scan as sc
-from untitled3000.core.agent_changes import Checkpoint
 from untitled3000.core.wsl import RUN_SCRIPT
 from untitled3000.services.agent_changes import scan
 from untitled3000.services.agent_changes.scan import FindRun, ScanResult
@@ -341,23 +340,180 @@ def test_a_scanned_change_is_listed_and_captured_at_the_turn_end(env: Env) -> No
     assert n.pre_image.kind == "disk" and n.revertible
 
 
-def test_a_checkpoint_taken_during_the_scan_skips_the_turn_end(env: Env) -> None:
+SID = "t1-00000000"
+
+
+class SlowScan:
+    """A scan that finds ``paths`` and returns only once released (a ``find`` in a WSL
+    distribution taking its time); ``since`` records what every call was asked."""
+
+    def __init__(self, *paths: Path) -> None:
+        self.paths = tuple(str(p) for p in paths)
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+        self.since: list[int] = []
+
+    async def __call__(self, since_ms: int) -> ScanResult:
+        self.since.append(since_ms)
+        self.started.set()
+        await self.release.wait()
+        return ScanResult(self.paths, True, "wsl")
+
+
+def found(*paths: Path, calls: list[int] | None = None) -> work.Scan:
+    async def scan(since_ms: int) -> ScanResult:
+        if calls is not None:
+            calls.append(since_ms)
+        return ScanResult(tuple(str(p) for p in paths), True, "wsl")
+
+    return scan
+
+
+def _names(cs: Any) -> set[str]:
+    return {Path(c.path).name for c in cs.changes}
+
+
+@pytest.mark.parametrize("prompt_scans", [False, True], ids=["editor-gate", "prompt-hook"])
+def test_a_prompt_sent_during_the_turn_end_scan_comes_after_the_turn_end(
+    env: Env, prompt_scans: bool
+) -> None:
+    """Claude Code sends the prompt typed while it worked right after ``Stop``: in a project
+    without file events the turn end's scan is still running. The prompt — the editor's gate
+    (no scan) or Claude Code's prompt hook (a scan of its own) — waits for the scan and the
+    turn end: prompt 1 → turn end 1 → prompt 2, the scan's file belongs to turn 1 and turn
+    2 starts from the state after it (the 2026-12-09 report: the turn end was skipped and
+    two turns merged)."""
+    from untitled3000.core.agent_turns import pair_turns
+
     proj, svc = env.proj, env.svc
+    a, b = proj / "a.py", proj / "b.py"
+    a.write_bytes(b"one\n")
+    b.write_bytes(b"b1\n")
+
+    prompt_scanned: list[int] = []
 
     async def go() -> tuple[Any, ...]:
-        first = await svc.new_checkpoint(proj, origin="prompt")
-        nxt: list[Checkpoint] = []
+        p1 = await svc.new_checkpoint(proj, origin="prompt", label="first", session=SID)
+        a.write_bytes(b"two\n")  # turn 1, by a shell command: only the scan sees it
+        slow = SlowScan(a)
+        end = asyncio.create_task(
+            work.checkpoint_after_scan(svc, proj, slow, origin="turn_end", session=SID)
+        )
+        await slow.started.wait()
+        # the next prompt, milliseconds after Stop
+        if prompt_scans:
+            nxt = asyncio.create_task(
+                work.checkpoint_after_scan(
+                    svc,
+                    proj,
+                    found(a, calls=prompt_scanned),
+                    origin="prompt",
+                    label="second",
+                    session=SID,
+                )
+            )
+        else:
+            nxt = asyncio.create_task(
+                svc.new_checkpoint(proj, origin="prompt", label="second", session=SID)
+            )
+        await asyncio.sleep(0.1)
+        waited = not nxt.done()
+        slow.release.set()
+        t1, outcome = await end
+        got = await nxt
+        p2 = got[0] if isinstance(got, tuple) else got
+        # turn 2 changes b.py; its scan finds a.py too (it is newer than the slack)
+        b.write_bytes(b"b2\n")
+        t2, _ = await work.checkpoint_after_scan(
+            svc, proj, found(a, b), origin="turn_end", session=SID
+        )
+        cps = await svc.checkpoints(proj)
+        turns = pair_turns(cps)
+        ranges = [await svc.changes(t.start, until=t.end) for t in turns]
+        return p1, t1, p2, t2, outcome, waited, cps, turns, ranges
 
-        async def slow_scan(_since: int) -> ScanResult:
-            nxt.append(await svc.new_checkpoint(proj, origin="prompt"))  # the next prompt
-            return ScanResult((str(proj / "a.py"),), True, "walk")
+    p1, t1, p2, t2, outcome, waited, cps, turns, ranges = asyncio.run(go())
+    assert t1 is not None, "the turn end of turn 1 was skipped"
+    assert [c.id for c in reversed(cps)] == [p1.id, t1.id, p2.id, t2.id]
+    assert [c.origin for c in reversed(cps)] == ["prompt", "turn_end", "prompt", "turn_end"]
+    times = [c.time_ms for c in reversed(cps)]
+    assert times == sorted(set(times))
+    assert waited, "the prompt did not wait for the turn end"
+    assert outcome == work.ScanOutcome(p1.id, True, 1)
+    assert [(t.start.id, t.end.id) for t in turns] == [(p2.id, t2.id), (p1.id, t1.id)]
+    turn2, turn1 = ranges
+    assert _names(turn1) == {"a.py"}  # the scan's file belongs to turn 1
+    assert _names(turn2) == {"b.py"}  # turn 2 starts after turn 1: a.py is not its change
 
-        cp, outcome = await work.checkpoint_after_scan(svc, proj, slow_scan)
-        return first, nxt[0], cp, outcome, await svc.checkpoints(proj)
 
-    first, nxt, cp, outcome, cps = asyncio.run(go())
-    assert cp is None and outcome.checkpoint_id == first.id
-    assert [c.id for c in cps] == [nxt.id, first.id]
+def test_a_failed_or_cut_scan_still_gives_the_turn_end(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    proj, svc = env.proj, env.svc
+
+    async def broken(_since: int) -> ScanResult:
+        raise OSError("the share is gone")
+
+    async def bounded(_since: int) -> ScanResult:
+        return ScanResult((str(proj / "a.py"),), False, "walk", "bound reached")
+
+    async def hangs(_since: int) -> ScanResult:
+        await asyncio.sleep(3600)
+        raise AssertionError("not cut")
+
+    monkeypatch.setattr(work, "SCAN_CAP_S", 0.2)
+
+    async def go() -> list[tuple[Any, work.ScanOutcome, str]]:
+        out: list[tuple[Any, work.ScanOutcome, str]] = []
+        for scan_ in (broken, bounded, hangs):
+            newest = (await svc.checkpoints(proj) or [None])[0]
+            if newest is None:
+                newest = await svc.new_checkpoint(proj, origin="prompt", session=SID)
+            cp, outcome = await work.checkpoint_after_scan(svc, proj, scan_, session=SID)
+            out.append((cp, outcome, newest.id))
+        return out
+
+    for cp, outcome, newest in asyncio.run(go()):
+        assert cp is not None and cp.origin == "turn_end"
+        assert not outcome.complete and outcome.checkpoint_id == newest
+
+
+def test_the_store_works_while_a_turn_end_scan_runs(env: Env) -> None:
+    """Holding the project's checkpoint order across a scan blocks nothing but the next
+    checkpoint: listing, accepting, noting and other projects' checkpoints go on; a manual
+    checkpoint asked for meanwhile comes after the turn end."""
+    proj, svc, other = env.proj, env.svc, env.proj.parent / "other"
+    other.mkdir()
+    a = proj / "a.py"
+    a.write_bytes(b"one\n")
+
+    async def go() -> tuple[Any, ...]:
+        p1 = await svc.new_checkpoint(proj, origin="prompt", session=SID)
+        a.write_bytes(b"two\n")
+        svc.note_changed(proj, a)
+        slow = SlowScan(a)
+        end = asyncio.create_task(work.checkpoint_after_scan(svc, proj, slow, session=SID))
+        await slow.started.wait()
+        manual = asyncio.create_task(svc.new_checkpoint(proj, origin="manual"))
+
+        async def meanwhile() -> tuple[Any, ...]:
+            listed = await svc.changes(p1)
+            (change,) = listed.changes
+            accepted = await svc.accept(p1, change.path, b"two\n")
+            elsewhere = await svc.new_checkpoint(other, origin="manual")
+            return listed, accepted, elsewhere, await svc.checkpoints(proj)
+
+        got = await asyncio.wait_for(meanwhile(), 10)
+        assert not end.done() and not manual.done()
+        slow.release.set()
+        t1, _ = await end
+        m = await manual
+        return got, t1, m, await svc.checkpoints(proj)
+
+    (_listed, accepted, elsewhere, during), t1, m, cps = asyncio.run(go())
+    assert accepted and elsewhere.origin == "manual"
+    assert [c.origin for c in during] == ["prompt"]
+    assert [c.id for c in cps][:2] == [m.id, t1.id]
 
 
 def test_notes_go_to_the_checkpoint_the_scan_was_for(env: Env) -> None:

@@ -103,6 +103,11 @@ minor versions may still change settings, commands and the plugin API.
   working and sent right after the turn ended could get the same time as that turn's end and
   be paired with it wrongly (two turns shown as one). Checkpoints of a project are now taken
   one after another, in the order they were requested.
+- **Agent changes: turns in WSL and network projects.** In a project whose files send no
+  change events (a WSL folder, a network share) a message typed while Claude Code was
+  working no longer merges two turns: the end of the turn — with the search for the files
+  it changed — is now taken before the next prompt's checkpoint, which waits for it, so each
+  turn lists only its own files.
 - **Backwards main selection survives.** After a command that sets several selections
   (change case, undo selection, ...) a main selection made right to left no longer turns into
   an empty caret on Windows.

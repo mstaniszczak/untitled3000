@@ -219,7 +219,10 @@ status bar.
   Claude Code's file tools the editor looks for files modified since the newest checkpoint
   instead: when Claude Code finishes a turn, before a prompt typed into Claude Code (with
   hooks) and whenever the pane refreshes (so a file changed by a shell command shows up
-  when the turn ends, or on **Refresh**). In WSL the search runs inside the distribution (`find`);
+  when the turn ends, or on **Refresh**). The search at the end of a turn belongs to that
+  turn: a message you typed while Claude Code was working, which it sends right when the
+  turn ends, waits for it (usually a few seconds), so each turn lists only its own
+  files. In WSL the search runs inside the distribution (`find`);
   elsewhere it walks the folder, at most 5 seconds and 100 000 entries — when a search
   stops early, a note says the list may be incomplete. Deleted files are not found this
   way; inside a git repository they show up once the turn ends (the turn-end checkpoint's

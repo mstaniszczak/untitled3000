@@ -9,6 +9,8 @@ import wx.stc as stc
 
 from untitled3000.core import selection, textops
 from untitled3000.core.commands import CommandContext, CommandSet
+from untitled3000.core.multi_edit import Edit, diff_edit
+from untitled3000.ui.editor.apply_edits import apply_edits
 from untitled3000.ui.editor.view import EditorView
 
 commands = CommandSet(owner="builtin")
@@ -44,14 +46,6 @@ def _line_text(v: EditorView, line: int) -> str:
     return v.GetTextRange(v.PositionFromLine(line), v.GetLineEndPosition(line))
 
 
-def _replace_lines(v: EditorView, first: int, last: int, lines: list[str]) -> None:
-    start = v.PositionFromLine(first)
-    end = v.GetLineEndPosition(last)
-    v.SetTargetRange(start, end)
-    eol = {stc.STC_EOL_CRLF: "\r\n", stc.STC_EOL_CR: "\r"}.get(v.GetEOLMode(), "\n")
-    v.ReplaceTarget(eol.join(lines))
-
-
 # -- comments ----------------------------------------------------------------------------------
 @commands.command("editor.toggle_comment", title="Edit: Toggle Comment", kind="text")
 def toggle_comment(ctx: CommandContext) -> None:
@@ -63,36 +57,17 @@ def toggle_comment(ctx: CommandContext) -> None:
         if block is not None:
             toggle_block_comment(ctx)
         return
-    saved = [(_line_col(v, a), _line_col(v, c)) for a, c in v.selections()]
-    changed: dict[int, tuple[bytes, bytes]] = {}  # line -> (old, new) as UTF-8 bytes
-    for first, last in reversed(_selected_line_blocks(v)):
+    edits: list[Edit] = []
+    for first, last in _selected_line_blocks(v):
         lines = [_line_text(v, i) for i in range(first, last + 1)]
         new = textops.toggle_line_comments(lines, token)
-        if new != lines:
-            _replace_lines(v, first, last, new)
-            for i, (o, n) in enumerate(zip(lines, new, strict=True)):
-                if o != n:
-                    changed[first + i] = (o.encode(), n.encode())
-    # Keep every caret/anchor on the same character it was on (line count is unchanged).
-    _restore_selections(v, saved, changed)
-
-
-def _line_col(v: EditorView, pos: int) -> tuple[int, int]:
-    line = v.LineFromPosition(pos)
-    return line, pos - v.PositionFromLine(line)
-
-
-def _restore_selections(
-    v: EditorView,
-    saved: list[tuple[tuple[int, int], tuple[int, int]]],
-    changed: dict[int, tuple[bytes, bytes]],
-) -> None:
-    def pos(line: int, col: int) -> int:
-        if line in changed:
-            col = textops.map_column(changed[line][0], changed[line][1], col)
-        return v.PositionFromLine(line) + col
-
-    v.set_selections([(pos(al, ac), pos(cl, cc)) for (al, ac), (cl, cc) in saved], 0)
+        for i, (old_line, new_line) in enumerate(zip(lines, new, strict=True)):
+            change = diff_edit(old_line, new_line)  # only the comment token (and its space)
+            if change is not None:
+                base = v.PositionFromLine(first + i)
+                edits.append((base + change[0], base + change[1], change[2]))
+    # Every caret / anchor stays on the character it was on; line endings are never touched.
+    apply_edits(v, edits, v.selections())
 
 
 @commands.command("editor.toggle_block_comment", title="Edit: Toggle Block Comment", kind="text")

@@ -56,6 +56,11 @@ READ_TIMEOUT_S = 10.0
 MAX_CONNECTIONS = 16
 #: seconds a refused client has to finish sending what it was sending (see :func:`_linger`)
 LINGER_S = 1.0
+#: the same for a client that did not prove itself (bad / missing token, refused ``Host`` /
+#: ``Origin``, no HTTP): a short time to drain, and its connection slot is free again at once, so
+#: such a client cannot keep :data:`MAX_CONNECTIONS` busy
+QUICK_LINGER_S = 0.2
+QUICK_DRAIN = MAX_BODY
 
 _REASONS = {
     200: "OK",
@@ -83,9 +88,12 @@ class _Request:
 
 
 class _Reject(Exception):
-    def __init__(self, status: int) -> None:
+    """``quick``: the client is not authenticated (see :data:`QUICK_LINGER_S`)."""
+
+    def __init__(self, status: int, *, quick: bool = False) -> None:
         super().__init__(status)
         self.status = status
+        self.quick = quick
 
 
 class HookServer:
@@ -138,18 +146,26 @@ class HookServer:
             writer.close()
             return
         self._active += 1
+        held = True
         try:
             try:
                 req = await asyncio.wait_for(self._read(reader), READ_TIMEOUT_S)
             except _Reject as r:
                 await _answer(writer, r.status)
-                await _linger(reader, writer)
+                if r.quick:
+                    self._active -= 1  # an unauthenticated client holds no slot while it lingers
+                    held = False
+                    await _linger(reader, writer, QUICK_LINGER_S, QUICK_DRAIN)
+                else:
+                    await _linger(reader, writer)
                 return
             except TimeoutError, asyncio.IncompleteReadError, ConnectionError:
                 return
-            except asyncio.LimitOverrunError, ValueError:  # header over the limit
+            except asyncio.LimitOverrunError, ValueError:  # header over the limit (no token yet)
                 await _answer(writer, 413)
-                await _linger(reader, writer)
+                self._active -= 1
+                held = False
+                await _linger(reader, writer, QUICK_LINGER_S, QUICK_DRAIN)
                 return
             if req.mcp:
                 await self._mcp(writer, req)
@@ -169,7 +185,8 @@ class HookServer:
         except Exception:
             log.exception("Claude Code hook listener: a request failed")
         finally:
-            self._active -= 1
+            if held:
+                self._active -= 1
             writer.close()
             with contextlib.suppress(Exception):
                 await writer.wait_closed()
@@ -188,33 +205,33 @@ class HookServer:
             lines = head.decode("latin-1").split("\r\n")
             method, target, version = lines[0].split(" ")
         except ValueError:
-            raise _Reject(400) from None
+            raise _Reject(400, quick=True) from None
         if not version.startswith("HTTP/1."):
-            raise _Reject(400)
+            raise _Reject(400, quick=True)
         headers: dict[str, str] = {}
         for line in lines[1:]:
             if not line:
                 continue
             name, sep, value = line.partition(":")
             if not sep:
-                raise _Reject(400)
+                raise _Reject(400, quick=True)
             headers[name.strip().lower()] = value.strip()
         path = target.split("?", 1)[0]
         # the token first: a client without it learns nothing about the paths
         given = headers.get("authorization", "").encode("latin-1")
         if not secrets.compare_digest(given, self._token):
             log.warning("Claude Code hook listener: refused a request without the right token")
-            raise _Reject(401)
+            raise _Reject(401, quick=True)
         host = headers.get("host")
         if host is not None and host.lower() not in self.allowed_hosts:
             log.warning("Claude Code hook listener: refused a request for host %r", host[:60])
-            raise _Reject(403)
+            raise _Reject(403, quick=True)
         is_mcp, terminal = split_mcp_path(path)
         if is_mcp:
             if self.mcp is None or self.closed or not self._mcp_enabled():
                 raise _Reject(404)
             if "origin" in headers:
-                raise _Reject(403)
+                raise _Reject(403, quick=True)
         elif not self.events or split_hook_path(path)[0] not in EVENTS:
             raise _Reject(404)
         elif method != "POST":
@@ -265,9 +282,15 @@ async def _read_chunked(reader: asyncio.StreamReader) -> bytes:
             raise _Reject(400)
 
 
-async def _linger(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+async def _linger(
+    reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter,
+    seconds: float = LINGER_S,
+    limit: int = MAX_BODY,
+) -> None:
     """After an answer sent before the whole request was read: end the sending side and
-    read what the client still sends (at most :data:`MAX_BODY` bytes, for :data:`LINGER_S`).
+    read what the client still sends (at most ``limit`` bytes, for ``seconds``: by default
+    :data:`MAX_BODY` / :data:`LINGER_S`; an unauthenticated client gets the quick values).
 
     Closing a socket with unread bytes resets the connection (at once on Windows), and the
     client loses the answer already on its way: a refused client got a connection error
@@ -275,8 +298,8 @@ async def _linger(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) ->
     with contextlib.suppress(Exception):
         if writer.can_write_eof():
             writer.write_eof()
-        async with asyncio.timeout(LINGER_S):
-            left = MAX_BODY
+        async with asyncio.timeout(seconds):
+            left = limit
             while left > 0 and (chunk := await reader.read(min(left, 64 * 1024))):
                 left -= len(chunk)
 

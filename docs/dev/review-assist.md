@@ -418,7 +418,7 @@ A Claude Code terminal gets the guide through MCP, not through a file or a shim:
 |---|---|
 | Schema v1, validation, anchors, tour | `core/review/guide.py` (pure) |
 | The tool: definition + `handle(arguments, GuideContext)` | `services/review/guide_tool.py` (no HTTP: other agents register the same tool on their transport) |
-| Store (latest per terminal, one per matched turn; bounded in memory) | `services/review/guides.py`, `App.review_guides` |
+| Store (latest per terminal, one per matched turn; bounded in memory) | `services/review/guides.py`, `App.review_guides`; keyed by window scope (`ask_scope(frame)` = `Bridge.question_scope` = `GuideContext.scope`), terminal ids are per window; `for_file` (diff annotations) and a checkpoint match span windows, `for_terminal` / `drop_terminal` do not |
 | Provider `guide` (order 30) | `services/review/guide_provider.py` |
 | Second tool on the same endpoint: `answer_review_question` | [below](#ask-the-agent-about-a-hunk) |
 | MCP protocol subset | `services/claude_bridge/mcp_http.py` |

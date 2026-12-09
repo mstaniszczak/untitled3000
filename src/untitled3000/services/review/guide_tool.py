@@ -117,7 +117,8 @@ class GuideContext:
     path); ``to_host`` / ``cwd``: map a path of the agent's environment to the editor's
     (``PathMapper.to_host``; ``cwd`` is ``root`` as the agent sees it); ``terminal``: the
     terminal id; ``turns(root)``: the ids of the project's checkpoints (None: no turn is
-    known); ``received(stored)``: called after the guide was kept (any thread)."""
+    known); ``received(stored)``: called after the guide was kept (any thread); ``scope``: the
+    window (terminal ids are per window)."""
 
     root: Path
     to_host: Callable[..., Path]
@@ -126,6 +127,7 @@ class GuideContext:
     store: GuideStore
     turns: Callable[[Path], Awaitable[Collection[str]]] | None = None
     received: Callable[[StoredGuide], None] | None = None
+    scope: str = ""
 
 
 def read_text(path: Path, root: Path) -> str | None:
@@ -169,7 +171,7 @@ async def handle(arguments: object, ctx: GuideContext) -> ToolResult:
                 matched = guide.turn
         except Exception:
             log.exception("review guide: listing the checkpoints failed")
-    stored = ctx.store.put(ctx.root, ctx.terminal, guide, turn=matched)
+    stored = ctx.store.put(ctx.root, ctx.terminal, guide, turn=matched, scope=ctx.scope)
     if ctx.received is not None:
         try:
             ctx.received(stored)

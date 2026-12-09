@@ -124,7 +124,7 @@ subagent handing back, a finished background task), `Stop` (a turn ended) and `P
   and closed with the endpoint. A listener that fails to start closes its socket and is dropped: the port is already in the launch, and a refused connection is a fast, non-blocking hook error where an open port nobody accepts on would hold every prompt for the 20 s hook timeout. Asyncio streams, one request per connection: `POST` to
   `/prompt`, `/stop`, `/pre-tool` or `/post-tool` only (`404` / `405`), `Authorization` compared with
   `secrets.compare_digest` (`401`), `Content-Length` (or chunked) required (`411`), caps
-  16 KiB header / 1 MiB body (`413`) / 10 s to send the request / 16 connections. The answer
+  16 KiB header / 1 MiB body (`413`) / 10 s to send the request / 16 connections. A refused client is drained before the close (else the reset loses the answer): for 1 s when it was authenticated, but only 0.2 s and **without holding a connection slot** when it was not (bad / missing token, refused `Host` / `Origin`, no HTTP, header over the cap), so a local process without the token cannot keep the 16 slots busy (it can still hold one while it is *sending* its header, up to the 10 s). The answer
   is always `200` with **no body** (also for a body it cannot parse): Claude Code waits for
   the answer before it works on the prompt and a body like `{"decision": "block"}` blocks it.
   Nothing raises into the loop.

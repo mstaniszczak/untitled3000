@@ -222,6 +222,40 @@ def test_the_tour_never_follows_another_terminals_guide(tmp_path: Path) -> None:
     assert s.for_terminal(tmp_path, "t1", turn="cp-8") is mine
 
 
+def test_two_windows_with_the_same_project_and_terminal_do_not_share_guides(
+    tmp_path: Path,
+) -> None:
+    s = GuideStore()
+    a = s.put(tmp_path, "t1", Guide("in w1"), scope="w1")
+    b = s.put(tmp_path, "t1", Guide("in w2"), scope="w2")
+    assert a.scope == "w1" and b.scope == "w2"
+    assert s.for_terminal(tmp_path, "t1", scope="w1") is a
+    assert s.for_terminal(tmp_path, "t1", scope="w2") is b
+    assert s.for_terminal(tmp_path, "t1", scope="w3") is None
+    assert s.newest(tmp_path, scope="w1") is a
+    assert s.newest(tmp_path) is b  # no scope: any window
+    c = s.put(tmp_path, "t1", Guide("again in w1"), scope="w1")  # replaces only w1's
+    assert {g.id for g in s.guides()} == {b.id, c.id}
+    assert s.drop_terminal("t1", tmp_path, scope="w1")
+    assert s.for_terminal(tmp_path, "t1", scope="w1") is None
+    assert s.for_terminal(tmp_path, "t1", scope="w2") is b  # the other window keeps its guide
+    assert not s.drop_terminal("t1", tmp_path, scope="w1")
+
+
+def test_the_tool_keeps_the_guide_in_the_scope_of_its_window(tmp_path: Path) -> None:
+    root = project(tmp_path)
+    store = GuideStore()
+    assert not call({"summary": "x"}, context(root, store, scope="w7")).is_error
+    assert store.for_terminal(root, "t1", scope="w7") is not None
+    assert store.for_terminal(root, "t1", scope="w8") is None
+
+
+def test_a_checkpoint_match_is_shared_by_the_windows_of_a_project(tmp_path: Path) -> None:
+    s = GuideStore()
+    other = s.put(tmp_path, "t1", Guide("w2"), turn="cp-1", scope="w2")
+    assert s.for_terminal(tmp_path, "t1", turn="cp-1", scope="w1") is other
+
+
 def test_dropping_a_terminal_of_one_project_keeps_the_others(tmp_path: Path) -> None:
     s = GuideStore()
     s.put(tmp_path / "a", "t1", Guide("a"))

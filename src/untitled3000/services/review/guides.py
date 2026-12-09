@@ -4,8 +4,11 @@ One :class:`GuideStore` per application. A guide arrives from an agent's termina
 (``guide_tool.handle``, on the ``AsyncRuntime``'s loop) and is read from the loop (the
 annotation provider) and the GUI thread (the tour), so every method takes the lock.
 
-Each terminal of a project keeps its **latest** guide and, for a guide whose ``turn`` matched
-a checkpoint, one per turn (:data:`MAX_TURNS`, the oldest go first); at most
+Terminal ids are per window, so a guide also carries the **scope** of the window it came
+from (``ui.review_assist.ask_scope``, the same id the questions use): two windows with the
+same project and a terminal ``t1`` each keep their own guide and closing one never drops the
+other's. Each terminal of a project keeps its **latest** guide and, for a guide whose ``turn``
+matched a checkpoint, one per turn (:data:`MAX_TURNS`, the oldest go first); at most
 :data:`MAX_TERMINALS` terminals are remembered (the one that submitted longest ago goes
 first). Nothing is written to disk: a guide belongs to the work in front of the reviewer.
 """
@@ -38,6 +41,7 @@ class StoredGuide:
     root: str  # path_key of the project root
     received: float
     turn: str | None = None  # the checkpoint id it matched
+    scope: str = ""  # the window it came from (terminal ids are per window)
     anchors: dict[int, str] = field(default_factory=lambda: {})
 
 
@@ -45,18 +49,26 @@ class GuideStore:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._ids = itertools.count(1)
-        #: (root key, terminal) -> its latest guide, least recently submitted first
-        self._latest: OrderedDict[tuple[str, str], StoredGuide] = OrderedDict()
-        self._turns: dict[tuple[str, str], OrderedDict[str, StoredGuide]] = {}
+        #: (window scope, root key, terminal) -> its latest guide, least recently submitted first
+        self._latest: OrderedDict[tuple[str, str, str], StoredGuide] = OrderedDict()
+        self._turns: dict[tuple[str, str, str], OrderedDict[str, StoredGuide]] = {}
 
     def put(
-        self, root: object, terminal: str, guide: Guide, *, turn: str | None = None
+        self,
+        root: object,
+        terminal: str,
+        guide: Guide,
+        *,
+        turn: str | None = None,
+        scope: str = "",
     ) -> StoredGuide:
-        """Keep ``guide`` as the latest of ``terminal`` in project ``root`` (and as its
-        ``turn``'s when given: a checkpoint id the caller verified)."""
-        key = (path_key(str(root)), terminal)
+        """Keep ``guide`` as the latest of ``terminal`` of window ``scope`` in project
+        ``root`` (and as its ``turn``'s when given: a checkpoint id the caller verified)."""
+        key = (scope, path_key(str(root)), terminal)
         with self._lock:
-            stored = StoredGuide(next(self._ids), guide, terminal, key[0], time.monotonic(), turn)
+            stored = StoredGuide(
+                next(self._ids), guide, terminal, key[1], time.monotonic(), turn, scope
+            )
             self._latest.pop(key, None)
             self._latest[key] = stored
             if turn is not None:
@@ -109,12 +121,14 @@ class GuideStore:
         with self._lock:
             return [s for s in self._all() if file_key in s.guide.files()]
 
-    def newest(self, root: object, *, turn: str | None = None) -> StoredGuide | None:
-        """The newest guide of project ``root``; with ``turn`` the one of that checkpoint
-        when there is one, else the newest."""
+    def newest(
+        self, root: object, *, turn: str | None = None, scope: str | None = None
+    ) -> StoredGuide | None:
+        """The newest guide of project ``root`` (``scope``: only of that window); with
+        ``turn`` the one of that checkpoint when there is one, else the newest."""
         rk = path_key(str(root))
         with self._lock:
-            mine = [s for s in self._all() if s.root == rk]
+            mine = [s for s in self._all() if s.root == rk and scope in (None, s.scope)]
             if turn is not None:
                 for s in mine:
                     if s.turn == turn:
@@ -134,11 +148,12 @@ class GuideStore:
             return next((dict(s.anchors) for s in self._all() if s.id == guide_id), {})
 
     def for_terminal(
-        self, root: object, terminal: str, *, turn: str | None = None
+        self, root: object, terminal: str, *, turn: str | None = None, scope: str = ""
     ) -> StoredGuide | None:
-        """The guide the tour of ``terminal`` (project ``root``) follows: the one of
-        checkpoint ``turn`` when a guide matched it (from any terminal: a checkpoint id is
-        unique), else the newest of **this terminal** — never another terminal's."""
+        """The guide the tour of ``terminal`` of window ``scope`` (project ``root``)
+        follows: the one of checkpoint ``turn`` when a guide matched it (from any terminal
+        or window: a checkpoint id is unique and belongs to the project), else the newest of
+        **this terminal of this window** — never another terminal's."""
         rk = path_key(str(root))
         with self._lock:
             mine = [s for s in self._all() if s.root == rk]
@@ -146,14 +161,23 @@ class GuideStore:
                 for s in mine:
                     if s.turn == turn:
                         return s
-            return next((s for s in mine if s.terminal == terminal), None)
+            return next((s for s in mine if s.terminal == terminal and s.scope == scope), None)
 
-    def drop_terminal(self, terminal: str, root: object | None = None) -> bool:
+    def drop_terminal(
+        self, terminal: str, root: object | None = None, *, scope: str | None = None
+    ) -> bool:
         """Forget the guides of ``terminal`` (its terminal closed; ``root``: only in that
-        project — terminal ids are per window). True when any was kept."""
+        project; ``scope``: only in that window — terminal ids are per window). True when
+        any was kept."""
         rk = None if root is None else path_key(str(root))
         with self._lock:
-            keys = [k for k in self._latest if k[1] == terminal and (rk is None or k[0] == rk)]
+            keys = [
+                k
+                for k in self._latest
+                if k[2] == terminal
+                and (rk is None or k[1] == rk)
+                and (scope is None or k[0] == scope)
+            ]
             for k in keys:
                 self._latest.pop(k, None)
                 self._turns.pop(k, None)

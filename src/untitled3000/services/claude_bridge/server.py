@@ -364,6 +364,7 @@ class Bridge:
                     received=lambda stored: self.dispatcher.post(
                         lambda: self._guide_received(ep, stored)
                     ),
+                    scope=self.question_scope,
                 )
                 result = await guide_tool.handle(arguments, ctx)
             elif name == ask_tool.TOOL_NAME and self.questions is not None:

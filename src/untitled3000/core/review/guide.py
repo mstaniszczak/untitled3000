@@ -46,6 +46,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from untitled3000.core.lines import split_lines
 from untitled3000.core.paths import PathNotMappable, is_inside, path_key
 from untitled3000.core.review.annotations import (
     MAX_NOTE,
@@ -336,8 +337,9 @@ def _digest(lines: Iterable[str]) -> str:
 
 
 def range_digest(text: str, start: int, end: int) -> str:
-    """A digest of lines ``start``-``end`` (1-based, inclusive) of ``text``."""
-    return _digest(text.splitlines()[start - 1 : end])
+    """A digest of lines ``start``-``end`` (1-based, inclusive) of ``text``, counted by the
+    editor's rule (``core.lines``), as the hunks' line numbers are."""
+    return _digest(split_lines(text)[start - 1 : end])
 
 
 def hunk_digest(hunk: HunkFacts) -> str:

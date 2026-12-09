@@ -135,6 +135,29 @@ def test_a_client_refused_while_it_still_sends_its_body_gets_the_answer() -> Non
     assert serve(t) == []
 
 
+def test_unauthenticated_connections_do_not_hold_the_slots_of_a_real_hook() -> None:
+    # a client without the token is answered 401 and drained only briefly, and while it
+    # lingers it holds no connection slot: 3 x MAX_CONNECTIONS of them (kept open, still
+    # sending) neither fill the limit nor delay the authenticated hook
+    async def t(port: int, events: list[HookEvent]) -> None:
+        held: list[asyncio.StreamWriter] = []
+        for _ in range(3 * HS.MAX_CONNECTIONS):
+            r, w = await asyncio.open_connection("127.0.0.1", port)
+            w.write(request(body=b"x" * 1000, token="0" * 32)[:-900])  # the body unfinished
+            await w.drain()
+            assert status(await asyncio.wait_for(r.read(64), 5)) == 401
+            held.append(w)
+        began = asyncio.get_running_loop().time()
+        answer = await exchange(port, request())
+        took = asyncio.get_running_loop().time() - began
+        assert status(answer) == 200
+        assert took < HS.LINGER_S
+        for w in held:
+            w.close()
+
+    assert len(serve(t)) == 1
+
+
 def test_oversize_body_and_header_are_refused_before_reading_them() -> None:
     async def t(port: int, events: list[HookEvent]) -> None:
         big = request(headers=f"X-Pad: {'x' * 10}\r\n").replace(

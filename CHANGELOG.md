@@ -42,7 +42,9 @@ minor versions may still change settings, commands and the plugin API.
   (setting `review.warn_on_commit`, default `true`).
   Editor tabs also mark the hunks of their file (against `HEAD`) that are not reviewed: a dot
   in the gutter and a bar on the minimap, new theme key `review_unreviewed`, new setting
-  `review.editor_marks` (default `true`).
+  `review.editor_marks` (default `true`). The marks are kept per repository / project in a
+  new file in the editor's data folder, `review/<project id>.json` (format version 1, see
+  docs/dev/review-assist.md); marks older than 90 days are dropped.
 - **Review assist: semantic diff.** Hunks that change no code are labelled *cosmetic* and
   folded ("cosmetic: N lines", one click to show): for Python the two sides must be exactly
   the same program (formatting, ordinary comments, the order of names inside one

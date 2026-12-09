@@ -35,6 +35,7 @@ from untitled3000.core import agent_review as ar
 from untitled3000.core import agent_turns as at
 from untitled3000.core import history_ui
 from untitled3000.core.agent_changes import (
+    REASON_RANGE,
     REASON_STALE,
     UNHASHED,
     Change,
@@ -243,6 +244,9 @@ async def accept_files(
     Returns the failures ``(path, why)``."""
     failed: list[tuple[str, str]] = []
     for c in changes:
+        if c.ranged:  # a range is read-only: its baseline is not the file's to accept into
+            failed.append((c.path, REASON_RANGE))
+            continue
         now = await read(Path(c.path))
         digest = None if now is None else hashlib.sha256(now).hexdigest()
         if c.current_digest != UNHASHED and digest != c.current_digest:

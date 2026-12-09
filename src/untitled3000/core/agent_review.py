@@ -378,6 +378,10 @@ TURN_READ_ONLY = (
     'Agent changes: a turn is read-only - choose "since" a checkpoint in the list to accept '
     "or revert"
 )
+TAB_OTHER_RANGE = (
+    "Agent changes: this diff tab belongs to another range than the list shows - select the "
+    "file in the list (or choose its range again)"
+)
 LIST_OUTDATED = "the list is being refreshed for another checkpoint: try again in a moment"
 
 

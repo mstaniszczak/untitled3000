@@ -488,6 +488,10 @@ class AgentReview:
                 return change
         src = self.active_source()
         if src is not None:
+            # a tab of another range than the list shows (a turn's, or a checkpoint's the
+            # chooser left): its change is not one of the list's — never act on it from here
+            if self.tab_mismatch(src):
+                return None
             return self.by_key.get(path_key(src.file)) or src.change
         if self.model.selected is not None:
             return self.by_key.get(self.model.selected)
@@ -562,10 +566,17 @@ class AgentReview:
         self.hooks.new_checkpoint(root, "manual", "", done)
 
     # -- accept -----------------------------------------------------------------------------
+    def no_target(self, path: str | None) -> None:
+        """The status message when there is no change to act on."""
+        other = path is None and self.tab_mismatch()
+        self.frame.set_status_message(
+            ar.TAB_OTHER_RANGE if other else "Select a changed file in the Agent changes pane first"
+        )
+
     def accept_file(self, path: str | None = None) -> None:
         change = self.change_for(path)
         if change is None:
-            self.frame.set_status_message("Select a changed file in the Agent changes pane first")
+            self.no_target(path)
             return
         self.accept([change])
 
@@ -611,7 +622,7 @@ class AgentReview:
     def revert_file(self, path: str | None = None) -> None:
         change = self.change_for(path)
         if change is None:
-            self.frame.set_status_message("Select a changed file in the Agent changes pane first")
+            self.no_target(path)
             return
         if self.refuse_turn():
             return
@@ -823,6 +834,20 @@ class AgentReview:
         if cs is not None and cs.until is not None:
             return cs.checkpoint, cs.until
         return self.model.checkpoint, None
+
+    def tab_mismatch(self, src: Any = None) -> bool:
+        """The active agent diff tab (``src``) was opened for another range — start and end
+        checkpoint — than the one the list shows now."""
+        src = src if src is not None else self.active_source()
+        if src is None:
+            return False
+        since, until = self.listed_range()
+        src_until = src.until.id if src.until is not None else None
+        return (
+            since is None
+            or src.checkpoint.id != since.id
+            or src_until != (until.id if until is not None else None)
+        )
 
     def ranged(self) -> bool:
         """The list shows a turn (a range between two checkpoints), not "since a checkpoint"."""

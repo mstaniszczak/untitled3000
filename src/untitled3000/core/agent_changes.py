@@ -370,6 +370,9 @@ class Change:
     current_digest: str | None = None
     target: PreImage | None = None
     target_checkpoint_id: str | None = None
+    #: listed for a range (``until`` given): never accepted or reverted, whatever ``target``
+    #: says (None = the range ends at the disk)
+    ranged: bool = False
 
     @property
     def revertible(self) -> bool:
@@ -438,7 +441,7 @@ def plan_revert(change: Change, current: str | None) -> RevertPlan | None:
     :class:`Change` was listed with (``current_digest``), else the file changed meanwhile.
     None: the pre-image's bytes are needed (``write``, once they are read and verified)."""
     pre = change.pre_image
-    if change.target is not None:
+    if change.target is not None or change.ranged:
         return RevertPlan("none", reason=REASON_RANGE)
     if not pre.known:
         return RevertPlan("none", reason=pre.reason or REASON_UNKNOWN)

@@ -1111,3 +1111,31 @@ def test_show_last_turn_from_the_palette(sc: Scenario) -> None:
     sc.wait_listed({"app.py": "modified"})
     assert dom.probe("document.getElementById('cp').value") == "turn:last"
     dom.until("document.getElementById('counter').textContent", lambda v: "1 file" in v)
+
+
+def test_a_turn_tab_cannot_revert_after_the_chooser_went_back_to_since(sc: Scenario) -> None:
+    """The turn's diff tab stays open and active while the list goes back to "since": the
+    file commands must not act through it (they would revert the whole since-range, the
+    user's edits included). They are greyed out; nothing on disk changes."""
+    _two_turns(sc)
+    _choose_turn(sc, "first task")
+    sc.wait_listed({"app.py": "modified"})
+    diff = sc.open_diff("app.py")
+    assert diff.tab.controller.source.until is not None
+    dom = sc.show_list()
+    options = dom.probe(OPTIONS)
+    since = next(o["id"] for o in options if not o["id"].startswith("turn:"))
+    assert dom.probe(CHOOSE % repr(since)) == since
+    sc.wait_listed({"app.py": "modified", "util.py": "modified"})
+    from untitled3000.ui import diffview
+
+    assert diffview.active_tab(sc.u3k) is diff.tab or pump(
+        lambda: diffview.active_tab(sc.u3k) is diff.tab, 5
+    )
+    before = (sc.disk("app.py"), sc.disk("util.py"))
+    for command in ("agent.revert_file", "agent.accept_file"):
+        sc.u3k.run_command(command)
+    sc.u3k.run_command("agent.revert_hunk")
+    pump(lambda: False, 1)  # let anything that was queued run
+    assert (sc.disk("app.py"), sc.disk("util.py")) == before
+    sc.wait_listed({"app.py": "modified", "util.py": "modified"})  # nothing was accepted

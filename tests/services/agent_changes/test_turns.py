@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Coroutine
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -174,5 +175,29 @@ def test_a_file_the_turn_deleted_and_one_it_created(env: Env, proj: Path) -> Non
         diff = AgentDiff(svc, by["gone.txt"], turn.start, turn.end)
         loaded = await diff.load(encoding=None, fallback="utf-8")
         assert (loaded.old_text, loaded.new_text) == ("old\n", None)
+
+    run(go())
+
+
+def test_nothing_of_a_range_is_accepted_or_reverted(env: Env, proj: Path) -> None:
+    """Every change listed with ``until`` is marked ranged — also the ones that end at the
+    disk (no ``target``) — and the store's revert planning and the pane's accept refuse it."""
+
+    async def go() -> None:
+        _a, _b, cps = await two_turns(env, proj)
+        last = at.pair_turns(cps)[0]
+        cs = await env.svc.changes(last.start, until=last.end)
+        assert cs.changes and all(c.ranged for c in cs.changes)
+        for c in cs.changes:
+            plan = await env.svc.revert_plan(c, None)
+            assert plan.action == "none" and "between two checkpoints" in plan.reason
+            plan = await env.svc.revert_plan(
+                replace(c, target=None, target_checkpoint_id=None), None
+            )
+            assert plan.action == "none"  # target gone: still a range
+        failed = await work.accept_files(env.svc, last.start, list(cs.changes))
+        assert [p for p, _why in failed] == [c.path for c in cs.changes]
+        since = await env.svc.changes(last.start)
+        assert not any(c.ranged for c in since.changes)
 
     run(go())

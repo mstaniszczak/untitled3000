@@ -26,14 +26,26 @@ def _has_target(ctx: CommandContext) -> bool:
     return rv is not None and not rv.model.busy and rv.change_for() is not None
 
 
+def _can_change(ctx: CommandContext) -> bool:
+    """Accept / revert of a file: not while the list shows a turn (a range), and not through
+    a diff tab of another range than the list's."""
+    rv = _review(ctx)
+    return _has_target(ctx) and rv is not None and not rv.ranged() and not rv.tab_mismatch()
+
+
 def _has_changes(ctx: CommandContext) -> bool:
     rv = _review(ctx)
-    return rv is not None and bool(rv.by_key) and not rv.model.busy
+    return rv is not None and bool(rv.by_key) and not rv.model.busy and not rv.ranged()
 
 
 def _in_agent_diff(ctx: CommandContext) -> bool:
+    """A hunk can be accepted / reverted in an agent diff tab of a range that is not a
+    turn."""
     rv = _review(ctx)
-    return rv is not None and not rv.model.busy and rv.active_source() is not None
+    if rv is None or rv.model.busy:
+        return False
+    src = rv.active_source()
+    return src is not None and src.until is None
 
 
 @commands.command("agent.new_checkpoint", title="Agent: New Checkpoint", is_enabled=_has_project)
@@ -67,7 +79,7 @@ def open_diff(ctx: CommandContext) -> None:
         rv.open_diff()
 
 
-@commands.command("agent.accept_file", title="Agent: Accept File", is_enabled=_has_target)
+@commands.command("agent.accept_file", title="Agent: Accept File", is_enabled=_can_change)
 def accept_file(ctx: CommandContext) -> None:
     """Accept the agent's change of the selected file (or of the active agent diff tab): it
     leaves the review, the file stays as it is."""
@@ -76,7 +88,7 @@ def accept_file(ctx: CommandContext) -> None:
         rv.accept_file()
 
 
-@commands.command("agent.revert_file", title="Agent: Revert File…", is_enabled=_has_target)
+@commands.command("agent.revert_file", title="Agent: Revert File…", is_enabled=_can_change)
 def revert_file(ctx: CommandContext) -> None:
     """Put the selected file (or the file of the active agent diff tab) back the way it was
     at the checkpoint — including your own later edits of it. An open file changes in its

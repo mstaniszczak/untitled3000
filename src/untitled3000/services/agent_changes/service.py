@@ -1577,6 +1577,7 @@ class AgentChanges:
                 cur if target is None else None,
                 self._present(target) if target is not None else None,
                 r.target_owner.checkpoint.id if r.target_owner is not None else None,
+                until is not None,
             )
 
         results = await asyncio.gather(*(row(r) for r in rows))

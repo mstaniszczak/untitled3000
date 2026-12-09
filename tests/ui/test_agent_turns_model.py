@@ -141,3 +141,35 @@ def test_a_scan_that_stopped_early_counts_only_inside_the_turn() -> None:
     assert ar.scan_incomplete(
         cps, cp(3, "prompt").id, {cp(3, "prompt").id}, until=cp(4, "turn_end").id
     )
+
+
+class _Rv:
+    """What ``AgentReview.tab_mismatch`` looks at: the list's range."""
+
+    def __init__(self, since: Checkpoint | None, until: Checkpoint | None) -> None:
+        self.listed_range = lambda: (since, until)
+        self.active_source = lambda: None
+
+
+class _Src:
+    def __init__(self, checkpoint: Checkpoint, until: Checkpoint | None = None) -> None:
+        self.checkpoint, self.until = checkpoint, until
+
+
+def test_a_diff_tab_of_another_range_than_the_list_is_not_the_lists_change() -> None:
+    from untitled3000.ui.agent_changes.review import AgentReview
+
+    p1, e1, p2, e2 = cp(1, "prompt"), cp(2, "turn_end"), cp(3, "prompt"), cp(4, "turn_end")
+
+    def mismatch(rv: _Rv, src: _Src) -> bool:
+        return AgentReview.tab_mismatch(rv, src)  # type: ignore[arg-type]
+
+    turn_tab = _Src(p1, e1)
+    assert not mismatch(_Rv(p1, e1), turn_tab)  # the list shows that turn
+    assert mismatch(_Rv(p1, None), turn_tab)  # the chooser went back to "since": a tab of a range
+    assert mismatch(_Rv(p2, e2), turn_tab) and mismatch(_Rv(p1, e2), turn_tab)
+    since_tab = _Src(p1)
+    assert not mismatch(_Rv(p1, None), since_tab)
+    assert mismatch(_Rv(p2, None), since_tab)  # a tab for checkpoint A while the list shows B
+    assert mismatch(_Rv(p1, e1), since_tab)  # and a "since" tab while the list shows a turn
+    assert mismatch(_Rv(None, None), since_tab)

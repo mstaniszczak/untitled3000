@@ -720,13 +720,21 @@ question `pair_turns` answers; the rule (newest first, over `AgentChanges.checkp
   two prompts in a row) → **no turn**: where it stopped is unknown, and a range up to the
   next prompt would hold the user's own edits. The newest prompt with no end yet is a turn
   that is still running → none either (a turn exists only once it ended);
+* a **late end does not stretch a turn over the user's edits**: once a `manual` checkpoint
+  (or another session's prompt) was taken after a turn's end, a later `turn_end` of that
+  session is not taken as its end (a manual checkpoint *before* the first end is spanned);
 * a `turn_end` with **no prompt** before it (pruned, or an older build) is skipped;
 * `manual` checkpoints and any checkpoint **without a session** (an older build's) neither
   start nor end a turn; a manual one inside a turn does not matter — the range spans it;
-* another session's `prompt` / `turn_end` checkpoint **inside** a range (two terminals of
-  one project working at once): the turn is `shared` — git, the watcher and the scan cannot
-  tell whose edits are whose, so the range may hold the other agent's changes; the chooser
-  entry says so. Tool-hook notes would allow telling them apart; not used yet.
+* two terminals of one project working at once: the turn is `shared` when another session's
+  **interval** — its prompt up to its end, or up to its next prompt, or to now while it
+  still runs — overlaps the turn's span (not only when one of its checkpoints lies inside).
+  git, the watcher and the scan cannot tell whose edits are whose, so the range may hold the
+  other agent's changes; the chooser entry says so. Tool-hook notes would allow telling them
+  apart; not used yet;
+* checkpoints of the same millisecond order as prompt, manual, turn end (`_TIE`), never by
+  the random part of their ids. (The store's chain is ordered by id, so such a pair would
+  list an empty range there; a turn takes at least two seconds, so it does not happen.)
 
 What a turn leaves out (known limits): writes after `Stop` by background subagents land in
 the range after the turn's end (they are in "since", not in the turn); a deleted folder
@@ -750,6 +758,15 @@ no buffer, no "now", no `live`, caps `keep` / `undo` off, `apply_rows` raises. A
 would move the baseline *at the turn's start*, a revert would write the start's content
 over everything that came after the turn — the wrong side.
 
+**Two lines of defence against a wrong-side write.** The UI: `change_for()` returns None
+for an active diff tab whose `(checkpoint, until)` differs from the range the list shows
+(`tab_mismatch` — a turn's tab left open after the chooser went back to "since", a tab of
+checkpoint A while the list shows B), and `agent.accept_file` / `revert_file` /
+`accept_all` / `revert_all` / `accept_hunk` / `revert_hunk` are disabled (greyed out) while
+the list shows a turn or the tab is a turn's. Below the UI: every `Change` listed with
+`until` has `ranged=True` (also when `target` is None, the range ending at the disk);
+`plan_revert` answers `REASON_RANGE` for it and `work.accept_files` refuses it.
+
 **The counter.** `work.turn_stats` lists the turn and counts +/- lines of its first
 `COUNT_FILES` files (≤ 2 MiB each) on the runtime — the GUI thread only compares the result
 (`AgentReview.count_turn`: one job at a time, a result of an older job is dropped; a turn
@@ -757,7 +774,8 @@ already counted — same start and end — is not counted again; accept, revert 
 forget the numbers). Lines = removed + added; `TurnStats.uncounted` files make it "at
 least". It runs after a listing and when a checkpoint is taken (so the status bar hint also
 comes while the list is hidden, as long as a limit is on). Settings `review.turn_warn_lines`
-(1000) and `review.turn_warn_files` (20), `0` = off, read on every push: over a limit
+(1000) and `review.turn_warn_files` (20), `0` = off (`parse_limit`: not a number, negative,
+infinite or NaN → off, above 10^9 → 10^9; the settings check flags such values), read on every push: over a limit
 (`over_limits`: strictly more) → a line in the pane's notes, and — for the *last* turn only,
 once per turn — a status bar hint. Wording is neutral ("the task was probably too big for
 one review"); nothing is blocked.

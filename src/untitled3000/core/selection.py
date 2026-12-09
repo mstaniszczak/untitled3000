@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import itertools
 from bisect import bisect_left, bisect_right
-from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 Sel = tuple[int, int]  # (anchor, caret)
@@ -118,28 +117,6 @@ def _find_next(
             else:
                 return i, end
     return None
-
-
-def shift_after_edits(ranges: Sequence[Sel], deltas: Sequence[int]) -> list[Sel]:
-    """Where ``ranges`` (``(start, end)``, any order, may share starts) are after each was
-    replaced by text ``deltas[i]`` bytes longer: a range moves by the deltas of the ranges
-    starting before it, its end also by its own. One sorted pass (summing the earlier
-    deltas per range was O(k²): 5000 selections converted to upper case took 2 s, W-28)."""
-    order = sorted(range(len(ranges)), key=lambda i: ranges[i][0])
-    out: list[Sel] = [(0, 0)] * len(ranges)
-    shift = 0
-    j = 0
-    while j < len(order):
-        start = ranges[order[j]][0]
-        group_end = j
-        while group_end < len(order) and ranges[order[group_end]][0] == start:
-            group_end += 1
-        for i in order[j:group_end]:
-            s, e = ranges[i]
-            out[i] = (s + shift, e + shift + deltas[i])
-        shift += sum(deltas[i] for i in order[j:group_end])
-        j = group_end
-    return out
 
 
 def find_all_under(text: bytes, state: SelectionState) -> SelectionState:

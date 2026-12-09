@@ -227,6 +227,9 @@
     "default_grouping": "file", // how the Agent changes pane lists the changes when a window starts: "file" (one row per file) or "risk" (the changed hunks under the classes public API, dependencies, sensitive code, logic, tests, cosmetic, each with the reason; a heuristic that never hides a hunk); Review: Group Agent Changes by Risk / by File switch it in a window
     // --- the agent's review guide ---
     "agent_guide": true, // let a Claude Code terminal the editor starts hand over a review guide (summary, files to read first, notes on lines, things to check) when its turn changed files: the editor passes an MCP server and its permission to that claude, shows the notes on the hunks of the diff tabs as the agent's own (local only, never posted anywhere) and lists the files in reading order in the Agent changes pane; applies to Claude Code terminals started afterwards, and false stops the endpoint at once; also off while review.enabled is false
+    // --- review per turn: the Agent changes list can show what one turn of the agent changed (Show: This turn) ---
+    "turn_warn_lines": 1000, // a turn of the agent (from your prompt to its stop) that changed more lines than this (removed + added) gets a quiet warning in the Agent changes pane and a note in the status bar when it ends ("the task was probably too big"); 0 = no warning about lines
+    "turn_warn_files": 20, // the same for the number of files a turn changed; 0 = no warning about files
     // --- semantic diff: which hunks change no code (Python: equal syntax trees; other files: equal ignoring whitespace) ---
     "comments_are_cosmetic": true, // a hunk that changes only comments (and formatting) is labelled cosmetic; false = a changed comment is a change worth reading
     "docstrings_are_cosmetic": false, // a hunk that changes only docstrings (and formatting) is labelled cosmetic; other string literals never are

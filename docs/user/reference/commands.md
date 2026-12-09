@@ -457,6 +457,7 @@ Every feature is a named command. Run it from the command palette (**Ctrl+Shift+
 | `review.next_unreviewed` | Review: Next Unreviewed Hunk | `Ctrl+K, Ctrl+J` |  | window | Move the active diff tab's cursor to the next hunk not marked reviewed (wraps round; the status bar says which one). Clicking the "N/M reviewed" status field does the same. |
 | `review.prev_tour_step` | Review: Previous Tour Step |  |  | window | Go back to the previous step of the agent's review guide (see `review.next_tour_step`). |
 | `review.prev_unreviewed` | Review: Previous Unreviewed Hunk | `Ctrl+K, Ctrl+Shift+J` |  | window | Move the active diff tab's cursor to the previous hunk not marked reviewed. |
+| `review.show_last_turn` | Review: Show Last Turn |  |  | window | Show the Agent changes list on the last complete turn of the agent (from your prompt to the moment it stopped): only what changed during that turn, read-only — Accept and Revert work on "since a checkpoint". The list shows how many lines and files the turn changed and warns when it is over `review.turn_warn_lines` / `review.turn_warn_files`. |
 | `review.unmark_hunk` | Review: Mark Hunk Unreviewed | `Ctrl+K, Ctrl+Shift+M` |  | window | Take the reviewed mark off the hunk at the cursor of the active diff tab. |
 
 ## `sidebar.*`

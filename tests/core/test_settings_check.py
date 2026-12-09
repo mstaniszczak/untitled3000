@@ -375,3 +375,11 @@ def test_untrusted_project_reports_a_plugins_machine_setting(schema: Schema) -> 
     assert "is ignored" in ignored[0].message and "Trust This Folder" in ignored[0].message
     trusted = check_settings_text(text, schema, kind="project", theme_names=THEMES)
     assert [p for p in trusted if p.code == "untrusted"] == []
+
+
+def test_the_turn_warning_limits_are_whole_numbers_from_zero(schema: Schema) -> None:
+    for ok in ("0", "1000", "20.0"):
+        assert messages(f'{{"review": {{"turn_warn_lines": {ok}}}}}', schema) == []
+    for bad in ("-1", "2.5", "1e999", "1e12"):
+        msgs = messages(f'{{"review": {{"turn_warn_files": {bad}}}}}', schema)
+        assert len(msgs) == 1 and "whole number" in msgs[0], (bad, msgs)

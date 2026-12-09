@@ -405,6 +405,9 @@ very function the `risk` provider's badges come from — on the facts of each li
 that wants to feed the pane the same way exposes a plain function next to `annotate`; the
 page's messages stay the pane's own. The DIFF tab of an agent change (source kind `agent`)
 gets the channel like every diff tab.
+What a *turn* is, the pane's turn chooser and its size counter are in
+[agent-changes.md](agent-changes.md#the-pane-uiagent_changespanepy-reviewpy-workpy); "by risk"
+lists the turn's own change when a turn is shown.
 
 ## The agent's review guide
 

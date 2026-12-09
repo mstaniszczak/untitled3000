@@ -1,6 +1,8 @@
 /*
  * Untitled 3000 — the Agent changes page (docs/dev/agent-changes.md, "The UI").
- * Host → page: u3k.onMessage({type: "state", checkpoints: [{id, text}], checkpoint, rows:
+ * Host → page: u3k.onMessage({type: "state", checkpoints: [{id, text}], checkpoint, turns:
+ * [{id, text}] (one turn each; "turn:last" first), choice (the select's value), counter:
+ * {text, warning} | null (what the turn changed), rows:
  * [{path, rel, kind, added, removed, revertible, state, failed}], selected, notes, busy,
  * loaded, enabled: {action: bool}, empty, tour: {summary, attention, steps: [{rel, line, text}],
  * current} | null, grouping: "file" | "risk", risk: {busy, gen, note, groups: [{kind, title, count,
@@ -112,13 +114,33 @@
     renderTour(s.tour || null);
     var cp = $("cp");
     cp.textContent = "";
-    (s.checkpoints || []).forEach(function (c) {
-      var o = el("option", "", c.text);
-      o.value = c.id;
-      if (c.id === s.checkpoint) o.selected = true;
-      cp.appendChild(o);
-    });
+    var choice = s.choice || s.checkpoint;
+    var turns = s.turns || [];
+    function addOptions(parent, list, prefix) {
+      list.forEach(function (c) {
+        var o = el("option", "", prefix + c.text);
+        o.value = c.id;
+        if (c.id === choice) o.selected = true;
+        parent.appendChild(o);
+      });
+    }
+    document.querySelector('label[for="cp"]').textContent = turns.length ? "Show" : "Since";
+    if (turns.length) {
+      // two groups: "since" a checkpoint (up to now) and one turn (its two checkpoints)
+      var since = el("optgroup");
+      since.label = "Since a checkpoint";
+      addOptions(since, s.checkpoints || [], "");
+      var one = el("optgroup");
+      one.label = "One turn";
+      addOptions(one, turns, "");
+      cp.appendChild(since);
+      cp.appendChild(one);
+    } else {
+      addOptions(cp, s.checkpoints || [], "");
+    }
     cp.disabled = !(s.checkpoints || []).length || !!s.busy;
+    var counter = s.counter || null;
+    $("counter").textContent = counter ? counter.text : "";
     var rows = s.rows || [];
     $("summary").textContent = rows.length ? rows.length + (rows.length === 1 ? " file" : " files") : "";
     var notes = $("notes");
@@ -126,7 +148,9 @@
     (s.notes || []).forEach(function (n) {
       notes.appendChild(el("div", "", n));
     });
-    notes.hidden = !(s.notes || []).length;
+    var warning = counter && counter.warning ? counter.warning : "";
+    if (warning) notes.appendChild(el("div", "turn-warning", warning));
+    notes.hidden = !(s.notes || []).length && !warning;
     $("busy").textContent = s.busy || "";
     var buttons = document.querySelectorAll("#foot button[data-action]");
     for (var i = 0; i < buttons.length; i++) {

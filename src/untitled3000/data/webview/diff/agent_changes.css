@@ -77,3 +77,12 @@ td.state.failed {
 #tour .tour-attention { color: var(--warn, inherit); }
 #tour .tour-step { display: block; width: 100%; text-align: left; margin: 2px 0; }
 #tour .tour-step.cur { font-weight: 600; }
+
+#counter {
+  margin-left: 12px;
+}
+
+.turn-warning {
+  opacity: 0.85;
+  font-style: italic;
+}

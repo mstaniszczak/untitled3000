@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import math
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -75,6 +76,10 @@ _CHOICES: Mapping[str, tuple[str | bool, ...]] = {
     "diff.layout": ("unified", "split"),
     "review.default_grouping": ("file", "risk"),
 }
+# Settings that take a whole number from 0 up (0 = off): a negative, fractional or absurd
+# value is read as "off" (``core.agent_turns.parse_limit``).
+_WHOLE_NUMBERS = frozenset({"review.turn_warn_lines", "review.turn_warn_files"})
+_WHOLE_MAX = 10**9
 # Top-level keys of .untitled/project.json that are project config, not settings.
 PROJECT_KEYS = frozenset(
     {
@@ -452,6 +457,23 @@ class _Checker:
             return
         if path == ("theme",) and isinstance(value, str):
             self.theme(v, value, shown)
+        if ".".join(path) in _WHOLE_NUMBERS and isinstance(value, int | float):
+            whole = (
+                not isinstance(value, bool)
+                and math.isfinite(value)
+                and value == int(value)
+                and 0 <= value <= _WHOLE_MAX
+            )
+            if not whole:
+                self.report(
+                    f"{_fmt(shown)} should be a whole number from 0 to {_WHOLE_MAX} "
+                    f"(0 = off), not {json.dumps(value)}; it is read as off",
+                    shown,
+                    v.start,
+                    v.end,
+                    code="type",
+                )
+                return
         choices = _CHOICES.get(".".join(path))
         if choices is not None and not any(type(value) is type(c) and value == c for c in choices):
             listed = [json.dumps(c) for c in choices]

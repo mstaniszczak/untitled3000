@@ -983,3 +983,159 @@ def test_a_prompt_from_the_editor_takes_one_checkpoint_and_a_revert_asks_while_i
     sc.press("revert_all")
     sc.wait_disk("app.py", OLD)
     sc.wait_listed({})
+
+
+# == review per turn ============================================================================
+CHOOSE = (
+    "(function () { var s = document.getElementById('cp'); s.value = %s;"
+    " s.dispatchEvent(new Event('change', {bubbles: true})); return s.value; })()"
+)
+OPTIONS = (
+    "Array.prototype.map.call(document.getElementById('cp').options, function (o) {"
+    " return {id: o.value, text: o.textContent, on: o.selected}; })"
+)
+
+
+def _two_turns(sc: Scenario) -> None:
+    """Turn 1 edits app.py; turn 2 edits util.py; after the second turn the agent's
+    background work (not a turn of its own) edits app.py again."""
+    c = sc.claude
+    c.prompt("first task")
+    c.edit(sc.proj / "app.py", ONE)
+    c.stop()
+    c.prompt("second task")
+    c.edit(sc.proj / "util.py", UTIL2)
+    c.stop()
+    sc.show_list()
+    sc.wait_listed({"app.py": "modified", "util.py": "modified"})
+    assert pump(lambda: len(sc.rv.model.turns) == 2, 20), sc.rv.model.turns
+
+
+def _choose_turn(sc: Scenario, label: str) -> str:
+    """Pick the chooser's entry of the turn whose prompt is ``label`` (a real change event)."""
+    dom = sc.show_list()
+    options = dom.probe(OPTIONS)
+    entry = next(o["id"] for o in options if o["id"].startswith("turn:") and label in o["text"])
+    assert dom.probe(CHOOSE % repr(entry)) == entry
+    return str(entry)
+
+
+def test_choosing_a_turn_lists_only_what_that_turn_changed(sc: Scenario) -> None:
+    """The chooser has a group of turns: "This turn" is the last complete one, another entry
+    is the first. Each lists only its own files; neither accepts nor reverts."""
+    _two_turns(sc)
+    dom = sc.show_list()
+    options = dom.probe(OPTIONS)
+    turns = [o for o in options if o["id"].startswith("turn:")]
+    assert turns[0]["id"] == "turn:last" and turns[0]["text"].startswith("This turn")
+    assert any("first task" in o["text"] for o in turns)
+    assert dom.probe(CHOOSE % repr("turn:last")) == "turn:last"
+    sc.wait_listed({"util.py": "modified"})
+    assert not sc.can("accept_all") and not sc.can("revert_all")
+    _choose_turn(sc, "first task")
+    sc.wait_listed({"app.py": "modified"})
+    sc.select("app.py")
+    assert not sc.can("accept_file") and not sc.can("revert_file")
+    assert sc.disk("app.py") == ONE  # nothing was touched
+    # back to "since": everything again, accept works again
+    since = next(o["id"] for o in options if not o["id"].startswith("turn:"))
+    assert dom.probe(CHOOSE % repr(since)) == since
+    sc.wait_listed({"app.py": "modified", "util.py": "modified"})
+    assert pump(lambda: sc.can("accept_all"), 10)
+
+
+def test_the_diff_of_a_turn_shows_the_turn_not_what_came_after(sc: Scenario) -> None:
+    """After the turn the file changes again (a shell command, the user): the turn's diff
+    still shows the start of the turn against its end, and no hunk can be reverted from it —
+    not through the palette either."""
+    _two_turns(sc)
+    c = sc.claude
+    c.prompt("third task")  # a later prompt: the second turn is complete, the file moves on
+    c.edit(sc.proj / "app.py", TWO)
+    _choose_turn(sc, "first task")
+    sc.wait_listed({"app.py": "modified"})
+    diff = sc.open_diff("app.py")
+    src = diff.tab.controller.source
+    assert src.until is not None and diff.tab.controller.source.suffix().startswith("turn ")
+    assert pump(lambda: bool(diff.changed_texts()), 20)
+    assert diff.changed_texts() == ["line 3", "THREE"]  # not the later TWENTYFIVE
+    sc.u3k.run_command("agent.revert_hunk")
+    sc.u3k.run_command("agent.revert_file")
+    sc.wait_said("read-only")
+    assert sc.disk("app.py") == TWO  # the file is as the agent left it
+    assert sc.rv.model.failures == {}
+
+
+def test_a_turn_over_the_limit_gets_a_quiet_warning(
+    sc: Scenario, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A turn that changed more files than ``review.turn_warn_files`` says so in the
+    pane (its counter and a quiet line) and once in the status bar; a small turn after it
+    only has the counter."""
+    monkeypatch.setattr(sc.rv, "turn_limits", lambda: (0, 1))
+    c = sc.claude
+    sc.show_list()
+    c.prompt("big task")
+    c.edit(sc.proj / "app.py", ONE)
+    c.write(sc.proj / "new.py", "print('new')\n")
+    c.stop()
+    sc.wait_said("too big")
+    dom = sc.show_list()
+    dom.until("document.getElementById('counter').textContent", lambda v: "2 files" in v)
+    assert "The last turn" in dom.probe("document.getElementById('counter').textContent")
+    warning = dom.probe("(document.querySelector('#notes .turn-warning') || {}).textContent")
+    assert "2 files (limit 1)" in warning and "too big" in warning
+    said = [m for m in sc.messages if "too big" in m]
+    assert len(said) == 1
+    c.prompt("small task")
+    c.edit(sc.proj / "util.py", UTIL2)
+    c.stop()
+    assert pump(lambda: len(sc.rv.model.turns) == 2, 20)
+    dom.until("document.getElementById('counter').textContent", lambda v: "1 file." in v)
+    assert dom.probe("document.querySelector('#notes .turn-warning')") is None
+    assert len([m for m in sc.messages if "too big" in m]) == 1  # said once, for the big turn
+
+
+def test_show_last_turn_from_the_palette(sc: Scenario) -> None:
+    """*Review: Show Last Turn* opens the list on the last complete turn; without one it says
+    so."""
+    c = sc.claude
+    sc.u3k.run_command("review.show_last_turn")
+    sc.wait_said("no complete turn yet")
+    c.prompt("only task")
+    c.edit(sc.proj / "app.py", ONE)
+    c.stop()
+    assert pump(lambda: len(sc.rv.model.turns) == 1, 20), sc.rv.model.turns
+    sc.u3k.run_command("review.show_last_turn")
+    dom = sc.show_list()
+    sc.wait_listed({"app.py": "modified"})
+    assert dom.probe("document.getElementById('cp').value") == "turn:last"
+    dom.until("document.getElementById('counter').textContent", lambda v: "1 file" in v)
+
+
+def test_a_turn_tab_cannot_revert_after_the_chooser_went_back_to_since(sc: Scenario) -> None:
+    """The turn's diff tab stays open and active while the list goes back to "since": the
+    file commands must not act through it (they would revert the whole since-range, the
+    user's edits included). They are greyed out; nothing on disk changes."""
+    _two_turns(sc)
+    _choose_turn(sc, "first task")
+    sc.wait_listed({"app.py": "modified"})
+    diff = sc.open_diff("app.py")
+    assert diff.tab.controller.source.until is not None
+    dom = sc.show_list()
+    options = dom.probe(OPTIONS)
+    since = next(o["id"] for o in options if not o["id"].startswith("turn:"))
+    assert dom.probe(CHOOSE % repr(since)) == since
+    sc.wait_listed({"app.py": "modified", "util.py": "modified"})
+    from untitled3000.ui import diffview
+
+    assert diffview.active_tab(sc.u3k) is diff.tab or pump(
+        lambda: diffview.active_tab(sc.u3k) is diff.tab, 5
+    )
+    before = (sc.disk("app.py"), sc.disk("util.py"))
+    for command in ("agent.revert_file", "agent.accept_file"):
+        sc.u3k.run_command(command)
+    sc.u3k.run_command("agent.revert_hunk")
+    pump(lambda: False, 1)  # let anything that was queued run
+    assert (sc.disk("app.py"), sc.disk("util.py")) == before
+    sc.wait_listed({"app.py": "modified", "util.py": "modified"})  # nothing was accepted

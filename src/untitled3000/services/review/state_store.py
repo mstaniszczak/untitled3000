@@ -165,6 +165,18 @@ class ReviewService:
                 log.exception("review state: locating %s failed", worktree)
         return hp.NOPROJECT_ID, norm_path(fallback)
 
+    def open_root(self, worktree: Path | None) -> Path | None:
+        """The deepest open project root containing ``worktree`` (None: none) — where its
+        ``.untitled/project.json`` lives; unlike :meth:`locate` never a git repository."""
+        if worktree is None:
+            return None
+        try:
+            found = hp.project_for(_real(worktree), [_real(r) for r in self._roots()])
+        except Exception:
+            log.exception("review state: finding the project of %s failed", worktree)
+            return None
+        return Path(found) if found is not None else None
+
     def repo_root(self, directory: Path) -> Path | None:
         """The nearest folder at or above ``directory`` holding ``.git`` (a folder or a
         worktree / submodule file); remembered per folder."""

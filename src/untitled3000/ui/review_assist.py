@@ -7,6 +7,7 @@ provider here with its fixed ``order`` (the merge order of badges and notes):
 * 10 — reviewed state per hunk
 * 20 — semantic diff: cosmetic / rename / moved
 * 30 — the agent's review guide notes
+* 40 — risk triage: a badge with the risk class, the reasons in its tooltip
 
 A provider's module is imported here, inside the function, so its cost lands on the first
 diff tab and not on the editor's start.
@@ -38,6 +39,7 @@ def install_providers(app: Any, registry: ProviderRegistry) -> None:
     registry.register(ReviewedProvider(app.review_state), order=10)
     install_semantic(app, registry)
     install_guide(app, registry)
+    install_risk(app, registry)
 
 
 def install_semantic(app: Any, registry: ProviderRegistry) -> None:
@@ -82,6 +84,25 @@ def install_guide(app: Any, registry: ProviderRegistry) -> None:
 
     # the registry lives as long as the application
     settings.subscribe(changed)
+
+
+def install_risk(app: Any, registry: ProviderRegistry) -> None:
+    """Risk triage (order 40). It reads the semantic diff's exact cosmetic verdicts from that
+    provider's cache, so it runs again when the settings that change them do."""
+    from untitled3000.services.review.risk import ORDER, RiskProvider
+    from untitled3000.services.review.semantic import SETTINGS, SemanticProvider
+
+    semantic = registry.get("semantic")
+    provider = RiskProvider(
+        app.review_state, semantic if isinstance(semantic, SemanticProvider) else None
+    )
+    registry.register(provider, order=ORDER)
+
+    def on_settings(changed: set[str]) -> None:
+        if any(k == s or k.startswith(s + ".") for k in changed for s in SETTINGS):
+            registry.changed(provider.id)
+
+    app.settings.subscribe(on_settings)  # as long as the application (like the registry)
 
 
 def guide_changed(app: Any) -> None:

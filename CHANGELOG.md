@@ -72,6 +72,9 @@ minor versions may still change settings, commands and the plugin API.
   reputation. Linux and macOS packages are unchanged.
 
 ### Fixed
+- **Multi-range edits.** Toggle comment no longer unifies the line endings of a file that
+  has mixed ones; toggle block comment and change case no longer garble the text when
+  several carets are on the same line / in the same word.
 - **Line numbers no longer drift on form feeds and Unicode line separators.** The
   Markdown outline, review-comment placement (the commented line and the line count a
   suggestion is applied against) and the `# board:` comment of a MicroPython file split

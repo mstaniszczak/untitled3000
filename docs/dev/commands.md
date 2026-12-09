@@ -44,8 +44,19 @@ def sort_lines(ctx: CommandContext, reverse: bool = False) -> None:
   `GetTextRaw()` (bytes) when computing positions, or the helpers in `core/find.py`.
 - Change selections only via `view.set_selections([(anchor, caret), …], main)` — Scintilla's
   `SetSelection` alone keeps the other selections.
-- Iterate multiple selections from the **end** of the document backwards when editing, or
-  re-map positions (`core/textops.map_column`) afterwards.
+- Edits of **several ranges** (toggle comment, change case, join lines, Replace All …) go
+  through one helper, never a hand-written sorted loop: build `(start, end, replacement)`
+  tuples (byte offsets, the replacement text is yours — line endings are never converted) and
+  call `ui/editor/apply_edits.apply_edits(view, edits, selections)`. It checks the edits with
+  `core/multi_edit.plan_edits` (overlap → `OverlapError`, never a silent merge), applies them
+  from the end of the document in **one undo action and one change batch**, and sets the
+  remapped `selections` (pass `view.selections()`; `None` leaves them to Scintilla; main
+  stays main). The rules for a position `p` and an edit `[start, end)`: before it or at
+  `start` of a replaced range → not moved by that edit; at a pure insertion → after the
+  inserted text; inside the range or at `end` → end of the replacement; after it → shifted
+  by the length change. For a transformation that returns the new text of a line, use
+  `multi_edit.diff_edit(old, new)` to get the one contiguous edit. Do not use
+  `ReplaceSelection` / `AddText` (main selection only).
 - Put the actual algorithm in `core/` as a pure function with tests; keep the command thin.
 
 ## Key bindings

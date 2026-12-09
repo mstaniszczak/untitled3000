@@ -15,6 +15,7 @@ diff tab and not on the editor's start.
 
 from __future__ import annotations
 
+import itertools
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -115,16 +116,47 @@ def install_ask(app: Any, registry: ProviderRegistry) -> None:
     settings.subscribe(changed)
 
 
+_SCOPES = itertools.count(1)
+
+
+def ask_scope(frame: Any) -> str:
+    """The id of ``frame`` as the questions' scope (terminal ids are per window); made on
+    first use and never reused within a run."""
+    scope = getattr(frame, "_ask_scope", None)
+    if scope is None:
+        scope = f"w{next(_SCOPES)}"
+        frame._ask_scope = scope
+    return scope
+
+
+def tab_of_facts(app: Any, facts: Any) -> tuple[Any, Any] | None:
+    """``(window, diff tab)`` whose shown document the ``facts`` were made from."""
+    from untitled3000.ui import diffview
+
+    for frame in list(getattr(app, "windows", ())):
+        if not frame:
+            continue
+        for tab in diffview.all_tabs(frame):
+            ch = getattr(tab.controller, "annotations", None)
+            if ch is not None and ch.facts() is facts:
+                return frame, tab
+    return None
+
+
 def ask_in_active_window(app: Any, facts: Any, hunk: Any) -> None:
-    """The *Ask the agent* action of a hunk (GUI thread): the prompt box of the active
-    window, about that hunk."""
+    """The *Ask the agent* action of a hunk (GUI thread): the prompt box of the window that
+    owns the diff tab the hunk is in (the active window when none is found), about that
+    hunk."""
     from untitled3000.ui import diffview
     from untitled3000.ui.diffview import ask
 
-    frame = app.active_window()
-    if frame is None:
+    found = tab_of_facts(app, facts)
+    if found is not None:
+        ask.ask_hunk(found[0], facts, hunk, found[1])
         return
-    ask.ask_hunk(frame, facts, hunk, diffview.active_tab(frame))
+    frame = app.active_window()
+    if frame is not None:
+        ask.ask_hunk(frame, facts, hunk, diffview.active_tab(frame))
 
 
 def ask_changed(app: Any) -> None:

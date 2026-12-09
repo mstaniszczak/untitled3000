@@ -210,7 +210,9 @@ def test_a_question_without_a_digest_remembers_the_first_hunk_it_sees() -> None:
     f = facts()
     q = question(digest=None)
     anns, remember = A.annotate_file([q], f)
-    assert remember == {"q1": A.G.hunk_digest(f.hunks[0])} and not anns[0].notes[0].outdated
+    assert (
+        remember == {("q1", False): A.G.hunk_digest(f.hunks[0])} and not anns[0].notes[0].outdated
+    )
 
 
 def test_an_old_side_question_finds_its_deletion() -> None:
@@ -224,3 +226,28 @@ def test_a_question_no_hunk_touches_is_not_shown() -> None:
     q = question(start=15, end=16)
     anns, _ = A.annotate_file([q], facts())
     assert all(not a.notes for a in anns)
+
+
+def test_an_answer_about_other_lines_keeps_the_note_at_its_own_hunk() -> None:
+    f = facts()
+    key = path_key("/work/demo/src/a.py")
+    # named lines no hunk touches: the note stays where the question was asked
+    q = question(answer="x", alt_path=key, alt_rel="src/a.py", alt_start=9999, alt_end=9999)
+    anns, _ = A.annotate_file([q], f)
+    assert [n.text for a in anns for n in a.notes] == ["Answer (about src/a.py:9999): x"]
+    assert [len(a.notes) for a in anns] == [1, 0]
+    # named lines of a file this diff is not about: nothing there, still at its own hunk
+    other = question(answer="x", alt_path="elsewhere", alt_rel="b.py", alt_start=3, alt_end=4)
+    anns, _ = A.annotate_file([other], f)
+    assert [len(a.notes) for a in anns] == [1, 0]
+    assert anns[0].notes[0].text == "Answer (about b.py:3-4): x"
+    # named lines of a hunk here: shown there as well, plainly
+    both = question(answer="x", alt_path=key, alt_rel="src/a.py", alt_start=30, alt_end=31)
+    anns, remember = A.annotate_file([both], f)
+    assert [len(a.notes) for a in anns] == [1, 1]
+    assert anns[1].notes[0].text == "Answer: x"
+    assert set(remember) == {("q1", False), ("q1", True)}
+    # the diff of the file the answer names shows it, the question's own file may be elsewhere
+    away = question(path="elsewhere", answer="x", alt_path=key, alt_start=5, alt_end=5)
+    anns, _ = A.annotate_file([away], f)
+    assert [len(a.notes) for a in anns] == [1, 0]

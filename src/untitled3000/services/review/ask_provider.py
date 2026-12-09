@@ -41,8 +41,8 @@ class AskProvider:
         if facts.worktree is None or not self.enabled():
             return []
         annotations, remember = annotate_file(self.store.for_file(path_key(facts.worktree)), facts)
-        for qid, digest in remember.items():
-            self.store.remember(qid, digest)
+        for (qid, alt), digest in remember.items():
+            self.store.remember(qid, digest, alt=alt)
         return annotations
 
     async def on_action(

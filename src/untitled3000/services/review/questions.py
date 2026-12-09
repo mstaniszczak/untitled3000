@@ -5,7 +5,8 @@ reviewer sends the prompt; the agent's answer arrives on the ``AsyncRuntime``'s 
 (``ask_tool.handle``) and the annotation provider reads the store from the loop as well, so
 every method takes the lock.
 
-Questions belong to the **terminal** that was asked (and its project): an answer from another
+Questions belong to the **terminal** that was asked, its project and its window (terminal ids
+are per window; ``Question.scope``): an answer from another
 terminal, for an unknown id or for one that expired is refused. At most
 :data:`MAX_PER_TERMINAL` questions per terminal and :data:`MAX_TERMINALS` terminals are kept
 (the oldest go first); a question expires :data:`MAX_AGE_S` seconds after it was asked.
@@ -38,8 +39,11 @@ class QuestionStore:
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self._lock = threading.Lock()
         self._clock = clock
-        #: (root key, terminal) -> its questions by id, oldest first
-        self._by_terminal: OrderedDict[tuple[str, str], OrderedDict[str, Question]] = OrderedDict()
+        #: (window scope, root key, terminal) -> its questions by id, oldest first; the
+        #: most recently used terminal last
+        self._by_terminal: OrderedDict[tuple[str, str, str], OrderedDict[str, Question]] = (
+            OrderedDict()
+        )
 
     def now(self) -> float:
         return self._clock()
@@ -55,7 +59,7 @@ class QuestionStore:
 
     def add(self, question: Question) -> None:
         """Keep ``question`` (its ``root`` must be a :func:`path_key`)."""
-        key = (question.root, question.terminal)
+        key = (question.scope, question.root, question.terminal)
         with self._lock:
             self._purge()
             qs = self._by_terminal.pop(key, OrderedDict())
@@ -75,11 +79,22 @@ class QuestionStore:
             if not qs:
                 del self._by_terminal[key]
 
-    def answer(self, root: object, terminal: str, answer: Answer) -> Question:
+    def remove(self, question_id: str, *, scope: str = "") -> bool:
+        """Forget question ``question_id`` of window ``scope`` (its prompt never went out).
+        True when it was kept."""
+        with self._lock:
+            for key, qs in list(self._by_terminal.items()):
+                if key[0] == scope and qs.pop(question_id, None) is not None:
+                    if not qs:
+                        del self._by_terminal[key]
+                    return True
+        return False
+
+    def answer(self, root: object, terminal: str, answer: Answer, *, scope: str = "") -> Question:
         """Keep ``answer`` for its question of ``terminal`` in project ``root``; returns the
         question as it is now. Raises :class:`QuestionRefused` (unknown, expired, asked in
         another terminal, or already answered)."""
-        key = (path_key(str(root)), terminal)
+        key = (scope, path_key(str(root)), terminal)
         with self._lock:
             self._purge()
             q = self._by_terminal.get(key, {}).get(answer.question_id)
@@ -94,11 +109,12 @@ class QuestionStore:
             q.answer = answer.text
             q.answered = self._clock()
             if answer.path is not None and answer.start is not None and answer.end is not None:
-                # the answer names its own lines: they replace the hunk's, and the hunk it
-                # first shows on becomes the anchor
-                q.path = path_key(answer.path)
-                q.rel = answer.rel or q.rel
-                q.side, q.start, q.end, q.digest = "new", answer.start, answer.end, None
+                # the answer names its own lines: they show there when a hunk is touched;
+                # the question's own hunk stays its anchor (the note never shows nowhere)
+                q.alt_path = path_key(answer.path)
+                q.alt_rel = answer.rel
+                q.alt_start, q.alt_end, q.alt_digest = answer.start, answer.end, None
+            self._by_terminal.move_to_end(key)  # in use: the last to go
             return replace(q)
 
     def for_file(self, file_key: str) -> list[Question]:
@@ -110,26 +126,38 @@ class QuestionStore:
                 replace(q)
                 for qs in self._by_terminal.values()
                 for q in qs.values()
-                if q.path == file_key
+                if q.path == file_key or q.alt_path == file_key
             ]
         return sorted(found, key=lambda q: q.asked)
 
-    def remember(self, question_id: str, digest: str) -> None:
-        """Remember the hunk digest the question's note was first shown on."""
+    def remember(self, question_id: str, digest: str, *, alt: bool = False) -> None:
+        """Remember the hunk digest the question's note (``alt``: the answer's note at the
+        lines it named) was first shown on."""
         with self._lock:
             for qs in self._by_terminal.values():
                 q = qs.get(question_id)
                 if q is not None:
-                    if q.digest is None:
+                    if alt and q.alt_digest is None:
+                        q.alt_digest = digest
+                    elif not alt and q.digest is None:
                         q.digest = digest
                     return
 
-    def drop_terminal(self, terminal: str, root: object | None = None) -> bool:
+    def drop_terminal(
+        self, terminal: str, root: object | None = None, *, scope: str | None = None
+    ) -> bool:
         """Forget the questions of ``terminal`` (its terminal closed; ``root``: only in that
-        project — terminal ids are per window). True when any was kept."""
+        project; ``scope``: only in that window — terminal ids are per window). True when
+        any was kept."""
         rk = None if root is None else path_key(str(root))
         with self._lock:
-            keys = [k for k in self._by_terminal if k[1] == terminal and (rk is None or k[0] == rk)]
+            keys = [
+                k
+                for k in self._by_terminal
+                if k[2] == terminal
+                and (rk is None or k[1] == rk)
+                and (scope is None or k[0] == scope)
+            ]
             for k in keys:
                 del self._by_terminal[k]
             return bool(keys)

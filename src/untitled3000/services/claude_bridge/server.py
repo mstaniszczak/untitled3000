@@ -231,6 +231,7 @@ class Bridge:
         guide_turns: Callable[[Path], Awaitable[Collection[str]]] | None = None,
         guide_enabled: Callable[[], bool] = lambda: True,
         questions: QuestionStore | None = None,
+        question_scope: str = "",
     ) -> None:
         self.runtime = runtime
         self.dispatcher = dispatcher
@@ -252,6 +253,8 @@ class Bridge:
         self.guide_enabled = guide_enabled
         #: where the questions asked about hunks wait for their answers (None: no such tool)
         self.questions = questions
+        #: the window this bridge belongs to (terminal ids are per window)
+        self.question_scope = question_scope
         self._alive = alive
         self.endpoints: dict[str, Endpoint] = {}
         self._clients: dict[int, ClientInfo] = {}  # GUI thread copy
@@ -370,6 +373,7 @@ class Bridge:
                     ep.cwd,
                     tid,
                     self.questions,
+                    scope=self.question_scope,
                     answered=lambda question: self.dispatcher.post(
                         lambda: self._question_answered(ep, question)
                     ),

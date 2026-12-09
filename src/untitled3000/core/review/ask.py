@@ -40,6 +40,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from untitled3000.core.paths import path_key
 from untitled3000.core.review import guide as G
 from untitled3000.core.review.annotations import (
     DiffFacts,
@@ -114,6 +115,15 @@ class Question:
     asked: float
     answer: str | None = None
     answered: float | None = None
+    #: the window the question was asked in (terminal ids are per window)
+    scope: str = ""
+    #: where the answer says it belongs, when it named a file and lines (``alt_digest``: the
+    #: hunk there when first seen); the question's own hunk stays its anchor
+    alt_path: str | None = None
+    alt_rel: str | None = None
+    alt_start: int | None = None
+    alt_end: int | None = None
+    alt_digest: str | None = None
 
 
 # -- what the editor asks ----------------------------------------------------------------------
@@ -242,14 +252,30 @@ def parse_answer(
 
 
 # -- the notes ---------------------------------------------------------------------------------
+def _hunk_in(facts: DiffFacts, side: Side, start: int, end: int) -> HunkFacts | None:
+    for h in facts.hunks:
+        lines = h.new_lines if side == "new" else h.old_lines
+        if lines is not None and lines[0] <= end and start <= lines[1]:
+            return h
+    return None
+
+
 def hunk_of(q: Question, facts: DiffFacts) -> HunkFacts | None:
     """The first hunk the question's lines belong to (new side: the lines its new side
     covers; old side: the old lines). None: no hunk touches them any more."""
-    for h in facts.hunks:
-        lines = h.new_lines if q.side == "new" else h.old_lines
-        if lines is not None and lines[0] <= q.end and q.start <= lines[1]:
-            return h
-    return None
+    return _hunk_in(facts, q.side, q.start, q.end)
+
+
+def alt_hunk_of(q: Question, facts: DiffFacts) -> HunkFacts | None:
+    """The first hunk the lines the answer named belong to (None: it named none, or none
+    of this diff's hunks touches them)."""
+    if q.alt_start is None or q.alt_end is None:
+        return None
+    return _hunk_in(facts, "new", q.alt_start, q.alt_end)
+
+
+def _lines(start: int, end: int | None) -> str:
+    return str(start) if end is None or end == start else f"{start}-{end}"
 
 
 def ask_action() -> HunkAction:
@@ -263,23 +289,43 @@ def ask_action() -> HunkAction:
 
 def annotate_file(
     questions: Sequence[Question], facts: DiffFacts
-) -> tuple[list[HunkAnnotation], dict[str, str]]:
+) -> tuple[list[HunkAnnotation], dict[tuple[str, bool], str]]:
     """The annotations of ``facts``' hunks: the *Ask the agent* action on every hunk that
-    changes a line, and a note per question of this file (pending or answered, oldest
+    changes a line, and a note per question about this file (pending or answered, oldest
     first), ``outdated`` when the hunk's content differs from the remembered digest.
-    Also the digests to remember (question id → digest) for questions that had none."""
+
+    The note always sits at the question's own hunk, so an accepted answer never shows
+    nowhere; an answer that named other lines also shows (without the suffix) on the first
+    hunk of this diff those lines touch, when there is one. Also the digests to remember:
+    ``(question id, alt)`` -> digest for the ones that had none."""
+    key = path_key(facts.worktree) if facts.worktree is not None else ""
     notes: dict[int, list[Note]] = {}
-    remember: dict[str, str] = {}
+    remember: dict[tuple[str, bool], str] = {}
     for q in questions:
-        hunk = hunk_of(q, facts)
-        if hunk is None:
-            continue
-        now = G.hunk_digest(hunk)
-        outdated = q.digest is not None and q.digest != now
-        if q.digest is None:
-            remember[q.id] = now
-        text = PENDING_NOTE if q.answer is None else ANSWER_PREFIX + q.answer
-        notes.setdefault(hunk.index, []).append(Note(text, "agent", outdated))
+        own = hunk_of(q, facts) if q.path == key else None
+        if own is not None:
+            now = G.hunk_digest(own)
+            if q.digest is None:
+                remember[(q.id, False)] = now
+            if q.answer is None:
+                text = PENDING_NOTE
+            else:
+                about = ""
+                if q.alt_start is not None and q.alt_rel:
+                    about = f" (about {q.alt_rel}:{_lines(q.alt_start, q.alt_end)})"
+                text = f"Answer{about}: {q.answer}"
+            outdated = q.digest is not None and q.digest != now
+            notes.setdefault(own.index, []).append(Note(text, "agent", outdated))
+        if q.answer is not None and q.alt_path == key:
+            alt = alt_hunk_of(q, facts)
+            if alt is not None and (own is None or alt.index != own.index):
+                now = G.hunk_digest(alt)
+                if q.alt_digest is None:
+                    remember[(q.id, True)] = now
+                outdated = q.alt_digest is not None and q.alt_digest != now
+                notes.setdefault(alt.index, []).append(
+                    Note(ANSWER_PREFIX + q.answer, "agent", outdated)
+                )
     action = ask_action()
     out: list[HunkAnnotation] = []
     for h in facts.hunks:

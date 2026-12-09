@@ -111,16 +111,17 @@ def test_a_question_is_answered_once_and_the_answer_is_a_copy(tmp_path: Path) ->
     assert s.questions()[0].answer == "first"
 
 
-def test_an_answer_with_lines_moves_the_question(tmp_path: Path) -> None:
+def test_an_answer_with_lines_keeps_the_question_where_it_was_asked(tmp_path: Path) -> None:
     s = QuestionStore()
     q = ask(s, tmp_path, digest="d")
     before = q.path
     other = tmp_path / "src" / "b.py"
     got = s.answer(tmp_path, "t1", A.Answer(q.id, "x", str(other), "src/b.py", 7, 9))
-    assert (got.path, got.rel, got.side, got.start, got.end, got.digest) == (
-        path_key(other), "src/b.py", "new", 7, 9, None,
+    assert (got.path, got.start, got.end, got.digest) == (before, 5, 5, "d")
+    assert (got.alt_path, got.alt_rel, got.alt_start, got.alt_end, got.alt_digest) == (
+        path_key(other), "src/b.py", 7, 9, None,
     )  # fmt: skip
-    assert s.for_file(path_key(other))[0].id == q.id and s.for_file(before) == []
+    assert s.for_file(path_key(other))[0].id == q.id and s.for_file(before)[0].id == q.id
 
 
 def test_dropping_a_terminal_forgets_its_questions(tmp_path: Path) -> None:
@@ -249,8 +250,8 @@ def test_an_answer_with_its_own_lines_lands_on_that_hunk(tmp_path: Path) -> None
     )  # ... answered about the second hunk
     f = facts(root / "src" / "a.py")
     merged = merge([("ask", run(AskProvider(store), f) or ())], len(f.hunks))
-    assert [(m.hunk, len(m.notes)) for m in merged] == [(0, 0), (1, 1)]
-    assert store.questions()[0].digest == A.G.hunk_digest(f.hunks[1])  # remembered on first sight
+    assert [(m.hunk, len(m.notes)) for m in merged] == [(0, 1), (1, 1)]  # both places
+    assert store.questions()[0].alt_digest == A.G.hunk_digest(f.hunks[1])  # remembered
 
 
 def test_the_provider_has_nothing_for_other_files_or_when_off(tmp_path: Path) -> None:
@@ -277,3 +278,50 @@ def test_the_action_calls_the_ui_and_refuses_without_one(tmp_path: Path) -> None
         asyncio.run(
             AskProvider(store, lambda: False, lambda *_: None).on_action("ask", f.hunks[1], None, f)
         )
+
+
+@pytest.mark.parametrize(
+    "named",
+    [
+        {"path": "src/a.py", "start": 9999},  # lines no hunk touches
+        {"path": "src/nodiff.py", "start": 3, "end": 4},  # a file without a diff
+    ],
+)
+def test_an_accepted_answer_always_shows_at_the_question(tmp_path: Path, named: dict) -> None:
+    root, store = project(tmp_path), QuestionStore()
+    (root / "src" / "nodiff.py").write_text("x" * 5, encoding="utf-8")
+    f = facts(root / "src" / "a.py")
+    q = ask(store, root, digest=A.G.hunk_digest(f.hunks[0]))
+    r = T.handle({"question_id": q.id, "answer": "Because.", **named}, context(root, store))
+    assert not r.is_error
+    merged = merge([("ask", run(AskProvider(store), f) or ())], len(f.hunks))
+    texts = [n.text for m in merged for n in m.notes]
+    assert (
+        len(texts) == 1 and texts[0].startswith("Answer (about ") and texts[0].endswith("Because.")
+    )
+    assert merged[0].notes[0].outdated is False
+
+
+def test_an_answer_refreshes_the_terminals_place_in_the_bounds(tmp_path: Path) -> None:
+    s = QuestionStore()
+    first = ask(s, tmp_path / "p0", terminal="t0")
+    for i in range(1, MAX_TERMINALS):
+        ask(s, tmp_path / f"p{i}", terminal=f"t{i}")
+    s.answer(tmp_path / "p0", "t0", A.Answer(first.id, "x"))  # in use: no longer the oldest
+    ask(s, tmp_path / "new", terminal="tn")
+    assert {q.terminal for q in s.questions()} >= {"t0", "tn"}
+    assert "t1" not in {q.terminal for q in s.questions()}
+
+
+def test_two_windows_on_one_project_do_not_share_terminal_ids(tmp_path: Path) -> None:
+    s = QuestionStore()
+    a = ask(s, tmp_path, scope="w1")
+    b = ask(s, tmp_path, scope="w2")  # same root, same terminal id "t1"
+    assert len(s.questions()) == 2
+    with pytest.raises(QuestionRefused):
+        s.answer(tmp_path, "t1", A.Answer(a.id, "x"), scope="w2")  # w2 has not asked a
+    s.answer(tmp_path, "t1", A.Answer(a.id, "x"), scope="w1")
+    assert s.drop_terminal("t1", tmp_path, scope="w1")
+    assert [q.id for q in s.questions()] == [b.id]
+    assert s.remove(b.id, scope="w1") is False and s.remove(b.id, scope="w2") is True
+    assert s.questions() == []

@@ -68,7 +68,7 @@ from untitled3000.ui.editor_menu import Entry
 
 if TYPE_CHECKING:
     from untitled3000.core.disposable import Disposable
-    from untitled3000.core.review.ask import HunkSpan
+    from untitled3000.core.review.ask import HunkSpan, Question
     from untitled3000.core.symbols import Symbol
     from untitled3000.ui.editor.view import EditorView
     from untitled3000.ui.main_frame import MainFrame
@@ -95,6 +95,9 @@ class ClaudeActions:
         sizer = frame.center.GetSizer()
         if sizer is not None:  # below the editor area and the find panel
             sizer.Add(self.bar, 0, wx.EXPAND)
+        #: terminal id -> (the question of the last prompt of "ask the agent" sent there,
+        #: whether it still waits for a busy Claude Code)
+        self._tracked: dict[str, tuple[Question, bool]] = {}
         self.confirmed: set[str] = set()  # projects whose target was asked for once
         self._subs: list[Disposable] = []
         self._hooked_terminal = False
@@ -300,6 +303,7 @@ class ClaudeActions:
         question is kept when it went out (the diff then shows "Asked ..." on the hunk).
         Without a Claude Code in the project the status bar says so."""
         from untitled3000.core.review.ask import Question, prompt_text
+        from untitled3000.ui.review_assist import ask_changed, ask_scope
 
         root = self.frame.project_root
         if root is None or not self.frame.app.settings.get("review.enabled", True):
@@ -322,31 +326,44 @@ class ClaudeActions:
                 span.end - 1,
             )
 
+            question = Question(
+                qid,
+                target.terminal_id,
+                path_key(root),
+                path_key(path),
+                rel,
+                span.side,
+                span.start,
+                span.end,
+                digest,
+                store.now(),
+                scope=ask_scope(self.frame),
+            )
+
+            def delivered(result: SendResult) -> None:
+                # kept only now that the prompt went out (or waits for a busy Claude Code:
+                # then it goes when the waiting prompt is replaced or cancelled)
+                store.add(question)
+                self._tracked[target.terminal_id] = (question, result.status == "queued")
+                ask_changed(app)
+
             def submit(prompt: str) -> bool:
                 if prompt.strip() == text.strip():
                     self.bar.set_info("Type your question after the id first", error=True)
                     return False
-                result = self.send(scope, target, prompt)
+                linked = qid in prompt
+                result = self.send(
+                    scope, target, prompt, on_delivered=delivered if linked else None
+                )
                 if result.status == "refused":
                     self.bar.set_info(f"Not sent: {result.reason}", error=True)
                     return False
-                store.add(
-                    Question(
-                        qid,
-                        target.terminal_id,
-                        path_key(root),
-                        path_key(path),
-                        rel,
-                        span.side,
-                        span.start,
-                        span.end,
-                        digest,
-                        store.now(),
+                if not linked and result.status != "input":
+                    self.frame.set_status_message(
+                        "The question id was removed from the prompt: the answer cannot be "
+                        "linked to the hunk",
+                        8,
                     )
-                )
-                from untitled3000.ui.review_assist import ask_changed
-
-                ask_changed(app)
                 return True
 
             where = f"{rel}:{span.lines}" if span.side == "new" else f"{rel} (removed lines)"
@@ -457,11 +474,14 @@ class ClaudeActions:
         *,
         view: EditorView | None = None,
         if_input: InputMode | None = None,
+        on_delivered: Callable[[SendResult], None] | None = None,
     ) -> SendResult:
         """Type the prompt (``compose``) into the target's Claude Code and submit it; report
         the result in the status bar. Text in Claude Code's input is replaced
         (``if_input`` ``None`` = ``replace``, or ``refuse`` with
-        ``claude.confirm_replace_input``: then the user is asked first)."""
+        ``claude.confirm_replace_input``: then the user is asked first). ``on_delivered(result)``:
+        called once the prompt went out (``sent``) or waits (``queued``) — also after the
+        user chose in the "input is not empty" question; never when nothing was sent."""
         if if_input is None:
             confirm = bool(self._setting(view, "claude.confirm_replace_input", False))
             if_input = "refuse" if confirm else "replace"
@@ -473,9 +493,13 @@ class ClaudeActions:
             payload = self.compose(scope, target, text, view=view)
             result = self._deliver(target, payload, if_input)
             if result.status == "input":
-                self._ask_about_input(target, payload, result.draft, view=view)
+                self._ask_about_input(
+                    target, payload, result.draft, view=view, on_delivered=on_delivered
+                )
                 return result
         self._report(target, result, view=view)
+        if on_delivered is not None and result.status in ("sent", "queued"):
+            on_delivered(result)
         return result
 
     def _deliver(self, target: ClaudeTarget, payload: str, if_input: InputMode) -> SendResult:
@@ -517,7 +541,13 @@ class ClaudeActions:
             reg.set_active(target.terminal_id)
 
     def _ask_about_input(
-        self, target: ClaudeTarget, payload: str, draft: str, *, view: EditorView | None
+        self,
+        target: ClaudeTarget,
+        payload: str,
+        draft: str,
+        *,
+        view: EditorView | None,
+        on_delivered: Callable[[SendResult], None] | None = None,
     ) -> None:
         """Claude Code's input is not empty: replace / append / cancel."""
         from untitled3000.ui.palette import QuickItem
@@ -543,6 +573,8 @@ class ClaudeActions:
             if result.status == "input":  # it changed meanwhile: never loop
                 result = SendResult("refused", "Claude Code's input is not empty")
             self._report(live, result, view=view)
+            if on_delivered is not None and result.status in ("sent", "queued"):
+                on_delivered(result)
 
         self.frame.quick_panel().show(
             items, chosen, placeholder=f"Claude Code's input is not empty: “{shown}”"
@@ -612,7 +644,27 @@ class ClaudeActions:
         elif len(self.targets()) > 1:
             self.choose_target()
 
+    def _forget_question(self, event: PromptEvent) -> None:
+        """A waiting prompt of "ask the agent" that never went out (replaced, cancelled,
+        expired) or one that was not typed after all: its question is dropped, so the hunk
+        does not wait for an answer nobody was asked for."""
+        tracked = self._tracked.get(event.terminal_id)
+        if tracked is None:
+            return
+        question, waiting = tracked
+        if event.kind == "sent":
+            self._tracked[event.terminal_id] = (question, False)
+        elif event.kind == "failed" or (
+            waiting and event.kind in ("dropped", "cancelled", "expired")
+        ):
+            del self._tracked[event.terminal_id]
+            self.frame.app.review_questions.remove(question.id, scope=question.scope)
+            from untitled3000.ui.review_assist import ask_changed
+
+            ask_changed(self.frame.app)
+
     def _prompt_event(self, event: PromptEvent) -> None:
+        self._forget_question(event)
         reg = self.registry
         target = reg.get(event.terminal_id) if reg is not None else None
         label = target_label(target) if target is not None else "Claude Code"

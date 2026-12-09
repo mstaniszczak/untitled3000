@@ -74,6 +74,7 @@ def definition() -> dict[str, Any]:
 class AskContext:
     """Where a call comes from and what it may touch. ``root`` / ``to_host`` / ``cwd`` /
     ``terminal``: as :class:`~untitled3000.services.review.guide_tool.GuideContext`;
+    ``scope``: the window (question ids are per window);
     ``answered(question)``: called after the answer was kept (any thread)."""
 
     root: Path
@@ -81,6 +82,7 @@ class AskContext:
     cwd: str
     terminal: str
     store: QuestionStore
+    scope: str = ""
     answered: Callable[[A.Question], None] | None = None
 
 
@@ -95,7 +97,7 @@ def handle(arguments: object, ctx: AskContext) -> ToolResult:
             f"Answer refused, nothing was kept:\n{lines}\nFix these and call again.", True
         )
     try:
-        question = ctx.store.answer(ctx.root, ctx.terminal, answer)
+        question = ctx.store.answer(ctx.root, ctx.terminal, answer, scope=ctx.scope)
     except QuestionRefused as e:
         log.info("review answer of %s refused: %s", ctx.terminal, e)
         return ToolResult(str(e), True)

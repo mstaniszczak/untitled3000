@@ -826,14 +826,28 @@ def test_wsl_session_with_tool_hooks(wsl_proj: Wsl, apps: list[App], git_env: No
 
 def test_local_session_with_a_hand_back(tmp_path: Path, apps: list[App], git_env: None) -> None:
     """The same session on a local folder whose tree sends no events (the walk scan)."""
+    root = _local_project(tmp_path)
+    apps.append(App(root, wsl_mode="inside", trusted=True))
+    session_scenario(apps[-1], _local_edit(root))
+
+
+def _local_project(tmp_path: Path) -> Path:
+    """The test project on a local folder, its files dated a minute back: the walk scan
+    counts a file changed when it is newer than the checkpoint (with a little slack), and a
+    fast machine finishes this setup within that slack — the files would look changed by
+    the agent in the first turn."""
     root = tmp_path / "crates"
     for rel, data in ORIG.items():
         write(root / rel, data)
     for r in ("parcels", "exports", "util", "warehouse"):
         init_repo(root / r)
         commit_all(root / r, "init")
-    apps.append(App(root, wsl_mode="inside", trusted=True))
-    session_scenario(apps[-1], _local_edit(root))
+    past = os.path.getmtime(root) - 60
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d != ".git"]
+        for name in filenames:
+            os.utime(os.path.join(dirpath, name), (past, past))
+    return root
 
 
 def _local_edit(root: Path) -> Any:
@@ -845,11 +859,6 @@ def _local_edit(root: Path) -> Any:
 
 
 def test_local_session_with_tool_hooks(tmp_path: Path, apps: list[App], git_env: None) -> None:
-    root = tmp_path / "crates"
-    for rel, data in ORIG.items():
-        write(root / rel, data)
-    for r in ("parcels", "exports", "util", "warehouse"):
-        init_repo(root / r)
-        commit_all(root / r, "init")
+    root = _local_project(tmp_path)
     apps.append(App(root, wsl_mode="inside", trusted=True))
     tool_session_scenario(apps[-1], _local_edit(root), _restarter(apps, root))

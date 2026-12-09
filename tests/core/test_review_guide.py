@@ -256,3 +256,11 @@ def test_the_tour_follows_the_order() -> None:
         "text": "entry",
     }
     assert wire["summary"] == "Added retries." and wire["attention"] == ["Not reversible."]
+
+
+def test_range_digest_counts_lines_as_the_editor_does() -> None:
+    # a form feed or U+2028 is not a line break in the editor: line 2 is "c"
+    for odd in ("\x0c", "\u2028", "\x85"):
+        text = f"a{odd}b\nc\nd\n"
+        assert g.range_digest(text, 2, 2) == g.range_digest("x\nc\n", 2, 2)
+    assert g.range_digest("a\r\nb\rc\n", 3, 3) == g.range_digest("x\ny\nc", 3, 3)

@@ -99,6 +99,9 @@ minor versions may still change settings, commands and the plugin API.
   reputation. Linux and macOS packages are unchanged.
 
 ### Fixed
+- **Backwards main selection survives.** After a command that sets several selections
+  (change case, undo selection, ...) a main selection made right to left no longer turns into
+  an empty caret on Windows.
 - **Multi-range edits.** Toggle comment no longer unifies the line endings of a file that
   has mixed ones; toggle block comment and change case no longer garble the text when
   several carets are on the same line / in the same word.

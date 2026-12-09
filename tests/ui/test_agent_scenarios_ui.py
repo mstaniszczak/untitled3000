@@ -1032,6 +1032,26 @@ def _two_turns(sc: Scenario) -> None:
     assert pump(lambda: len(sc.rv.model.turns) == 2, 20), sc.rv.model.turns
 
 
+def test_a_prompt_typed_while_the_agent_worked_makes_its_own_turn(sc: Scenario) -> None:
+    """Claude Code sends the next prompt right after the Stop hook (the person typed it
+    while the agent worked): the two checkpoints are taken one after the other, in that
+    order, and the turns stay two."""
+    c = sc.claude
+    c.prompt("first task")
+    c.edit(sc.proj / "app.py", ONE)
+    c.stop()
+    c.prompt("second task")  # no wait for the turn end's checkpoint
+    c.edit(sc.proj / "util.py", UTIL2)
+    c.stop()
+    sc.show_list()
+    assert pump(lambda: sum(cp.origin == "turn_end" for cp in sc.rv.model.checkpoints) == 2, 20)
+    assert pump(lambda: len(sc.rv.model.turns) == 2, 20), sc.rv.model.checkpoints
+    oldest = list(reversed(sc.rv.model.checkpoints))
+    assert [cp.origin for cp in oldest][-4:] == ["prompt", "turn_end", "prompt", "turn_end"]
+    times = [cp.time_ms for cp in oldest]
+    assert times == sorted(set(times))
+
+
 def _choose_turn(sc: Scenario, label: str) -> str:
     """Pick the chooser's entry of the turn whose prompt is ``label`` (a real change event)."""
     dom = sc.show_list()

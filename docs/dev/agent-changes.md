@@ -101,6 +101,12 @@ from `git ls-files --others --exclude-standard -- <dir>` within the same caps; i
 are not read). **Hand the prompt to the agent only after
 `new_checkpoint` returned**: a file it changes meanwhile would be captured changed.
 
+Checkpoints of one project are **serialised** (an `asyncio.Lock` per project, FIFO, so they
+get their times in the order of the calls; unrelated projects do not wait for each other; a
+failed one releases the lock): the time is taken from the chain's newest entry, so a second
+checkpoint must not read the chain before the first is published — the Stop hook and the
+next prompt (typed while the agent worked) arrive milliseconds apart.
+
 **Changes git saw, noted late** (`_note_from_status`, on the writer before the capture):
 every file the new status lists as changed / untracked (not ignored) that the previous
 checkpoint's facts of the *same* repository vouched for as clean, at the *same* commit, is

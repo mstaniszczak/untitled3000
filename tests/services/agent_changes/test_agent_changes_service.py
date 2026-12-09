@@ -1410,3 +1410,100 @@ def test_a_failed_read_is_not_called_gone(
         assert await e.svc.pre_image_bytes(c) == b"A\n" and not e.svc.read_failed(c)
 
     run(go())
+
+
+# ------------------------------------------------------------------ checkpoint order
+
+
+def _slow_first_git_facts(env: Env, monkeypatch: pytest.MonkeyPatch, slow_root: Path) -> None:
+    """Make the first checkpoint of ``slow_root`` take long between reading the chain and
+    publishing, so a second one overtakes it unless they are serialised."""
+    real = env.svc._git_facts
+    first = {"left": True}
+
+    async def slow(chain: Any) -> Any:
+        if Path(chain.root) == slow_root and first["left"]:
+            first["left"] = False
+            await asyncio.sleep(0.15)
+        return await real(chain)
+
+    monkeypatch.setattr(env.svc, "_git_facts", slow)
+
+
+def test_back_to_back_checkpoints_keep_call_order(
+    tmp_path: Path, proj: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from untitled3000.core.agent_turns import pair_turns
+
+    env = Env(tmp_path, proj, clock=lambda: 5000)  # the same millisecond every time
+    _slow_first_git_facts(env, monkeypatch, proj)
+
+    async def go() -> list[ac.Checkpoint]:
+        sid = "t1-00000000"
+        # a turn ends and the next prompt arrives right after it (typed while it ran)
+        await env.svc.new_checkpoint(proj, origin="prompt", session=sid)
+        a = asyncio.create_task(env.svc.new_checkpoint(proj, origin="turn_end", session=sid))
+        await asyncio.sleep(0)
+        b = asyncio.create_task(env.svc.new_checkpoint(proj, origin="prompt", session=sid))
+        await asyncio.gather(a, b)
+        c = await env.svc.new_checkpoint(proj, origin="turn_end", session=sid)
+        assert c is not None
+        return await env.svc.checkpoints(proj)
+
+    cps = run(go())  # newest first
+    oldest = list(reversed(cps))
+    assert [c.origin for c in oldest] == ["prompt", "turn_end", "prompt", "turn_end"]
+    times = [c.time_ms for c in oldest]
+    assert times == sorted(set(times)), "times must increase strictly"
+    turns = pair_turns(cps)
+    assert len(turns) == 2
+    assert [(t.start.origin, t.end.origin) for t in turns] == [("prompt", "turn_end")] * 2
+    assert turns[0].start.time_ms > turns[1].end.time_ms
+
+
+def test_checkpoints_of_other_projects_do_not_wait(
+    tmp_path: Path, proj: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = normalize_path(tmp_path / "other")
+    other.mkdir()
+    env = Env(tmp_path, proj)
+    _slow_first_git_facts(env, monkeypatch, proj)
+
+    async def go() -> list[str]:
+        order: list[str] = []
+
+        async def take(root: Path, name: str) -> None:
+            await env.svc.new_checkpoint(root, origin="manual")
+            order.append(name)
+
+        await asyncio.gather(take(proj, "slow"), take(other, "other"))
+        return order
+
+    assert run(go()) == ["other", "slow"]
+
+
+def test_failing_checkpoint_does_not_block_the_next(
+    tmp_path: Path, proj: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = Env(tmp_path, proj)
+    real = env.svc._git_facts
+    calls = {"n": 0}
+
+    async def flaky(chain: Any) -> Any:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            await asyncio.sleep(0.05)
+            raise RuntimeError("boom")
+        return await real(chain)
+
+    monkeypatch.setattr(env.svc, "_git_facts", flaky)
+
+    async def go() -> tuple[bool, ac.Checkpoint]:
+        a = asyncio.create_task(env.svc.new_checkpoint(proj, origin="manual"))
+        await asyncio.sleep(0)
+        b = asyncio.create_task(env.svc.new_checkpoint(proj, origin="manual"))
+        got = await asyncio.gather(a, b, return_exceptions=True)
+        return isinstance(got[0], RuntimeError), got[1]  # type: ignore[return-value]
+
+    failed, cp = run(go())
+    assert failed and cp.origin == "manual"

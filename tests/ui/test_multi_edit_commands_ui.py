@@ -146,3 +146,77 @@ def test_replace_all_is_one_undo_step_and_keeps_crlf(u3k) -> None:
     assert u3k.run_command("editor.undo")
     assert view.GetText() == "a = 1\r\nb = 1\r\n"
     panel.close()
+
+
+def test_case_change_selection_inside_a_caret_word_is_converted_once(u3k) -> None:
+    view = u3k.new_file()
+    view.SetText("hello")
+    view.SetSelection(1, 4)  # "ell"
+    view.AddSelection(0, 0)  # a caret: its word is 0..5, which contains the selection
+    assert u3k.run_command("editor.upper_case")
+    assert view.GetText() == "HELLO"
+    assert u3k.run_command("editor.undo")
+    assert view.GetText() == "hello"
+
+
+def test_case_change_selection_overlapping_a_caret_word_is_converted_as_one(u3k) -> None:
+    view = u3k.new_file()
+    view.SetText("foo bar")
+    view.SetSelection(2, 5)  # "o b"
+    view.AddSelection(6, 6)  # a caret inside "bar": its word is 4..7
+    assert u3k.run_command("editor.upper_case")
+    assert view.GetText() == "foO BAR"
+    assert u3k.run_command("editor.undo")
+    assert view.GetText() == "foo bar"
+
+
+def test_case_change_several_carets_in_one_word_convert_it_once(u3k) -> None:
+    view = u3k.new_file()
+    view.SetText("straße x")
+    view.SetSelection(1, 1)
+    view.AddSelection(3, 3)  # both inside "straße"; ß grows the text by one byte
+    assert u3k.run_command("editor.upper_case")
+    assert view.GetText() == "STRASSE x"
+
+
+def test_toggle_block_comment_several_carets_on_one_line_wrap_it_once(u3k, tmp_path) -> None:
+    view = _view_with(u3k, tmp_path, "i.css", b"a b c\nd\n")
+    view.SetSelection(0, 0)
+    view.AddSelection(2, 2)
+    view.AddSelection(4, 4)
+    assert u3k.run_command("editor.toggle_block_comment")
+    assert view.GetText() == "/* a b c */\nd\n"
+    assert u3k.run_command("editor.toggle_block_comment")
+    assert view.GetText() == "a b c\nd\n"
+
+
+def test_toggle_block_comment_overlapping_ranges_are_wrapped_as_their_union(u3k, tmp_path) -> None:
+    view = _view_with(u3k, tmp_path, "j.css", b"a b\nc d\ne f\n")
+    view.SetSelection(1, 1)  # a caret on line 1: its whole line
+    view.AddSelection(9, 2)  # from the middle of line 1 to after the "e" on line 3
+    assert u3k.run_command("editor.toggle_block_comment")
+    assert view.GetText() == "/* a b\nc d\ne */ f\n"
+
+
+def test_toggle_comment_on_non_ascii_lines_keeps_carets_on_their_characters(u3k, tmp_path) -> None:
+    view = _view_with(u3k, tmp_path, "k.py", "żółw = 1\n😀 = 2\n".encode())
+    raw = view.GetText().encode()
+    view.SetSelection(raw.index(b"= 1"), raw.index(b"= 1"))
+    view.AddSelection(raw.index(b"= 2"), raw.index(b"= 2"))
+    assert u3k.run_command("editor.toggle_comment")
+    assert view.GetText() == "# żółw = 1\n# 😀 = 2\n"
+    after = view.GetText().encode()
+    assert sorted(view.GetSelectionNCaret(i) for i in range(2)) == [
+        after.index(b"= 1"),
+        after.index(b"= 2"),
+    ]
+    assert u3k.run_command("editor.toggle_comment")
+    assert view.GetText() == "żółw = 1\n😀 = 2\n"
+
+
+def test_join_lines_keeps_the_line_endings_after_each_block(u3k, tmp_path) -> None:
+    view = _view_with(u3k, tmp_path, "l.txt", b"a\r\nb\r\nc\nd\ne\r\nf\n")
+    view.SetSelection(0, len("a\r\nb"))
+    view.AddSelection(len("a\r\nb\r\nc\nd\ne"), len("a\r\nb\r\nc\nd"))
+    assert u3k.run_command("editor.join_lines")
+    assert view.GetText() == "a b\r\nc\nd e\r\nf\n"

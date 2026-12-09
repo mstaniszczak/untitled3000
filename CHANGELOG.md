@@ -99,6 +99,10 @@ minor versions may still change settings, commands and the plugin API.
   reputation. Linux and macOS packages are unchanged.
 
 ### Fixed
+- **Agent changes: turns no longer merge.** A prompt typed while Claude Code was still
+  working and sent right after the turn ended could get the same time as that turn's end and
+  be paired with it wrongly (two turns shown as one). Checkpoints of a project are now taken
+  one after another, in the order they were requested.
 - **Backwards main selection survives.** After a command that sets several selections
   (change case, undo selection, ...) a main selection made right to left no longer turns into
   an empty caret on Windows.

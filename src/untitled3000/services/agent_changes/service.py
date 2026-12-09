@@ -334,6 +334,7 @@ class AgentChanges:
         self._monotonic = monotonic
         self._lock = threading.Lock()
         self._chains: dict[str, _Chain] = {}  # file_key(root) -> chain
+        self._cp_locks: dict[str, asyncio.Lock] = {}  # file_key(root) -> checkpoint order
         self._owner: dict[str, str] = {}  # checkpoint id -> file_key(root)
         self._memory: dict[str, bytes] = {}  # digest -> bytes
         self._memory_bytes = 0
@@ -1177,6 +1178,15 @@ class AgentChanges:
         if origin not in ac.ORIGINS:
             raise ValueError(f"unknown checkpoint origin {origin!r}")
         root = hp.display_path(project_root)
+        # one at a time per project, in the order of the calls (asyncio.Lock is FIFO): a
+        # checkpoint takes its time from the chain, so a second one must not read the chain
+        # before the first is published (equal or swapped times would glue turns together)
+        async with self._cp_locks.setdefault(ac.file_key(root), asyncio.Lock()):
+            return await self._new_checkpoint_locked(root, label, origin, session)
+
+    async def _new_checkpoint_locked(
+        self, root: str, label: str, origin: Origin, session: str
+    ) -> Checkpoint:
         started = self._monotonic()
         chain = await self._w(lambda: self._chain_sync(root))
         with self._lock:

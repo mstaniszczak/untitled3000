@@ -109,3 +109,42 @@ def test_a_diff_tab_shows_the_risk_badge_with_its_reason(sc: Scenario) -> None: 
     assert diff.dom.probe(f"{badge}.textContent") == "risk: api change"
     # a risk badge never folds the hunk
     assert diff.dom.probe("document.querySelectorAll('.rv-folded').length") == 0
+
+
+def test_by_risk_of_a_turn_lists_the_turn_and_a_click_opens_the_turn_diff(
+    sc: Scenario,  # noqa: F811
+) -> None:
+    """While a turn is chosen "by risk" classifies what that turn changed (its end is the
+    recorded one, not the disk), and a click opens the diff of the turn's range."""
+    from untitled3000.ui import diffview
+
+    c = sc.claude
+    c.prompt("first task")
+    c.edit(sc.proj / "util.py", API_AFTER)
+    c.stop()
+    c.prompt("second task")
+    c.edit(sc.proj / "app.py", (sc.proj / "app.py").read_text() + "subprocess.run(['ls'])\n")
+    c.stop()
+    assert pump(lambda: len(sc.rv.model.turns) == 2, 20), sc.rv.model.turns
+    sc.u3k.run_command("review.show_last_turn")
+    dom = sc.show_list()
+    sc.wait_listed({"app.py": "modified"})
+    # the user edits the file after the turn: the turn's own change is still what is listed
+    (sc.proj / "app.py").write_text("x = 1\n", encoding="utf-8")
+    sc.u3k.run_command("review.group_by_risk")
+    wait_risk(sc)
+    dom.until(ITEMS, lambda n: n == 1)
+    heads = dom.probe(HEADS)
+    assert heads[0].startswith("Sensitive code"), heads
+    dom.click(".risk-item", 0)
+
+    def opened() -> bool:
+        sources: list[Any] = [t.controller.source for t in diffview.tabs(sc.u3k)]
+        return any(
+            getattr(s, "kind", "") == "agent"
+            and s.file.name == "app.py"
+            and getattr(s, "until", None) is not None
+            for s in sources
+        )
+
+    assert pump(opened, 20), "no diff tab of the turn's range for app.py"

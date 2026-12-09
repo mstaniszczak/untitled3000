@@ -79,7 +79,9 @@ Code terminal (you take checkpoints yourself, see above) the same command shows 
 soon as the Terminal pane shows a Claude Code terminal: the list is never on screen twice.
 
 On top of the list: **Since** — the checkpoint the list starts from, newest first
-(time, why it was taken, the start of the prompt).
+(time, why it was taken, the start of the prompt). Once the agent has finished a turn the
+box is called **Show** and has a second group, **One turn** (see
+[One turn at a time](#one-turn-at-a-time)).
 
 Until you pick one, the list starts at **the first prompt of the current Claude Code
 session** (one session = one Claude Code running in a terminal, from its first prompt until
@@ -91,6 +93,38 @@ see only what changed from there on, or take a checkpoint yourself (*New checkpo
 list then starts there. A new Claude Code (another terminal, or after a restart) starts a
 new list with its first prompt; the earlier ones stay in **Since**. The checkpoints taken
 at the end of a turn are not offered in **Since** (nothing the agent did lies after one).
+
+### One turn at a time
+
+A **turn** is what the agent did for one prompt of yours, from the checkpoint taken before
+the prompt to the moment it stopped. The **One turn** group of the box lists them, newest
+first: the time, the terminal and the start of the prompt. **This turn** is the last
+complete one (it moves on by itself when the next turn ends); *Review: Show Last Turn*
+opens the list on it from the command palette.
+
+A turn shows only what changed **during** it — not your own edits before the prompt or
+after the turn ended, which a list "since" a checkpoint also holds — and its diff tabs
+(`DIFF: name (turn 14:02)`) compare the file at the start of the turn with the file at its
+end, even when it changed again later. A turn is **read-only**: Accept and Revert (files
+and hunks) are off there, because they work on "everything since a checkpoint"; pick a
+checkpoint in **Since** to use them. The agent's review guide and its tour work on a turn
+too.
+
+A turn needs both ends. A prompt whose end was never seen (Claude Code was interrupted
+and sent no stop, or a second prompt came first) and a turn that is still running are not
+listed. When another terminal took part meanwhile the entry says so — its changes can be
+in the list, because the editor cannot tell the two agents' edits apart.
+
+Next to the box the pane says **how big the turn was**: "This turn changed 120 lines in
+4 files" (lines removed + lines added; "at least" when some files could not be counted —
+very large or unreadable ones). The numbers are for the turn you have chosen, else the last
+complete one. A turn over a limit gets a quiet line in the notes and one note in the status
+bar when it ends ("the task was probably too big for one review") — a hint to give the
+agent smaller tasks, nothing is blocked:
+
+- `"review.turn_warn_lines": 1000` — lines (removed + added) over which a turn is
+  flagged; `0` = off;
+- `"review.turn_warn_files": 20` — files over which a turn is flagged; `0` = off.
 
 The list updates by itself while Claude Code works: a file appears when one of Claude
 Code's file tools has written it, and the whole list is refreshed when the turn ends. Each
@@ -107,7 +141,8 @@ is not possible — why.
 **By file or by risk.** The *By file* / *By risk* switch above the list changes what it
 shows: *By risk* lists the changed hunks under the headings Public API, Dependencies,
 Sensitive code, Logic, Tests and Cosmetic (most important first), each with its file, lines
-and the reason; a click opens the diff at the hunk. See
+and the reason; a click opens the diff at the hunk. While a turn is shown, *By risk* sorts
+what that turn changed (its end is the recorded one, not the file on disk now). See
 [Risk triage](review-assist.md#risk-triage).
 
 ## Accept or revert

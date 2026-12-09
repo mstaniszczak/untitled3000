@@ -14,7 +14,7 @@ minor versions may still change settings, commands and the plugin API.
   from the code (Python is parsed; other languages by path and words on the changed lines).
   The Agent changes list can group the changed hunks by risk (new commands
   `review.group_by_risk` / `review.group_by_file`, a *By file* / *By risk* switch, setting
-  `review.default_grouping`, default `"file"`); a click opens the diff at the hunk.
+  `review.default_grouping`, default `"file"`); a click opens the diff at the hunk (of the shown turn's range when a turn is chosen).
   `.untitled/project.json` takes `"review": {"critical_paths", "sensitive_calls",
   "test_paths"}` (they only raise a hunk's risk). A heuristic: nothing is hidden because of
   a class. Plugin API unchanged.

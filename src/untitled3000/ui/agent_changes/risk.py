@@ -97,7 +97,9 @@ async def _one(
     before = await store.pre_image_bytes(change)
     if ar.before_missing(change, before, read_failed=work.read_failed(store, change)):
         return None  # nothing to compare against
-    now = await work.read(Path(change.path))
+    now = await work.end_bytes(store, change)  # a turn: the end the checkpoint recorded
+    if now is None and change.target is not None and change.target.exists is not False:
+        return None  # the end of a turn is recorded but cannot be read now
     if max(len(before or b""), len(now or b"")) > ar.COUNT_MAX_BYTES:
         return None
     if looks_binary(before or b"") or looks_binary(now or b""):
@@ -118,21 +120,30 @@ async def _one(
     return await asyncio.to_thread(run)
 
 
-def signature(changes: Sequence[Change], cp_id: str, root: str, provider: RiskProvider) -> str:
+def signature(
+    changes: Sequence[Change],
+    cp_id: str,
+    root: str,
+    provider: RiskProvider,
+    until_id: str = "",
+) -> str:
     """What the by-risk list depends on, cheaply (stats, no reads of the files): the
     checkpoint, each file's recorded and current state, the project's rules and dependency
     files. Runs off the GUI thread."""
     import hashlib
 
     h = hashlib.blake2b(digest_size=16)
-    h.update(repr((cp_id, provider.context.stamp(Path(root)))).encode())
+    h.update(repr((cp_id, until_id, provider.context.stamp(Path(root)))).encode())
     for c in changes:
-        try:
-            st = Path(c.path).stat()
-            stamp: tuple[int, int] | None = (st.st_mtime_ns, st.st_size)
-        except OSError:
-            stamp = None
-        h.update(repr((c.path, c.kind, c.checkpoint_id, c.current_digest, stamp)).encode())
+        stamp: tuple[int, int] | None = None
+        if c.target is None:  # up to now: the file on disk; a turn's end is recorded
+            try:
+                st = Path(c.path).stat()
+                stamp = (st.st_mtime_ns, st.st_size)
+            except OSError:
+                stamp = None
+        end = (c.target_checkpoint_id, c.target.digest if c.target is not None else None)
+        h.update(repr((c.path, c.kind, c.checkpoint_id, c.current_digest, end, stamp)).encode())
     return h.hexdigest()
 
 
@@ -148,6 +159,8 @@ class RiskView:
         self.note = ""
         self.busy = False
         self._signature = ""
+        #: the (since, until) checkpoint ids the list on screen was made for
+        self._range: tuple[str, str] = ("", "")
         #: counts the lists shown: a click names the one it was made on
         self.list_gen = 0
         self._gen = 0
@@ -210,12 +223,16 @@ class RiskView:
         gen = self._gen
         self.busy = self.wire is None  # a list on screen stays until the new one is there
         changes = list(cs.changes)
-        cp = rv.model.checkpoint
+        cp, until = rv.listed_range()
+        until_id = until.id if until is not None else ""
+        range_ids = (cp.id if cp is not None else "", until_id)
         previous = self._signature if self.wire is not None else None
         fallback = rv.fallback()
 
         async def job() -> tuple[str, Outcome | None]:
-            sig = await asyncio.to_thread(signature, changes, cp.id if cp else "", root, provider)
+            sig = await asyncio.to_thread(
+                signature, changes, range_ids[0], root, provider, until_id
+            )
             if sig == previous:
                 return sig, None
             return sig, await triage(rv.store, changes, root, fallback, provider, stop)
@@ -227,6 +244,7 @@ class RiskView:
             self.busy = False
             if out is not None:
                 self._signature = sig
+                self._range = range_ids
                 self.wire, self.shown = build(out.refs)
                 self.list_gen += 1
                 self.note = (
@@ -272,7 +290,9 @@ class RiskView:
     def open(self, index: int, gen: int = -1) -> None:
         """A click on item ``index`` of list ``gen``: the file's diff at the hunk. A click on
         a list that was replaced meanwhile is ignored (it would open another hunk)."""
-        if gen != self.list_gen or not 0 <= index < len(self.shown):
+        cp, until = self.review.listed_range()
+        now = (cp.id if cp is not None else "", until.id if until is not None else "")
+        if gen != self.list_gen or now != self._range or not 0 <= index < len(self.shown):
             if self.review.frame:
                 self.review.frame.set_status_message("The list changed - click the hunk again")
             return

@@ -34,12 +34,12 @@ from __future__ import annotations
 import ast
 import re
 import sys
+import tomllib
 from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from untitled3000.core.globs import glob_match
 from untitled3000.core.review.annotations import DiffFacts, HunkFacts
 from untitled3000.core.semantic_diff import COSMETIC, Verdict
 from untitled3000.core.semantic_diff.model import BASIS_WHITESPACE, CancelCheck, check
@@ -79,6 +79,10 @@ MAX_REASON = 120
 #: the project rules: entries per list, characters per entry
 MAX_RULE_ITEMS = 100
 MAX_RULE_CHARS = 200
+#: ``*`` / ``?`` wildcards in one rule entry (more: the entry is ignored)
+MAX_WILDCARDS = 8
+#: a call name longer than this is not matched against the project's patterns
+MAX_NAME_CHARS = 300
 
 # -- project rules -------------------------------------------------------------------------------
 
@@ -113,6 +117,8 @@ def _strings(value: Any) -> tuple[str, ...]:
     for item in value:  # pyright: ignore[reportUnknownVariableType]
         if isinstance(item, str) and item.strip() and len(out) < MAX_RULE_ITEMS:
             text = item.strip()[:MAX_RULE_CHARS]
+            if text.count("*") + text.count("?") > MAX_WILDCARDS:
+                continue
             if text not in out:
                 out.append(text)
     return tuple(out)
@@ -131,20 +137,65 @@ def rules_from(raw: Any) -> Rules:
     )
 
 
+def wild_match(pattern: str, text: str) -> bool:
+    """``text`` matches ``pattern`` as a whole, ``*`` any characters and ``?`` one: a loop
+    over the two strings (never a regular expression, so no pattern can make it explode)."""
+    p = t = 0
+    star, mark = -1, 0
+    while t < len(text):
+        if p < len(pattern) and pattern[p] != "*" and (pattern[p] == "?" or pattern[p] == text[t]):
+            p += 1
+            t += 1
+        elif p < len(pattern) and pattern[p] == "*":
+            star, mark = p, t
+            p += 1
+        elif star != -1:
+            p = star + 1
+            mark += 1
+            t = mark
+        else:
+            return False
+    while p < len(pattern) and pattern[p] == "*":
+        p += 1
+    return p == len(pattern)
+
+
+def _segments_match(pattern: Sequence[str], path: Sequence[str]) -> bool:
+    """Path segments against pattern segments, a ``**`` segment standing for any number of
+    segments; each segment with :func:`wild_match`."""
+    p = t = 0
+    star, mark = -1, 0
+    while t < len(path):
+        if p < len(pattern) and pattern[p] == "**":
+            star, mark = p, t
+            p += 1
+        elif p < len(pattern) and wild_match(pattern[p], path[t]):
+            p += 1
+            t += 1
+        elif star != -1:
+            p = star + 1
+            mark += 1
+            t = mark
+        else:
+            return False
+    while p < len(pattern) and pattern[p] == "**":
+        p += 1
+    return p == len(pattern)
+
+
 def path_matches(pattern: str, rel: str) -> bool:
-    """``rel`` (project-relative, ``/``) matches the glob ``pattern``: a pattern without ``/``
-    matches a file or folder name at any depth, one ending in ``/`` a folder, and a folder
-    matches everything below it."""
+    """``rel`` (project-relative, ``/``) matches the glob ``pattern`` (``*``, ``?``, ``**``
+    per segment): a pattern without ``/`` matches a file or folder name at any depth, one
+    ending in ``/`` a folder, and a folder matches everything below it."""
     pat = pattern.replace("\\", "/").strip()
-    if not pat:
-        return False
     pat = pat.removeprefix("./").removeprefix("/").rstrip("/")
     if not pat:
         return False
-    if "/" not in pat:
-        pat = "**/" + pat
-    path = rel.replace("\\", "/")
-    return glob_match(pat, path) or glob_match(pat + "/**", path)
+    segs = [x for x in pat.split("/") if x]
+    if len(segs) == 1:
+        segs.insert(0, "**")
+    path = [x for x in rel.replace("\\", "/").split("/") if x]
+    return _segments_match(segs, path) or _segments_match([*segs, "**"], path)
 
 
 # -- the built-in lists --------------------------------------------------------------------------
@@ -244,11 +295,25 @@ _SECRET_NAME = re.compile(
     r"|access[_-]?key)",
     re.IGNORECASE,
 )
-_SQL = re.compile(
-    r"\b(SELECT\b.+?\bFROM|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|DROP\s+(?:TABLE|DATABASE)"
-    r"|CREATE\s+TABLE|ALTER\s+TABLE)\b",
-    re.DOTALL,
+_SQL_SIMPLE = re.compile(
+    r"\b(?:INSERT\s{1,8}INTO|UPDATE\s{1,8}\w{1,64}\s{1,8}SET|DELETE\s{1,8}FROM"
+    r"|DROP\s{1,8}(?:TABLE|DATABASE)|CREATE\s{1,8}TABLE|ALTER\s{1,8}TABLE)\b"
 )
+_SQL_SELECT = re.compile(r"\bSELECT\b")
+_SQL_FROM = re.compile(r"\bFROM\b")
+#: text longer than this is cut before the patterns look at it
+MAX_SCAN_CHARS = 2000
+
+
+def looks_like_sql(text: str) -> bool:
+    """SQL statement words in ``text`` (upper case): each pattern is a linear scan."""
+    text = text[:MAX_SCAN_CHARS]
+    if _SQL_SIMPLE.search(text):
+        return True
+    m = _SQL_SELECT.search(text)
+    return m is not None and _SQL_FROM.search(text, m.end()) is not None
+
+
 #: plain-text patterns for files that are not parsed: (regex, what the reason names)
 _TEXT_SENSITIVE: tuple[tuple[re.Pattern[str], str], ...] = tuple(
     (re.compile(p), label)
@@ -256,17 +321,15 @@ _TEXT_SENSITIVE: tuple[tuple[re.Pattern[str], str], ...] = tuple(
         (r"\bsubprocess\b|\bPopen\b|\bos\.system\b|\bchild_process\b|\bexecSync\b", "a subprocess"),
         (r"\b(?:eval|exec)\s*\(", "eval / exec"),
         (
-            r"\b(?:SELECT\b.+?\bFROM|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|DROP\s+TABLE)",
-            "SQL",
-        ),
-        (
-            r"\b(?:requests|httpx|urllib|axios)\b|\bfetch\s*\(|\bXMLHttpRequest\b|https?://",
+            r"\b(?:requests|httpx|urllib|axios)\b|\bfetch\s*\(|\bXMLHttpRequest\b"
+            r"|\b(?:get|post|put|delete|request|open|urlopen|curl|wget)\s*\(\s*[\"'`]https?://",
             "network access",
         ),
         (r"\b(?:readFile|writeFile|unlink|rmSync|rmtree|chmod)\w*\s*\(", "file access"),
         (r"\bopen\s*\(", "file access"),
         (
-            r"passw(?:or)?d|secret|api[_-]?key|private[_-]?key|\btoken\b|-----BEGIN [A-Z ]*KEY",
+            r"(?i)\b(?:passw(?:or)?d|secret|api[_-]?key|private[_-]?key|token)\w{0,20}[\"']?\s*[:=]"
+            r"\s*[\"'`][^\"'`\s]{3,}|-----BEGIN [A-Z ]{0,20}KEY",
             "a secret",
         ),
         (
@@ -276,6 +339,8 @@ _TEXT_SENSITIVE: tuple[tuple[re.Pattern[str], str], ...] = tuple(
     )
 )
 _PY_SUFFIXES = (".py", ".pyi", ".pyw")
+#: lines starting like this are comments in the common syntaxes
+_COMMENT_STARTS = ("#", "//", "/*", "* ", "*/", "--", "<!--")
 #: prose and data files: their text is never scanned for sensitive words
 _PROSE = (".md", ".rst", ".txt", ".adoc", ".csv", ".svg", ".html", ".htm", ".tex", ".po", ".lock")
 _STDLIB = frozenset(sys.stdlib_module_names)
@@ -350,10 +415,11 @@ _DEP_WORDS = re.compile(r"dependenc|requires|install_requires", re.IGNORECASE)
 _JSON_OPEN = re.compile(r'^(\s*)"([^"]+)"\s*:\s*[{\[]\s*$')
 _JSON_DEP = re.compile(r"ependencies$|^require(?:-dev)?$")
 
-_TEST_DIRS = frozenset({"test", "tests", "__tests__", "spec", "specs", "testing", "e2e", "cypress"})
+_TEST_DIRS = frozenset({"test", "tests", "__tests__", "spec", "specs"})
 _TEST_NAME = re.compile(
-    r"^(?:test_.*|.*_test\.\w+|conftest\.py|.*\.(?:test|spec)\.\w+|.*(?:Test|Tests|Spec)\.\w+|"
-    r"test\.\w+)$"
+    r"^(?:test_.+\.py|.+_test\.(?:py|go|rb)|conftest\.py|.+_spec\.rb"
+    r"|.+\.(?:test|spec)\.(?:js|jsx|ts|tsx|mjs|cjs)"
+    r"|.+(?:Test|Tests)\.(?:java|kt|cs))$"
 )
 _JS_IMPORT = re.compile(
     r"""(?:\bimport\b[^'"]*?\bfrom\s*|\bimport\s*|\brequire\s*\(\s*)['"]([^'"./][^'"]*)['"]"""
@@ -366,8 +432,10 @@ _PY_TOP_DEF = re.compile(r"^(?:async\s+)?(?:def|class)\s+([A-Za-z][\w]*)")
 
 
 def is_test_path(rel: str) -> bool:
-    """``rel`` looks like a test file (a test folder, ``test_*.py``, ``*_test.go``,
-    ``*.spec.ts`` …)."""
+    """``rel`` looks like a test file: a file in a folder named ``test`` / ``tests`` /
+    ``__tests__`` / ``spec`` / ``specs``, or named ``test_*.py``, ``*_test.py`` / ``.go`` /
+    ``.rb``, ``conftest.py``, ``*.test.ts`` / ``*.spec.js`` …, ``*Test.java`` — not a script
+    called ``test.sh`` nor a folder ``testing``."""
     parts = rel.replace("\\", "/").split("/")
     return any(p.lower() in _TEST_DIRS for p in parts[:-1]) or bool(_TEST_NAME.match(parts[-1]))
 
@@ -456,8 +524,34 @@ def _def_sig(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> str
     return f"{type(node).__name__}:{ast.dump(node.args)}:{returns}:{deco}"
 
 
+def _children(st: ast.stmt) -> list[Sequence[ast.stmt]]:
+    """The statement lists nested in ``st`` (if / try / with / for / while / match …)."""
+    out: list[Sequence[ast.stmt]] = []
+    for attr in ("body", "orelse", "finalbody"):
+        part = getattr(st, attr, None)
+        if isinstance(part, list):
+            out.append(part)  # pyright: ignore[reportUnknownArgumentType]
+    for h in getattr(st, "handlers", ()) or ():  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+        out.append(h.body)  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
+    for case in getattr(st, "cases", ()) or ():  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+        out.append(case.body)  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
+    return out
+
+
+def _main_guard(st: ast.stmt) -> bool:
+    """``if __name__ == "__main__":`` — a script's entry, not the module's API."""
+    return (
+        isinstance(st, ast.If)
+        and isinstance(st.test, ast.Compare)
+        and isinstance(st.test.left, ast.Name)
+        and st.test.left.id == "__name__"
+    )
+
+
 def _collect_defs(tree: ast.Module) -> dict[str, Def]:
-    """The public module-level definitions and the methods of public classes (iteratively)."""
+    """The public module-level definitions and the methods of public classes, also inside
+    ``if`` / ``try`` / ``with`` / ``for`` / ``while`` / ``match`` blocks (iteratively); not
+    under a script's ``__main__`` guard."""
     out: dict[str, Def] = {}
     stack: list[tuple[Sequence[ast.stmt], str, bool]] = [(tree.body, "", False)]
     while stack:
@@ -473,12 +567,9 @@ def _collect_defs(tree: ast.Module) -> dict[str, Def]:
                     qual = prefix + st.name
                     out.setdefault(qual, Def(qual, "class", _def_sig(st), _header(st)))
                     stack.append((st.body, qual + ".", True))
-            elif isinstance(st, ast.If | ast.Try | ast.With):
-                # definitions under ``if TYPE_CHECKING`` / ``try`` are still the module's
-                stack.append((st.body, prefix, in_class))
-                orelse = getattr(st, "orelse", None)
-                if isinstance(orelse, list) and orelse:
-                    stack.append((orelse, prefix, in_class))  # pyright: ignore[reportUnknownArgumentType]
+            elif not _main_guard(st):
+                for part in _children(st):
+                    stack.append((part, prefix, in_class))
     return out
 
 
@@ -540,7 +631,7 @@ def scan_python(text: str | None, *, cancel: CancelCheck | None = None) -> Side 
             if (
                 isinstance(node.value, str)
                 and 12 <= len(node.value) <= 4000
-                and _SQL.search(node.value)
+                and looks_like_sql(node.value)
             ):
                 events.append(Event(node.lineno, end, "sql", "SQL text"))
         elif isinstance(node, ast.Assign | ast.AnnAssign | ast.AugAssign):
@@ -548,6 +639,14 @@ def scan_python(text: str | None, *, cancel: CancelCheck | None = None) -> Side 
             if id(node) in module_body and any(_is_all(t) for t in targets):
                 events.append(Event(node.lineno, end, "all", "__all__"))
             _secret_assign((_target_name(t) for t in targets), node.value, events)
+        elif (
+            isinstance(node, ast.Expr)
+            and id(node) in module_body
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Attribute)
+            and _is_all(node.value.func.value)
+        ):
+            events.append(Event(node.lineno, end, "all", "__all__"))
         elif isinstance(node, ast.keyword):
             if node.arg:
                 _secret_assign([node.arg], node.value, events)
@@ -557,7 +656,11 @@ def scan_python(text: str | None, *, cancel: CancelCheck | None = None) -> Side 
                     _secret_assign([k.value], v, events)
     check(cancel)
     events.sort(key=lambda e: (e.start, e.end))
-    return Side(_collect_defs(tree), tuple(events), frozenset(imported))
+    try:
+        defs = _collect_defs(tree)
+    except RecursionError, MemoryError:  # ast.dump of an absurdly nested signature
+        return None
+    return Side(defs, tuple(events), frozenset(imported))
 
 
 def _secret_assign(names: Iterable[str], value: ast.expr | None, events: list[Event]) -> None:
@@ -626,8 +729,7 @@ def project_call_reason(name: str, patterns: Sequence[str]) -> str | None:
     bare = name.removeprefix("@")
     for pat in patterns:
         if "*" in pat or "?" in pat:
-            rx = "^" + re.escape(pat).replace(r"\*", ".*").replace(r"\?", ".") + "$"
-            if re.match(rx, bare):
+            if wild_match(pat, bare[:MAX_NAME_CHARS]):
                 return pat
         elif bare == pat or bare.endswith("." + pat) or bare.startswith(pat + "."):
             return pat
@@ -690,58 +792,201 @@ def _indent(line: str) -> int:
     return len(line) - len(line.lstrip())
 
 
-def _in_toml_dependencies(lines: Sequence[str], at: int) -> bool:
-    """Line ``at`` (1-based) of a TOML file belongs to a dependency list or table."""
-    for i in range(min(at, len(lines)) - 1, max(-1, at - 3000), -1):
-        line = lines[i]
+_QUOTED = re.compile(r"\"[^\"\n]*\"|'[^'\n]*'")
+
+
+def _bracket_delta(line: str) -> int:
+    plain = _QUOTED.sub("", line)
+    return plain.count("[") - plain.count("]")
+
+
+def _toml_dependency_lines(lines: Sequence[str], cancel: CancelCheck | None) -> frozenset[int]:
+    """The 1-based lines of a TOML file that belong to a dependency table or list — one
+    forward pass."""
+    out: set[int] = set()
+    header_dep = False
+    depth = 0
+    array_dep = False
+    for n, line in enumerate(lines, 1):
+        if n % 2000 == 0:
+            check(cancel)
+        if depth > 0:  # inside a list that spans lines
+            if array_dep or header_dep:
+                out.add(n)
+            depth = max(depth + _bracket_delta(line), 0)
+            continue
         m = _TOML_HEADER.match(line)
         if m is not None and not line.lstrip().startswith(('"', "'")):
-            return bool(_DEP_WORDS.search(m.group(1)))
-        a = _TOML_ARRAY_KEY.match(line)
-        if a is not None and _DEP_WORDS.search(a.group(1)):
-            return True
-        if a is None and _TOML_KEY.match(line) is not None and i != at - 1:
+            header_dep = bool(_DEP_WORDS.search(m.group(1)))
+            if header_dep:
+                out.add(n)
             continue
-    return False
+        a = _TOML_ARRAY_KEY.match(line)
+        if a is not None:
+            array_dep = bool(_DEP_WORDS.search(a.group(1)))
+            if array_dep or header_dep:
+                out.add(n)
+            depth = max(_bracket_delta(line[line.index("[") :]), 0)
+            continue
+        if header_dep:
+            out.add(n)
+    return frozenset(out)
 
 
-def _in_json_dependencies(lines: Sequence[str], at: int) -> bool:
-    """Line ``at`` (1-based) of a JSON file lies inside a dependencies object."""
-    if not 1 <= at <= len(lines):
-        return False
-    want = _indent(lines[at - 1])
-    for i in range(at - 2, max(-1, at - 3000), -1):
-        m = _JSON_OPEN.match(lines[i])
-        if m is not None and len(m.group(1)) < want:
-            if _JSON_DEP.search(m.group(2)):
-                return True
-            want = len(m.group(1))
-            if want == 0:
-                return False
-    return False
+def _json_dependency_lines(lines: Sequence[str], cancel: CancelCheck | None) -> frozenset[int]:
+    """The 1-based lines of a JSON file inside a dependencies object (by indentation) — one
+    forward pass."""
+    out: set[int] = set()
+    stack: list[tuple[int, str]] = []
+    for n, line in enumerate(lines, 1):
+        if n % 2000 == 0:
+            check(cancel)
+        if not line.strip():
+            continue
+        ind = _indent(line)
+        while stack and ind <= stack[-1][0]:
+            stack.pop()
+        m = _JSON_OPEN.match(line)
+        if m is not None:
+            stack.append((len(m.group(1)), m.group(2)))
+        if any(_JSON_DEP.search(key) for _, key in stack):
+            out.add(n)
+    return frozenset(out)
 
 
 def _text_lines(text: str | None) -> list[str]:
     return normalise_newlines(text).split("\n") if text else []
 
 
-def _dependency_reasons(rel: str, facts: DiffFacts, h: HunkFacts) -> list[str]:
+def _dependency_sections(
+    rel: str, facts: DiffFacts, cancel: CancelCheck | None
+) -> tuple[frozenset[int], frozenset[int]] | None:
+    """For a file with dependency *sections*: the dependency lines of its new and old text
+    (None: not such a file)."""
+    low = rel.rsplit("/", 1)[-1].lower()
+    if low not in _DEP_SECTION_FILES or is_dependency_file(rel):
+        return None
+    probe = _toml_dependency_lines if low.endswith(".toml") else _json_dependency_lines
+    return (
+        probe(_text_lines(facts.new_text), cancel),
+        probe(_text_lines(facts.old_text), cancel),
+    )
+
+
+def _dependency_reasons(
+    rel: str, h: HunkFacts, sections: tuple[frozenset[int], frozenset[int]] | None
+) -> list[str]:
     name = rel.rsplit("/", 1)[-1]
     if is_dependency_file(rel):
         return [f"changes dependency file `{name}`"]
-    low = name.lower()
-    if low not in _DEP_SECTION_FILES:
+    if sections is None:
         return []
-    probe = _in_toml_dependencies if low.endswith(".toml") else _in_json_dependencies
-    new_lines = _text_lines(facts.new_text)
-    old_lines = _text_lines(facts.old_text)
-    for ln in h.added_at:
-        if probe(new_lines, ln):
-            return [f"changes the dependencies in `{name}`"]
-    for ln in h.removed_at:
-        if probe(old_lines, ln):
-            return [f"changes the dependencies in `{name}`"]
+    new_dep, old_dep = sections
+    if any(ln in new_dep for ln in h.added_at) or any(ln in old_dep for ln in h.removed_at):
+        return [f"changes the dependencies in `{name}`"]
     return []
+
+
+# -- declared dependencies -----------------------------------------------------------------------
+#: import name -> the distribution that provides it, where they differ (normalised names)
+_DIST_OF_IMPORT = {
+    "yaml": "pyyaml",
+    "pil": "pillow",
+    "cv2": "opencv-python",
+    "sklearn": "scikit-learn",
+    "bs4": "beautifulsoup4",
+    "dateutil": "python-dateutil",
+    "attr": "attrs",
+    "jwt": "pyjwt",
+    "dotenv": "python-dotenv",
+    "serial": "pyserial",
+    "wx": "wxpython",
+    "git": "gitpython",
+    "openssl": "pyopenssl",
+    "crypto": "pycryptodome",
+    "magic": "python-magic",
+    "docx": "python-docx",
+    "skimage": "scikit-image",
+    "mpl_toolkits": "matplotlib",
+    "google": "protobuf",
+    "msgpack": "msgpack-python",
+    "psycopg2": "psycopg2-binary",
+    "usb": "pyusb",
+    "zmq": "pyzmq",
+    "markdown": "markdown",
+}
+_REQ_NAME = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
+
+
+def norm_dist(name: str) -> str:
+    """A distribution or import name in comparable form (lower case, ``-`` for ``_`` / ``.``)."""
+    return re.sub(r"[-_.]+", "-", name.strip().lower())
+
+
+def _req_names(items: Iterable[object]) -> set[str]:
+    out: set[str] = set()
+    for item in items:
+        if isinstance(item, str):
+            m = _REQ_NAME.match(item)
+            if m is not None:
+                out.add(norm_dist(m.group(1)))
+    return out
+
+
+def parse_declared(files: Iterable[tuple[str, str]]) -> frozenset[str] | None:
+    """The distributions a project declares, from ``(file name, text)`` pairs of its
+    ``pyproject.toml`` and ``requirements*.txt`` (normalised names; None: no such file was
+    given, so there is nothing to compare with). A file that does not parse declares nothing."""
+    names: set[str] = set()
+    seen = False
+    for name, text in files:
+        seen = True
+        low = name.rsplit("/", 1)[-1].lower()
+        if low.endswith(".toml"):
+            try:
+                data = tomllib.loads(text)
+            except tomllib.TOMLDecodeError, ValueError, RecursionError:
+                continue
+            names |= _pyproject_names(data)
+        else:
+            names |= _req_names(
+                line.split("#", 1)[0]
+                for line in text.splitlines()
+                if not line.lstrip().startswith("-")
+            )
+    return frozenset(names) if seen else None
+
+
+def _pyproject_names(data: dict[str, object]) -> set[str]:
+    out: set[str] = set()
+
+    def table(value: object) -> dict[str, object]:
+        return value if isinstance(value, dict) else {}  # pyright: ignore[reportUnknownVariableType]
+
+    def lst(value: object) -> list[object]:
+        return value if isinstance(value, list) else []  # pyright: ignore[reportUnknownVariableType]
+
+    project = table(data.get("project"))
+    out |= _req_names(lst(project.get("dependencies")))
+    for group in table(project.get("optional-dependencies")).values():
+        out |= _req_names(lst(group))
+    for group in table(data.get("dependency-groups")).values():
+        out |= _req_names(lst(group))
+    out |= _req_names(lst(table(data.get("build-system")).get("requires")))
+    tool = table(data.get("tool"))
+    poetry = table(tool.get("poetry"))
+    out |= {norm_dist(k) for k in table(poetry.get("dependencies"))}
+    for g in table(table(poetry.get("group")) or {}).values():
+        out |= {norm_dist(k) for k in table(table(g).get("dependencies"))}
+    out |= _req_names(lst(table(tool.get("uv")).get("dev-dependencies")))
+    out.discard("python")
+    return out
+
+
+def is_declared(top: str, declared: frozenset[str]) -> bool:
+    """The import ``top`` is provided by a declared distribution."""
+    low = norm_dist(top)
+    return low in declared or _DIST_OF_IMPORT.get(top.lower(), "\0") in declared
 
 
 def _text_reasons(h: HunkFacts, rules: Rules) -> tuple[list[str], list[str]]:
@@ -757,11 +1002,14 @@ def _text_reasons(h: HunkFacts, rules: Rules) -> tuple[list[str], list[str]]:
     labels: dict[str, None] = {}
     for line in (*h.removed, *h.added):
         stripped = line.strip()
-        if not stripped or stripped.startswith(("#", "//")):
+        if not stripped or stripped.startswith(_COMMENT_STARTS):
             continue
+        line = line[:MAX_SCAN_CHARS]
         for rx, label in _TEXT_SENSITIVE:
             if rx.search(line):
                 labels.setdefault(label, None)
+        if looks_like_sql(line):
+            labels.setdefault("SQL", None)
         for pat in rules.sensitive_calls:
             core = pat.replace("*", "").replace("?", "")
             if core and re.search(r"(?<![\w.])" + re.escape(core) + r"(?!\w)", line):
@@ -788,6 +1036,7 @@ def classify(
     verdicts: Sequence[Verdict] = (),
     rules: Rules | None = None,
     first_party: Iterable[str] = (),
+    declared: frozenset[str] | None = None,
     old_side: Side | None = None,
     new_side: Side | None = None,
     cancel: CancelCheck | None = None,
@@ -797,7 +1046,10 @@ def classify(
     ``path``: the file's project-relative path with ``/`` (default ``facts.path``) — the path
     rules use it; ``verdicts``: the semantic diff's, a ``cosmetic`` one makes the hunk
     cosmetic; ``rules``: the project's; ``first_party``: top-level module names that are the
-    project's own (an import of one is not a new dependency); ``old_side`` / ``new_side``: the
+    project's own (an import of one is not a new dependency); ``declared``: the distributions
+    its ``pyproject.toml`` / ``requirements*.txt`` declare (:func:`parse_declared`; None: none
+    known — a third-party import then counts when the file did not import it before);
+    ``old_side`` / ``new_side``: the
     :func:`scan_python` results when the caller cached them (None: scanned here — Python
     files only)."""
     rules = rules or Rules()
@@ -821,14 +1073,28 @@ def classify(
     sens_hits: dict[int, list[str]] = {}
     dep_hits: dict[int, list[str]] = {}
     if sides is not None:
-        _python_signals(facts, sides, rel, rules, known, api_hits, sens_hits, dep_hits, test_path)
+        _python_signals(
+            facts,
+            sides,
+            rel,
+            rules,
+            known,
+            declared,
+            api_hits,
+            sens_hits,
+            dep_hits,
+            test_path,
+            cancel,
+        )
+    sections = _dependency_sections(rel, facts, cancel)
+    conftest = rel.rsplit("/", 1)[-1] == "conftest.py"
     out: list[Risk] = []
     for h in facts.hunks:
         check(cancel)
         if not (h.removed or h.added):
             continue
         reasons: dict[str, list[str]] = {k: [] for k in KINDS}
-        reasons[DEPENDENCY].extend(_dependency_reasons(rel, facts, h))
+        reasons[DEPENDENCY].extend(_dependency_reasons(rel, h, sections))
         reasons[DEPENDENCY].extend(dep_hits.get(h.index, ()))
         if sides is not None:
             reasons[API].extend(api_hits.get(h.index, ()))
@@ -841,14 +1107,23 @@ def classify(
             reasons[SENSITIVE].extend(text_sens)
             if not is_py:
                 reasons[DEPENDENCY].extend(_new_third_party_text(h, facts.old_text))
+        notes: list[str] = []
         if test_path:
             reasons[API] = []
-            # a test file only counts as sensitive through the project's own names
-            reasons[SENSITIVE] = [r for r in reasons[SENSITIVE] if "project rule" in r]
+            # the built-in findings stay in the reasons ("in a test file; calls …") and do not
+            # raise the hunk — except in conftest.py, which pytest runs by itself; the project's
+            # own names always raise
+            own = [r for r in reasons[SENSITIVE] if "project rule" in r]
+            builtin = [r for r in reasons[SENSITIVE] if "project rule" not in r]
+            if conftest:
+                reasons[SENSITIVE] = [*builtin, *own]
+            else:
+                reasons[SENSITIVE] = own
+                notes = builtin
         if critical is not None:
             reasons[SENSITIVE].insert(0, f"in critical path `{critical}` (project rule)")
         verdict = cosmetic.get(h.index)
-        kind, why = _pick(reasons, test_path, verdict, bool(critical))
+        kind, why = _pick(reasons, test_path, verdict, bool(critical), notes)
         if test_rule is not None and kind in (LOGIC, TEST):
             why = [*why, f"also matches the project's test_paths `{test_rule}` (not lowered)"]
         out.append(Risk(h.index, kind, _cap(why)))
@@ -856,7 +1131,11 @@ def classify(
 
 
 def _pick(
-    reasons: dict[str, list[str]], test_path: bool, verdict: Verdict | None, critical: bool
+    reasons: dict[str, list[str]],
+    test_path: bool,
+    verdict: Verdict | None,
+    critical: bool,
+    notes: Sequence[str] = (),
 ) -> tuple[str, list[str]]:
     """The class and reasons of a hunk from the reasons found per class."""
     cosmetic_why: list[str] = []
@@ -875,7 +1154,7 @@ def _pick(
         if reasons[kind]:
             return kind, reasons[kind]
     if test_path:
-        return TEST, ["in a test file"]
+        return TEST, ["in a test file", *notes]
     return LOGIC, ["no api, dependency or sensitive signal found"]
 
 
@@ -885,10 +1164,12 @@ def _python_signals(
     rel: str,
     rules: Rules,
     known: frozenset[str],
+    declared: frozenset[str] | None,
     api: dict[int, list[str]],
     sens: dict[int, list[str]],
     dep: dict[int, list[str]],
     test_path: bool,
+    cancel: CancelCheck | None,
 ) -> None:
     """Fill the per-hunk reasons from the two parsed sides."""
     old, new = sides
@@ -898,12 +1179,14 @@ def _python_signals(
     private = _private_path(rel) or test_path
     # public API
     if not private:
-        _api_signals(old, new, by_index, api)
+        _api_signals(old, new, by_index, api, cancel)
     # events on the new side (added lines) and the old side (removed lines)
     new_names: dict[int, set[str]] = {}
-    for ev in new.events:
+    for n, ev in enumerate(new.events):
+        if n % 512 == 0:
+            check(cancel)
         for hi in added.hunks_in(ev.start, ev.end):
-            why = _event_reason(ev, rules, known, old, rel)
+            why = _event_reason(ev, rules, known, declared, old)
             if why is None:
                 continue
             target, text = why
@@ -913,22 +1196,30 @@ def _python_signals(
                 hi, []
             ).append(text)
             new_names.setdefault(hi, set()).add(ev.name)
-    for ev in old.events:
+    for n, ev in enumerate(old.events):
+        if n % 512 == 0:
+            check(cancel)
         for hi in removed.hunks_in(ev.start, ev.end):
             if ev.kind not in ("call", "import") or ev.name in new_names.get(hi, ()):
                 if ev.kind == "all" and not private:
                     api.setdefault(hi, []).append("changes `__all__`")
                 continue
-            why = _event_reason(ev, rules, known, new, rel, removal=True)
+            why = _event_reason(ev, rules, known, declared, new, removal=True)
             if why is None or why[0] != SENSITIVE:
                 continue
             sens.setdefault(hi, []).append(why[1])
 
 
 def _api_signals(
-    old: Side, new: Side, hunks: dict[int, HunkFacts], api: dict[int, list[str]]
+    old: Side,
+    new: Side,
+    hunks: dict[int, HunkFacts],
+    api: dict[int, list[str]],
+    cancel: CancelCheck | None,
 ) -> None:
-    for d in old.defs.values():
+    for n, d in enumerate(old.defs.values()):
+        if n % 256 == 0:
+            check(cancel)
         for h in hunks.values():
             if not _overlaps(h.removed_at, *d.header):
                 continue
@@ -938,7 +1229,9 @@ def _api_signals(
                 api.setdefault(h.index, []).append(f"removes {noun} `{d.qual}`")
             elif other.sig != d.sig:
                 api.setdefault(h.index, []).append(f"changes the signature of {noun} `{d.qual}`")
-    for d in new.defs.values():
+    for n, d in enumerate(new.defs.values()):
+        if n % 256 == 0:
+            check(cancel)
         other = old.defs.get(d.qual)
         if other is None or other.sig == d.sig:
             continue
@@ -950,7 +1243,13 @@ def _api_signals(
 
 
 def _event_reason(
-    ev: Event, rules: Rules, known: frozenset[str], other: Side, rel: str, *, removal: bool = False
+    ev: Event,
+    rules: Rules,
+    known: frozenset[str],
+    declared: frozenset[str] | None,
+    other: Side,
+    *,
+    removal: bool = False,
 ) -> tuple[str, str] | None:
     """``(class, reason)`` of one call / import / literal event, else None."""
     if ev.kind == "call":
@@ -970,8 +1269,18 @@ def _event_reason(
             return SENSITIVE, f"{verb} `{ev.name}` (project rule `{project}`)"
         if ev.name in SENSITIVE_MODULES or top in SENSITIVE_MODULES:
             return SENSITIVE, f"{verb} `{ev.name}`"
-        if not removal and _is_third_party(top, known) and top not in other.imported:
-            return DEPENDENCY, f"imports the new third-party package `{top}`"
+        if not removal and _is_third_party(top, known):
+            if declared is None:
+                if top not in other.imported:
+                    return DEPENDENCY, (
+                        f"imports the third-party package `{top}`, new to this file "
+                        "(no pyproject.toml / requirements file to compare with)"
+                    )
+            elif not is_declared(top, declared):
+                return DEPENDENCY, (
+                    f"imports `{top}`, which no pyproject.toml / requirements file declares "
+                    "and the project does not contain"
+                )
         return None
     if removal:
         return None

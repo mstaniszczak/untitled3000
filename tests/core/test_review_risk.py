@@ -128,7 +128,7 @@ def test_new_third_party_import() -> None:
     assert r.kind == risk.SENSITIVE  # requests is also a sensitive module
     r = one("import os\n", "import os\nimport numpy\n")
     assert r.kind == risk.DEPENDENCY
-    assert r.reasons == ("imports the new third-party package `numpy`",)
+    assert r.reasons[0].startswith("imports the third-party package `numpy`, new to this file")
     r = one("import os\n", "import os\nfrom yaml import safe_load\n")
     assert r.kind == risk.DEPENDENCY
 
@@ -219,7 +219,6 @@ def test_test_files() -> None:
         "tests/test_a.py",
         "pkg/test_b.py",
         "pkg/b_test.py",
-        "pkg/conftest.py",
         "web/app.spec.ts",
         "src/__tests__/a.js",
     ):
@@ -445,3 +444,150 @@ def test_crlf_text_keeps_the_diff_line_numbers() -> None:
     old = "import os\r\n\r\ndef load(a):\r\n    pass\r\n"
     new = "import os\r\n\r\ndef load(a, b):\r\n    pass\r\n"
     assert one(old, new).kind == risk.API
+
+
+# -- review fixes ------------------------------------------------------------------------------
+def timed(fn: object, budget: float = 0.5) -> object:
+    import time
+
+    start = time.perf_counter()
+    got = fn()  # type: ignore[operator]
+    assert time.perf_counter() - start < budget
+    return got
+
+
+def test_pathological_path_patterns_are_linear() -> None:
+    path = "/".join(["a"] * 8) + "/b.py"
+    assert timed(lambda: risk.path_matches("**/" * 30 + "zzz", path)) is False
+    assert timed(lambda: risk.path_matches("*a" * 20 + "*b", "a" * 300)) is False
+    assert risk.path_matches("**/a/**/b.py", path)
+    assert risk.path_matches("a/*/a/**", path)
+    assert not risk.path_matches("a/*/z", path)
+
+
+def test_pathological_call_patterns_are_linear() -> None:
+    name = ".".join(["a"] * 40)
+    assert timed(lambda: risk.project_call_reason(name, ["*a" * 10 + "*b"])) is None
+    assert risk.project_call_reason("billing.refund", ["bill*.re*"]) == "bill*.re*"
+    assert risk.wild_match("a?c*", "abcdef")
+    assert not risk.wild_match("a?c", "abcd")
+
+
+def test_rules_from_drops_entries_with_too_many_wildcards() -> None:
+    rules = risk.rules_from(
+        {"critical_paths": ["**/" * 30 + "x", "ok/**"], "sensitive_calls": ["*a" * 20]}
+    )
+    assert rules.critical_paths == ("ok/**",)
+    assert rules.sensitive_calls == ()
+
+
+def test_hostile_rules_do_not_stall_a_classification() -> None:
+    rules = risk.Rules(critical_paths=("**/" * 8 + "zzz",), sensitive_calls=("*a" * 4 + "*b",))
+    calls = "\n".join(["x." + ".".join(["a"] * 30) + "()"] * 20)
+    f = make_facts("a = 1\n", "a = 1\n" + calls + "\n", path="/".join(["d"] * 12) + "/m.py")
+    timed(lambda: risk.classify(f, rules=rules), 1.0)
+
+
+def test_test_paths_are_narrow() -> None:
+    assert not risk.is_test_path("scripts/test.sh")
+    assert not risk.is_test_path("src/app/testing/run.py")
+    assert not risk.is_test_path("src/cypress/a.js")
+    assert risk.is_test_path("pkg/conftest.py")
+    assert risk.is_test_path("web/a.spec.ts")
+    assert risk.is_test_path("src/test/java/AppTests.java")
+
+
+def test_a_test_file_keeps_the_sensitive_reasons_but_stays_a_test() -> None:
+    r = one("x = 1\n", "import subprocess\nsubprocess.run(1)\n", path="tests/test_a.py")
+    assert r.kind == risk.TEST
+    assert r.reasons[0] == "in a test file"
+    assert "calls `subprocess.run`" in r.reasons
+
+
+def test_conftest_with_a_sensitive_call_is_sensitive() -> None:
+    r = one("x = 1\n", "import os\nos.system('x')\n", path="tests/conftest.py")
+    assert r.kind == risk.SENSITIVE
+    assert "calls `os.system`" in r.reasons
+    assert one("x = 1\n", "y = 2\n", path="tests/conftest.py").kind == risk.TEST
+
+
+def test_declared_dependencies_decide_what_a_new_dependency_is() -> None:
+    declared = risk.parse_declared(
+        [
+            ("pyproject.toml", '[project]\ndependencies = ["numpy>=1", "PyYAML"]\n'),
+            ("requirements-dev.txt", "pytest==8\n# c\n-r other.txt\nrich[x]>=1\n"),
+        ]
+    )
+    assert declared == {"numpy", "pyyaml", "pytest", "rich"}
+    f = make_facts("import os\n", "import os\nimport numpy\nimport yaml\nimport attrs\n")
+    got = risk.classify(f, declared=declared)
+    assert got[0].kind == risk.DEPENDENCY
+    assert "`attrs`" in got[0].reasons[0] and "declares" in got[0].reasons[0]
+    assert len(got[0].reasons) == 1  # numpy and yaml are declared
+    f = make_facts("import os\n", "import os\nimport numpy\n")
+    assert risk.classify(f, declared=declared)[0].kind == risk.LOGIC
+    assert risk.parse_declared([]) is None
+    assert risk.parse_declared([("pyproject.toml", "{nope")]) == frozenset()
+
+
+def test_deeply_nested_signature_falls_back_to_text() -> None:
+    deep = "def f(a=" + "+".join(["1"] * 3000) + "):\n    pass\n"
+    f = make_facts(deep, deep.replace("a=", "b="), context=0)
+    got = risk.classify(f)  # no RecursionError
+    assert got[0].kind in (risk.API, risk.LOGIC)
+
+
+def test_defs_inside_blocks_are_found() -> None:
+    for head in ("try:", "for i in x:", "while c:", "async with a as b:", "with a:"):
+        tail = "except E:\n    pass\n" if head == "try:" else ""
+        old = f"{head}\n    def load(a):\n        pass\n{tail}"
+        new = old.replace("(a)", "(a, b)")
+        assert one(old, new).kind == risk.API, head
+    old = "try:\n    pass\nexcept E:\n    def load(a):\n        pass\n"
+    assert one(old, old.replace("(a)", "(a, b)")).kind == risk.API
+    old = "try:\n    pass\nfinally:\n    def load(a):\n        pass\n"
+    assert one(old, old.replace("(a)", "(a, b)")).kind == risk.API
+
+
+def test_main_guard_defs_are_not_api() -> None:
+    old = 'if __name__ == "__main__":\n    def load(a):\n        pass\n'
+    assert one(old, old.replace("(a)", "(a, b)")).kind == risk.LOGIC
+
+
+def test_dunder_all_mutations() -> None:
+    old = '__all__ = ["a"]\n'
+    assert one(old, old + '__all__.append("b")\n').kind == risk.API
+    assert one(old, old + '__all__.extend(["b"])\n').kind == risk.API
+
+
+def test_text_rules_skip_comments_and_bare_words() -> None:
+    assert one("a\n", "/* uses a token here */\n", path="a.c").kind == risk.LOGIC
+    assert one("a\n", " * calls subprocess\n", path="a.js").kind == risk.LOGIC
+    assert one("a\n", 'const t = "see https://example.com/docs";\n', path="a.js").kind == risk.LOGIC
+    assert one("a\n", '{"url": "https://example.com", "token_count": 3}\n', path="a.json").kind == (
+        risk.LOGIC
+    )
+    assert one("a\n", 'const token = "abc123xyz";\n', path="a.js").kind == risk.SENSITIVE
+    assert one("a\n", 'fetch("https://example.com/api")\n', path="a.js").kind == risk.SENSITIVE
+
+
+def test_long_sql_like_lines_are_cheap() -> None:
+    text = "SELECT " * 5000
+    assert timed(lambda: risk.looks_like_sql(text)) is False
+    assert risk.looks_like_sql("SELECT id FROM users")
+    f = make_facts("a\n", text + "\n", path="a.js")
+    timed(lambda: risk.classify(f))
+
+
+def test_dependency_sections_of_a_big_file_are_one_pass() -> None:
+    body = "\n".join(f'k{i} = "v"' for i in range(6000))
+    old = f'[project]\ndependencies = [\n  "a",\n]\n[tool.x]\n{body}\n'
+    new = old.replace('"a",', '"a", "b",')
+    f = make_facts(old, new, path="pyproject.toml", context=0)
+    got = timed(lambda: risk.classify(f), 1.0)
+    assert got[0].kind == risk.DEPENDENCY  # type: ignore[index]
+    many = "\n".join(f'    "p{i}": "1",' for i in range(4000))
+    pk = '{\n  "dependencies": {\n' + many + "\n  }\n}\n"
+    edits = "\n".join(f'    "p{i}": "2",' if i % 2 else f'    "p{i}": "1",' for i in range(4000))
+    f = make_facts(pk, pk.replace(many, edits), path="package.json", context=0)
+    assert timed(lambda: risk.classify(f), 1.0)[0].kind == risk.DEPENDENCY  # type: ignore[index]

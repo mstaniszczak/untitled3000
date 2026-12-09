@@ -119,6 +119,22 @@ def test_refused_requests_never_reach_the_handler(data: bytes, code: int) -> Non
     assert serve(t) == []
 
 
+def test_a_client_refused_while_it_still_sends_its_body_gets_the_answer() -> None:
+    # refused on the header while most of the body is still unread (the listener stops
+    # reading past a few header sizes): a socket closed with unread bytes is reset (at once
+    # on Windows) and the client lost its 401 — a flake on CI with a small body
+    data = request(body=b"x" * 600_000, token="0" * 32)
+
+    async def t(port: int, events: list[HookEvent]) -> None:
+        r, w = await asyncio.open_connection("127.0.0.1", port)
+        w.write(data)
+        answer = await asyncio.wait_for(r.read(), 10)
+        w.close()
+        assert status(answer) == 401
+
+    assert serve(t) == []
+
+
 def test_oversize_body_and_header_are_refused_before_reading_them() -> None:
     async def t(port: int, events: list[HookEvent]) -> None:
         big = request(headers=f"X-Pad: {'x' * 10}\r\n").replace(

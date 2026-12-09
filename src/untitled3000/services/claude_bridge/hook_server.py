@@ -54,6 +54,8 @@ MAX_BODY = 1024 * 1024
 READ_TIMEOUT_S = 10.0
 #: connections served at the same time at most (more are closed at once)
 MAX_CONNECTIONS = 16
+#: seconds a refused client has to finish sending what it was sending (see :func:`_linger`)
+LINGER_S = 1.0
 
 _REASONS = {
     200: "OK",
@@ -141,11 +143,13 @@ class HookServer:
                 req = await asyncio.wait_for(self._read(reader), READ_TIMEOUT_S)
             except _Reject as r:
                 await _answer(writer, r.status)
+                await _linger(reader, writer)
                 return
             except TimeoutError, asyncio.IncompleteReadError, ConnectionError:
                 return
             except asyncio.LimitOverrunError, ValueError:  # header over the limit
                 await _answer(writer, 413)
+                await _linger(reader, writer)
                 return
             if req.mcp:
                 await self._mcp(writer, req)
@@ -259,6 +263,22 @@ async def _read_chunked(reader: asyncio.StreamReader) -> bytes:
         body += await reader.readexactly(size)
         if await reader.readexactly(2) != b"\r\n":
             raise _Reject(400)
+
+
+async def _linger(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    """After an answer sent before the whole request was read: end the sending side and
+    read what the client still sends (at most :data:`MAX_BODY` bytes, for :data:`LINGER_S`).
+
+    Closing a socket with unread bytes resets the connection (at once on Windows), and the
+    client loses the answer already on its way: a refused client got a connection error
+    instead of its ``401``."""
+    with contextlib.suppress(Exception):
+        if writer.can_write_eof():
+            writer.write_eof()
+        async with asyncio.timeout(LINGER_S):
+            left = MAX_BODY
+            while left > 0 and (chunk := await reader.read(min(left, 64 * 1024))):
+                left -= len(chunk)
 
 
 async def _answer(

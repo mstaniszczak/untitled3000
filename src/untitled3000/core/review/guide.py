@@ -68,6 +68,11 @@ AGENT_INSTRUCTIONS = (
     "(MCP server `untitled3000`): a short summary of what changed and why, the files or "
     "line ranges to read first, short notes on specific lines, and what deserves extra "
     "attention. Paths are relative to the project folder. Skip it when nothing changed.\n"
+    "\n"
+    "## Review questions\n"
+    'When a prompt says "Review question <id>", answer it by calling the '
+    "`answer_review_question` tool (same MCP server) with that `question_id` and a short "
+    "plain-text answer, and say it in the terminal as well. Never call it otherwise.\n"
 )
 
 #: caps (UTF-16 code units for texts, like the annotation channel; counts for lists)

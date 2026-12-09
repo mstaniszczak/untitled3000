@@ -18,11 +18,14 @@ import pytest
 from tests.services.claude_bridge.test_bridge_server import Host, env, local_target, wait
 
 from untitled3000.core.claude_hooks import MCP_PATH
+from untitled3000.core.paths import path_key
+from untitled3000.core.review.ask import Question
 from untitled3000.services.claude_bridge import hook_server as HS
 from untitled3000.services.claude_bridge import mcp_http
 from untitled3000.services.claude_bridge.placement import DefaultPlacer
 from untitled3000.services.claude_bridge.server import Bridge
 from untitled3000.services.review.guides import GuideStore, StoredGuide
+from untitled3000.services.review.questions import QuestionStore
 
 __all__ = ["env"]  # the fixture
 
@@ -31,9 +34,13 @@ class GuideHost(Host):
     def __init__(self) -> None:
         super().__init__()
         self.received: list[StoredGuide] = []
+        self.answered: list[Question] = []
 
     def guide_received(self, bridge: Bridge, stored: StoredGuide) -> None:
         self.received.append(stored)
+
+    def question_answered(self, bridge: Bridge, question: Question) -> None:
+        self.answered.append(question)
 
 
 class Setup:
@@ -42,6 +49,7 @@ class Setup:
         self.host = GuideHost()
         self.on = True
         self.store = GuideStore()
+        self.questions = QuestionStore()
         target = local_target(tmp_path)
         self.root = target.project_root
         (self.root / "src").mkdir()
@@ -54,6 +62,7 @@ class Setup:
             editor_pid=os.getpid(),
             guides=self.store,
             guide_enabled=lambda: self.on,
+            questions=self.questions,
         )
         placement = DefaultPlacer(home=tmp_path / "home", environ={}).place_now(target)
         assert placement is not None
@@ -150,9 +159,11 @@ def test_the_handshake_of_claude_code_in_its_order(mcp: Setup) -> None:
     assert status == 405 and "POST" in headers["allow"]
     # 5. tools/list, 6. tools/call
     tools = mcp.rpc("tools/list", headers=sid, id=2)["result"]["tools"]
-    assert [t["name"] for t in tools] == ["submit_review_guide"]
+    assert [t["name"] for t in tools] == ["submit_review_guide", "answer_review_question"]
     assert "end of a turn that changed files" in tools[0]["description"]
     assert tools[0]["inputSchema"]["type"] == "object"
+    assert "question id" in tools[1]["description"]
+    assert tools[1]["inputSchema"]["required"] == ["question_id", "answer"]
     result = mcp.call(GOOD)
     assert result["isError"] is False
     assert result["content"] == [
@@ -396,3 +407,75 @@ def test_an_oversized_guide_is_refused(mcp: Setup) -> None:
     big = {"summary": "s", "notes": [{"path": "src/app.py", "start": 1, "text": "x" * 3900}] * 60}
     r = mcp.call(big)
     assert r["isError"] is True and "too large" in r["content"][0]["text"]
+
+
+# -- ask the agent -------------------------------------------------------------------------------
+def asked(mcp: Setup, terminal: str = "t1", qid: str = "q1a2b3c") -> Question:
+    q = Question(
+        qid, terminal, path_key(mcp.root), path_key(mcp.root / "src" / "app.py"),
+        "src/app.py", "new", 5, 5, None, mcp.questions.now(),
+    )  # fmt: skip
+    mcp.questions.add(q)
+    return q
+
+
+def answer(mcp: Setup, arguments: object, id: int = 5) -> dict[str, Any]:
+    doc = mcp.rpc("tools/call", {"name": "answer_review_question", "arguments": arguments}, id=id)
+    return doc["result"]
+
+
+def test_an_answer_reaches_the_store_and_the_host_with_its_terminal(mcp: Setup) -> None:
+    q = asked(mcp)
+    r = answer(mcp, {"question_id": q.id, "answer": "Because it retries."})
+    assert r["isError"] is False
+    assert r["content"] == [{"type": "text", "text": f"Answer received for question {q.id}."}]
+    assert wait(lambda: len(mcp.host.answered) == 1)
+    got = mcp.host.answered[0]
+    assert (got.id, got.terminal, got.answer) == (q.id, "t1", "Because it retries.")
+    assert mcp.questions.questions()[0].answer == "Because it retries."
+    assert mcp.store.guides() == []  # the guide's store is not touched
+
+
+def test_an_unknown_question_is_a_tool_error_the_model_can_read(mcp: Setup) -> None:
+    r = answer(mcp, {"question_id": "qffffff", "answer": "x"})
+    assert r["isError"] is True and "Unknown or expired" in r["content"][0]["text"]
+    bad = answer(mcp, {"question_id": "q1", "answer": "x", "path": "../../etc/passwd", "start": 1})
+    assert bad["isError"] is True and "outside the project" in bad["content"][0]["text"]
+    assert mcp.host.answered == []
+
+
+def test_the_terminal_of_the_path_decides_who_answered(mcp: Setup) -> None:
+    mcp.ep.targets.add("t2")
+    q = asked(mcp, terminal="t2", qid="qaaaaaa")
+    assert answer(mcp, {"question_id": q.id, "answer": "x"})["isError"] is True  # path /mcp/t1
+    status, _h, doc = mcp.send(
+        path="/mcp/t2",
+        body={
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "answer_review_question",
+                "arguments": {"question_id": q.id, "answer": "x"},
+            },
+        },
+    )
+    assert status == 200 and doc["result"]["isError"] is False
+    assert wait(lambda: len(mcp.host.answered) == 1)
+
+
+def test_the_ask_tool_follows_the_setting_and_the_token(mcp: Setup) -> None:
+    q = asked(mcp)
+    msg = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "answer_review_question",
+            "arguments": {"question_id": q.id, "answer": "x"},
+        },
+    }
+    assert mcp.send(body=msg, token="wrong")[0] == 401
+    mcp.on = False
+    assert mcp.send(body=msg)[0] == 404
+    assert mcp.questions.questions()[0].answer is None

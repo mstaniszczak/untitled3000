@@ -1096,8 +1096,14 @@ def test_a_prompt_typed_while_the_agent_worked_in_a_project_without_file_events(
 def _choose_turn(sc: Scenario, label: str) -> str:
     """Pick the chooser's entry of the turn whose prompt is ``label`` (a real change event)."""
     dom = sc.show_list()
-    options = dom.probe(OPTIONS)
-    entry = next(o["id"] for o in options if o["id"].startswith("turn:") and label in o["text"])
+
+    def turn_of(options: Any) -> list[str]:
+        return [
+            o["id"] for o in options or () if o["id"].startswith("turn:") and label in o["text"]
+        ]
+
+    # the page gets the new turns a moment after the model has them
+    entry = turn_of(dom.until(OPTIONS, lambda options: bool(turn_of(options))))[0]
     assert dom.probe(CHOOSE % repr(entry)) == entry
     return str(entry)
 

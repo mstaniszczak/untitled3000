@@ -166,7 +166,7 @@ text". **These are heuristics.** The reason is always shown, a class is never a 
 
 ```jsonc
 "review": {
-  "critical_paths": ["src/payments/**", "*.pem"],  // a hunk in these files is at least "sensitive"
+  "critical_paths": ["src/orders/**", "*.pem"],  // a hunk in these files is at least "sensitive"
   "sensitive_calls": ["send_email", "billing.*"],  // calls / imports that are "sensitive"
   "test_paths": ["spec_helpers/**"]               // recorded; see below
 }

@@ -27,13 +27,13 @@ GITHUB = SourceStatus("gh", "github.com", "me", "", ok=True)
 
 def test_new_distribution_polls_now() -> None:
     me, polls = _controller(InboxSnapshot(sources=(GITHUB,)), new=True)
-    InboxController.logged_in(me, r"\\wsl.localhost\Ubuntu-22.04\home\me\payment")
+    InboxController.logged_in(me, r"\\wsl.localhost\Ubuntu-22.04\home\me\orders")
     assert polls == [False]
 
 
 def test_known_distribution_waits_for_the_schedule() -> None:
     me, polls = _controller(InboxSnapshot(sources=(GITHUB,)), new=False)
-    InboxController.logged_in(me, r"\\wsl.localhost\Ubuntu-22.04\home\me\payment")
+    InboxController.logged_in(me, r"\\wsl.localhost\Ubuntu-22.04\home\me\orders")
     assert polls == []
 
 

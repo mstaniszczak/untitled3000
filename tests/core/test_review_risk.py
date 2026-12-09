@@ -345,9 +345,9 @@ def test_path_patterns() -> None:
 
 
 def test_sensitive_calls_rule_python() -> None:
-    rules = risk.Rules(sensitive_calls=("send_email", "billing.*", "payments.charge"))
-    base = "import payments\n\n\ndef f(m):\n    pass\n"
-    for call in ("send_email(m)", "mail.send_email(m)", "billing.refund(m)", "payments.charge(m)"):
+    rules = risk.Rules(sensitive_calls=("send_email", "billing.*", "orders.charge"))
+    base = "import orders\n\n\ndef f(m):\n    pass\n"
+    for call in ("send_email(m)", "mail.send_email(m)", "billing.refund(m)", "orders.charge(m)"):
         r = one(base, base.replace("    pass\n", f"    {call}\n"), rules=rules)
         assert r.kind == risk.SENSITIVE, call
         assert "project rule" in r.reasons[0]

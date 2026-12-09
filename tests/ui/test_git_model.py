@@ -202,14 +202,14 @@ def test_command_log_rows_show_the_command_first() -> None:
     from untitled3000.services.git.commandlog import BASE_ARGS
 
     endpoint = (
-        "projects/acme%2Fpayment/merge_requests?per_page=30&page=1&order_by=updated_at"
+        "projects/acme%2Forders/merge_requests?per_page=30&page=1&order_by=updated_at"
         "&sort=desc&state=opened&scope=assigned_to_me"
     )
     display = ("glab", "api", "--hostname", "gitlab.com", endpoint)
     raw = wsl_command(
         r"C:\Windows\System32\wsl.exe",
         "Ubuntu-22.04",
-        "/home/marcin/work/payment",
+        "/home/marcin/work/orders",
         display,
         env={"NO_PROMPT": "1", "SECRET_TOKEN": "s3cr3t"},
         unset=("GH_REPO",),
@@ -217,7 +217,7 @@ def test_command_log_rows_show_the_command_first() -> None:
     rec = CommandRecord(
         1,
         tuple(raw),
-        r"\\wsl.localhost\Ubuntu-22.04\home\marcin\work\payment",
+        r"\\wsl.localhost\Ubuntu-22.04\home\marcin\work\orders",
         NOW,
         False,
         "failed",
@@ -225,17 +225,17 @@ def test_command_log_rows_show_the_command_first() -> None:
         1,
         stderr_tail="\nglab: 404 Not Found (HTTP 404)\nmore\n",
         display=display,
-        wsl=("Ubuntu-22.04", "/home/marcin/work/payment"),
+        wsl=("Ubuntu-22.04", "/home/marcin/work/orders"),
     )
     # the meaningful command first; where it ran on the second line
     assert m.command_text(rec) == "✗ glab api --hostname gitlab.com " + shlex.quote(endpoint)
     assert m.command_detail(rec) == (
-        "glab: 404 Not Found (HTTP 404) · WSL Ubuntu-22.04 · /home/…/payment"
+        "glab: 404 Not Found (HTTP 404) · WSL Ubuntu-22.04 · /home/…/orders"
     )
     assert m.command_failed(rec) and m.command_hint(rec).endswith("800 ms · failed · exit 1")
     # the copy / the details: what a user would type, never the environment or the wrapper
     assert rec.command_line.startswith(
-        "wsl.exe -d Ubuntu-22.04 --cd /home/marcin/work/payment glab api"
+        "wsl.exe -d Ubuntu-22.04 --cd /home/marcin/work/orders glab api"
     )
     details = m.command_details(rec, width=60)
     assert all(len(line) <= 60 for line in details.splitlines())
@@ -248,7 +248,7 @@ def test_command_log_rows_show_the_command_first() -> None:
     git = CommandRecord(
         2,
         (r"C:\Git\cmd\git.exe", *BASE_ARGS, "status", "--porcelain=v2"),
-        r"D:\work\clients\payment",
+        r"D:\work\clients\orders",
         NOW,
         False,
         "ok",
@@ -257,18 +257,18 @@ def test_command_log_rows_show_the_command_first() -> None:
         stderr_tail="warning: ignored\n",
     )
     assert m.command_text(git) == "git status --porcelain=v2"
-    assert m.command_detail(git) == "D:\\…\\payment"  # no stderr line for a success
+    assert m.command_detail(git) == "D:\\…\\orders"  # no stderr line for a success
     assert not m.command_failed(git)
-    assert r"in D:\work\clients\payment" in m.command_details(git)
+    assert r"in D:\work\clients\orders" in m.command_details(git)
 
 
 def test_abbreviate_path() -> None:
     from untitled3000.services.git.commandlog import abbreviate_path
 
-    assert abbreviate_path("/home/me/work/payment") == "/home/…/payment"
-    assert abbreviate_path("/home/me/payment") == "/home/me/payment"
+    assert abbreviate_path("/home/me/work/orders") == "/home/…/orders"
+    assert abbreviate_path("/home/me/orders") == "/home/me/orders"
     assert abbreviate_path("D:\\untitled") == "D:\\untitled"
-    assert abbreviate_path("D:\\a\\b\\payment\\") == "D:\\…\\payment"
+    assert abbreviate_path("D:\\a\\b\\orders\\") == "D:\\…\\orders"
     assert abbreviate_path(r"\\wsl.localhost\Ubuntu\home\me\p") == r"\\wsl.localhost\…\p"
     assert abbreviate_path("a/b/c/d") == "…/c/d"
     assert abbreviate_path("") == ""

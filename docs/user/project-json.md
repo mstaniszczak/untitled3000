@@ -125,7 +125,7 @@ Remove it from the repository (`git rm --cached .untitled/local/session.json`) t
   "syntax": { "python": { "editor": { "rulers": [88] } } }, // per-syntax project settings
   "terminal": { "default_profile": "wsl", "claude_profile": "claude" },
   "micropython": { "sync_root": "esp32" },
-  "review": { "critical_paths": ["src/payments/**"], "sensitive_calls": ["send_email"] },
+  "review": { "critical_paths": ["src/orders/**"], "sensitive_calls": ["send_email"] },
   "docker": {
     "service": "web",
     "test_command": "pytest -q",
@@ -148,7 +148,7 @@ Remove it from the repository (`git rm --cached .untitled/local/session.json`) t
 | `terminal` | `default_profile`: the profile new terminals start with. `claude_profile`: the one Claude Code uses. | [Terminal](terminal.md) |
 | `claude` | Only `config_dir`: Claude Code's configuration folder for this project's Claude Code terminals (another login). The other `claude.*` settings (presets …) go into `"settings"`. | [Claude Code](claude-code.md) |
 | `micropython` | `port`, `baudrate`, `sync_root`, `device_root`, `sync_exclude` … for this project. | [MicroPython](micropython.md#settings) |
-| `review` | Your own rules for the review assist's risk triage: `critical_paths` (glob patterns; a hunk in such a file is at least *sensitive*), `sensitive_calls` (names of calls or imports that are *sensitive*: `send_email`, `billing.*`, `payments.charge`), `test_paths` (recorded; see the guide). They only ever raise a hunk's risk, never lower it, and run nothing, so they apply in a folder you have not trusted too. | [Risk triage](review-assist.md#risk-triage) |
+| `review` | Your own rules for the review assist's risk triage: `critical_paths` (glob patterns; a hunk in such a file is at least *sensitive*), `sensitive_calls` (names of calls or imports that are *sensitive*: `send_email`, `billing.*`, `orders.charge`), `test_paths` (recorded; see the guide). They only ever raise a hunk's risk, never lower it, and run nothing, so they apply in a folder you have not trusted too. | [Risk triage](review-assist.md#risk-triage) |
 | `docker` | docker compose options, see below. | [Docker](docker.md) |
 
 Keys that choose a program — `"python"`, `"claude": {"config_dir"}` and the settings of

@@ -521,7 +521,7 @@ def test_a_repository_in_an_unseen_wsl_distribution_is_new() -> None:
     the window then polls at once instead of waiting minutes for a glab installed only
     inside WSL to be found."""
     box = inbox()
-    unc = r"\\wsl.localhost\Ubuntu-22.04\home\me\payment"
+    unc = r"\\wsl.localhost\Ubuntu-22.04\home\me\orders"
     assert box.is_new_distribution(unc)
     assert not box.is_new_distribution(r"D:\work\shop")  # not inside WSL
     box.set_roots([unc])

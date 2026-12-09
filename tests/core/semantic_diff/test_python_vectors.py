@@ -585,19 +585,21 @@ def test_no_move_across_files_without_the_other_files() -> None:
 
 # -- fallback ------------------------------------------------------------------------------------
 def test_syntax_error_on_one_side_falls_back_to_whitespace() -> None:
-    old = "def f(:\n    return  1\n"
+    old = "def f(:\n    return 1  \n"
     new = "def f(:\n    return 1\n"
     _f, vs = verdicts(old, new)
     assert [v.basis for v in vs.values()] == [BASIS_WHITESPACE]
     # the indentation of Python lines is kept
-    assert kinds(old, "def f(:\n  return  1\n") == [None]
+    assert kinds(old, "def f(:\n  return 1\n") == [None]
+    # whitespace inside a line is not cosmetic here (it may sit in a string)
+    assert kinds(old, "def f(:\n    return  1\n") == [None]
     # a real change stays
     assert kinds(old, "def f(:\n    return 2\n") == [None]
 
 
 def test_python2_falls_back() -> None:
     old = 'print "hello"\nx = 1\n'
-    _f, vs = verdicts(old, 'print  "hello"\nx = 1\n')
+    _f, vs = verdicts(old, 'print "hello"  \nx = 1\n')
     assert [v.basis for v in vs.values()] == [BASIS_WHITESPACE]
 
 
@@ -608,7 +610,7 @@ def test_a_side_over_the_cap_falls_back(monkeypatch: pytest.MonkeyPatch) -> None
 
 
 def test_hunks_that_do_not_match_the_texts_fall_back() -> None:
-    f = facts("a = 1\n", "a  = 1\n")
+    f = facts("a = 1\n", "a = 1  \n")
     import dataclasses
 
     wrong = dataclasses.replace(f, old_text="zzz\n")

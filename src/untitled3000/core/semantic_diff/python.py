@@ -921,13 +921,13 @@ class PythonAnalyzer:
             or len(new_text) > MAX_AST_CHARS
             or not hunks_match(facts.hunks, old_text, new_text)
         ):
-            return whitespace_verdicts(facts, keep_indent=True, cancel=cancel)
+            return whitespace_verdicts(facts, keep_indent=True, language="python", cancel=cancel)
         try:
             old = Side(old_text, options)
             check(cancel)
             new = Side(new_text, options)
         except SyntaxError, ValueError, RecursionError, MemoryError:
-            return whitespace_verdicts(facts, keep_indent=True, cancel=cancel)
+            return whitespace_verdicts(facts, keep_indent=True, language="python", cancel=cancel)
         check(cancel)
         return _analyze(facts, options, old, new, added_or_deleted, facts.others, cancel)
 

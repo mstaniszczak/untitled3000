@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 
 import pytest
 from tests.core.semantic_diff.helpers import facts as make_facts
@@ -249,7 +250,7 @@ def test_cosmetic_only_from_the_exact_verdict() -> None:
 
 
 def test_whitespace_basis_reason() -> None:
-    r = one("a:   1\n", "a: 1\n", path="conf.yaml", semantic=True)
+    r = one("a: 1  \n", "a: 1\n", path="conf.yaml", semantic=True)
     assert r.kind == risk.COSMETIC_KIND
     assert "whitespace" in r.reasons[0]
 
@@ -591,3 +592,109 @@ def test_dependency_sections_of_a_big_file_are_one_pass() -> None:
     edits = "\n".join(f'    "p{i}": "2",' if i % 2 else f'    "p{i}": "1",' for i in range(4000))
     f = make_facts(pk, pk.replace(many, edits), path="package.json", context=0)
     assert timed(lambda: risk.classify(f), 1.0)[0].kind == risk.DEPENDENCY  # type: ignore[index]
+
+
+# -- project call rules: text mode matches the names parsed mode does ------------------------------
+WILD_RULES = risk.Rules(sensitive_calls=("billing.*", "send_*", "shop.order", "notify?"))
+# (an added line, matches a rule)
+CALL_LINES = [
+    ("billing.charge(a)", True),
+    ("billing.invoices.create(a)", True),
+    ("send_mail(a)", True),
+    ("shop.order(a)", True),
+    ("notify1(a)", True),
+    ("billingx.charge(a)", False),
+    ("resend_mail(a)", False),
+    ("mail.send_mail(a)", False),
+    ("shop.orders(a)", False),
+    ("notify12(a)", False),
+    ("emit(a)", False),
+]
+
+
+@pytest.mark.parametrize(("line", "hit"), CALL_LINES)
+def test_wildcard_sensitive_calls_match_alike_in_parsed_and_text_mode(line: str, hit: bool) -> None:
+    for path, new in (
+        ("pkg/app.py", f"def f(a):\n    {line}\n"),
+        ("web/app.js", f"{line};\n"),
+        ("pkg/broken.py", f"{line} (\n"),  # does not parse: read as text
+    ):
+        got = classify("x = 1\n", new, path=path, rules=WILD_RULES)
+        kinds = {r.kind for r in got}
+        assert (risk.SENSITIVE in kinds) is hit, (path, line, got)
+
+
+def test_wildcard_reason_names_the_rule_once_per_line() -> None:
+    r = one("x;\n", "billing.a(billing.b(1));\n", path="web/app.js", rules=WILD_RULES)
+    assert r.kind == risk.SENSITIVE
+    assert r.reasons == ("uses `billing.*` (project rule)",)
+
+
+# -- no pattern may hold the GIL for long on a hostile line ----------------------------------------
+BUDGET = 0.5  # seconds; the worst case before the fix was seconds, a linear scan is ~ms
+
+
+def _timed(old: str, new: str, path: str, rules: risk.Rules | None = None) -> float:
+    f = make_facts(old, new, path=path, context=0)
+    t0 = time.perf_counter()
+    risk.classify(f, rules=rules)
+    return time.perf_counter() - t0
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "[" + " " * 100_000 + "x",
+        "[" + " " * 100_000,
+        "[[" + "]" * 100_000,
+        "x = [" + "[" * 100_000,
+        "dependencies = " + "[ " * 50_000,
+        "a" * 100_000 + " = [",
+    ],
+)
+@pytest.mark.parametrize("path", ["pyproject.toml", "Cargo.toml"])
+def test_toml_lines_are_scanned_in_linear_time(line: str, path: str) -> None:
+    assert _timed("[a]\n", line + "\n", path) < BUDGET
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "import " * 15_000,
+        "import x from " * 8_000,
+        "require(" * 12_000,
+        "import '" + "a" * 100_000,
+        "import " + "{ " * 50_000,
+    ],
+)
+def test_js_import_scan_is_bounded(line: str) -> None:
+    assert _timed("x\n", line + "\n", "a.js") < BUDGET
+
+
+@pytest.mark.parametrize("path", ["a.js", "broken.py", "a.sh", "pyproject.toml", "package.json"])
+def test_hostile_lines_in_every_text_scan_stay_fast(path: str) -> None:
+    rules = risk.Rules(sensitive_calls=("a.*", "b?c", "*x"))
+    for line in (
+        "a." * 50_000,
+        "token" + "a" * 100_000 + "=",
+        '"' + "a" * 100_000,
+        "SELECT " * 14_000,
+        "INSERT" + " " * 100_000 + "INTO",
+        " " * 100_000 + "x",
+        '"a": ' + "[" * 100_000,
+    ):
+        assert _timed("x\n", line + "\n", path, rules) < BUDGET, (path, line[:20])
+
+
+def test_toml_header_results_are_unchanged() -> None:
+    base = "[project]\nname = 'a'\n[tool.x]\nk = 1\n"
+    r = one(
+        base,
+        base.replace("[tool.x]", "[ dependencies ]").replace("k = 1", "k = 2"),
+        path="pyproject.toml",
+    )
+    assert r.kind == risk.DEPENDENCY
+    dep = "[project]\ndependencies = [\n  'a',\n]\n"
+    r = one(dep, dep.replace("'a',", "'a',\n  'b',"), path="pyproject.toml")
+    assert r.kind == risk.DEPENDENCY
+    assert one("[a]\nk = 1\n", "[a]\nk = 2\n", path="pyproject.toml").kind != risk.DEPENDENCY

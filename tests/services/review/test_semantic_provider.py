@@ -95,7 +95,7 @@ def test_moved_past_a_use_says_the_order_changed() -> None:
 
 
 def test_whitespace_fallback_tooltip() -> None:
-    (a,) = run(SemanticProvider(), facts("a:  1\n", "a: 1\n", path="conf.yaml"))
+    (a,) = run(SemanticProvider(), facts("a: 1  \n", "a: 1\n", path="conf.yaml"))
     assert a.badges[0].kind == "cosmetic" and "not read as code" in a.badges[0].tooltip
     # YAML indentation is not cosmetic
     assert run(SemanticProvider(), facts("a:\n  b: 1\n", "a:\nb: 1\n", path="c.yaml")) == ()

@@ -408,7 +408,9 @@ _DEP_FILES = frozenset(
 #: files whose dependency sections count (the rest of the file does not)
 _DEP_SECTION_FILES = frozenset({"pyproject.toml", "cargo.toml", "package.json", "composer.json"})
 _REQ_FILE = re.compile(r"^(?:requirements|constraints)[\w.-]*\.(?:txt|in)$", re.IGNORECASE)
-_TOML_HEADER = re.compile(r"^\s*\[\[?\s*([^\]]+?)\s*\]\]?\s*(?:#.*)?$")
+_TOML_HEADER = re.compile(r"^\s*\[\[?([^\]]*)\]\]?\s*(?:#.*)?$")
+#: longer lines are not looked at for a TOML header / array key (no real one is that long)
+_TOML_MAX_LINE = 2000
 _TOML_ARRAY_KEY = re.compile(r"^\s*([A-Za-z_][\w.-]*|\"[^\"]+\")\s*=\s*\[")
 _TOML_KEY = re.compile(r"^\s*([A-Za-z_][\w.-]*)\s*=")
 _DEP_WORDS = re.compile(r"dependenc|requires|install_requires", re.IGNORECASE)
@@ -736,6 +738,10 @@ def project_call_reason(name: str, patterns: Sequence[str]) -> str | None:
     return None
 
 
+#: a dotted name in text (linear: a name char run, then dot + name char run, repeated)
+_DOTTED_NAME = re.compile(r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*")
+
+
 def _is_third_party(top: str, first_party: frozenset[str]) -> bool:
     return bool(top) and top not in _STDLIB and top not in first_party and not top.startswith("_")
 
@@ -815,8 +821,10 @@ def _toml_dependency_lines(lines: Sequence[str], cancel: CancelCheck | None) -> 
                 out.add(n)
             depth = max(depth + _bracket_delta(line), 0)
             continue
+        if len(line) > _TOML_MAX_LINE:
+            continue
         m = _TOML_HEADER.match(line)
-        if m is not None and not line.lstrip().startswith(('"', "'")):
+        if m is not None and m.group(1).strip() and not line.lstrip().startswith(('"', "'")):
             header_dep = bool(_DEP_WORDS.search(m.group(1)))
             if header_dep:
                 out.add(n)
@@ -1010,10 +1018,13 @@ def _text_reasons(h: HunkFacts, rules: Rules) -> tuple[list[str], list[str]]:
                 labels.setdefault(label, None)
         if looks_like_sql(line):
             labels.setdefault("SQL", None)
-        for pat in rules.sensitive_calls:
-            core = pat.replace("*", "").replace("?", "")
-            if core and re.search(r"(?<![\w.])" + re.escape(core) + r"(?!\w)", line):
-                sens.append(f"uses `{pat}` (project rule)")
+        if rules.sensitive_calls:
+            hit: dict[str, None] = {}
+            for token in _DOTTED_NAME.findall(line):
+                pat = project_call_reason(token, rules.sensitive_calls)
+                if pat is not None:
+                    hit.setdefault(pat, None)
+            sens.extend(f"uses `{pat}` (project rule)" for pat in hit)
     sens = [f"mentions {label} (read as text)" for label in labels] + sens
     return api, sens
 
@@ -1021,7 +1032,7 @@ def _text_reasons(h: HunkFacts, rules: Rules) -> tuple[list[str], list[str]]:
 def _new_third_party_text(h: HunkFacts, old_text: str | None) -> list[str]:
     out: list[str] = []
     for line in h.added:
-        m = _JS_IMPORT.search(line)
+        m = _JS_IMPORT.search(line[:MAX_SCAN_CHARS])
         if m is not None:
             pkg = m.group(1).removeprefix("node:")
             if pkg.split("/")[0] not in _NODE_BUILTINS and pkg not in (old_text or ""):

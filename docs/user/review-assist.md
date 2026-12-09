@@ -109,12 +109,18 @@ for:
 
 Files that are not Python, Python files that do not parse (a syntax error, Python 2, a
 template) and big Python files (over 120 000 characters — parsing them would make the
-editor stutter) get a simpler rule: a hunk is cosmetic when its lines differ only in
-trailing whitespace, in the *amount* of whitespace between words and — for languages where
-it does not matter (JSON, JavaScript / TypeScript, CSS, C / C++, SQL) — in indentation.
-Whitespace that separates two words is never ignored (`/tmp /foo` is not `/tmp/foo`); in
-JSON, spaces next to `{ } [ ] , :` outside strings are layout too. Its tooltip says the file
-was not read as code. An added or deleted file is never cosmetic, nor is a changed `#!` line
+editor stutter) get a simpler, strict rule: a hunk is cosmetic only when its lines differ
+in trailing whitespace, in line endings (CRLF / LF) and — for languages where it does not
+matter (JSON, JavaScript / TypeScript, CSS, C / C++, SQL) — in indentation. Whitespace
+*inside* a line is never ignored: it can be part of a string, a regex or a `content:`
+value, or separate two words (`/tmp /foo` is not `/tmp/foo`, `"a b"` is not `"a  b"`); in
+JSON, spaces outside strings (next to `{ } [ ] , :` too) are layout. Indentation counts
+everywhere else (YAML, Makefiles, Markdown, Python that does not parse ...) and in a
+JavaScript / C++ / SQL file that may hold a multi-line string (a backtick, a raw string, a
+line with an odd number of quotes). Trailing whitespace counts after a line-continuation
+backslash, as the two-space line break of Markdown, in YAML files with a `|` / `>` block,
+in shell files with a here-document and in Python files with a triple-quoted string. Its
+tooltip says the file was not read as code. An added or deleted file is never cosmetic, nor is a changed `#!` line
 or encoding declaration.
 
 Labels are **hints**, not a review: nothing is hidden for good, every folded hunk is one

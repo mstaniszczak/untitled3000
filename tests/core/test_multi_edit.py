@@ -130,3 +130,13 @@ def test_speed_many_edits_stay_linear() -> None:
     plan = plan_edits(edits, sels)
     assert time.perf_counter() - t0 < 5.0
     assert plan.selections[5] == (5 * 3 + 1 + 5 + 1, 5 * 3 + 2 + 5 + 1)
+
+
+def test_fold_ranges_unions_overlapping_and_nested_ranges() -> None:
+    from untitled3000.core.multi_edit import fold_ranges
+
+    assert fold_ranges([]) == []
+    assert fold_ranges([(5, 9), (0, 5), (12, 12)]) == [(0, 5), (5, 9), (12, 12)]  # touching apart
+    assert fold_ranges([(0, 5), (1, 4)]) == [(0, 5)]  # nested
+    assert fold_ranges([(2, 5), (4, 7)]) == [(2, 7)]  # partly overlapping
+    assert fold_ranges([(4, 7), (0, 3), (2, 5), (6, 6)]) == [(0, 7)]

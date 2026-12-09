@@ -107,3 +107,17 @@ def diff_edit(old: str, new: str) -> Edit | None:
     start = len(old[:prefix].encode())
     end = len(old[: len(old) - suffix].encode())
     return start, end, new[prefix : len(new) - suffix]
+
+
+def fold_ranges(ranges: Iterable[Sel]) -> list[Sel]:
+    """Sorted ranges where overlapping or nested ones are folded into their union. Ranges that
+    only touch (``a.end == b.start``) stay apart. For commands that edit "every range" but
+    whose ranges (a caret widened to its word or line, a selection) may overlap: fold first,
+    edit each union once, and :func:`plan_edits` never sees an overlap."""
+    out: list[Sel] = []
+    for start, end in sorted(ranges):
+        if out and start < out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], end))
+        else:
+            out.append((start, end))
+    return out

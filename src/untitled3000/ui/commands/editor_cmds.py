@@ -9,7 +9,7 @@ import wx.stc as stc
 
 from untitled3000.core import selection, textops
 from untitled3000.core.commands import CommandContext, CommandSet
-from untitled3000.core.multi_edit import Edit, diff_edit
+from untitled3000.core.multi_edit import Edit, diff_edit, fold_ranges
 from untitled3000.ui.editor.apply_edits import apply_edits
 from untitled3000.ui.editor.view import EditorView
 
@@ -218,19 +218,21 @@ def _convert_case(v: EditorView, fn: Callable[[str], str]) -> None:
         if start == end:
             start, end = v.WordStartPosition(start, True), v.WordEndPosition(start, True)
         ranges.append((start, end, a <= c))
-    edits: dict[tuple[int, int], Edit] = {}  # carets in one word: convert it once
-    for start, end, _ in ranges:
-        if (start, end) not in edits:
-            old = v.GetTextRange(start, end)
-            new = fn(old)
-            if new != old:
-                edits[start, end] = (start, end, new)
-    # the selections are the converted ranges, so they end up around the new text
-    apply_edits(
-        v,
-        edits.values(),
-        [(s, e) if forward else (e, s) for s, e, forward in ranges],
-    )
+    # Overlapping ranges (a caret widened to its word next to a selection) are converted as
+    # their union, once.
+    edits: list[Edit] = []
+    for start, end in fold_ranges((s, e) for s, e, _ in ranges):
+        old = v.GetTextRange(start, end)
+        new = fn(old)
+        if new != old:
+            edits.append((start, end, new))
+    # The selections are the converted ranges, so they end up around the new text.
+    sels = [(s, e) if forward else (e, s) for s, e, forward in ranges]
+    if all(len(new.encode()) == end - start for start, end, new in edits):
+        apply_edits(v, edits)  # nothing moves: keep the selections exactly (even nested ones)
+        v.set_selections(sels, 0)
+    else:
+        apply_edits(v, edits, sels)  # a point inside a grown / shrunk union goes to its end
 
 
 @commands.command("editor.upper_case", title="Edit: Convert to Upper Case", kind="text")

@@ -193,7 +193,8 @@ def insert_line_before(ctx: CommandContext) -> None:
 def join_lines(ctx: CommandContext) -> None:
     """Join the next line (or the selected lines) into one, single-spaced."""
     v = _view(ctx)
-    for first, last in reversed(_selected_line_blocks(v)):
+    edits: list[Edit] = []
+    for first, last in _selected_line_blocks(v):
         if first == last:
             last = first + 1
         if last >= v.GetLineCount():
@@ -201,9 +202,8 @@ def join_lines(ctx: CommandContext) -> None:
         text = _line_text(v, first)
         for line in range(first + 1, last + 1):
             text = textops.join_lines(text, _line_text(v, line))
-        start = v.PositionFromLine(first)
-        v.SetTargetRange(start, v.GetLineEndPosition(last))
-        v.ReplaceTarget(text)
+        edits.append((v.PositionFromLine(first), v.GetLineEndPosition(last), text))
+    apply_edits(v, edits)
 
 
 def _convert_case(v: EditorView, fn: Callable[[str], str]) -> None:

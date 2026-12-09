@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 
 AGENT_GUIDE_SETTING = "review.agent_guide"
 ENABLED_SETTING = "review.enabled"
+CRITICAL_SETTING = "review.default_critical_paths"
 
 
 def agent_guide_wanted(settings: Any) -> bool:
@@ -92,6 +93,7 @@ def install_guide(app: Any, registry: ProviderRegistry) -> None:
 def install_risk(app: Any, registry: ProviderRegistry) -> None:
     """Risk triage (order 40). It reads the semantic diff's exact cosmetic verdicts from that
     provider's cache, so it runs again when the settings that change them do."""
+    from untitled3000.core.review.risk import paths_from
     from untitled3000.services.review.risk import ORDER, RiskProvider
     from untitled3000.services.review.semantic import SETTINGS, SemanticProvider
 
@@ -99,10 +101,14 @@ def install_risk(app: Any, registry: ProviderRegistry) -> None:
     provider = RiskProvider(
         app.review_state, semantic if isinstance(semantic, SemanticProvider) else None
     )
+    provider.default_critical = paths_from(app.settings.get(CRITICAL_SETTING, None))
     registry.register(provider, order=ORDER)
 
     def on_settings(changed: set[str]) -> None:
-        if any(k == s or k.startswith(s + ".") for k in changed for s in SETTINGS):
+        if any(k in (CRITICAL_SETTING, "review") for k in changed):
+            provider.default_critical = paths_from(app.settings.get(CRITICAL_SETTING, None))
+            registry.changed(provider.id)
+        elif any(k == s or k.startswith(s + ".") for k in changed for s in SETTINGS):
             registry.changed(provider.id)
 
     app.settings.subscribe(on_settings)  # as long as the application (like the registry)

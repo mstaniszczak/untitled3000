@@ -162,6 +162,35 @@ are judged by their path and by words on the changed lines; the reason then says
 text". **These are heuristics.** The reason is always shown, a class is never a verdict and
 **nothing is hidden because of it**: a hunk is never folded by its risk.
 
+**Built-in critical paths.** A change in files that run or ship code is at least
+**sensitive** even when no word on the line gives it away; the reason says
+"in critical path `<pattern>` (built-in default)". Built in: `.github/workflows/**`,
+`.gitlab-ci.yml`, `Dockerfile*`, `docker-compose*.yml` / `compose*.yml` (and `.yaml`),
+`*.sh`, `*.bash`, `*.ps1`, `*.psm1`, `*.bat`, `*.cmd`, `.env*` (not `.env.example`,
+`.env.sample`, `.env.template`), `setup.py`, `setup.cfg`, `package.json`, `.npmrc`. A hunk
+that changes only comments or blank lines is not raised, and a *dependency* change in
+`setup.py` / `setup.cfg` / `package.json` stays *dependency*. `pyproject.toml` is not on the
+list as a whole (its dependency sections are *dependency*, and an `index-url` is found by
+text, below). The list is the setting `review.default_critical_paths`: edit it to add or
+remove paths (an entry starting with `!` excludes a name), or set it to `[]` to switch the
+built-in paths off; the signals below stay. Being a *machine* setting it is read from your
+own settings, and a project's `.untitled/project.json` cannot change it unless you trust the
+folder, so a folder you have not checked cannot empty it.
+
+**Built-in signals in scripts and manifests** (in the changed lines, read as text; they do
+not depend on the list above): a download piped into a shell or interpreter
+(`curl … | sh`, `wget … | sudo bash`, `bash -c "$(curl …)"`), PowerShell
+`Invoke-Expression` / `iex` and `powershell -enc` / `-EncodedCommand`, `rm -rf` of an
+absolute or home path, `curl` / `wget` without parentheses in scripts, CI files and
+Dockerfiles, an unquoted `API_TOKEN=value` (a name with TOKEN, SECRET, PASSWORD, KEY or
+API and a value of 3+ characters; `KEY=` and `KEY=${OTHER}` are not) in `.env*` files,
+`preinstall` / `install` / `postinstall` / `prepare` scripts in `package.json`,
+`index-url` / `extra-index-url` / `[[tool.uv.index]]`, and `install_requires` (and the
+like) in `setup.py` / `setup.cfg`, which count as *dependency*. HTML files (`.html`,
+`.htm`) are read too: a `<script src>` from a remote URL and `eval(` are *sensitive*; the
+text of the page is not. `CMakeLists.txt` is read as code (`execute_process`,
+`file(DOWNLOAD …)`); other `.md` / `.txt` / `.svg` files are still not scanned.
+
 **Your own rules.** `.untitled/project.json` may add to the built-in lists:
 
 ```jsonc

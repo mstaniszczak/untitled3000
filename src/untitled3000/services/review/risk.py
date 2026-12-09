@@ -10,6 +10,9 @@ The rules are :mod:`untitled3000.core.review.risk` (pure); this module is what r
   analysed once for both;
 * Python sides are scanned once per text (:class:`_Sides`, an LRU keyed by a digest of the
   text), so a refresh of an unchanged diff parses nothing;
+* the built-in critical paths come from the user's setting ``review.default_critical_paths``
+  (a snapshot kept in :attr:`RiskProvider.default_critical`; machine-scoped, so a folder that
+  is not trusted cannot empty it);
 * the project's own rules (``.untitled/project.json`` ``"review"``) are read per project and
   cached until the file changes (:class:`ContextSource`): they only raise a hunk, so a folder
   that is not trusted is read like any other.
@@ -237,6 +240,9 @@ class RiskProvider:
         self.semantic = semantic
         self.context = ContextSource(service)
         self.sides = _Sides(CACHE_SIZE)
+        #: the user's ``review.default_critical_paths`` (None: the built-in list); a snapshot
+        #: the GUI thread sets (``ui/review_assist.install_risk``)
+        self.default_critical: tuple[str, ...] | None = None
 
     @property
     def id(self) -> str:
@@ -272,6 +278,7 @@ class RiskProvider:
             rules=ctx.rules,
             first_party=ctx.first_party,
             declared=ctx.declared,
+            default_critical=self.default_critical,
             old_side=old_side,
             new_side=new_side,
             cancel=stop.is_set if stop is not None else None,

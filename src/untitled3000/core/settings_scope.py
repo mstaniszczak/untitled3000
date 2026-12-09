@@ -4,7 +4,9 @@ Most settings change how the editor looks or behaves and any layer may set them.
 that name a **program** to run, its **command line** or **arguments**, its **environment**
 or an **interpreter** have the scope ``"machine"``: they belong to this computer, and from
 the project layer they apply only when the folder is *trusted* (:mod:`untitled3000.core.trust`).
-Otherwise opening a folder someone else made could start a program that folder names.
+Otherwise opening a folder someone else made could start a program that folder names. The
+one exception to "names a program" is ``review.default_critical_paths``: it lowers a safety
+signal when emptied, so a folder that is not trusted must not set it either.
 
 :data:`MACHINE_SCOPE` is the declarative list (dotted keys, ``*`` = any one key segment). A
 pattern covers its whole subtree: ``terminal.profiles`` holds back every profile a project
@@ -53,6 +55,7 @@ MACHINE_SCOPE: tuple[str, ...] = (
     "terminal.profiles",  # what a terminal runs: program, arguments, environment, folder
     "terminal.confirm_multiline_paste",  # a folder must not switch this safety question off
     "claude.config_dir",  # Claude Code's configuration (its hooks run programs)
+    "review.default_critical_paths",  # not a program: a safety net a folder must not empty
 )
 
 #: Settings whose names look like a program setting but are not, and why (see module docs).

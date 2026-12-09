@@ -101,3 +101,19 @@ def test_files_the_triage_reads() -> None:
     assert is_risk_input("/p/requirements-dev.txt")
     assert not is_risk_input("/p/project.json")
     assert not is_risk_input("/p/notes.txt")
+
+
+def test_the_provider_passes_the_users_critical_paths_on(tmp_path: Path) -> None:
+    from tests.core.semantic_diff.helpers import facts as make_facts
+
+    from untitled3000.services.review.risk import RiskProvider
+
+    root = tmp_path / "shop"
+    root.mkdir()
+    provider = RiskProvider(ReviewService(ReviewStore(tmp_path / "review"), lambda: [root]))
+    f = make_facts("a\n", "b\n", path="deploy.sh", context=0)
+    assert provider.risks(f)[0].kind == "sensitive"  # the built-in list
+    provider.default_critical = ()
+    assert provider.risks(f)[0].kind == "logic"  # the user emptied it
+    provider.default_critical = ("deploy.*",)
+    assert provider.risks(f)[0].kind == "sensitive"

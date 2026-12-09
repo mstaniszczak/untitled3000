@@ -134,6 +134,7 @@ def signature(
 
     h = hashlib.blake2b(digest_size=16)
     h.update(repr((cp_id, until_id, provider.context.stamp(Path(root)))).encode())
+    h.update(repr(provider.default_critical).encode())
     for c in changes:
         stamp: tuple[int, int] | None = None
         if c.target is None:  # up to now: the file on disk; a turn's end is recorded

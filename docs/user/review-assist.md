@@ -126,6 +126,28 @@ click away, and a hunk the analysis is not sure about gets no label at all. Sett
 - `"review.docstrings_are_cosmetic": false` — true: a changed docstring is cosmetic (other
   strings never are).
 
+## Ask the agent about a hunk
+
+Every hunk of a diff tab has an **Ask the agent** button on its header (and the command
+*Review: Ask the Agent About This Hunk* asks about the hunk at the cursor). It opens the prompt
+box at the bottom of the window, prefilled with the file, the changed lines and a *question
+id*; type your question after it and press **Enter**. The prompt goes to your project's Claude
+Code terminal exactly like the other Claude actions (the same target choice, the same waiting
+while Claude Code is busy, `claude.auto_submit`); without a Claude Code terminal the status
+bar says so and nothing else happens.
+
+- The agent answers in the terminal as usual. If it calls its `answer_review_question` tool
+  (it is asked to), the answer also appears as a note next to the hunk, labelled *Agent* and
+  *local only*; until then the hunk shows "Asked - the answer will appear here; see the
+  terminal". An agent that never calls the tool leaves the answer in the terminal only.
+- A note marked *Outdated* was written for a hunk whose content changed since.
+- The editor keeps the questions in memory only (at most 30 per terminal, for 12 hours); an
+  answer for an unknown or old question, or from another terminal, is refused and the agent is
+  told to answer in the terminal. Answers are untrusted text, shown as plain text and never
+  posted to a pull request.
+- It uses the same local MCP server as the review guide, so `review.agent_guide` (and
+  `review.enabled`) must be on.
+
 ## The agent's review guide
 
 When a Claude Code terminal started by the editor finishes a turn that changed files, it
@@ -142,14 +164,16 @@ can hand you a **guide** to its work: a summary, the files or line ranges to rea
   agent is told what was wrong and may try again.
 
 The editor does this by passing a small local MCP server (`untitled3000`) and a
-permission for its one tool, `submit_review_guide`, to the `claude` it starts, next to
+permission for its two tools, `submit_review_guide` and `answer_review_question` (see
+[Ask the agent](#ask-the-agent-about-a-hunk)), to the `claude` it starts, next to
 the hooks. Your own MCP servers keep working. The permission is passed so that you are not
 asked each time; this has not been checked in every Claude Code version - if Claude Code
 asks, allow the tool once. A terminal profile with its own `--settings` keeps it: the tool
 then asks you the first time.
 
 Agents do not know about the tool unless told: **Review: Copy Agent Instructions** copies
-a short snippet to paste into your project's `CLAUDE.md` (the editor never edits it).
+a short snippet to paste into your project's `CLAUDE.md` (the editor never edits it); it covers
+both tools.
 
 To switch it off set `"review.agent_guide": false` (the endpoint stops answering at once;
 Claude Code terminals started afterwards get no flags). `review.enabled: false` switches

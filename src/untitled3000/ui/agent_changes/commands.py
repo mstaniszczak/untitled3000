@@ -160,7 +160,8 @@ def prev_tour_step(ctx: CommandContext) -> None:
 @commands.command("review.copy_agent_instructions", title="Review: Copy Agent Instructions")
 def copy_agent_instructions(ctx: CommandContext) -> None:
     """Copy a short snippet for your project's CLAUDE.md that asks the agent to call
-    `submit_review_guide` at the end of a turn that changed files. The editor never edits
+    `submit_review_guide` at the end of a turn that changed files and to answer a review
+    question (see `review.ask_agent`) with `answer_review_question`. The editor never edits
     CLAUDE.md itself: paste it where you want it."""
     import wx
 

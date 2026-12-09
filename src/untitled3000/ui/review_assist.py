@@ -7,6 +7,7 @@ provider here with its fixed ``order`` (the merge order of badges and notes):
 * 10 — reviewed state per hunk
 * 20 — semantic diff: cosmetic / rename / moved
 * 30 — the agent's review guide notes
+* 50 — ask the agent about a hunk (the action, the question and answer notes)
 
 A provider's module is imported here, inside the function, so its cost lands on the first
 diff tab and not on the editor's start.
@@ -38,6 +39,7 @@ def install_providers(app: Any, registry: ProviderRegistry) -> None:
     registry.register(ReviewedProvider(app.review_state), order=10)
     install_semantic(app, registry)
     install_guide(app, registry)
+    install_ask(app, registry)
 
 
 def install_semantic(app: Any, registry: ProviderRegistry) -> None:
@@ -90,3 +92,44 @@ def guide_changed(app: Any) -> None:
     registry = getattr(app, "_review_providers", None)
     if registry is not None:
         registry.changed("guide")
+
+
+def install_ask(app: Any, registry: ProviderRegistry) -> None:
+    """Ask the agent about a hunk (order 50): the hunk action and the notes of the
+    questions asked. The action opens the prompt box in the active window."""
+    from untitled3000.services.review.ask_provider import ORDER, AskProvider
+
+    settings = app.settings
+    on = [agent_guide_wanted(settings)]
+
+    def ask(facts: Any, hunk: Any) -> None:  # on the runtime's loop
+        app.dispatcher.post(lambda: ask_in_active_window(app, facts, hunk))
+
+    registry.register(AskProvider(app.review_questions, lambda: on[0], ask), order=ORDER)
+
+    def changed(keys: set[str]) -> None:
+        if any(k in (ENABLED_SETTING, AGENT_GUIDE_SETTING, "review") for k in keys):
+            on[0] = agent_guide_wanted(settings)
+            registry.changed("ask")
+
+    settings.subscribe(changed)
+
+
+def ask_in_active_window(app: Any, facts: Any, hunk: Any) -> None:
+    """The *Ask the agent* action of a hunk (GUI thread): the prompt box of the active
+    window, about that hunk."""
+    from untitled3000.ui import diffview
+    from untitled3000.ui.diffview import ask
+
+    frame = app.active_window()
+    if frame is None:
+        return
+    ask.ask_hunk(frame, facts, hunk, diffview.active_tab(frame))
+
+
+def ask_changed(app: Any) -> None:
+    """A question was asked or answered (GUI thread): the open diff tabs run the ask provider
+    again. Does nothing before the first diff tab."""
+    registry = getattr(app, "_review_providers", None)
+    if registry is not None:
+        registry.changed("ask")

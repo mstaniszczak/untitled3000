@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import wx
@@ -58,6 +59,7 @@ from untitled3000.ui.bridge.actions.model import (
     find_preset,
     make_scope,
     parse_presets,
+    relative_display,
     target_label,
 )
 from untitled3000.ui.bridge.actions.prompt_bar import PromptBar
@@ -66,6 +68,7 @@ from untitled3000.ui.editor_menu import Entry
 
 if TYPE_CHECKING:
     from untitled3000.core.disposable import Disposable
+    from untitled3000.core.review.ask import HunkSpan
     from untitled3000.core.symbols import Symbol
     from untitled3000.ui.editor.view import EditorView
     from untitled3000.ui.main_frame import MainFrame
@@ -289,6 +292,72 @@ class ClaudeActions:
             return True
 
         self.bar.open(f"{scope.summary} → {target_label(target)}", text, submit, return_focus=view)
+
+    def ask_review(self, path: Path, span: HunkSpan, digest: str, focus: wx.Window | None) -> None:
+        """Open the prompt box about a changed hunk of ``path`` (``span``: its changed lines,
+        ``digest``: its content) of a diff tab: prefilled with a question id the agent
+        answers through its ``answer_review_question`` tool. Sent like any prompt; the
+        question is kept when it went out (the diff then shows "Asked ..." on the hunk).
+        Without a Claude Code in the project the status bar says so."""
+        from untitled3000.core.review.ask import Question, prompt_text
+
+        root = self.frame.project_root
+        if root is None or not self.frame.app.settings.get("review.enabled", True):
+            return
+
+        def with_target(target: ClaudeTarget) -> None:
+            app = self.frame.app
+            store = app.review_questions
+            qid = store.new_id()
+            rel = relative_display(path, root)
+            text = prompt_text(qid, rel, span)
+            # a changed line of the file as it is now: the reference Claude Code attaches; a
+            # pure deletion has none (its lines are of the old version)
+            scope = ActionScope(
+                "line",
+                path if span.side == "new" else None,
+                rel,
+                "",
+                span.start - 1,
+                span.end - 1,
+            )
+
+            def submit(prompt: str) -> bool:
+                if prompt.strip() == text.strip():
+                    self.bar.set_info("Type your question after the id first", error=True)
+                    return False
+                result = self.send(scope, target, prompt)
+                if result.status == "refused":
+                    self.bar.set_info(f"Not sent: {result.reason}", error=True)
+                    return False
+                store.add(
+                    Question(
+                        qid,
+                        target.terminal_id,
+                        path_key(root),
+                        path_key(path),
+                        rel,
+                        span.side,
+                        span.start,
+                        span.end,
+                        digest,
+                        store.now(),
+                    )
+                )
+                from untitled3000.ui.review_assist import ask_changed
+
+                ask_changed(app)
+                return True
+
+            where = f"{rel}:{span.lines}" if span.side == "new" else f"{rel} (removed lines)"
+            self.bar.open(
+                f"Ask the agent about {where} → {target_label(target)}",
+                text,
+                submit,
+                return_focus=focus,
+            )
+
+        self.with_target(with_target)
 
     def run_preset(self, view: EditorView, name: str | None = None) -> None:
         """Send the preset ``name`` about the code at the caret (no name: pick one)."""

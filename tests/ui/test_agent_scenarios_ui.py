@@ -166,6 +166,8 @@ class Scenario:
     def select(self, rel: str) -> int:
         """Click the row of ``rel``; its index."""
         dom = self.show_list()
+        # a page that was just opened shows its rows a moment later
+        dom.until(ROWS, lambda rows: rel in [r["rel"] for r in rows])
         index = [r["rel"] for r in self.rows()].index(rel)
         dom.click("table.files tr", index)
         key = path_key(self.proj / rel)
@@ -278,7 +280,14 @@ def _scenario(
         messages.append(message)
         say(message, timeout)
 
+    say_action = u3k.set_status_action
+
+    def record_action(message: str, action: Any, timeout: float = 60.0, **kw: Any) -> None:
+        messages.append(message)  # a message with a click action is a message too
+        say_action(message, action, timeout, **kw)
+
     monkeypatch.setattr(u3k, "set_status_message", record)
+    monkeypatch.setattr(u3k, "set_status_action", record_action)
     t = term.start_claude()
     assert pump(lambda: t.state == "running", timeout=10)
     claude = ClaudeSession(u3k, t, proj)
@@ -1000,12 +1009,24 @@ def _two_turns(sc: Scenario) -> None:
     """Turn 1 edits app.py; turn 2 edits util.py; after the second turn the agent's
     background work (not a turn of its own) edits app.py again."""
     c = sc.claude
+
+    def ended(n: int) -> None:
+        # the Stop hook is answered at once and its checkpoint is taken on the runtime: a
+        # person types the next prompt seconds later, a script must not race it (two
+        # checkpoints taken at once may order the other way round)
+        sc.show_list()
+        assert pump(
+            lambda: sum(cp.origin == "turn_end" for cp in sc.rv.model.checkpoints) == n, 20
+        ), sc.rv.model.checkpoints
+
     c.prompt("first task")
     c.edit(sc.proj / "app.py", ONE)
     c.stop()
+    ended(1)
     c.prompt("second task")
     c.edit(sc.proj / "util.py", UTIL2)
     c.stop()
+    ended(2)
     sc.show_list()
     sc.wait_listed({"app.py": "modified", "util.py": "modified"})
     assert pump(lambda: len(sc.rv.model.turns) == 2, 20), sc.rv.model.turns
@@ -1038,7 +1059,7 @@ def test_choosing_a_turn_lists_only_what_that_turn_changed(sc: Scenario) -> None
     assert not sc.can("accept_file") and not sc.can("revert_file")
     assert sc.disk("app.py") == ONE  # nothing was touched
     # back to "since": everything again, accept works again
-    since = next(o["id"] for o in options if not o["id"].startswith("turn:"))
+    since = [o["id"] for o in options if not o["id"].startswith("turn:")][-1]  # oldest
     assert dom.probe(CHOOSE % repr(since)) == since
     sc.wait_listed({"app.py": "modified", "util.py": "modified"})
     assert pump(lambda: sc.can("accept_all"), 10)
@@ -1059,9 +1080,10 @@ def test_the_diff_of_a_turn_shows_the_turn_not_what_came_after(sc: Scenario) -> 
     assert src.until is not None and diff.tab.controller.source.suffix().startswith("turn ")
     assert pump(lambda: bool(diff.changed_texts()), 20)
     assert diff.changed_texts() == ["line 3", "THREE"]  # not the later TWENTYFIVE
-    sc.u3k.run_command("agent.revert_hunk")
-    sc.u3k.run_command("agent.revert_file")
-    sc.wait_said("read-only")
+    # greyed out (docs/dev/agent-changes.md): the palette does not run them, nothing is said
+    assert not sc.u3k.run_command("agent.revert_hunk")
+    assert not sc.u3k.run_command("agent.revert_file")
+    pump(lambda: False, 1)  # let anything that was queued run
     assert sc.disk("app.py") == TWO  # the file is as the agent left it
     assert sc.rv.model.failures == {}
 
@@ -1124,7 +1146,7 @@ def test_a_turn_tab_cannot_revert_after_the_chooser_went_back_to_since(sc: Scena
     assert diff.tab.controller.source.until is not None
     dom = sc.show_list()
     options = dom.probe(OPTIONS)
-    since = next(o["id"] for o in options if not o["id"].startswith("turn:"))
+    since = [o["id"] for o in options if not o["id"].startswith("turn:")][-1]  # oldest
     assert dom.probe(CHOOSE % repr(since)) == since
     sc.wait_listed({"app.py": "modified", "util.py": "modified"})
     from untitled3000.ui import diffview

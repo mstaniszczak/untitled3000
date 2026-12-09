@@ -50,7 +50,9 @@ def test_cosmetic_hunk_folded_with_its_label(u3k: Any, repo: Path) -> None:
     s = probe.until("diffview.stats()", lambda s: s["annotated"] == 2 and s["hidden"] > 0)
     assert s["hidden"] > 0
     labels = probe.value("Array.from(document.querySelectorAll('.rv-b')).map(e => e.textContent)")
-    assert labels == ["cosmetic"]
+    # the real change (first hunk) has its risk class (risk triage, docs/dev/review-assist.md);
+    # the cosmetic hunk gets only the semantic label: the cosmetic class adds no badge
+    assert labels == ["risk: logic", "cosmetic"]
     assert probe.value("document.querySelector('.rv-sum').textContent").startswith("cosmetic: ")
     # the real change is not folded: its new line is on the page
     assert probe.value("document.body.textContent.includes('a-0')")

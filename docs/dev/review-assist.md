@@ -132,7 +132,8 @@ registry.changed(pid | None)                          # GUI thread: run pid (Non
 ```
 
 - Register in `ui/review_assist.install_providers` (once, on the first diff tab) with the
-  fixed order: **10 reviewed state, 20 semantic diff, 30 the agent's review guide, 40 risk triage**.
+  fixed order: **10 reviewed state, 20 semantic diff, 30 the agent's review guide, 40 risk
+  triage, 50 ask the agent**.
   Import the provider's module inside that function (the startup budget).
 - `annotate` runs on the `AsyncRuntime`'s loop thread, **never the GUI thread**, for every
   document a diff tab shows (each refresh, *Ignore whitespace*, a theme change rebuild).
@@ -419,6 +420,7 @@ A Claude Code terminal gets the guide through MCP, not through a file or a shim:
 | The tool: definition + `handle(arguments, GuideContext)` | `services/review/guide_tool.py` (no HTTP: other agents register the same tool on their transport) |
 | Store (latest per terminal, one per matched turn; bounded in memory) | `services/review/guides.py`, `App.review_guides` |
 | Provider `guide` (order 30) | `services/review/guide_provider.py` |
+| Second tool on the same endpoint: `answer_review_question` | [below](#ask-the-agent-about-a-hunk) |
 | MCP protocol subset | `services/claude_bridge/mcp_http.py` |
 | HTTP, auth, caps | `hook_server.HookServer` (the hook listener, path `/mcp/<terminal id>`) |
 | Launch flags | `core/claude_hooks.claude_argv` (`--mcp-config`, `permissions.allow`) |
@@ -449,8 +451,86 @@ is bound when the hooks or the guide are on (`BridgeEndpoint.hooks_events`, `.gu
 guide-only listener answers hook paths with 404. `review.agent_guide` / `review.enabled` are
 asked per request (off -> 404) and decide the flags of terminals started afterwards.
 
-The `permissions.allow` rule `mcp__untitled3000__submit_review_guide` in the `--settings`
-document is **not verified in a real interactive session**.
+The `permissions.allow` rules `mcp__untitled3000__submit_review_guide` and
+`mcp__untitled3000__answer_review_question` in the `--settings` document are **not verified
+in a real interactive session**.
+
+## Ask the agent about a hunk
+
+User side: [review-assist](../user/review-assist.md#ask-the-agent-about-a-hunk).
+
+| Piece | Where |
+|---|---|
+| Schema v1, validation, the prompt text, the notes | `core/review/ask.py` (pure) |
+| The tool: definition + `handle(arguments, AskContext)` | `services/review/ask_tool.py` (no HTTP; answers with `guide_tool.ToolResult`) |
+| Question store (per terminal, bounded, expiring; in memory) | `services/review/questions.py`, `App.review_questions` |
+| Provider `ask` (order 50): the action and the notes | `services/review/ask_provider.py` |
+| MCP: the second tool of the same endpoint | `services/claude_bridge/server.py` `Bridge._mcp` (`questions=` the store; host hook `question_answered`, optional) |
+| Prompt box + handover | `ui/bridge/actions/actions.py` `ClaudeActions.ask_review` (the existing prompt box and `send`) |
+| Command, button handler | `review.ask_agent` (`ui/commands/review_cmds.py`) and `ui/diffview/ask.py`; the provider's `on_action` posts to `ui/review_assist.ask_in_active_window` |
+
+**Lifecycle.** The action's `on_action` (loop thread) hands the hunk to the UI (`on_ask`, posted
+to the GUI thread); `review.ask_agent` ends in the same `ask_hunk`. `ClaudeActions.ask_review`
+picks the target (`with_target`: the only / the active Claude Code, no terminal -> the usual
+status hint), makes a question id (`q` + 6 hex digits), opens the prompt box prefilled with
+`prompt_text` (`Review question q3fa81c about a change in src/a.py lines 30-31. Answer it with
+the `answer_review_question` tool (question_id: q3fa81c) ... My question: `) and sends the
+typed text with `send` (the `@path#L..` reference, `claude.auto_submit`, waiting while busy,
+the replace / append choice are unchanged; a pure deletion has no reference: its lines are of the
+old version). An unchanged prefill is not sent. The `Question` (window scope, terminal,
+project, file key, side + changed lines, the hunk's content digest) is added to the store only
+when the prompt actually went out: `send(..., on_delivered=)` calls back for `sent` and
+`queued` (also after the "input is not empty" choice; Cancel and a refused delivery keep
+nothing). A queued prompt's question is tracked per terminal and removed again when the
+terminal reports the waiting prompt `dropped` (replaced), `cancelled` or `expired`, or a sent
+one `failed` (`ClaudeActions._forget_question`). If the typed text no longer contains the
+question id the prompt is sent but no question is kept (status bar: the answer cannot be
+linked). With the question added the ask provider runs again: the hunk shows the note *Asked -
+the answer will appear here; see the terminal*. The agent's call arrives on the loop (`ask_tool.handle`):
+the answer is cleaned and cut, the question is looked up **by window, terminal and project**
+(terminal ids are per window: `Question.scope`, `Bridge.question_scope`, `ask_scope(frame)`), the
+answer is stored, the host is told on the GUI thread (`question_answered` ->
+`ask_changed` -> `registry.changed("ask")`) and the note becomes `Answer: ...`. A question is
+removed when its terminal closes (`_target_removed`), when it is older than 12 hours
+(`MAX_AGE_S`) or by the bounds (30 per terminal, 16 terminals; the oldest first).
+
+**Notes and anchors.** The note sits on the first hunk whose new-side lines (old side for a
+deletion) overlap the question's lines, with the guide's rules: `outdated` when the hunk's
+removed + added lines (`hunk_digest`) differ from the digest taken when the question was asked.
+The question's own hunk always stays its anchor: an answer that names a file and lines
+(`alt_*`) shows at the question as `Answer (about file:lines): ...` and **also**, plainly, on
+the first hunk those lines touch in the diff that is open (digest taken the first time it is
+seen); lines no hunk touches, or a file without a diff, change nothing. A question no hunk
+touches any more shows nothing.
+**Caps.** The merged annotation of a hunk is capped (`MAX_NOTES` 20, `MAX_ACTIONS` 4, note
+text per diff `MAX_NOTE_TOTAL`): with many notes from other providers the ask note, or the
+button when the other providers already offer four actions, can be dropped by `combine` (the
+earlier providers win; `ask` is last, order 50). The
+provider gives nothing when `review.agent_guide` / `review.enabled` is off or the diff has no
+file on disk (`DiffFacts.worktree`).
+
+**Terminal identity is not a security boundary.** The terminal id of a call comes from the
+URL (`/mcp/<terminal id>`) and the bearer token is shared by every terminal of the endpoint,
+exactly as for the guide: scoping a question to its terminal prevents mix-ups between agents,
+not a hostile process that holds the token (it can name any terminal of the endpoint).
+
+**Tool schema v1 (a contract).** `answer_review_question(question_id: string <= 32 chars
+[A-Za-z0-9_.:-], answer: string, path?: string, start?: int >= 1, end?: int)`; `path` needs
+`start` (`end` defaults to it) and the other way round. `answer` is cleaned (`clean_text`) and
+cut at `MAX_ANSWER` (3900 UTF-16 units: the note cap minus the prefix; the model is told when
+it was shortened); `path` must resolve inside the project like the guide's (`resolve_path`,
+WSL mapping included). The description tells the model to call it only for a prompt that names
+a question id. Answers to the model: `Answer received for question <id>.`; an unknown /
+expired / foreign / already answered id -> `isError` with a short text ending in "answer in
+the terminal instead"; bad arguments -> `isError` with up to 8 errors (input quoted at most 40
+characters), nothing kept.
+
+**Tests.** `tests/core/test_review_ask.py`, `tests/services/review/test_review_ask_service.py`,
+`tests/services/claude_bridge/test_mcp_endpoint.py` (real listener: both tools listed, an
+answer reaches the store and the host), `tests/ui/diffview/test_ask_channel.py` (real provider
+through the channel, no window), `tests/ui/test_review_ask_actions.py` (which prompts keep their
+question; real `ClaudeActions` over a fake frame and terminal, no window); scenario GUI tests `tests/ui/test_review_ask_scenarios_ui.py`
+(CI).
 
 ## Tests
 

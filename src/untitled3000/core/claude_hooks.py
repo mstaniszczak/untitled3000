@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from untitled3000.core.paths import is_inside
+from untitled3000.core.review.ask import TOOL_NAME as ASK_TOOL
 from untitled3000.core.review.guide import TOOL_NAME as GUIDE_TOOL
 
 #: the environment variable carrying the listener's token into ``claude``
@@ -61,8 +62,10 @@ SETTINGS_FLAG = "--settings"
 MCP_PATH = "/mcp"
 MCP_SERVER = "untitled3000"
 MCP_CONFIG_FLAG = "--mcp-config"
-#: the permission rule that lets the guide tool run without asking (``permissions.allow``)
+#: the permission rules that let the guide tool and the tool that answers a reviewer's
+#: question run without asking (``permissions.allow``)
 GUIDE_TOOL_RULE = f"mcp__{MCP_SERVER}__{GUIDE_TOOL}"
+ASK_TOOL_RULE = f"mcp__{MCP_SERVER}__{ASK_TOOL}"
 #: a terminal id that may follow a hook path (``/prompt/t3``): letters, digits, ``_``, ``-``
 #: only — it travels on a command line (a ``claude.cmd`` shim goes through ``cmd.exe``)
 _TERMINAL_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -307,7 +310,7 @@ def claude_argv(
 ) -> list[str]:
     """``args`` followed by what the editor passes to a ``claude`` it starts: ``hooks`` →
     the HTTP hooks, ``guide`` → the MCP server of the agent's review guide
-    (``--mcp-config``) and the permission for its one tool. Both hooks and the permission
+    (``--mcp-config``) and the permission for its tools. Both hooks and the permission
     travel in one ``--settings`` document — left out (the profile's own stays) when
     ``args`` have a ``--settings`` flag, and then the tool asks the user the first time.
     ``--mcp-config`` may be given several times: ours sits next to the profile's own. Never
@@ -319,7 +322,7 @@ def claude_argv(
         if hooks:
             doc.update(hooks_settings(host, port, terminal))
         if guide:
-            doc["permissions"] = {"allow": [GUIDE_TOOL_RULE]}
+            doc["permissions"] = {"allow": [GUIDE_TOOL_RULE, ASK_TOOL_RULE]}
         if doc:
             out += [SETTINGS_FLAG, _json_line(doc)]
     if guide:

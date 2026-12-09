@@ -335,6 +335,20 @@ class ClaudeBridgeService:
             except Exception:
                 log.exception("a review guide listener failed")
 
+    def _scope(self) -> str:
+        from untitled3000.ui.review_assist import ask_scope
+
+        return ask_scope(self.frame)
+
+    def question_answered(self, bridge: Bridge, question: Any) -> None:
+        """BridgeHost: the agent answered a question about a hunk (GUI thread): the open
+        diff tabs show the answer."""
+        if self._closed or not self.frame:
+            return
+        from untitled3000.ui.review_assist import ask_changed
+
+        ask_changed(self.frame.app)
+
     def hook_event(
         self,
         bridge: Bridge,
@@ -357,6 +371,7 @@ class ClaudeBridgeService:
         from untitled3000 import __version__
         from untitled3000.platform import pid_alive
         from untitled3000.services.claude_bridge.server import Bridge
+        from untitled3000.ui.review_assist import ask_scope
 
         app = self.frame.app
 
@@ -379,9 +394,17 @@ class ClaudeBridgeService:
             guides=app.review_guides,
             guide_turns=checkpoint_ids,
             guide_enabled=self.guide_wanted,
+            questions=app.review_questions,
+            question_scope=ask_scope(self.frame),
         )
 
     def _target_removed(self, target: ClaudeTarget) -> None:
+        if self.frame.app.review_questions.drop_terminal(
+            target.terminal_id, target.project_root, scope=self._scope()
+        ):
+            from untitled3000.ui.review_assist import ask_changed
+
+            ask_changed(self.frame.app)
         if self.frame.app.review_guides.drop_terminal(target.terminal_id, target.project_root):
             from untitled3000.ui.review_assist import guide_changed
 

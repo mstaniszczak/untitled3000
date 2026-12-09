@@ -64,6 +64,15 @@ minor versions may still change settings, commands and the plugin API.
   agent's own (local only), the reading order is a tour in the Agent changes pane
   (`review.next_tour_step`, `review.prev_tour_step`), and `review.copy_agent_instructions`
   copies a snippet for your `CLAUDE.md`. New setting `review.agent_guide` (default `true`).
+- **Ask the agent about a hunk.** Every hunk of a diff tab has an *Ask the agent* button (and
+  the command `review.ask_agent` asks about the hunk at the cursor): the prompt box opens
+  prefilled with the file, the lines and a question id; you type the question and it goes to
+  your Claude Code terminal like any prompt of the Claude actions. The agent answers in the
+  terminal and, through a new tool `answer_review_question` on the same local MCP server
+  (allowed without asking in terminals the editor starts), as a note next to the hunk, marked
+  as the agent's and local only; until then the hunk shows "Asked". The snippet of
+  `review.copy_agent_instructions` mentions the tool. Plugin-visible contract: the tool's
+  schema v1 (`docs/dev/review-assist.md`). Needs `review.agent_guide`.
 - **TypeScript / JavaScript language server.** `.js`, `.jsx`, `.ts`, `.tsx` (and `.mjs`,
   `.cjs`, `.mts`, `.cts`) files now start TypeScript 7's own server (`tsc --lsp --stdio`,
   built-in server `typescript` in `lsp.servers`), found in the project's `node_modules/.bin`

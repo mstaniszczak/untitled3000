@@ -33,7 +33,10 @@ already the editor's path (``core.claude_hooks.tool_file``).
 The agent's review guide (``docs/dev/review-assist.md``): an endpoint opened with
 ``guide=True`` makes the same listener serve the MCP endpoint ``/mcp/<terminal id>``
 (:mod:`~untitled3000.services.claude_bridge.mcp_http`) with one tool,
-``submit_review_guide`` (:mod:`~untitled3000.services.review.guide_tool`). A call runs on the
+``submit_review_guide`` (:mod:`~untitled3000.services.review.guide_tool`) and, with a
+``questions`` store, ``answer_review_question`` (:mod:`~untitled3000.services.review.ask_tool`;
+the host hears about an answer on the GUI thread: ``BridgeHost.question_answered``, optional).
+A call runs on the
 loop thread (it only reads files inside the project and fills the
 :class:`~untitled3000.services.review.guides.GuideStore`); the host hears about a kept guide
 on the GUI thread (``BridgeHost.guide_received``, optional). ``guide_enabled()`` (the setting)
@@ -81,7 +84,7 @@ from untitled3000.services.claude_bridge import protocol as P
 from untitled3000.services.claude_bridge.hook_server import HookServer
 from untitled3000.services.claude_bridge.mcp_http import McpServer
 from untitled3000.services.claude_bridge.placement import Placement
-from untitled3000.services.review import guide_tool
+from untitled3000.services.review import ask_tool, guide_tool
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Collection
@@ -91,7 +94,9 @@ if TYPE_CHECKING:
     from websockets.http11 import Response as HttpResponse
     from websockets.typing import Subprotocol
 
+    from untitled3000.core.review.ask import Question
     from untitled3000.services.review.guides import GuideStore, StoredGuide
+    from untitled3000.services.review.questions import QuestionStore
 
 log = logging.getLogger(__name__)
 
@@ -225,6 +230,8 @@ class Bridge:
         guides: GuideStore | None = None,
         guide_turns: Callable[[Path], Awaitable[Collection[str]]] | None = None,
         guide_enabled: Callable[[], bool] = lambda: True,
+        questions: QuestionStore | None = None,
+        question_scope: str = "",
     ) -> None:
         self.runtime = runtime
         self.dispatcher = dispatcher
@@ -244,6 +251,10 @@ class Bridge:
         self.guides = guides
         self.guide_turns = guide_turns
         self.guide_enabled = guide_enabled
+        #: where the questions asked about hunks wait for their answers (None: no such tool)
+        self.questions = questions
+        #: the window this bridge belongs to (terminal ids are per window)
+        self.question_scope = question_scope
         self._alive = alive
         self.endpoints: dict[str, Endpoint] = {}
         self._clients: dict[int, ClientInfo] = {}  # GUI thread copy
@@ -339,27 +350,53 @@ class Bridge:
         from untitled3000 import __version__
 
         async def call(terminal: str, name: str, arguments: dict[str, Any]) -> tuple[str, bool]:
-            store = self.guides
-            if name != guide_tool.TOOL_NAME or store is None:
-                return "Unknown tool.", True
             # a request without a terminal (or of one that is gone) counts for the endpoint's
             # first terminal, like a hook
             tid = terminal if terminal in ep.targets else min(ep.targets, default="")
-            ctx = guide_tool.GuideContext(
-                self.project_root,
-                ep.mapper.to_host,
-                ep.cwd,
-                tid,
-                store,
-                turns=self.guide_turns,
-                received=lambda stored: self.dispatcher.post(
-                    lambda: self._guide_received(ep, stored)
-                ),
-            )
-            result = await guide_tool.handle(arguments, ctx)
+            if name == guide_tool.TOOL_NAME and self.guides is not None:
+                ctx = guide_tool.GuideContext(
+                    self.project_root,
+                    ep.mapper.to_host,
+                    ep.cwd,
+                    tid,
+                    self.guides,
+                    turns=self.guide_turns,
+                    received=lambda stored: self.dispatcher.post(
+                        lambda: self._guide_received(ep, stored)
+                    ),
+                )
+                result = await guide_tool.handle(arguments, ctx)
+            elif name == ask_tool.TOOL_NAME and self.questions is not None:
+                ask_ctx = ask_tool.AskContext(
+                    self.project_root,
+                    ep.mapper.to_host,
+                    ep.cwd,
+                    tid,
+                    self.questions,
+                    scope=self.question_scope,
+                    answered=lambda question: self.dispatcher.post(
+                        lambda: self._question_answered(ep, question)
+                    ),
+                )
+                result = ask_tool.handle(arguments, ask_ctx)
+            else:
+                return "Unknown tool.", True
             return result.text, result.is_error
 
-        return McpServer([guide_tool.definition()], call, version=__version__)
+        tools = [guide_tool.definition()]
+        if self.questions is not None:
+            tools.append(ask_tool.definition())
+        return McpServer(tools, call, version=__version__)
+
+    def _question_answered(self, ep: Endpoint, question: Question) -> None:
+        """GUI thread: a question was answered → the host."""
+        tell = getattr(self.host, "question_answered", None)
+        if tell is None or self.stopped or self.endpoints.get(ep.key) is not ep:
+            return
+        try:
+            tell(self, question)
+        except Exception:
+            log.exception("handling a review answer failed")
 
     def _guide_received(self, ep: Endpoint, stored: StoredGuide) -> None:
         """GUI thread: a guide was kept → the host."""

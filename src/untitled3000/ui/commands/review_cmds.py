@@ -75,3 +75,25 @@ def prev_unreviewed(ctx: CommandContext) -> None:
     from untitled3000.ui.diffview import reviewed
 
     reviewed.goto_unreviewed(_tab(ctx), -1)
+
+
+def _can_ask(ctx: CommandContext) -> bool:
+    from untitled3000.ui.bridge.presence import claude_shown
+
+    return _has_diff(ctx) and claude_shown(ctx.window)
+
+
+@commands.command(
+    "review.ask_agent", title="Review: Ask the Agent About This Hunk", is_enabled=_can_ask
+)
+def ask_agent(ctx: CommandContext) -> None:
+    """Ask the project's Claude Code about the hunk at the cursor of the active diff tab (the
+    hunk's *Ask the agent* button does the same). The prompt box opens prefilled with the file
+    and lines of the hunk and a question id; type the question and press Enter. The agent
+    answers in the terminal and, through its `answer_review_question` tool, as a note next to
+    the hunk (marked as the agent's, local only). Until then the hunk shows "Asked"; an
+    agent that never calls the tool leaves the answer in the terminal only. Needs
+    `review.agent_guide` and a Claude Code started by the editor's terminal."""
+    from untitled3000.ui.diffview import ask
+
+    ask.ask_cursor_hunk(ctx.window, _tab(ctx))

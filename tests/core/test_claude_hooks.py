@@ -142,7 +142,12 @@ def test_the_guide_argv_has_the_mcp_config_and_the_permission_next_to_the_hooks(
     assert list(flags) == ["--settings", "--mcp-config"]
     settings = json.loads(flags["--settings"])
     assert settings["hooks"] == hooks_settings("127.0.0.1", 9, "t1")["hooks"]
-    assert settings["permissions"] == {"allow": ["mcp__untitled3000__submit_review_guide"]}
+    assert settings["permissions"] == {
+        "allow": [
+            "mcp__untitled3000__submit_review_guide",
+            "mcp__untitled3000__answer_review_question",
+        ]
+    }
     assert json.loads(flags["--mcp-config"]) == mcp_config("127.0.0.1", 9, "t1")
     assert "--strict-mcp-config" not in argv
     assert all(a.isascii() and "\n" not in a for a in argv)
@@ -151,7 +156,12 @@ def test_the_guide_argv_has_the_mcp_config_and_the_permission_next_to_the_hooks(
 def test_the_guide_without_hooks_has_a_settings_document_with_the_permission_only() -> None:
     argv = claude_argv([], "127.0.0.1", 9, "t1", hooks=False, guide=True)
     assert json.loads(argv[1]) == {
-        "permissions": {"allow": ["mcp__untitled3000__submit_review_guide"]}
+        "permissions": {
+            "allow": [
+                "mcp__untitled3000__submit_review_guide",
+                "mcp__untitled3000__answer_review_question",
+            ]
+        }
     }
     assert claude_argv(["--resume"], "127.0.0.1", 9, hooks=False, guide=False) == ["--resume"]
     assert claude_argv(["--resume"], "127.0.0.1", 9)[1] == "--settings"  # hooks as before

@@ -96,10 +96,26 @@ def test_project_file_config_keys_are_not_settings(schema: Schema) -> None:
       "micropython": {"port": "COM7"}, "docker": {"service": "web"},
       "terminal": {"default_profile": "wsl"}, "my_plugin_section": {"x": 1},
       "claude": {"config_dir": "~/.claude-cp"},
+      "review": {"critical_paths": ["src/auth/**"], "sensitive_calls": ["send_email"]},
       "settings": {"editor": {"tab_size": 2}, "lsp.clangd.query_driver": ["**/gcc"]},
       "syntax": {"python": {"editor": {"rulers": [88]}}},
     }"""
     assert messages(text, schema, kind="project") == []
+
+
+def test_project_file_review_rules(schema: Schema) -> None:
+    ok = '{"review": {"critical_paths": ["a/**"], "sensitive_calls": [], "test_paths": ["t"]}}'
+    assert messages(ok, schema, kind="project") == []
+    bad = """{"review": {"critical_paths": "a/**", "sensitive_calls": ["x", 3], "test_path": []}}"""
+    problems = check_settings_text(bad, schema, kind="project")
+    assert [(p.key, p.code) for p in problems] == [
+        ("review.critical_paths", "type"),
+        ("review.sensitive_calls", "type"),
+        ("review.test_path", "unknown"),
+    ]
+    assert "did you mean `test_paths`" in problems[2].message
+    problems = check_settings_text('{"review": []}', schema, kind="project")
+    assert [(p.key, p.code) for p in problems] == [("review", "type")]
 
 
 # -- Marcin's settings --------------------------------------------------------------------------

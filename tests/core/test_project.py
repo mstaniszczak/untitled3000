@@ -31,6 +31,21 @@ def test_project_without_config(tmp_path: Path) -> None:
     assert p.launch_path == root / ".untitled" / "launch.json"
 
 
+def test_project_review_rules(tmp_path: Path) -> None:
+    from untitled3000.core.review.risk import rules_from
+
+    write_config(
+        tmp_path,
+        '{"review": {"critical_paths": ["src/auth/**"], "sensitive_calls": "send_email", "x": 1}}',
+    )
+    rules = rules_from(Project.open(tmp_path).config.review)
+    assert rules.critical_paths == ("src/auth/**",)
+    assert rules.sensitive_calls == ("send_email",)
+    assert rules.test_paths == ()
+    write_config(tmp_path, '{"review": [1]}')
+    assert Project.open(tmp_path).config.review == {}
+
+
 def test_project_config_jsonc_and_unknown_keys(tmp_path: Path) -> None:
     write_config(
         tmp_path,

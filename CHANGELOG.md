@@ -114,12 +114,12 @@ minor versions may still change settings, commands and the plugin API.
   reputation. Linux and macOS packages are unchanged.
 
 ### Fixed
-- **Agent changes list and diff in big or slow projects (WSL).** The list shows its files at
-  once and fills in the +/- counts as they come (Revert is offered per file once it is known
-  to be possible); only one listing runs at a time, so it is no longer starved while the
-  agent writes files; unchanged files are not counted again; a diff tab asks for its own file
-  only and reads the other files (for moved code) after it is shown.
-- The status bar no longer raises a wx assertion when the mouse moves over it.
+- **Agent changes: fast lists and diffs in WSL projects.** Git is started a few times for a
+  whole list instead of several times per file; the list shows its files at once and the +/-
+  counts come in after it (Revert is offered once they are there); a new listing no longer
+  throws away the one before it, so the list stays up to date while the agent works; a diff
+  looks at its own file only. Checkpoints and *Revert All* are faster too.
+- The status bar no longer raises an error when the mouse moves over it.
 - **Agent changes: turns no longer merge.** A prompt typed while Claude Code was still
   working and sent right after the turn ended could get the same time as that turn's end and
   be paired with it wrongly (two turns shown as one). Checkpoints of a project are now taken

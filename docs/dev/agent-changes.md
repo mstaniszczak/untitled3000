@@ -48,8 +48,9 @@ Best first (`RANK`); when two describe a file's content at a checkpoint the bett
 | `unknown` | none of the above: listed (while the file exists), no revert, `reason` for the UI | — |
 | `accepted` | a baseline the user accepted (never replaced by the others) | — |
 
-**"Did not exist" is only concluded from a positive check** (`_git_blob`): the commit
-exists (`cat-file -e <head>^{commit}`), `ls-tree -l <head> -- <path>` has no such entry, and
+**"Did not exist" is only concluded from a positive check** (`_locate`): the commit exists
+and its listing (`ls-tree -r -t -z -l <head>^{commit}`, [below](#git-processes)) has no such
+entry, and
 the nearest existing folder above it is a folder of that commit — not a submodule (gitlink)
 or a file; on a case-insensitive file system (`case_insensitive_fs`: Windows except WSL
 projects, a probed macOS volume) no name differing only in case either. A submodule on the
@@ -97,8 +98,12 @@ a second edit is the result of the first, not the checkpoint's content.
 ones first — that makes the range "previous ↔ this one" exact; the bytes are stored for
 this checkpoint even when the previous one holds the same, since that one can be pruned) and the files git lists as changed or untracked (they have no exact
 source otherwise; the files of a wholly untracked folder, which status lists as `dir/`, come
-from `git ls-files --others --exclude-standard -- <dir>` within the same caps; ignored files
-are not read). **Hand the prompt to the agent only after
+from one `git ls-files --others --exclude-standard -- <dir> <dir> …` within the same caps;
+ignored files are not read). The files are read several at a time, in this order and within
+these bounds (`_capture`: at most `CAPTURE_AHEAD` files beyond the byte bound are read for
+nothing), and kept while the next ones are read. `git status` runs while `rev-parse` checks
+that the repository is still the one found last time (`_fresh_status`); when it is not, the
+one there now is asked instead. **Hand the prompt to the agent only after
 `new_checkpoint` returned**: a file it changes meanwhile would be captured changed.
 
 Checkpoints of one project are **serialised** (an `asyncio.Lock` per project, FIFO, so they
@@ -180,6 +185,48 @@ absent at both ends → not listed (created and removed again); `exists` False �
 absent now → `deleted`; else `modified`. An `unknown` base is listed only while the file
 exists (nothing says a vanished temporary file ever existed). **A rename** is a delete plus
 an add (history is per path).
+
+`changes(cp, paths=[...])` looks at (hashes, resolves, returns) those files only — what a
+diff tab of one file needs; `truncated` still speaks of the whole checkpoint. The current
+files are read and hashed on `IO_THREADS` (8) threads of the store's own. A listing looks
+for the missing pre-images of **all** its files together (`_resolve_all`); one listing of a
+project does that at a time, so one that waited finds what the other one found.
+
+### Git processes
+
+Starting git is what costs — about 1.5 s per process inside WSL, however little it does —
+so nothing is asked twice, and many questions are one process:
+
+* **A commit is listed once** (`_commit_tree`): `ls-tree -r -t -z -l <head>^{commit}`, kept
+  for the last `TREES_KEPT` (8) commits / 16 MiB of listings (`blobs.TreeCache`; a commit
+  never changes). It says which file holds a path, its type, mode and stored size, and that
+  a path is not there. Over `TREE_MAX_OUTPUT` (8 MiB) or `TREE_TIMEOUT` (20 s), when it
+  fails, or in a partial clone (the sizes would make git download every file), the files
+  are asked for one by one (`ls-tree <head> -- <path>`); entries found are kept either way.
+* **Blobs are read together** (`_read_blobs`, `GitRepo.read_blobs`): one `cat-file --batch
+  --filters` per repository and up to 8 MiB / 500 files, at most 4 at a time, its output
+  bounded (`BATCH_OUTPUT`). The size in a batch is the one *before* the conversions, so a
+  random mark starts each record and a content counts only when the record right after it
+  is the one asked for next. A symbolic link (a batch would convert its target like a
+  text), a path with a line break or a blank in front, and a big file are read alone, and
+  so is whatever a batch did not answer: a required filter that fails ends the whole
+  process — the file it stopped at is read alone, the ones after it in another batch.
+* **The bytes stay** in `blobs.ByteCache` (64 MiB, by SHA-256, least recently used out):
+  what a listing reads to learn a digest is what `pre_image_bytes` shows next.
+  `prefetch(changes)` fills it for a list (a new run starts with an empty one). It only
+  saves *reading*: every rule (the repository holding the file now, the commit of the
+  facts, size, digest, `GIT_BLOB_LIMIT`) is checked as before, the bytes kept in memory
+  because history keeps nothing are elsewhere, and **`revert_plan` never uses it** — a
+  revert reads the bytes from where they are kept, so it refuses what it always refused.
+
+| | processes |
+|---|---|
+| first listing | 1 per commit concerned + 1 per repository (+ `rev-parse` after a restart) |
+| the next ones, and showing every file | 0 |
+| showing files after a restart | `prefetch`: `rev-parse`, 1 per commit, 1 per repository |
+| a revert | 1 per file (+ 1 per commit not listed yet) |
+
+`tests/services/agent_changes/test_git_processes.py` counts them.
 
 ### Accept and revert
 
@@ -349,7 +396,9 @@ await svc.capture_before_write(project_root, path, *, deadline=None) -> bool
 await svc.record_pre_image(project_root, path, data: bytes | None, kind="source",
                            *, as_of_ms=None, encoding_info=None) -> bool
 await svc.changes(cp, *, until: Checkpoint | None = None,
-                  current: Mapping[path, bytes | None] | None = None) -> ChangeSet
+                  current: Mapping[path, bytes | None] | None = None,
+                  paths: Collection[path] | None = None) -> ChangeSet   # paths: only these
+await svc.prefetch(changes) -> None                        # read their bytes together, ahead
 await svc.revert_plan(change, current: bytes | None) -> RevertPlan   # the only way to revert
 await svc.pre_image_bytes(change) -> bytes | None          # for showing; None: absent / unknown / gone
 await svc.target_bytes(change) -> bytes | None             # a range's end (None: the disk)
@@ -385,8 +434,9 @@ raises for an I/O problem (logged; `False` / `None` / an empty result); a wrong 
 Coroutines run on the `AsyncRuntime` loop (GUI callers: `run_async` + `Dispatcher`,
 [threading](threading.md)). The model changes on one writer thread (`DaemonThreadPool(1)`,
 FIFO: notes, records and checkpoints apply in the order they were asked) under a lock;
-reading and hashing files run on the loop's default executor, git on the loop, local
-history on its own threads. `note_changed` only queues. At exit call `wait_idle(timeout)`
+reading and hashing a listing's or a checkpoint's files run on 8 threads of the store's
+own, other file work on the loop's default executor, git on the loop, local history on its
+own threads. The caches of `blobs.py` belong to the loop thread. `note_changed` only queues. At exit call `wait_idle(timeout)`
 (or `await flush()`) before the runtime stops, then `shutdown()`.
 
 ## Limits
@@ -398,6 +448,7 @@ history on its own threads. `note_changed` only queues. At exit call `wait_idle(
 | exclusion | outside the project, the project folder itself, `.untitled/local/`, any `.git` folder, `history.exclude` (local history's list and matcher, relative to the project) |
 | capture | 200 files / 32 MiB per checkpoint, each ≤ `history.max_file_kb` |
 | memory | 64 MiB of pre-images across projects (history off / skipped files), each ≤ `history.max_file_kb`; bytes no record uses are freed when a record is replaced or accepted, and when full the bytes of the oldest checkpoints (older than the one storing) make room — those pre-images then read as lost (`REASON_LOST`) |
+| byte cache | 64 MiB of pre-images to show again (see [git processes](#git-processes)); separate from *memory*: nothing is lost when it is full |
 | hashing | a current file over 256 MiB is not hashed: it counts as changed |
 
 ## For the UI

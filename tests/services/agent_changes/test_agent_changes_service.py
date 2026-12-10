@@ -1399,6 +1399,7 @@ def test_a_failed_read_is_not_called_gone(
         write(proj / "a.txt", "A2\n")
         e.svc.note_changed(proj, proj / "a.txt")
         (c,) = (await e.svc.changes(cp)).changes
+        e.svc._bytes.clear()  # pyright: ignore[reportPrivateUsage]  # (the listing read it)
         real = e.svc._show_checked_out  # pyright: ignore[reportPrivateUsage]
 
         async def slow(*_a: Any) -> bytes | None:

@@ -31,6 +31,7 @@ import os
 import secrets
 import shutil
 import subprocess
+import time
 import warnings
 from collections.abc import Coroutine, Iterator
 from dataclasses import dataclass
@@ -449,6 +450,47 @@ def test_wsl_untrusted_project(wsl_proj: Wsl, apps: list[App], git_env: None) ->
     """A WSL project that is not a trusted folder (checkpoints in the data folder; Git for
     Windows refuses the repositories there: "dubious ownership")."""
     scenario(wsl_proj, apps, wsl_mode="inside", trusted=False, prompt_first=False)
+
+
+def test_wsl_a_long_list_takes_few_git_processes(
+    wsl_proj: Wsl, apps: list[App], git_env: None
+) -> None:
+    """60 changed files of one repository: listing, counting, showing and reverting them
+    starts git a few times, not per file (2026-12-10: a list of 50 files took 143 s)."""
+    w, n = wsl_proj, 60
+    old = {f"parcels/src/m{i:02}.py": lines(f"m{i}", 8) for i in range(n)}
+    w.edit(*[("put", rel, data) for rel, data in {**ORIG, **old}.items()])
+    wsl_sh(SETUP_SCRIPT, w.linux, timeout=180)
+    a = App(w.root, wsl_mode="inside", trusted=True)
+    apps.append(a)
+    cache = work.CountCache()
+    took: list[str] = []
+
+    def step[T](what: str, coro: Coroutine[Any, Any, T], at_most: int) -> T:
+        a.runner.log.clear()
+        t0 = time.perf_counter()
+        got = run(coro)
+        ran = len(a.runner.log.entries())
+        took.append(f"{what}: {time.perf_counter() - t0:.1f} s, {ran} git processes")
+        assert ran <= at_most, took
+        return got
+
+    cp = step("checkpoint", a.store.new_checkpoint(w.root, origin="prompt"), 20)
+    w.edit(*[("put", rel, data + b"agent\n") for rel, data in old.items()])
+    step("turn end", work.checkpoint_after_scan(a.store, w.root, a.scan), 20)
+    _, cs, rows = step("rows", work.list_changes(a.store, w.root, cp.id, cache=cache), 4)
+    assert cs is not None and len(rows) == n and all(r.pending for r in rows)
+    counts = step("counts", work.count_changes(a.store, cs.changes, "utf-8", cache), 0)
+    assert counts == [((1, 0), "")] * n
+    rows = step("again", work.list_rows(a.store, w.root, cp.id, "utf-8", None, cache), 0)[2]
+    assert [(r.added, r.removed) for r in rows] == [(1, 0)] * n
+    file = Path(cs.changes[7].path)
+    one = step("one file", a.store.changes(cp, paths=[file]), 0)
+    assert [c.path for c in one.changes] == [cs.changes[7].path]
+    a.store._bytes.clear()  # as after a restart
+    plans = step("reverts", work.plan_reverts(a.store, [work.Target(c) for c in cs]), 2)
+    assert [p.plan.data for p in plans] == list(old.values())
+    print("\n" + "\n".join(took))
 
 
 @pytest.mark.parametrize("via", ["gate", "hook"])

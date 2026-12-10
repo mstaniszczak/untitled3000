@@ -122,6 +122,9 @@ minor versions may still change settings, commands and the plugin API.
 - **Code review: a pull / merge request's diff opens faster**, most of all in WSL projects:
   what it needs from git and from `gh` / `glab` is asked for side by side instead of one
   command after the other, and some of it no longer at all.
+- **Find: the first search after the editor started.** On a slow start the first search as
+  you type could find nothing and ask for Enter: the time to load the search engine counted
+  as a slow pattern.
 - The status bar no longer raises an error when the mouse moves over it.
 - **Agent changes: turns no longer merge.** A prompt typed while Claude Code was still
   working and sent right after the turn ended could get the same time as that turn's end and

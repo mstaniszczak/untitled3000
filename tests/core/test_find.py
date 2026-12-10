@@ -5,6 +5,7 @@ import time
 
 import pytest
 
+from untitled3000.core import find
 from untitled3000.core.find import (
     MAX_MATCHES,
     FindError,
@@ -248,9 +249,20 @@ def test_pathological_regex_gives_up_instead_of_hanging() -> None:
     assert time.monotonic() - t0 < 3.0
 
 
-def test_deadline_bounds_the_whole_search() -> None:
+def test_budget_bounds_the_whole_search() -> None:
     with pytest.raises(FindTimeout):
-        find_all("x" * 100, FindQuery("x"), deadline=time.monotonic() - 1)
+        find_all("x" * 100, FindQuery("x"), budget=0)
+
+
+def test_budget_starts_once_the_engine_is_loaded(monkeypatch: pytest.MonkeyPatch) -> None:
+    real = find._regex  # pyright: ignore[reportPrivateUsage]
+
+    def slow() -> object:
+        time.sleep(0.4)  # the first search imports it
+        return real()
+
+    monkeypatch.setattr(find, "_regex", slow)
+    assert spans(find_all("a needle", FindQuery("needle"), budget=0.2)) == [(2, 8)]
 
 
 def test_many_quick_matches_are_not_a_timeout() -> None:

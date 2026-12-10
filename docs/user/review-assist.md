@@ -111,7 +111,8 @@ Files that are not Python, Python files that do not parse (a syntax error, Pytho
 template) and big Python files (over 120 000 characters — parsing them would make the
 editor stutter) get a simpler, strict rule: a hunk is cosmetic only when its lines differ
 in trailing whitespace, in line endings (CRLF / LF) and — for languages where it does not
-matter (JSON, JavaScript / TypeScript, CSS, C / C++, SQL) — in indentation. Whitespace
+matter (JSON, JavaScript / TypeScript, CSS, C / C++, SQL) — in indentation. Blank lines count as lines: adding or removing one is not
+cosmetic here. Whitespace
 *inside* a line is never ignored: it can be part of a string, a regex or a `content:`
 value, or separate two words (`/tmp /foo` is not `/tmp/foo`, `"a b"` is not `"a  b"`); in
 JSON, spaces outside strings (next to `{ } [ ] , :` too) are layout. Indentation counts
@@ -181,8 +182,8 @@ folder, so a folder you have not checked cannot empty it.
 not depend on the list above): a download piped into a shell or interpreter
 (`curl … | sh`, `wget … | sudo bash`, `bash -c "$(curl …)"`), PowerShell
 `Invoke-Expression` / `iex` and `powershell -enc` / `-EncodedCommand`, `rm -rf` of an
-absolute or home path, `curl` / `wget` without parentheses in scripts, CI files and
-Dockerfiles, an unquoted `API_TOKEN=value` (a name with TOKEN, SECRET, PASSWORD, KEY or
+absolute or home path, `curl` / `wget` with an option or a URL in scripts, CI files,
+Dockerfiles and Makefiles, an unquoted `API_TOKEN=value` (a name with TOKEN, SECRET, PASSWORD, KEY or
 API and a value of 3+ characters; `KEY=` and `KEY=${OTHER}` are not) in `.env*` files,
 `preinstall` / `install` / `postinstall` / `prepare` scripts in `package.json`,
 `index-url` / `extra-index-url` / `[[tool.uv.index]]`, and `install_requires` (and the
@@ -208,8 +209,9 @@ moving a hunk down to *test* would lower it, `test_paths` does not change a clas
 adds a note to the reason. Patterns use `*` (inside a name), `**` (any folders), a bare name
 matches at any depth (`auth` = the folder or file `auth` anywhere); `sensitive_calls`
 matches a call by its name (`send_email` also matches `mail.send_email`, `billing.*` the
-names below `billing`). The settings check points out a value that is not a list of
-strings.
+names below `billing`). In files read as text (not Python) each dotted name on a changed
+line is matched the same way, so `billing.*` works there too. The settings check points out
+a value that is not a list of strings.
 
 **In the Agent changes list.** The *By file* / *By risk* switch above the list (or the
 commands *Review: Group Agent Changes by Risk* / *by File*) lists the changed **hunks**

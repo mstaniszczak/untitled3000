@@ -19,6 +19,9 @@
   var shown = null; // the rows in the table, as JSON (null: no table)
   var shownKeys = null; // their paths and kinds, as JSON: the table's shape
   var shownRows = []; // each row's JSON, for the in-place update
+  var shownCp = null; // the chooser's options, as JSON, and the value it was given
+  var shownChoice = null;
+  var shownTour = null; // the tour, as JSON
 
   function $(id) {
     return document.getElementById(id);
@@ -36,12 +39,13 @@
   }
 
   function select(path, tell) {
+    var moved = tell || path !== selected; // else the user may have scrolled away from it
     selected = path;
     var rows = document.querySelectorAll("table.files tr");
     for (var i = 0; i < rows.length; i++) {
       var on = rows[i].getAttribute("data-path") === path;
       rows[i].classList.toggle("sel", on);
-      if (on) rows[i].scrollIntoView({ block: "nearest" });
+      if (on && moved) rows[i].scrollIntoView({ block: "nearest" });
     }
     if (tell) post({ type: "select", path: path });
   }
@@ -114,34 +118,12 @@
     for (var gi = 0; gi < gb.length; gi++) {
       gb[gi].setAttribute("aria-pressed", String(gb[gi].getAttribute("data-group") === (s.grouping || "file")));
     }
-    renderTour(s.tour || null);
-    var cp = $("cp");
-    cp.textContent = "";
-    var choice = s.choice || s.checkpoint;
-    var turns = s.turns || [];
-    function addOptions(parent, list, prefix) {
-      list.forEach(function (c) {
-        var o = el("option", "", prefix + c.text);
-        o.value = c.id;
-        if (c.id === choice) o.selected = true;
-        parent.appendChild(o);
-      });
+    var tourKey = JSON.stringify(s.tour || null);
+    if (tourKey !== shownTour) {
+      shownTour = tourKey;
+      renderTour(s.tour || null);
     }
-    document.querySelector('label[for="cp"]').textContent = turns.length ? "Show" : "Since";
-    if (turns.length) {
-      // two groups: "since" a checkpoint (up to now) and one turn (its two checkpoints)
-      var since = el("optgroup");
-      since.label = "Since a checkpoint";
-      addOptions(since, s.checkpoints || [], "");
-      var one = el("optgroup");
-      one.label = "One turn";
-      addOptions(one, turns, "");
-      cp.appendChild(since);
-      cp.appendChild(one);
-    } else {
-      addOptions(cp, s.checkpoints || [], "");
-    }
-    cp.disabled = !(s.checkpoints || []).length || !!s.busy;
+    renderChooser(s);
     var counter = s.counter || null;
     $("counter").textContent = counter ? counter.text : "";
     var rows = s.rows || [];
@@ -216,6 +198,42 @@
     list.appendChild(table);
     list.scrollTop = scroll;
     select(s.selected, false);
+  }
+
+  // the checkpoint / turn chooser: built again only when its options changed — a state comes
+  // every moment while counts arrive, and a rebuild would close an open drop-down
+  function renderChooser(s) {
+    var cp = $("cp");
+    cp.disabled = !(s.checkpoints || []).length || !!s.busy;
+    var choice = s.choice || s.checkpoint;
+    var turns = s.turns || [];
+    var key = JSON.stringify([s.checkpoints || [], turns, choice]);
+    if (key === shownCp && cp.value === shownChoice) return;
+    shownCp = key;
+    cp.textContent = "";
+    function addOptions(parent, list, prefix) {
+      list.forEach(function (c) {
+        var o = el("option", "", prefix + c.text);
+        o.value = c.id;
+        if (c.id === choice) o.selected = true;
+        parent.appendChild(o);
+      });
+    }
+    document.querySelector('label[for="cp"]').textContent = turns.length ? "Show" : "Since";
+    if (turns.length) {
+      // two groups: "since" a checkpoint (up to now) and one turn (its two checkpoints)
+      var since = el("optgroup");
+      since.label = "Since a checkpoint";
+      addOptions(since, s.checkpoints || [], "");
+      var one = el("optgroup");
+      one.label = "One turn";
+      addOptions(one, turns, "");
+      cp.appendChild(since);
+      cp.appendChild(one);
+    } else {
+      addOptions(cp, s.checkpoints || [], "");
+    }
+    shownChoice = cp.value;
   }
 
   // the cells of a row: path, kind, +/- lines ("…" while they are looked up), state

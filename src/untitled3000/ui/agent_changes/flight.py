@@ -42,7 +42,11 @@ class SingleFlight:
         self.token += 1
         token = self.token
         self.key, self.running, self.again = key, True, False
-        handle = launch(token)
+        try:
+            handle = launch(token)
+        except BaseException:
+            self.running = False  # it never started: the next request must not wait for it
+            raise
         if self.token == token and self.running:
             self._handle = handle
         return True

@@ -28,7 +28,9 @@ failures to the pane (one line per file, no dialog per file).
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -368,10 +370,20 @@ class AgentReview:
         return run_async(
             self.app.runtime,
             self.app.dispatcher,
-            listing(),
+            self._ending(listing, lambda: self._listing_ended(token, None)),
             on_done=lambda _none: self._listing_ended(token, None),
             on_error=lambda exc: self._listing_ended(token, exc),
         )
+
+    async def _ending[T](self, job: Callable[[], Awaitable[T]], cancelled: Callable[[], None]) -> T:
+        """``job()``, with ``cancelled`` called (GUI thread) when it is cancelled: ``run_async``
+        calls nothing back then, and a job cancelled by anything but its own
+        ``SingleFlight`` (which drops the call) would count as running for ever."""
+        try:
+            return await job()
+        except asyncio.CancelledError:
+            self.app.dispatcher.post(cancelled)
+            raise
 
     def _listing_ended(self, token: int, exc: BaseException | None) -> None:
         live, again = self._listing.finish(token)
@@ -585,6 +597,7 @@ class AgentReview:
         elif name == "new_checkpoint":
             self.new_checkpoint()
         elif name == "refresh":
+            self._listing.cancel()  # start over, whatever the running one waits for
             self.model.loaded = False
             self.model.set_turn_stats(None, None)  # count the turn again too
             self.refresh_now()
@@ -660,8 +673,6 @@ class AgentReview:
 
     async def _ask_async(self, question: str) -> bool:
         """A yes / no question from the runtime (the diff source), answered on the GUI."""
-        import asyncio
-
         loop = asyncio.get_running_loop()
         fut: asyncio.Future[bool] = loop.create_future()
 
@@ -1037,7 +1048,7 @@ class AgentReview:
         return run_async(
             self.app.runtime,
             self.app.dispatcher,
-            job(),
+            self._ending(job, lambda: self._counted_turn(token, which, (None, None))),
             on_done=lambda result: self._counted_turn(token, which, result),
             on_error=lambda exc: self._count_failed(token, exc),
         )

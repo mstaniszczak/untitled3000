@@ -231,7 +231,7 @@
     // --- review per turn: the Agent changes list can show what one turn of the agent changed (Show: This turn) ---
     "turn_warn_lines": 1000, // a turn of the agent (from your prompt to its stop) that changed more lines than this (removed + added) gets a quiet warning in the Agent changes pane and a note in the status bar when it ends ("the task was probably too big"); 0 = no warning about lines
     "turn_warn_files": 20, // the same for the number of files a turn changed; 0 = no warning about files
-    // --- semantic diff: which hunks change no code (Python: equal syntax trees; other files: equal ignoring whitespace) ---
+    // --- semantic diff: which hunks change no code (Python: equal syntax trees; other files: lines equal but for trailing whitespace, line endings and, in some languages, indentation) ---
     "comments_are_cosmetic": true, // a hunk that changes only comments (and formatting) is labelled cosmetic; false = a changed comment is a change worth reading
     "docstrings_are_cosmetic": false, // a hunk that changes only docstrings (and formatting) is labelled cosmetic; other string literals never are
     "collapse_cosmetic": true, // fold the lines of a cosmetic hunk into its header ("cosmetic: N lines"; Show lines unfolds it); false = only the label

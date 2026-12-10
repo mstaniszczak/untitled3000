@@ -37,6 +37,7 @@ class Store:
         self.path, self.pre, self.plan, self.stale = path, pre, plan, stale
         self.accepted: list[tuple[str, bytes | None, Any]] = []
         self.currents: list[bytes | None] = []
+        self.asked_paths: list[Any] = []  # ``paths`` of every listing
         self.listed = True
 
     def _change(self) -> Change:
@@ -50,7 +51,10 @@ class Store:
         )
         return Change(str(self.path), "modified" if exists else "added", pre, "cp-1-0123456789ab")
 
-    async def changes(self, cp: Any, *, current: Any = None) -> ChangeSet:
+    async def changes(
+        self, cp: Any, *, current: Any = None, paths: Any = None, **_kw: Any
+    ) -> ChangeSet:
+        self.asked_paths.append(list(paths) if paths is not None else None)
         self.currents.append(next(iter(current.values())) if current else None)
         return ChangeSet(cp, changes=(self._change(),) if self.listed else ())
 
@@ -95,6 +99,7 @@ def test_load_shows_the_checkpoint_against_the_disk(tmp_path: Path) -> None:
     assert loaded.computed and loaded.file["status"] == "M"
     assert src.key[0] == "agent" and src.suffix().startswith("agent ")
     assert store.currents == [NEW.encode()]  # listed again with the bytes shown
+    assert store.asked_paths == [[src.file]]  # for this file only, not the whole project
 
 
 def test_load_prefers_the_open_buffer_and_its_encoding(tmp_path: Path) -> None:

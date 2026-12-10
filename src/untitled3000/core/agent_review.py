@@ -247,6 +247,10 @@ class FileRow:
     removed: int | None = None
     revertible: bool = True
     why: str = ""  # why a revert is unavailable (``PreImage.reason``)
+    #: the counts and whether the content before the change can be read are still being
+    #: looked up (``added`` / ``removed`` / ``revertible`` are not final): the row offers no
+    #: revert until they are
+    pending: bool = False
 
     def wire(self, failure: str = "") -> dict[str, Any]:
         state = failure or ("" if self.revertible else f"no revert: {self.why or 'unknown'}")
@@ -257,6 +261,7 @@ class FileRow:
             "added": self.added,
             "removed": self.removed,
             "revertible": self.revertible,
+            "pending": self.pending,
             "state": state,
             "failed": bool(failure),
         }
@@ -283,10 +288,15 @@ def before_missing(change: Change, before: bytes | None, *, read_failed: bool = 
 
 
 def row_for(
-    change: Change, root: str | None, counts: tuple[int, int] | None, missing: str = ""
+    change: Change,
+    root: str | None,
+    counts: tuple[int, int] | None,
+    missing: str = "",
+    *,
+    pending: bool = False,
 ) -> FileRow:
     """The pane's row of ``change``; ``missing``: :func:`before_missing` when known (the
-    row then offers no revert and says why)."""
+    row then offers no revert and says why); ``pending``: neither is known yet."""
     pre = change.pre_image
     return FileRow(
         change.path,
@@ -296,6 +306,7 @@ def row_for(
         counts[1] if counts else None,
         change.revertible and not missing,
         missing or pre.reason,
+        pending,
     )
 
 
@@ -618,6 +629,15 @@ class PaneModel:
         if self.selected is not None and self.selected not in keys:
             self.selected = None
 
+    def update_rows(self, rows: Mapping[str, FileRow]) -> bool:
+        """Replace listed rows by their path_key (counts that arrived later): the order, the
+        selection and the failures stay as they are. True: something changed."""
+        new = [rows.get(path_key(r.path), r) for r in self.rows]
+        if new == self.rows:
+            return False
+        self.rows = new
+        return True
+
     def row(self, path: str | None) -> FileRow | None:
         key = path_key(path) if path else self.selected
         return next((r for r in self.rows if path_key(r.path) == key), None)
@@ -630,9 +650,13 @@ class PaneModel:
         idle = not self.busy and self.checkpoint is not None and self.turn is None
         return {
             "accept_file": idle and row is not None,
-            "revert_file": idle and row is not None and row.revertible,
+            # a row whose pre-image is not looked at yet may turn out unrevertible: no revert
+            # (file or all) until every row it concerns is known
+            "revert_file": idle and row is not None and row.revertible and not row.pending,
             "accept_all": idle and bool(self.rows),
-            "revert_all": idle and any(r.revertible for r in self.rows),
+            "revert_all": idle
+            and not any(r.pending for r in self.rows)
+            and any(r.revertible for r in self.rows),
             "new_checkpoint": not self.busy and self.root is not None and self.enabled,
             "refresh": not self.busy and self.root is not None,
         }

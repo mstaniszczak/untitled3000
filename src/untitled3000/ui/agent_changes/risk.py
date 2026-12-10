@@ -28,6 +28,7 @@ from untitled3000.core.history_policy import looks_binary
 from untitled3000.core.review.annotations import facts_of
 from untitled3000.core.review.triage import BY_FILE, BY_RISK, GROUPINGS, HunkRef, build, refs_of
 from untitled3000.ui.agent_changes import work
+from untitled3000.ui.agent_changes.flight import SingleFlight
 
 if TYPE_CHECKING:
     from untitled3000.core.agent_changes import Change
@@ -61,21 +62,39 @@ async def triage(
     stop: threading.Event,
     *,
     budget: float = BUDGET_S,
+    parallel: int | None = None,
 ) -> Outcome:
-    """The risk of every hunk of ``changes`` (the files of one checkpoint's listing)."""
+    """The risk of every hunk of ``changes`` (the files of one checkpoint's listing): at
+    most ``parallel`` files at a time, their bytes prefetched in chunks; the hunks come in
+    the files' order."""
     out = Outcome()
     deadline = time.monotonic() + budget
-    for i, change in enumerate(changes):
-        if stop.is_set():
+    take = changes[:MAX_FILES]
+    out.skipped += len(changes) - len(take)
+    #: per file: the hunks, None = could not be looked at; missing = out of time
+    found: dict[int, list[HunkRef] | None] = {}
+    sem = asyncio.Semaphore(max(1, work.PARALLEL if parallel is None else parallel))
+
+    async def one(i: int) -> None:
+        async with sem:
+            if stop.is_set() or time.monotonic() > deadline:
+                return
+            try:
+                found[i] = await _one(store, take[i], root, fallback, provider, stop)
+            except Exception:
+                log.debug("risk triage: %s skipped", take[i].path, exc_info=True)
+                found[i] = None
+
+    for k in range(0, len(take), work.PREFETCH_CHUNK):
+        if stop.is_set() or time.monotonic() > deadline:
             break
-        if i >= MAX_FILES or time.monotonic() > deadline:
-            out.skipped += len(changes) - i
-            break
-        try:
-            done = await _one(store, change, root, fallback, provider, stop)
-        except Exception:
-            log.debug("risk triage: %s skipped", change.path, exc_info=True)
-            done = None
+        chunk = range(k, min(k + work.PREFETCH_CHUNK, len(take)))
+        await work.prefetch(store, [take[i] for i in chunk])
+        await asyncio.gather(*(one(i) for i in chunk))
+    if stop.is_set():
+        return out
+    for i in range(len(take)):
+        done = found.get(i)  # no entry: not reached before the budget ran out
         if done is None:
             out.skipped += 1
         else:
@@ -148,6 +167,17 @@ def signature(
     return h.hexdigest()
 
 
+class _Job:
+    """A running triage as the flight sees it: cancelling also stops its thread work."""
+
+    def __init__(self, future: Any, stop: threading.Event) -> None:
+        self.future, self.stop = future, stop
+
+    def cancel(self) -> None:
+        self.stop.set()
+        self.future.cancel()
+
+
 class RiskView:
     """GUI-thread state of the grouping, one per :class:`AgentReview`."""
 
@@ -164,8 +194,8 @@ class RiskView:
         self._range: tuple[str, str] = ("", "")
         #: counts the lists shown: a click names the one it was made on
         self.list_gen = 0
-        self._gen = 0
-        self._stop = threading.Event()
+        #: the one triage job (``flight.py``)
+        self._flight = SingleFlight()
 
     # -- the mode ------------------------------------------------------------------------------
     def mode(self) -> str:
@@ -186,8 +216,8 @@ class RiskView:
         self.review.push()
 
     def _cancel(self) -> None:
-        self._gen += 1
-        self._stop.set()
+        """Stop the running triage: its coroutine is cancelled and its thread work told to stop."""
+        self._flight.cancel()
         self.busy = False
 
     # -- the work ------------------------------------------------------------------------------
@@ -206,27 +236,41 @@ class RiskView:
         rv = self.review
         if self.mode() != BY_RISK:
             return
-        self._cancel()
         cs, root = rv.changeset, rv.model.root
         if cs is None or root is None or not cs.changes:
+            self._cancel()
             self.shown, self.wire, self.note = [], None, ""
             self._signature = ""
             self.list_gen += 1
             return
         provider = self._provider()
         if provider is None:
+            self._cancel()
             self.shown, self.wire = [], None
             self._signature = ""
             self.list_gen += 1
             self.note = "Risk triage is off (setting review.enabled)."
             return
-        self._stop = stop = threading.Event()
-        gen = self._gen
-        self.busy = self.wire is None  # a list on screen stays until the new one is there
         changes = list(cs.changes)
         cp, until = rv.listed_range()
         until_id = until.id if until is not None else ""
         range_ids = (cp.id if cp is not None else "", until_id)
+        # one triage at a time: the same question (the listing changed meanwhile) runs once
+        # more when this one ended, another range cancels it
+        key = (root, range_ids)
+        self._flight.ask(
+            key,
+            lambda token: self._launch(token, key, changes, provider),
+        )
+
+    def _launch(
+        self, token: int, key: tuple[str, tuple[str, str]], changes: list[Change], provider: Any
+    ) -> _Job:
+        rv = self.review
+        root, range_ids = key
+        until_id = range_ids[1]
+        stop = threading.Event()
+        self.busy = self.wire is None  # a list on screen stays until the new one is there
         previous = self._signature if self.wire is not None else None
         fallback = rv.fallback()
 
@@ -239,10 +283,15 @@ class RiskView:
             return sig, await triage(rv.store, changes, root, fallback, provider, stop)
 
         def done(result: tuple[str, Outcome | None]) -> None:
-            if gen != self._gen or not rv.frame:
+            live, again = self._flight.finish(token)
+            if not live or not rv.frame:
+                return
+            self.busy = False
+            now = rv.listed_range()
+            if (now[0].id if now[0] else "", now[1].id if now[1] else "") != range_ids:
+                self.refresh()  # the list moved to another range meanwhile
                 return
             sig, out = result
-            self.busy = False
             if out is not None:
                 self._signature = sig
                 self._range = range_ids
@@ -255,16 +304,22 @@ class RiskView:
                     else ""
                 )
             rv.push()
+            if again:
+                self.refresh()
 
         def failed(exc: BaseException) -> None:
-            if gen != self._gen:
+            live, again = self._flight.finish(token)
+            if not live:
                 return
             log.warning("agent changes: risk triage failed: %s", exc)
             self.busy = False
             self.note = f"Risk triage failed ({exc})."
             rv.push()
+            if again:
+                self.refresh()
 
-        run_async(rv.app.runtime, rv.app.dispatcher, job(), on_done=done, on_error=failed)
+        fut = run_async(rv.app.runtime, rv.app.dispatcher, job(), on_done=done, on_error=failed)
+        return _Job(fut, stop)
 
     def _provider(self) -> RiskProvider | None:
         from untitled3000.services.review.risk import RiskProvider

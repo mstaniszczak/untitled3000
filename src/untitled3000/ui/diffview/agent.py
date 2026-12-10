@@ -112,7 +112,10 @@ class AgentDiff:
         self.fallback = "system"
         self.note = ""  # why the left side is unknown (shown in the detail line)
         self.exact = True  # the last load's bytes decode / encode back exactly
-        self._listed: tuple[Change, ...] = ()  # the checkpoint's changes, last listed
+        #: the changes of the range the Agent changes list shows (the pane's own listing,
+        #: ``AgentReview.sync_listed``; empty: none known): where :meth:`_others` takes the
+        #: other files from — this source asks the store for its own file only
+        self.listed: tuple[Change, ...] = ()
 
     def sync_buffer(self) -> None:
         """Take the buffer's current text and format (GUI thread, before a refresh)."""
@@ -155,8 +158,7 @@ class AgentDiff:
     async def _fresh(self, now: bytes | None) -> Change | None:
         """The file's change listed again with ``now`` as its current content (None: no
         change any more — accepted, reverted, changed back)."""
-        cs = await self.store.changes(self.checkpoint, current={self.file: now})
-        self._listed = tuple(cs.changes)
+        cs = await self.store.changes(self.checkpoint, current={self.file: now}, paths=[self.file])
         key = path_key(self.file)
         self.change = next((c for c in cs.changes if path_key(c.path) == key), None)
         return self.change
@@ -164,8 +166,7 @@ class AgentDiff:
     async def _range_texts(self) -> tuple[str | None, str | None, TextFormat, Change | None]:
         """A turn: the file at its start and at its end — no buffer, no "now"."""
         assert self.until is not None
-        cs = await self.store.changes(self.checkpoint, until=self.until)
-        self._listed = tuple(cs.changes)
+        cs = await self.store.changes(self.checkpoint, until=self.until, paths=[self.file])
         key = path_key(self.file)
         change = self.change = next((c for c in cs.changes if path_key(c.path) == key), None)
         self.note, self.exact = "", False  # nothing is accepted or reverted from a turn
@@ -237,7 +238,9 @@ class AgentDiff:
             # the left side is missing: no rows (never the whole file as added), the reason
             # in the page's head (``build``, diff.js ``renderHead``)
             facts["unavailable"] = f"Not compared: {self.note}."
-        others = await self._others() if self.file.suffix.lower() in PYTHON else ()
+        # the other files are for the semantic annotations only: they are read after the
+        # diff is shown (``Loaded.others_later``, awaited by the annotation channel)
+        later = self._others if self.file.suffix.lower() in PYTHON else None
         return Loaded(
             old,
             new,
@@ -251,22 +254,26 @@ class AgentDiff:
             ),
             computed=True,
             detail=self.label(),
-            others=others,
+            others_later=later,
         )
 
     async def _others(self) -> tuple[FileTexts, ...]:
-        """The other Python files of the checkpoint's changes with their checkpoint and
+        """The other Python files of the listed changes (:attr:`listed`) with their checkpoint and
         current texts (disk), within :data:`OTHER_FILES` / :data:`OTHER_BYTES`; a file whose
         checkpoint content is unknown or that cannot be read is left out."""
         out: list[FileTexts] = []
         budget = OTHER_BYTES
         key = path_key(self.file)
-        for c in self._listed:
+        candidates = [
+            c
+            for c in self.listed
+            if path_key(c.path) != key and Path(c.path).suffix.lower() in PYTHON
+        ]
+        await work.prefetch(self.store, candidates[:OTHER_FILES])
+        for c in candidates:
             if len(out) >= OTHER_FILES or budget <= 0:
                 break
             path = Path(c.path)
-            if path_key(path) == key or path.suffix.lower() not in PYTHON:
-                continue
             try:
                 before = await self.store.pre_image_bytes(c)
                 if before is None and c.pre_image.exists is not False:

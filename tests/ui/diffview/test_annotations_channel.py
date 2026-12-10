@@ -415,3 +415,36 @@ def test_the_real_guide_provider_puts_the_agents_notes_on_the_hunks(
 
 def run_async_sync(runtime: AsyncRuntime, coro: Coroutine[Any, Any, Any]) -> Any:
     return runtime.submit(coro).result(10)
+
+
+def test_the_other_files_are_read_after_the_diff_is_shown(runtime: AsyncRuntime) -> None:
+    """``Loaded.others_later``: the diff goes out without waiting for the files that only
+    the annotations need; the providers then get them in the facts."""
+    import asyncio
+
+    gate = threading.Event()
+    other = ra.FileTexts("src/util.py", "a = 1\n", "a = 2\n")
+
+    async def later() -> tuple[ra.FileTexts, ...]:
+        while not gate.is_set():
+            await asyncio.sleep(0.01)
+        return (other,)
+
+    p = FakeProvider()
+    h = Harness(runtime, p)
+
+    async def load(*, encoding: str | None, fallback: str) -> sources.Loaded:
+        return sources.Loaded(
+            OLD, NEW, None, computed=True, file={"path": "src/app.py"}, others_later=later
+        )
+
+    h.source.load = load  # type: ignore[method-assign]
+    h.ctl.refresh(keep=False)
+    h.pump(lambda: h.channel.runs != [])
+    h.host.dispatcher.advance(STYLE_WAIT)
+    init = h.init()  # the diff is there although the other files are not read yet
+    assert init["annotations"] == [] and p.calls == []
+    gate.set()
+    h.pump(lambda: bool(p.calls))
+    assert p.calls[0].others == (other,)
+    h.pump(lambda: bool(h.ops("annotations")))

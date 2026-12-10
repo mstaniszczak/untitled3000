@@ -3,7 +3,8 @@
  * Host → page: u3k.onMessage({type: "state", checkpoints: [{id, text}], checkpoint, turns:
  * [{id, text}] (one turn each; "turn:last" first), choice (the select's value), counter:
  * {text, warning} | null (what the turn changed), rows:
- * [{path, rel, kind, added, removed, revertible, state, failed}], selected, notes, busy,
+ * [{path, rel, kind, added, removed, revertible, pending, state, failed}] (pending: the counts are
+ * still being looked up), selected, notes, busy,
  * loaded, enabled: {action: bool}, empty, tour: {summary, attention, steps: [{rel, line, text}],
  * current} | null, grouping: "file" | "risk", risk: {busy, gen, note, groups: [{kind, title, count,
  * more, items: [{i, rel, start, end, side, reason}]}]}}); the tour is the agent's review guide; page → host: u3k.post({type: select | open |
@@ -16,6 +17,8 @@
   var state = null;
   var selected = null;
   var shown = null; // the rows in the table, as JSON (null: no table)
+  var shownKeys = null; // their paths and kinds, as JSON: the table's shape
+  var shownRows = []; // each row's JSON, for the in-place update
 
   function $(id) {
     return document.getElementById(id);
@@ -169,32 +172,68 @@
       select(s.selected, false);
       return;
     }
+    var keys = JSON.stringify(
+      rows.map(function (r) {
+        return [r.path, r.kind];
+      })
+    );
+    var table = list.querySelector("table.files");
+    if (rows.length && table && keys === shownKeys) {
+      // the same files, other numbers (counts that came in later, a failure): the cells are
+      // updated where they are, so the scroll position, the selection and a click in
+      // progress do not move
+      shown = key;
+      var trs = table.querySelectorAll("tr");
+      rows.forEach(function (r, i) {
+        var j = JSON.stringify(r);
+        if (j === shownRows[i]) return;
+        shownRows[i] = j;
+        fillCells(trs[i], r);
+      });
+      select(s.selected, false);
+      return;
+    }
     shown = rows.length ? key : null;
+    shownKeys = rows.length ? keys : null;
+    shownRows = rows.map(function (r) {
+      return JSON.stringify(r);
+    });
+    var scroll = list.scrollTop;
     list.textContent = "";
     if (!rows.length) {
       if (s.empty) list.appendChild(el("div", "notice", s.empty));
       else if (!s.loaded && s.checkpoint) list.appendChild(el("div", "notice", "Loading…"));
       return;
     }
-    var table = el("table", "files");
+    table = el("table", "files");
     rows.forEach(function (r) {
       var tr = el("tr");
       tr.setAttribute("data-path", r.path);
       tr.title = r.path;
-      tr.appendChild(el("td", "path", r.rel));
-      tr.appendChild(el("td", "k-" + r.kind, r.kind));
-      var n = el("td");
-      if (r.added != null) {
-        n.appendChild(el("span", "n-add", "+" + r.added));
-        n.appendChild(document.createTextNode(" "));
-        n.appendChild(el("span", "n-del", "-" + r.removed));
-      }
-      tr.appendChild(n);
-      tr.appendChild(el("td", "state" + (r.failed ? " failed" : ""), r.state || ""));
+      fillCells(tr, r);
       table.appendChild(tr);
     });
     list.appendChild(table);
+    list.scrollTop = scroll;
     select(s.selected, false);
+  }
+
+  // the cells of a row: path, kind, +/- lines ("…" while they are looked up), state
+  function fillCells(tr, r) {
+    tr.textContent = "";
+    tr.appendChild(el("td", "path", r.rel));
+    tr.appendChild(el("td", "k-" + r.kind, r.kind));
+    var n = el("td");
+    if (r.added != null) {
+      n.appendChild(el("span", "n-add", "+" + r.added));
+      n.appendChild(document.createTextNode(" "));
+      n.appendChild(el("span", "n-del", "-" + r.removed));
+    } else if (r.pending) {
+      n.appendChild(el("span", "n-wait", "…"));
+      n.title = "counting the changed lines";
+    }
+    tr.appendChild(n);
+    tr.appendChild(el("td", "state" + (r.failed ? " failed" : ""), r.state || ""));
   }
 
   function rowOf(e) {

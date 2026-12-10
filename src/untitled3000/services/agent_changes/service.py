@@ -810,16 +810,13 @@ class AgentChanges:
                 return replace(pre, where="", reason=ac.REASON_LOST)
         return pre
 
-    async def _image_bytes(
-        self, checkpoint_id: str, pre: PreImage, path: str, *, fresh: bool = False
-    ) -> bytes | None:
-        """The bytes of ``pre``, checked against its size and digest. ``fresh``: read now
-        from where they are kept, never from the byte cache (a revert: what is not there
-        any more is not written)."""
+    async def _image_bytes(self, checkpoint_id: str, pre: PreImage, path: str) -> bytes | None:
+        """The bytes of ``pre``, checked against its size and digest (those in the byte
+        cache are kept under their digest: they are what was recorded)."""
         if pre.exists is not True or pre.digest is None:
             return None
         data: bytes | None = None
-        cached = None if fresh else self._bytes.get(pre.digest)
+        cached = self._bytes.get(pre.digest)
         failed_key = (ac.file_key(path), pre.digest)
         try:
             if pre.where == "memory":
@@ -2093,9 +2090,7 @@ class AgentChanges:
             decided = ac.plan_revert(change, digest)
             if decided is not None:
                 return decided
-            data = await self._image_bytes(
-                change.checkpoint_id, change.pre_image, change.path, fresh=True
-            )
+            data = await self._image_bytes(change.checkpoint_id, change.pre_image, change.path)
         except Exception:
             log.exception("agent changes: planning a revert failed")
             return RevertPlan("none", reason=ac.REASON_GONE)

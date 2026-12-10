@@ -215,16 +215,16 @@ so nothing is asked twice, and many questions are one process:
   what a listing reads to learn a digest is what `pre_image_bytes` shows next.
   `prefetch(changes)` fills it for a list (a new run starts with an empty one). It only
   saves *reading*: every rule (the repository holding the file now, the commit of the
-  facts, size, digest, `GIT_BLOB_LIMIT`) is checked as before, the bytes kept in memory
-  because history keeps nothing are elsewhere, and **`revert_plan` never uses it** — a
-  revert reads the bytes from where they are kept, so it refuses what it always refused.
+  facts, size, digest, `GIT_BLOB_LIMIT`) is checked as before, and the bytes kept in memory
+  because history keeps nothing are elsewhere. `revert_plan` uses it too: an entry is found
+  by the SHA-256 the pre-image was recorded with, so it is exactly the content to put back.
 
 | | processes |
 |---|---|
 | first listing | 1 per commit concerned + 1 per repository (+ `rev-parse` after a restart) |
 | the next ones, and showing every file | 0 |
 | showing files after a restart | `prefetch`: `rev-parse`, 1 per commit, 1 per repository |
-| a revert | 1 per file (+ 1 per commit not listed yet) |
+| reverting files that were listed | 0 (`work.plan_reverts` prefetches) |
 
 `tests/services/agent_changes/test_git_processes.py` counts them.
 

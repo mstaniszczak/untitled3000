@@ -461,7 +461,7 @@ def test_a_folder_in_another_case_is_not_absent(
 # ------------------------------------------------------------------ the byte cache
 
 
-def test_the_cache_shows_but_never_reverts_what_is_gone(
+def test_the_cache_gives_only_what_was_recorded(
     tmp_path: Path, proj: Path, git_env: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     files = make_files(proj, 2)
@@ -484,12 +484,20 @@ def test_the_cache_shows_but_never_reverts_what_is_gone(
         async def gone(*_a: Any) -> bytes | None:
             return None
 
+        show = e.svc._show_checked_out
         monkeypatch.setattr(e.svc, "_show_checked_out", gone)
         assert await e.svc.pre_image_bytes(kept) == b"kept\n"
         assert await e.svc.pre_image_bytes(git_one) == b"old 0\n"
+        # a revert may use them too: found by the recorded SHA-256, they are the content
+        for c, old in ((kept, b"kept\n"), (git_one, b"old 0\n")):
+            plan = await e.svc.revert_plan(c, b"new\n")
+            assert (plan.action, plan.data) == ("write", old)
+        e.svc._bytes.clear()  # not read before: gone
         for c in (kept, git_one):
             plan = await e.svc.revert_plan(c, b"new\n")
             assert plan == ac.RevertPlan("none", reason=ac.REASON_GONE)
+        monkeypatch.setattr(e.svc, "_show_checked_out", show)
+        assert await e.svc.pre_image_bytes(git_one) == b"old 0\n"
         # the facts decide for the cache too: another commit, a size that is not the one
         for pre in (
             replace(git_one.pre_image, git_oid="2" * 40),

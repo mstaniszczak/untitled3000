@@ -492,6 +492,7 @@ async def plan_reverts(
     ``checkpoint``: the one the targets' changes were listed since (None: a tab with
     unsaved edits is not planned again, its plan stays ``none``)."""
     out: list[Planned] = []
+    await prefetch(store, [t.change for t in targets])
     for t in targets:
         current: bytes | None
         if t.buffer is not None:

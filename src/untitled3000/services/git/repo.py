@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import os
+import secrets
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import NamedTuple
@@ -40,7 +41,9 @@ from untitled3000.services.git.models import (
 from untitled3000.services.git.parsers import (
     BRANCH_FORMAT,
     LOG_FORMAT,
+    blob_batch_input,
     parse_blame_porcelain,
+    parse_blob_batch,
     parse_branches,
     parse_log,
     parse_push_porcelain,
@@ -277,6 +280,35 @@ class GitRepo:
         if out.returncode != 0:
             return None
         return out.stdout
+
+    async def read_blobs(
+        self,
+        blobs: Sequence[tuple[str, str]],
+        *,
+        config: Mapping[str, str] | None = None,
+        max_output: int | None = None,
+        timeout: float | None = DEFAULT_TIMEOUT,
+    ) -> dict[int, bytes]:
+        """The contents of many files with one git process, with the checkout conversions
+        (as :meth:`show` with ``filters=True``): index in ``blobs`` — ``(oid, path)``, the
+        blob's full id and the repository-relative path the conversions go by — → content.
+
+        What is not in the answer was not answered, for whatever reason (an object git does
+        not have, a required filter that fails ends the whole process, more than
+        ``max_output`` bytes): read it with :meth:`show`. Only for ordinary files (the
+        target of a symbolic link would be converted like a text) whose path has no line
+        break and no blank in front; each pair once. Raises :class:`GitException`."""
+        nonce = f"u3k{secrets.token_hex(16)}"
+        out = await self.runner.run(
+            ["cat-file", "--filters", f"--batch={nonce} %(objectname) %(rest)"],
+            cwd=self.root,
+            input=blob_batch_input(blobs, nonce),
+            ok=(0, 128),
+            timeout=timeout,
+            env=config_env(sorted(config.items()), os.environ) if config else None,
+            max_output=max_output,
+        )
+        return parse_blob_batch(out.stdout, blobs, nonce)
 
     async def diff(
         self,

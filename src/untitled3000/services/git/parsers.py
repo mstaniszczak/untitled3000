@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import itertools
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from untitled3000.core.gitdiff import decode_path, unquote_c
@@ -274,6 +276,38 @@ def parse_log(data: bytes) -> list[Commit]:
                 subject=subject,
             )
         )
+    return out
+
+
+# ---------------------------------------------------------------------------- blobs
+
+
+def blob_batch_input(blobs: Sequence[tuple[str, str]], nonce: str) -> bytes:
+    """The input of ``cat-file --batch`` for ``blobs`` (``(oid, path)``): a line each, then
+    ``nonce`` as the name of an object that does not exist — its answer marks the end."""
+    lines = [f"{oid} {path}" for oid, path in blobs]
+    return "".join(f"{line}\n" for line in (*lines, nonce)).encode("utf-8", "surrogateescape")
+
+
+def parse_blob_batch(data: bytes, blobs: Sequence[tuple[str, str]], nonce: str) -> dict[int, bytes]:
+    """What ``cat-file --filters --batch=<nonce> %(objectname) %(rest)`` answered to
+    :func:`blob_batch_input`: index in ``blobs`` → content; not there = not answered.
+
+    The size git can print is the one *before* the conversions, so it cannot tell where a
+    content ends; ``nonce`` (random, made after the contents were) does: it starts every
+    record. A content counts only when the record right after it is the one asked for next:
+    git says "missing" without a record, and dies in the middle of one (a filter that
+    fails), both of which would leave something else at the end of the content."""
+    asked = {f"{o} {p}".encode("utf-8", "surrogateescape"): i for i, (o, p) in enumerate(blobs)}
+    records: list[tuple[int, bytes]] = []  # index (-1: none of ours), content + LF
+    for record in data.split(nonce.encode("ascii"))[1:]:
+        head, lf, content = record.partition(b"\n")
+        end = head == b" missing" and lf
+        records.append((len(blobs) if end else asked.get(head[1:], -1), content))
+    out: dict[int, bytes] = {}
+    for (i, content), (following, _) in itertools.pairwise(records):
+        if 0 <= i < len(blobs) and following == i + 1 and content.endswith(b"\n"):
+            out[i] = content[:-1]
     return out
 
 

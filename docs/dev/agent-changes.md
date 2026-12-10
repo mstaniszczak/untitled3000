@@ -628,8 +628,8 @@ file changed again in a later turn has an exact pre-image.
 tab's text (`buffer_provider` → `(text, TextFormat)`, synced on the GUI thread) else the
 disk; both decoded with one format (`agent_review.text_format`: the tab's, else detected from
 the bytes like the editor opens files; `decode` = `history_ui.decode_version`). Each load
-lists the file's change again with the bytes shown as `current` (`changes(cp, current=…)`),
-so `current_digest` is what the diff shows. **A missing left side** —
+lists the file's change again with the bytes shown as `current` (`changes(cp, current=…,
+paths=[file])`: this file only, never the whole project), so `current_digest` is what the diff shows. **A missing left side** —
 `agent_review.before_missing(change, before)`: the pre-image is unknown, or its bytes cannot
 be read now (pruned history, memory lost at a restart, a snapshot id that never resolves,
 e.g. the `_noproject:…` ids of 0.8.0 checkpoints, a git object that is gone) — gives **no
@@ -669,9 +669,24 @@ sends `model.wire()`; page messages are validated by `parse_command` (paths must
 rows, actions from `ACTIONS`). A `select` message is answered with the state: *Accept
 file* / *Revert file* are enabled by the selected row (`enabled_actions`); the page keeps
 its table while the rows are the same, so the two clicks of a double click hit one row.
-Refresh: debounced (0.4 s), on the runtime
-(`work.list_rows`: `checkpoints`, `changes`, +/- counts for the first 200 files ≤ 2 MiB),
-nothing while no place of the list is on screen (it refreshes when one is shown). A new
+Refresh: debounced (0.4 s), on the runtime: `work.list_changes` gives the rows at once
+(`checkpoints`, `changes`; no file content is read), flagged `FileRow.pending`; then
+`work.count_changes` counts the first 200 files (≤ 2 MiB), 8 at a time, after
+`store.prefetch` of chunks of 50, and hands the results to the GUI in batches (every 0.3 s,
+`AgentReview._counted` → `PaneModel.update_rows`: order, selection and failures do not
+move; the page updates the cells in place). A pending row offers no *Revert file*, and
+*Revert all* waits until no row is pending (`before_missing` is not known yet; `revert_plan`
+guards a revert anyway). `work.list_rows` is the same with every row counted (tests, e2e).
+**One job at a time** (`ui/agent_changes/flight.py`, `SingleFlight`): the listing, the turn
+counter and the by-risk triage each run once; a request for the same question (project,
+checkpoint choice, turn) while it runs makes it run once more after it, a finished listing
+is shown when it answers what is asked now; another question cancels the running job (its
+coroutine is cancelled) and starts at once. The scan outcome (`hooks.scanned`) is posted as
+soon as the scan ends, whatever happens to the listing. **Count cache**
+(`work.CountCache`, bounded LRU, shared by the listing and `turn_stats`): counts by
+(pre-image digest, current / target digest, fallback encoding); a change with a missing or
+`UNHASHED` digest is not cached. A pending row of an unchanged file keeps the numbers of
+the list on screen. Nothing while no place of the list is on screen (it refreshes when one is shown). A new
 checkpoint, a turn end and every `PostToolUse` ask for a refresh, so the list follows the
 agent without *Refresh*. It follows the user too: a saved tab whose file is listed
 (`AgentReview.file_saved`, the bus's `BufferSaved` — a revert made in a tab reaches the disk
@@ -806,7 +821,7 @@ the list shows a turn or the tab is a turn's. Below the UI: every `Change` liste
 
 **The counter.** `work.turn_stats` lists the turn and counts +/- lines of its first
 `COUNT_FILES` files (≤ 2 MiB each) on the runtime — the GUI thread only compares the result
-(`AgentReview.count_turn`: one job at a time, a result of an older job is dropped; a turn
+(`AgentReview.count_turn`: one job at a time, single-flight like the listing; a turn
 already counted — same start and end — is not counted again; accept, revert and *Refresh*
 forget the numbers). Lines = removed + added; `TurnStats.uncounted` files make it "at
 least". It runs after a listing and when a checkpoint is taken (so the status bar hint also
@@ -882,9 +897,7 @@ subagents still run (their writes are noted against the `turn_end` checkpoint �
 since the default start is older); a tool hook whose answer was not held long enough
 (`PRE_TOOL_ANSWER_CAP_S`) leaves the file noted without its content before (`PostToolUse`'s
 `tool_response.originalFile` could fill that gap — text, not bytes; not used); the `buffer` pre-image before a reload replaces a clean buffer
-(see "Feed it" above); a range between two checkpoints in the pane other than a turn; the diff tab lists the
-whole checkpoint again on every load (`changes(cp, current=…)` hashes every tracked file —
-slow with about 1000 files); a deleted folder whose files get no per-file events is caught
+(see "Feed it" above); a range between two checkpoints in the pane other than a turn; a deleted folder whose files get no per-file events is caught
 only by the next checkpoint's capture; openDiff's pre-image can race a late watcher note
 (the store then keeps whichever its rules allow, more shown, never less); the prompt
 event `sent` of a queued prompt is emitted when typing starts, before the gate's

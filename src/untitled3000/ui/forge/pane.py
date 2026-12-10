@@ -21,7 +21,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import secrets
-from collections.abc import Awaitable
 from typing import TYPE_CHECKING, Any, cast
 
 import wx
@@ -57,21 +56,6 @@ def _render_markdown(text: str) -> str:
     from untitled3000.core.markdown.render import RenderOptions, render
 
     return render(text, options=RenderOptions(untrusted=True)).html if text.strip() else ""
-
-
-async def _together(*aws: Awaitable[Any]) -> list[Any]:
-    """Await ``aws`` concurrently; the first failure cancels the rest and is raised as is
-    (not as an exception group: the error reporting classifies it)."""
-    try:
-        async with asyncio.TaskGroup() as tg:
-            tasks = [tg.create_task(_awaited(a)) for a in aws]
-    except BaseExceptionGroup as eg:
-        raise eg.exceptions[0] from None
-    return [t.result() for t in tasks]
-
-
-async def _awaited(a: Awaitable[Any]) -> Any:
-    return await a
 
 
 class ReviewPane(wx.Panel):
@@ -690,9 +674,11 @@ class ReviewPane(wx.Panel):
         self._refresh_spinner()
 
         async def work() -> tuple[Any, ...]:
+            from untitled3000.services.forge.provider import together
+
             full = await repo.get(number)
             # side by side: each CLI call costs a process start (inside WSL a wsl.exe one)
-            threads, comments, files, body = await _together(
+            threads, comments, files, body = await together(
                 repo.threads(full),
                 repo.comments(full),
                 repo.cached_files(full),

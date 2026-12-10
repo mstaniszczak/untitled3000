@@ -45,6 +45,7 @@ from untitled3000.core.patch_lines import RangeError
 from untitled3000.core.review_lines import find_diff_line
 from untitled3000.core.textfile import looks_binary
 from untitled3000.services.forge import ForgeException
+from untitled3000.services.forge.provider import together
 from untitled3000.ui.diffview.sources import Loaded, caps, decode_pair
 
 if TYPE_CHECKING:
@@ -107,7 +108,6 @@ class ReviewData:
     pending: PendingReview | None = None
     viewed: ViewedState | None = None
     texts: dict[str, str | None] = field(default_factory=dict)  # GitLab: commented lines
-    checked_out: bool = False
     missing: bool = False  # the commits are not in the local repository
     html: dict[str, str] = field(default_factory=dict)  # comment body → HTML
 
@@ -139,6 +139,8 @@ class ChangeRequestFile:
         self.path = file.path
         self.data: ReviewData | None = None
         self.loads = 0
+        #: the (base, head) commits ``file`` is the diff of, None = not known
+        self._file_at: tuple[str, str] | None = self._commits(cr)
         self.fetch_first = False  # the next load fetches the commits first (*Fetch*)
         #: the file at the head commit, fetched to expand gaps: (head sha, text)
         self.head_file: tuple[str, str] | None = None
@@ -178,6 +180,49 @@ class ChangeRequestFile:
     async def apply(self, op: str, selection: Any, fd: Any) -> str:
         raise ValueError(f"{self.cr.ref} is read-only here")
 
+    @staticmethod
+    def _commits(cr: ChangeRequest) -> tuple[str, str] | None:
+        return (cr.base_sha, cr.head_sha) if cr.base_sha and cr.head_sha else None
+
+    async def _read_sides(
+        self, cr: ChangeRequest, f: ChangedFile
+    ) -> tuple[bool, bytes | None, bytes | None]:
+        """Whether the commits are missing locally, and the file before / after."""
+        repo = self.repo
+        mb = await repo.merge_base(cr)
+        if mb is None:
+            return True, None, None
+
+        async def side(commit: str, path: str, absent: bool) -> bytes | None:
+            return None if absent else await repo.git.show(commit, path)
+
+        old_b, new_b = await together(
+            side(mb, f.old_path or f.path, f.status == "added"),
+            side(cr.head_sha, f.path, f.status == "deleted"),
+        )
+        return False, old_b, new_b
+
+    async def _read_review(
+        self, cr: ChangeRequest, f: ChangedFile
+    ) -> tuple[list[ReviewThread], PendingReview | None, dict[str, str | None], dict[str, str]]:
+        """The file's threads, the pending review, the commented lines' texts and the
+        comments' HTML."""
+        every, pending = await self.repo.review_state(cr)
+        threads = _of_file(every, f)
+        old = self.data
+        texts, html = await together(
+            self.repo.commented_lines(cr, threads),
+            _render_all(threads, old.html if old is not None else {}),
+        )
+        return threads, pending, texts, html
+
+    async def _read_viewed(self, cr: ChangeRequest, f: ChangedFile) -> ViewedState | None:
+        try:
+            return (await self.repo.viewed_files(cr)).get(f.path, "unviewed")
+        except Exception as e:  # unsupported / failed: no checkbox
+            log.info("diff view: viewed state of %s: %s", f.path, e)
+            return None
+
     async def load(self, *, encoding: str | None, fallback: str) -> Loaded:
         repo = self.repo
         cr, f = self.cr, self.file
@@ -185,26 +230,28 @@ class ChangeRequestFile:
             self.fetch_first = False
             await repo.fetch_change_request(cr)
         if not self.loads and not (cr.base_sha and cr.head_sha):
-            cr = await repo.get(cr.number)  # a list item (GitLab): the diff refs
+            cr = await repo.recheck(cr)  # a list item (GitLab): the diff refs
         elif self.loads:  # the change request again: a newer head is shown
-            cr = await repo.get(cr.number)
-            files = await repo.files(cr)
-            found = next((x for x in files if self.path in (x.path, x.old_path)), None)
-            if found is None:
-                raise ValueError(f"{self.path} is no longer changed in {cr.ref}")
-            f = found
+            cr = await repo.recheck(cr)
+            at = self._commits(cr)
+            if at is None or at != self._file_at:
+                files = await repo.files(cr)
+                found = next((x for x in files if self.path in (x.path, x.old_path)), None)
+                if found is None:
+                    raise ValueError(f"{self.path} is no longer changed in {cr.ref}")
+                f = found
+                self._file_at = at
         self.loads += 1
         self.cr, self.file = cr, f
-        mb = await repo.merge_base(cr)
-        missing = mb is None
-        old_b: bytes | None = None
-        new_b: bytes | None = None
-        if not missing:
-            assert mb is not None
-            if f.status != "added":
-                old_b = await repo.git.show(mb, f.old_path or f.path)
-            if f.status != "deleted":
-                new_b = await repo.git.show(cr.head_sha, f.path)
+        # Side by side: each is one or more git / CLI processes (inside WSL about a second
+        # each), one after the other they add up to most of the time to open the diff.
+        (
+            (missing, old_b, new_b),
+            (threads, pending, texts, html),
+            viewed,
+        ) = await together(
+            self._read_sides(cr, f), self._read_review(cr, f), self._read_viewed(cr, f)
+        )
         old_text, new_text, enc = decode_pair(old_b, new_b, encoding, fallback)
         if f.status == "added" and not missing:
             old_text = ""
@@ -233,20 +280,7 @@ class ChangeRequestFile:
                 if b is not None:
                     facts[k] = len(b)
         computed = fd is None and not f.binary and not missing  # too large for the host
-        # review state
-        threads = _of_file(await repo.threads(cr), f)
-        pending = await repo.pending_review(cr) if cr.is_open else None
-        viewed: ViewedState | None
-        try:
-            viewed = (await repo.viewed_files(cr)).get(f.path, "unviewed")
-        except Exception as e:  # unsupported / failed: no checkbox
-            log.info("diff view: viewed state of %s: %s", f.path, e)
-            viewed = None
-        texts = await repo.commented_lines(cr, threads)
-        checked_out = await repo.checked_out(cr)
-        old = self.data
-        html = await _render_all(threads, old.html if old is not None else {})
-        self.data = ReviewData(cr, f, threads, pending, viewed, texts, checked_out, missing, html)
+        self.data = ReviewData(cr, f, threads, pending, viewed, texts, missing, html)
         is_open = cr.is_open
         here = self.worktree_path()
         detail = self.label()
@@ -640,9 +674,10 @@ class ReviewController:
         repo, cr, f = self.repo, d.cr, d.file
 
         async def work() -> tuple[str, list[ReviewThread], PendingReview | None, dict[str, Any]]:
-            fresh = await repo.get(cr.number)
-            threads = _of_file(await repo.threads(cr), f)
-            pending = await repo.pending_review(cr) if fresh.is_open else None
+            fresh, (every, pending) = await together(repo.recheck(cr), repo.review_state(cr))
+            threads = _of_file(every, f)
+            if not fresh.is_open:
+                pending = None
             texts = await repo.commented_lines(cr, threads)
             html = await _render_all(threads, d.html)
             return fresh.head_sha, threads, pending, {"texts": texts, "html": html}
@@ -781,7 +816,7 @@ class ReviewController:
         cr, repo, mode = d.cr, self.repo, msg.get("mode")
 
         async def op() -> Any:
-            fresh = await repo.get(cr.number)
+            fresh = await repo.recheck(cr)
             if fresh.head_sha != cr.head_sha:
                 raise _HeadMoved(
                     f"{cr.ref} has new commits since this diff was loaded, so the line may not "

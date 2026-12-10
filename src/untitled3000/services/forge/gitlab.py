@@ -572,6 +572,16 @@ class GitLabRepo(ForgeRepo):
                     jobs = None  # e.g. no access to a fork's pipeline
         return parse_merge_request(mr, approvals=approvals, jobs=jobs, viewer=viewer)
 
+    async def recheck(self, cr: ChangeRequest) -> ChangeRequest:
+        """One request: no approvals, no pipeline jobs (:meth:`get` reads those in two
+        steps)."""
+        data, viewer = await asyncio.gather(
+            self._api(f"{self._mr}/{cr.number}"), self._viewer_or_none()
+        )
+        if not isinstance(data, dict):
+            raise ForgeException(f"merge request !{cr.number} not found in {self.ref.path}")
+        return parse_merge_request(cast(dict[str, Any], data), viewer=viewer)
+
     async def _viewer_or_none(self) -> str | None:
         """The viewer's login for "did I write it"; not worth failing a view for."""
         try:
@@ -664,7 +674,21 @@ class GitLabRepo(ForgeRepo):
             return []
 
     async def threads(self, cr: ChangeRequest) -> list[ReviewThread]:
-        discussions, drafts = await asyncio.gather(self._discussions(cr), self._draft_notes(cr))
+        return self._threads_of(cr, *await self._notes(cr))
+
+    async def review_state(
+        self, cr: ChangeRequest
+    ) -> tuple[list[ReviewThread], PendingReview | None]:
+        discussions, drafts = await self._notes(cr)  # the drafts are in both answers
+        pending = self._pending_of(drafts) if cr.is_open else None
+        return self._threads_of(cr, discussions, drafts), pending
+
+    async def _notes(self, cr: ChangeRequest) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        return await asyncio.gather(self._discussions(cr), self._draft_notes(cr))
+
+    def _threads_of(
+        self, cr: ChangeRequest, discussions: list[dict[str, Any]], drafts: list[dict[str, Any]]
+    ) -> list[ReviewThread]:
         viewer = self._viewer
         threads: list[ReviewThread] = []
         by_id: dict[str, int] = {}
@@ -957,7 +981,10 @@ class GitLabRepo(ForgeRepo):
     # ------------------------------------------------------------------ reviews
 
     async def pending_review(self, cr: ChangeRequest) -> PendingReview | None:
-        drafts = await self._draft_notes(cr)
+        return self._pending_of(await self._draft_notes(cr))
+
+    @staticmethod
+    def _pending_of(drafts: list[dict[str, Any]]) -> PendingReview | None:
         if not drafts:
             return None
         ids = tuple(i for i in (_int(d.get("id")) for d in drafts) if i is not None)

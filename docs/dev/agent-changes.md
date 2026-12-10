@@ -98,8 +98,12 @@ a second edit is the result of the first, not the checkpoint's content.
 ones first — that makes the range "previous ↔ this one" exact; the bytes are stored for
 this checkpoint even when the previous one holds the same, since that one can be pruned) and the files git lists as changed or untracked (they have no exact
 source otherwise; the files of a wholly untracked folder, which status lists as `dir/`, come
-from `git ls-files --others --exclude-standard -- <dir>` within the same caps; ignored files
-are not read). **Hand the prompt to the agent only after
+from one `git ls-files --others --exclude-standard -- <dir> <dir> …` within the same caps;
+ignored files are not read). The files are read several at a time, in this order and within
+these bounds (`_capture`: at most `CAPTURE_AHEAD` files beyond the byte bound are read for
+nothing), and kept while the next ones are read. `git status` runs while `rev-parse` checks
+that the repository is still the one found last time (`_fresh_status`); when it is not, the
+one there now is asked instead. **Hand the prompt to the agent only after
 `new_checkpoint` returned**: a file it changes meanwhile would be captured changed.
 
 Checkpoints of one project are **serialised** (an `asyncio.Lock` per project, FIFO, so they
@@ -430,7 +434,7 @@ raises for an I/O problem (logged; `False` / `None` / an empty result); a wrong 
 Coroutines run on the `AsyncRuntime` loop (GUI callers: `run_async` + `Dispatcher`,
 [threading](threading.md)). The model changes on one writer thread (`DaemonThreadPool(1)`,
 FIFO: notes, records and checkpoints apply in the order they were asked) under a lock;
-reading and hashing a listing's files run on 8 threads of the store's
+reading and hashing a listing's or a checkpoint's files run on 8 threads of the store's
 own, other file work on the loop's default executor, git on the loop, local history on its
 own threads. The caches of `blobs.py` belong to the loop thread. `note_changed` only queues. At exit call `wait_idle(timeout)`
 (or `await flush()`) before the runtime stops, then `shutdown()`.

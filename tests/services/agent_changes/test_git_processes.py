@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 import threading
 from collections.abc import Callable, Iterator
 from dataclasses import replace
@@ -18,7 +19,7 @@ from tests.services.git.git_helpers import commit_all, init_repo, sh, write
 from untitled3000.core import agent_changes as ac
 from untitled3000.core.paths import normalize_path
 from untitled3000.platform import IS_WINDOWS
-from untitled3000.services.agent_changes import blobs
+from untitled3000.services.agent_changes import AgentChanges, blobs
 from untitled3000.services.agent_changes import service as svc_mod
 from untitled3000.services.agent_changes.repos import RepoScan
 from untitled3000.services.git import CommandRecord, GitRunner
@@ -677,5 +678,140 @@ def test_files_are_hashed_several_at_a_time_in_order(
         assert [c.current_digest for c in cs] == [
             svc_mod._sha(f"{i}\n".encode()) for i in range(len(files))
         ]
+
+    run(go())
+
+
+def test_a_checkpoint_reads_files_at_the_same_time_within_its_bounds(
+    tmp_path: Path, proj: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    e = Env(tmp_path, proj)
+    names = [f"f{i:02}.txt" for i in range(40)]
+    reading = [0]
+    most = [0]
+    count = threading.Lock()
+    real = svc_mod._read_capped
+
+    def read(path: str, *args: Any) -> Any:
+        with count:
+            reading[0] += 1
+            most[0] = max(most[0], reading[0])
+        try:
+            if path.endswith(("f01.txt", "f02.txt")):  # later ones are done before these
+                threading.Event().wait(0.2)
+            return real(path, *args)
+        finally:
+            with count:
+                reading[0] -= 1
+
+    monkeypatch.setattr(svc_mod, "_read_capped", read)
+
+    async def go() -> None:
+        svc: AgentChanges = e.svc
+        await svc.new_checkpoint(proj)
+        for n in names:
+            (proj / n).write_bytes(n.encode() * 10)  # 70 bytes
+        noted = [proj / n for n in names[:10]]
+        svc.note_changed(proj, *noted)
+        cp = await svc.new_checkpoint(proj)
+        data = svc._data_of(cp.id)
+        assert data is not None
+        assert [Path(r.path).name for r in data.files.values()] == names[:10]
+        for n, r in zip(names, data.files.values(), strict=False):
+            assert r.pre is not None and r.pre.digest == svc_mod._sha(n.encode() * 10)
+        assert 1 < most[0] <= svc_mod.IO_THREADS
+        # the byte bound: files are kept in the order of the plan until it is reached
+        monkeypatch.setattr(svc_mod, "CAPTURE_MAX_BYTES", 200)
+        cp = await svc.new_checkpoint(proj)
+        data = svc._data_of(cp.id)
+        assert data is not None
+        assert [Path(r.path).name for r in data.files.values()] == names[:3]
+        assert svc._pending == {}
+
+    run(go())
+
+
+# ------------------------------------------------------------------ a checkpoint's git calls
+
+
+def test_the_status_runs_while_the_repository_is_found_again(
+    tmp_path: Path, proj: Path, git_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_files(proj, 2)
+    e = GitEnv(tmp_path, proj, find_repos=no_repos)
+    asked = asyncio.Event()
+    real_repo, real_status = AgentChanges._repo, AgentChanges._status
+
+    async def repo(self: AgentChanges, chain: Any, *, refresh: bool = False) -> Any:
+        got = await real_repo(self, chain, refresh=refresh)
+        if chain.items:  # the second checkpoint: not before its status was asked for
+            await asyncio.wait_for(asked.wait(), 20)
+        return got
+
+    async def status(self: AgentChanges, r: Any) -> Any:
+        asked.set()
+        return await real_status(self, r)
+
+    async def go() -> None:
+        cp = await e.svc.new_checkpoint(proj)
+        asked.clear()
+        e.commands()
+        monkeypatch.setattr(AgentChanges, "_repo", repo)
+        monkeypatch.setattr(AgentChanges, "_status", status)
+        cp2 = await e.svc.new_checkpoint(proj)
+        assert sorted(e.commands()) == ["rev-parse", "status"]
+        for c in (cp, cp2):
+            data = e.svc._data_of(c.id)
+            assert data is not None and data.git is not None and data.git.complete
+
+    with finished(e):
+        run(go())
+
+
+def test_a_repository_made_meanwhile_gives_the_facts(
+    tmp_path: Path, proj: Path, git_env: None
+) -> None:
+    init_repo(proj.parent)  # the project is a folder of it
+    write(proj / "a.txt", "A\n")
+    sh(proj.parent, "add", "proj/a.txt")
+    sh(proj.parent, "commit", "-q", "-m", "outer")
+    e = GitEnv(tmp_path, proj, find_repos=no_repos)
+
+    async def root_of(cp: ac.Checkpoint) -> str:
+        data = e.svc._data_of(cp.id)
+        assert data is not None and data.git is not None
+        return data.git.repo_root
+
+    async def go() -> None:
+        assert await root_of(await e.svc.new_checkpoint(proj)) == str(proj.parent)
+        init_repo(proj)
+        commit_all(proj, "its own now")
+        assert await root_of(await e.svc.new_checkpoint(proj)) == str(proj)
+
+    with finished(e):
+        run(go())
+
+
+def test_untracked_folders_are_listed_together(
+    tmp_path: Path, proj: Path, git_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_files(proj, 1)
+    folders = [f"new {i}" for i in range(6)] + ["żółć", "a*b" if os.name != "nt" else "a[b]"]
+    for f in folders:
+        write(proj / f / "deep" / "x.txt", f"{f}\n")
+    e = GitEnv(tmp_path, proj, find_repos=no_repos)
+
+    async def captured() -> set[str]:
+        cp = await e.svc.new_checkpoint(proj)
+        data = e.svc._data_of(cp.id)
+        assert data is not None
+        return {Path(r.path).parent.parent.name for r in data.files.values()}
+
+    async def go() -> None:
+        assert await captured() == set(folders)
+        assert e.commands() == ["rev-parse", "status", "ls-files"]
+        monkeypatch.setattr(svc_mod, "FOLDER_ARGS_CHARS", 15)  # a command line has a limit
+        assert await captured() == set(folders)
+        assert 1 < e.commands().count("ls-files") < len(folders)
 
     run(go())

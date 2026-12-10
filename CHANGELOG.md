@@ -114,6 +114,9 @@ minor versions may still change settings, commands and the plugin API.
   reputation. Linux and macOS packages are unchanged.
 
 ### Fixed
+- **Agent changes: listing many files is fast in WSL projects.** Git is started a few times
+  for a whole list instead of several times per file and listing, files are read in
+  parallel, and a checkpoint no longer reads them one by one.
 - **Agent changes: turns no longer merge.** A prompt typed while Claude Code was still
   working and sent right after the turn ended could get the same time as that turn's end and
   be paired with it wrongly (two turns shown as one). Checkpoints of a project are now taken

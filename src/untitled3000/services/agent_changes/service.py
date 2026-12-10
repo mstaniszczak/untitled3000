@@ -1062,37 +1062,57 @@ class AgentChanges:
         worktree of the project's own repository is no separate one: skipped."""
         if self._runner is None:
             return None, (), []
-        top_repo = await self._repo(chain, refresh=True)
+        known = chain.repo
+        finding = asyncio.ensure_future(self._repo(chain, refresh=True))
+
+        async def find_top() -> GitRepo | None:
+            return await finding
 
         async def outer() -> tuple[GitFacts, list[str]] | None:
-            return await self._status(top_repo) if top_repo is not None else None
+            return await self._fresh_status(known, find_top)
 
         async def inner() -> list[tuple[GitFacts, list[str]]]:
-            roots = await self._nested_roots(chain, SEARCH_BUDGET_S)
+            roots, top_repo = await asyncio.gather(
+                self._nested_roots(chain, SEARCH_BUDGET_S), find_top()
+            )
             if top_repo is not None:
                 roots = tuple(r for r in roots if not _same(r, top_repo.root))
             loop = asyncio.get_running_loop()
             deadline = loop.time() + NESTED_BUDGET_S
             gate = asyncio.Semaphore(NESTED_CONCURRENCY)
 
+            def linked(repo: GitRepo | None) -> bool:
+                """A linked worktree of the project's repository."""
+                return (
+                    repo is not None
+                    and top_repo is not None
+                    and _same(repo.common_dir, top_repo.common_dir)
+                )
+
             async def nested(root: str) -> tuple[GitFacts, list[str]] | None:
                 got: tuple[GitFacts, list[str]] | None = None
+                skip = False
+
+                async def find() -> GitRepo | None:
+                    nonlocal skip
+                    repo = await self._repo_at(chain, root, refresh=True)
+                    skip = linked(repo)
+                    return None if skip else repo
+
                 async with gate:
                     left = min(NESTED_STATUS_TIMEOUT, deadline - loop.time())
+                    before = chain.repos.get(ac.file_key(root))
+                    if linked(before):
+                        before = None
                     try:
                         async with asyncio.timeout(max(0.0, left)):
-                            repo = await self._repo_at(chain, root, refresh=True)
-                            if (
-                                repo is not None
-                                and top_repo is not None
-                                and _same(repo.common_dir, top_repo.common_dir)
-                            ):
-                                return None  # a linked worktree of the project's repository
-                            got = await self._status(repo) if repo is not None else None
+                            got = await self._fresh_status(before, find)
                     except TimeoutError:
                         log.info("agent changes: git status of %s took too long", root)
                     except Exception:
                         log.exception("agent changes: git status of %s failed", root)
+                if skip:
+                    return None
                 if got is None or not _same(got[0].repo_root, root):
                     return GitFacts(root, None, (), complete=False), []
                 return got
@@ -1100,10 +1120,37 @@ class AgentChanges:
             done = await asyncio.gather(*(nested(r) for r in roots))
             return [d for d in done if d is not None]
 
-        root_got, inner_got = await asyncio.gather(outer(), inner())
+        try:
+            root_got, inner_got = await asyncio.gather(outer(), inner())
+        finally:
+            finding.cancel()
         top = root_got[0] if root_got is not None else None
         captures = ([root_got] if root_got is not None else []) + inner_got
         return top, tuple(f for f, _ in inner_got), captures
+
+    async def _fresh_status(
+        self, known: GitRepo | None, find: Callable[[], Awaitable[GitRepo | None]]
+    ) -> tuple[GitFacts, list[str]] | None:
+        """The status of the repository ``find()`` finds now. ``known``: the one found last
+        time — its status is asked for meanwhile, and counts when it is still the one."""
+        early = asyncio.ensure_future(self._status(known)) if known is not None else None
+        try:
+            repo = await find()
+            if repo is None:
+                return None
+            if (
+                early is not None
+                and known is not None
+                and _same(repo.root, known.root)
+                and _same(repo.git_dir, known.git_dir)
+                and _same(repo.common_dir, known.common_dir)
+            ):
+                return await early
+            return await self._status(repo)
+        finally:
+            if early is not None and not early.done():
+                early.cancel()
+                await asyncio.wait([early])  # its git is gone when this returns
 
     async def _status(self, repo: GitRepo) -> tuple[GitFacts, list[str]] | None:
         """``git status`` of ``repo`` now: its facts and the paths of changed / untracked
@@ -1139,7 +1186,7 @@ class AgentChanges:
         ]
         # a wholly untracked folder is listed as "dir/": its files are captured too
         folders = [e.path for e in st.entries if e.kind == "untracked" and e.path.endswith("/")]
-        for folder in folders:
+        for some in _folder_args(folders):
             if len(capture) >= CAPTURE_MAX_FILES:
                 break
             try:
@@ -1149,11 +1196,11 @@ class AgentChanges:
                     "--others",
                     "--exclude-standard",
                     "--",
-                    ":(literal)" + folder,
+                    *(":(literal)" + folder for folder in some),
                     timeout=STATUS_TIMEOUT,
                 )
             except GitException as e:
-                log.info("agent changes: listing %s failed: %s", folder, e)
+                log.info("agent changes: listing %s failed: %s", ", ".join(some), e)
                 continue
             for raw in out.stdout.split(b"\0"):
                 if raw and len(capture) < CAPTURE_MAX_FILES:
@@ -1580,30 +1627,8 @@ class AgentChanges:
         git, nested, dirty = await self._git_facts(chain)
         fold = await self._folds(chain) if dirty else False
         plan = await self._w(lambda: self._capture_plan(chain, dirty, fold=fold))
-        max_file = self._max_file_bytes()
-
-        def read_all() -> list[bytes | _Skip | None]:
-            total = 0
-            out: list[bytes | _Skip | None] = []
-            for _key, path, _prev in plan:
-                got = _read_capped(path, max_file, root) if total < CAPTURE_MAX_BYTES else SKIP
-                if isinstance(got, bytes):
-                    total += len(got)
-                out.append(got)
-            return out
-
-        reads = await self._io(read_all)
         data = CheckpointData(cp, git, nested=nested)
-        for (key, path, _prev), got in zip(plan, reads, strict=True):
-            if isinstance(got, _Skip):
-                continue
-            if got is None:
-                pre = PreImage.absent("disk")
-            else:
-                # stored again even when an older checkpoint holds the same bytes: that one
-                # can be pruned (local history keeps one copy of equal content anyway)
-                pre = await self._store(cp, path, got, "disk")
-            data.files[key] = FileRecord(path, pre)
+        data.files.update(await self._capture(cp, [(key, path) for key, path, _ in plan]))
 
         def publish() -> None:
             try:
@@ -1626,6 +1651,42 @@ class AgentChanges:
             self._monotonic() - started,
         )
         return cp
+
+    async def _capture(
+        self, cp: Checkpoint, plan: Sequence[tuple[str, str]]
+    ) -> dict[str, FileRecord]:
+        """Read and keep the files of ``plan`` (``(key, path)``, the important ones first)
+        as ``cp``'s ``disk`` pre-images: in its order until :data:`CAPTURE_MAX_BYTES` are
+        read, several at a time, the first ones being kept while the next are read."""
+        max_file = self._max_file_bytes()
+        reads: list[asyncio.Future[bytes | _Skip | None]] = []  # of the first files
+        kept: list[tuple[str, str, asyncio.Future[PreImage] | None]] = []
+        total = 0
+        try:
+            for i, (key, path) in enumerate(plan):
+                if total >= CAPTURE_MAX_BYTES:
+                    break
+                for _, ahead in plan[len(reads) : i + CAPTURE_AHEAD]:
+                    read = partial(_read_capped, ahead, max_file, cp.project_root)
+                    reads.append(self._file_io(read))
+                got = await reads[i]
+                if isinstance(got, _Skip):
+                    continue
+                if got is None:
+                    kept.append((key, path, None))
+                    continue
+                total += len(got)
+                # stored again even when an older checkpoint holds the same bytes: that one
+                # can be pruned (local history keeps one copy of equal content anyway)
+                store = asyncio.ensure_future(self._store(cp, path, got, "disk"))
+                kept.append((key, path, store))
+            return {
+                key: FileRecord(path, PreImage.absent("disk") if store is None else await store)
+                for key, path, store in kept
+            }
+        finally:  # what is still under way: read too far ahead, or cancelled
+            for f in (*reads, *(store for _, _, store in kept if store is not None)):
+                f.cancel()
 
     async def capture_before_write(
         self,
@@ -1963,9 +2024,7 @@ class AgentChanges:
             )
 
         out = [c for c in map(row, rows) if c is not None]
-        if (
-            current is None and paths is None
-        ):  # the pane's listing (a diff tab passes the bytes it shows)
+        if current is None and paths is None:  # the pane's listing (a diff tab names its file)
             log.info(
                 "agent changes: since %s (%s)%s: %d of %d tracked files differ%s",
                 checkpoint.id,

@@ -9,32 +9,6 @@ minor versions may still change settings, commands and the plugin API.
 ## [Unreleased]
 
 ### Added
-- **Review assist: risk triage.** Every hunk of a diff tab shows a badge with its risk class
-  (api change, dependency, sensitive, logic, test) and the reasons in its tooltip, worked out
-  from the code (Python is parsed; other languages by path and words on the changed lines).
-  The Agent changes list can group the changed hunks by risk (new commands
-  `review.group_by_risk` / `review.group_by_file`, a *By file* / *By risk* switch, setting
-  `review.default_grouping`, default `"file"`); a click opens the diff at the hunk (of the shown turn's range when a turn is chosen).
-  `.untitled/project.json` takes `"review": {"critical_paths", "sensitive_calls",
-  "test_paths"}` (they only raise a hunk's risk). A heuristic: nothing is hidden because of
-  a class. Built in for non-Python files: a change in a CI workflow, Dockerfile, compose
-  file, shell / PowerShell / batch script, `.env` file, `setup.py` / `setup.cfg` /
-  `package.json` / `.npmrc` is at least "sensitive" (new setting
-  `review.default_critical_paths`, a list you can edit or set to `[]`; a machine setting, so
-  a folder you have not trusted cannot empty it), and text signals name `curl … | sh`,
-  `Invoke-Expression`, `powershell -enc`, `rm -rf` of an absolute path, unquoted secrets in
-  `.env` files, npm lifecycle scripts, `index-url`, a remote `<script src>` / `eval(` in HTML;
-  `install_requires` counts as a dependency; `.html` files and `CMakeLists.txt` are no longer
-  skipped as prose. Plugin API unchanged.
-- **Agent changes: review per turn.** The Agent changes list can show what the agent changed
-  for **one prompt** — from the checkpoint before it to the moment it stopped — instead of
-  everything since a checkpoint: *This turn* (the last complete one) and a list of turns
-  (time, terminal, start of the prompt) in the box next to **Since**; the diff tabs of a turn
-  compare the file at the turn's start with its end. A turn is read-only (Accept and Revert
-  stay with "since a checkpoint"). The pane says "This turn changed N lines in M files" and
-  quietly warns when a turn is over `review.turn_warn_lines` (new setting, default `1000`) or
-  `review.turn_warn_files` (new, default `20`); `0` = off; a hint in the status bar when a
-  turn ends over a limit. New command `review.show_last_turn`.
 - **Review assist: the groundwork.** Diff tabs can now show labels, a collapsed state,
   notes and a reviewed state on each hunk, worked out in the background while the tab is
   open (docs/user/review-assist.md); the parts that fill them in follow in this release.
@@ -45,9 +19,10 @@ minor versions may still change settings, commands and the plugin API.
   again) and is shared by every diff of the same change. New commands `review.mark_hunk`,
   `review.unmark_hunk`, `review.mark_file`, `review.clear_file`, `review.next_unreviewed`,
   `review.prev_unreviewed`, context keys `review_hunk` and `review_unreviewed`, an "N/M
-  reviewed" status bar field (diff tab keys Ctrl+K Ctrl+M / Ctrl+Shift+M mark / unmark the hunk,
-  Ctrl+K Ctrl+J / Ctrl+Shift+J go to the next / previous unreviewed one) and a non-blocking "N unreviewed hunks" note after a commit
-  (setting `review.warn_on_commit`, default `true`).
+  reviewed" status bar field (diff tab keys Ctrl+K Ctrl+M / Ctrl+K Ctrl+Shift+M mark /
+  unmark the hunk, Ctrl+K Ctrl+J / Ctrl+K Ctrl+Shift+J go to the next / previous unreviewed
+  one) and a non-blocking "N unreviewed hunks" note after a commit (setting
+  `review.warn_on_commit`, default `true`).
   Editor tabs also mark the hunks of their file (against `HEAD`) that are not reviewed: a dot
   in the gutter and a bar on the minimap, new theme key `review_unreviewed`, new setting
   `review.editor_marks` (default `true`). The marks are kept per repository / project in a
@@ -86,6 +61,33 @@ minor versions may still change settings, commands and the plugin API.
   as the agent's and local only; until then the hunk shows "Asked". The snippet of
   `review.copy_agent_instructions` mentions the tool. Plugin-visible contract: the tool's
   schema v1 (`docs/dev/review-assist.md`). Needs `review.agent_guide`.
+- **Review assist: risk triage.** Every hunk of a diff tab shows a badge with its risk class
+  (api change, dependency, sensitive, logic, test) and the reasons in its tooltip, worked out
+  from the code (Python is parsed; other languages by path and words on the changed lines).
+  The Agent changes list can group the changed hunks by risk (new commands
+  `review.group_by_risk` / `review.group_by_file`, a *By file* / *By risk* switch, setting
+  `review.default_grouping`, default `"file"`); a click opens the diff at the hunk (of the
+  shown turn's range when a turn is chosen).
+  `.untitled/project.json` takes `"review": {"critical_paths", "sensitive_calls",
+  "test_paths"}` (they only raise a hunk's risk). A heuristic: nothing is hidden because of
+  a class. Built in for non-Python files: a change in a CI workflow, Dockerfile, compose
+  file, shell / PowerShell / batch script, `.env` file, `setup.py` / `setup.cfg` /
+  `package.json` / `.npmrc` is at least "sensitive" (new setting
+  `review.default_critical_paths`, a list you can edit or set to `[]`; a machine setting, so
+  a folder you have not trusted cannot empty it), and text signals name `curl … | sh`,
+  `Invoke-Expression`, `powershell -enc`, `rm -rf` of an absolute path, unquoted secrets in
+  `.env` files, npm lifecycle scripts, `index-url`, a remote `<script src>` / `eval(` in HTML;
+  `install_requires` counts as a dependency; `.html` files and `CMakeLists.txt` are no longer
+  skipped as prose. Plugin API unchanged.
+- **Agent changes: review per turn.** The Agent changes list can show what the agent changed
+  for **one prompt** — from the checkpoint before it to the moment it stopped — instead of
+  everything since a checkpoint: *This turn* (the last complete one) and a list of turns
+  (time, terminal, start of the prompt) in the box next to **Since**; the diff tabs of a turn
+  compare the file at the turn's start with its end. A turn is read-only (Accept and Revert
+  stay with "since a checkpoint"). The pane says "This turn changed N lines in M files" and
+  quietly warns when a turn is over `review.turn_warn_lines` (new setting, default `1000`) or
+  `review.turn_warn_files` (new, default `20`); `0` = off; a hint in the status bar when a
+  turn ends over a limit. New command `review.show_last_turn`.
 - **TypeScript / JavaScript language server.** `.js`, `.jsx`, `.ts`, `.tsx` (and `.mjs`,
   `.cjs`, `.mts`, `.cts`) files now start TypeScript 7's own server (`tsc --lsp --stdio`,
   built-in server `typescript` in `lsp.servers`), found in the project's `node_modules/.bin`

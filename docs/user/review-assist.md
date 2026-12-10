@@ -264,6 +264,11 @@ can hand you a **guide** to its work: a summary, the files or line ranges to rea
   and its tour apply, and the pane says how many lines and files the turn changed and warns
   when a turn is unusually big (`review.turn_warn_lines`, `review.turn_warn_files`; `0` =
   off). See [Agent changes](agent-changes.md#one-turn-at-a-time).
+- **Per window.** A guide (and a question you asked) belongs to the window whose terminal
+  sent it: two windows on the same project, each with its own Claude Code, keep their own
+  tour and their own answers, and closing one terminal drops only its guides. The notes
+  still show on the hunks of a diff tab in any window. Guides and questions are kept in
+  memory only: they are gone when you close the editor.
 - **Guide text is only taken** when every path in it is inside the project; otherwise the
   agent is told what was wrong and may try again.
 

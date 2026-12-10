@@ -151,7 +151,16 @@ class AnnotationChannel:
             "others": loaded.others,
         }
 
+        later = loaded.others_later
+
         async def make() -> DiffFacts:
+            if later is not None and not args["others"]:
+                # the other files of the change (code moved across files): only the
+                # annotations need them, so they are read now, not before the diff is shown
+                try:
+                    args["others"] = await later()
+                except Exception:
+                    log.debug("review annotations: the other files not read", exc_info=True)
             return await asyncio.to_thread(lambda: facts_of(doc, **args))
 
         self._job(run, FACTS, make(), lambda facts: self._facts_ready(run, facts))

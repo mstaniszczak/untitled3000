@@ -3,7 +3,8 @@
  * Host → page: u3k.onMessage({type: "state", checkpoints: [{id, text}], checkpoint, turns:
  * [{id, text}] (one turn each; "turn:last" first), choice (the select's value), counter:
  * {text, warning} | null (what the turn changed), rows:
- * [{path, rel, kind, added, removed, revertible, state, failed}], selected, notes, busy,
+ * [{path, rel, kind, added, removed, revertible, pending, state, failed}] (pending: the counts are
+ * still being looked up), selected, notes, busy,
  * loaded, enabled: {action: bool}, empty, tour: {summary, attention, steps: [{rel, line, text}],
  * current} | null, grouping: "file" | "risk", risk: {busy, gen, note, groups: [{kind, title, count,
  * more, items: [{i, rel, start, end, side, reason}]}]}}); the tour is the agent's review guide; page → host: u3k.post({type: select | open |
@@ -16,6 +17,11 @@
   var state = null;
   var selected = null;
   var shown = null; // the rows in the table, as JSON (null: no table)
+  var shownKeys = null; // their paths and kinds, as JSON: the table's shape
+  var shownRows = []; // each row's JSON, for the in-place update
+  var shownCp = null; // the chooser's options, as JSON, and the value it was given
+  var shownChoice = null;
+  var shownTour = null; // the tour, as JSON
 
   function $(id) {
     return document.getElementById(id);
@@ -33,12 +39,13 @@
   }
 
   function select(path, tell) {
+    var moved = tell || path !== selected; // else the user may have scrolled away from it
     selected = path;
     var rows = document.querySelectorAll("table.files tr");
     for (var i = 0; i < rows.length; i++) {
       var on = rows[i].getAttribute("data-path") === path;
       rows[i].classList.toggle("sel", on);
-      if (on) rows[i].scrollIntoView({ block: "nearest" });
+      if (on && moved) rows[i].scrollIntoView({ block: "nearest" });
     }
     if (tell) post({ type: "select", path: path });
   }
@@ -111,34 +118,12 @@
     for (var gi = 0; gi < gb.length; gi++) {
       gb[gi].setAttribute("aria-pressed", String(gb[gi].getAttribute("data-group") === (s.grouping || "file")));
     }
-    renderTour(s.tour || null);
-    var cp = $("cp");
-    cp.textContent = "";
-    var choice = s.choice || s.checkpoint;
-    var turns = s.turns || [];
-    function addOptions(parent, list, prefix) {
-      list.forEach(function (c) {
-        var o = el("option", "", prefix + c.text);
-        o.value = c.id;
-        if (c.id === choice) o.selected = true;
-        parent.appendChild(o);
-      });
+    var tourKey = JSON.stringify(s.tour || null);
+    if (tourKey !== shownTour) {
+      shownTour = tourKey;
+      renderTour(s.tour || null);
     }
-    document.querySelector('label[for="cp"]').textContent = turns.length ? "Show" : "Since";
-    if (turns.length) {
-      // two groups: "since" a checkpoint (up to now) and one turn (its two checkpoints)
-      var since = el("optgroup");
-      since.label = "Since a checkpoint";
-      addOptions(since, s.checkpoints || [], "");
-      var one = el("optgroup");
-      one.label = "One turn";
-      addOptions(one, turns, "");
-      cp.appendChild(since);
-      cp.appendChild(one);
-    } else {
-      addOptions(cp, s.checkpoints || [], "");
-    }
-    cp.disabled = !(s.checkpoints || []).length || !!s.busy;
+    renderChooser(s);
     var counter = s.counter || null;
     $("counter").textContent = counter ? counter.text : "";
     var rows = s.rows || [];
@@ -169,32 +154,104 @@
       select(s.selected, false);
       return;
     }
+    var keys = JSON.stringify(
+      rows.map(function (r) {
+        return [r.path, r.kind];
+      })
+    );
+    var table = list.querySelector("table.files");
+    if (rows.length && table && keys === shownKeys) {
+      // the same files, other numbers (counts that came in later, a failure): the cells are
+      // updated where they are, so the scroll position, the selection and a click in
+      // progress do not move
+      shown = key;
+      var trs = table.querySelectorAll("tr");
+      rows.forEach(function (r, i) {
+        var j = JSON.stringify(r);
+        if (j === shownRows[i]) return;
+        shownRows[i] = j;
+        fillCells(trs[i], r);
+      });
+      select(s.selected, false);
+      return;
+    }
     shown = rows.length ? key : null;
+    shownKeys = rows.length ? keys : null;
+    shownRows = rows.map(function (r) {
+      return JSON.stringify(r);
+    });
+    var scroll = list.scrollTop;
     list.textContent = "";
     if (!rows.length) {
       if (s.empty) list.appendChild(el("div", "notice", s.empty));
       else if (!s.loaded && s.checkpoint) list.appendChild(el("div", "notice", "Loading…"));
       return;
     }
-    var table = el("table", "files");
+    table = el("table", "files");
     rows.forEach(function (r) {
       var tr = el("tr");
       tr.setAttribute("data-path", r.path);
       tr.title = r.path;
-      tr.appendChild(el("td", "path", r.rel));
-      tr.appendChild(el("td", "k-" + r.kind, r.kind));
-      var n = el("td");
-      if (r.added != null) {
-        n.appendChild(el("span", "n-add", "+" + r.added));
-        n.appendChild(document.createTextNode(" "));
-        n.appendChild(el("span", "n-del", "-" + r.removed));
-      }
-      tr.appendChild(n);
-      tr.appendChild(el("td", "state" + (r.failed ? " failed" : ""), r.state || ""));
+      fillCells(tr, r);
       table.appendChild(tr);
     });
     list.appendChild(table);
+    list.scrollTop = scroll;
     select(s.selected, false);
+  }
+
+  // the checkpoint / turn chooser: built again only when its options changed — a state comes
+  // every moment while counts arrive, and a rebuild would close an open drop-down
+  function renderChooser(s) {
+    var cp = $("cp");
+    cp.disabled = !(s.checkpoints || []).length || !!s.busy;
+    var choice = s.choice || s.checkpoint;
+    var turns = s.turns || [];
+    var key = JSON.stringify([s.checkpoints || [], turns, choice]);
+    if (key === shownCp && cp.value === shownChoice) return;
+    shownCp = key;
+    cp.textContent = "";
+    function addOptions(parent, list, prefix) {
+      list.forEach(function (c) {
+        var o = el("option", "", prefix + c.text);
+        o.value = c.id;
+        if (c.id === choice) o.selected = true;
+        parent.appendChild(o);
+      });
+    }
+    document.querySelector('label[for="cp"]').textContent = turns.length ? "Show" : "Since";
+    if (turns.length) {
+      // two groups: "since" a checkpoint (up to now) and one turn (its two checkpoints)
+      var since = el("optgroup");
+      since.label = "Since a checkpoint";
+      addOptions(since, s.checkpoints || [], "");
+      var one = el("optgroup");
+      one.label = "One turn";
+      addOptions(one, turns, "");
+      cp.appendChild(since);
+      cp.appendChild(one);
+    } else {
+      addOptions(cp, s.checkpoints || [], "");
+    }
+    shownChoice = cp.value;
+  }
+
+  // the cells of a row: path, kind, +/- lines ("…" while they are looked up), state
+  function fillCells(tr, r) {
+    tr.textContent = "";
+    tr.appendChild(el("td", "path", r.rel));
+    tr.appendChild(el("td", "k-" + r.kind, r.kind));
+    var n = el("td");
+    if (r.added != null) {
+      n.appendChild(el("span", "n-add", "+" + r.added));
+      n.appendChild(document.createTextNode(" "));
+      n.appendChild(el("span", "n-del", "-" + r.removed));
+    } else if (r.pending) {
+      n.appendChild(el("span", "n-wait", "…"));
+      n.title = "counting the changed lines";
+    }
+    tr.appendChild(n);
+    tr.appendChild(el("td", "state" + (r.failed ? " failed" : ""), r.state || ""));
   }
 
   function rowOf(e) {

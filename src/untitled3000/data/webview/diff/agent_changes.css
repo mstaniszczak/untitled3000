@@ -46,6 +46,9 @@ table.files tr.sel {
 .n-del {
   color: var(--dv-error);
 }
+.n-wait {
+  opacity: 0.6;
+}
 td.state {
   color: var(--dv-warning);
 }

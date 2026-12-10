@@ -305,10 +305,12 @@ Blank lines count as lines (adding or removing one is not cosmetic). Never for a
 language id for the trailing-whitespace cases.
 
 **Other files** (`DiffFacts.others`): the Agent changes diff source (`ui/diffview/agent.py`)
-of a Python file reads, off the GUI thread at each load, the checkpoint and current texts of
-the other changed Python files of its checkpoint (`OTHER_FILES` 20, `OTHER_BYTES` 1 MB; a
-file whose checkpoint content is unknown is left out) into `Loaded.others`; the channel
-passes them to `facts_of`. Other sources leave it empty (moves within a file only).
+of a Python file reads, after the diff is shown, the checkpoint and current texts of the
+other changed Python files of the pane's listing (`AgentDiff.listed`, set by
+`AgentReview.sync_listed`; none when the list shows another range; `OTHER_FILES` 20,
+`OTHER_BYTES` 1 MB; a file whose checkpoint content is unknown is left out). `load` returns
+`Loaded.others_later`, an async callable the channel awaits in the facts job, so the diff
+never waits for these reads. Other sources leave it empty (moves within a file only).
 
 **Adding a language** (`core/semantic_diff/registry.py`): an analyzer is an object with
 `analyze(facts, options, *, cancel=None) -> tuple[Verdict, ...]` — pure, no I/O, calling
@@ -343,7 +345,7 @@ User side: [review-assist](../user/review-assist.md#risk-triage). Layers:
 | `core/review/risk.py` | The rules, pure: `classify(facts, path=, verdicts=, rules=, first_party=, default_critical=, old_side=, new_side=)` -> `Risk(hunk, kind, reasons)`; `scan_python` (one side's defs, call / import / literal events with line spans, cached by the caller), `Rules` / `rules_from`, `path_matches`, `KINDS`, `TITLES`. |
 | `core/review/triage.py` | `HunkRef`, `refs_of`, `build(refs, cap)`: the groups for the pane (class order, `MAX_LISTED` 200, "N more"). |
 | `services/review/risk.py` | `RiskProvider` (`annotate`, and `risks(facts, stop)` that the pane calls too), `ContextSource` (the project's rules from `.untitled/project.json`, cached by its mtime / size, plus first-party module names, 30 s), a digest-keyed LRU of scanned sides. |
-| `ui/agent_changes/risk.py` | `triage` (coroutine: reads each listed file's two texts, `facts_of`, `RiskProvider.risks`) and `RiskView` (mode, state added to the page's, the click). |
+| `ui/agent_changes/risk.py` | `triage` (coroutine: reads each listed file's two texts, 8 files at a time, `facts_of`, `RiskProvider.risks`; single-flight) and `RiskView` (mode, state added to the page's, the click). |
 
 **Classes** (a contract: ids, order, badge kinds `risk-<class>`): `api`, `dependency`,
 `sensitive`, `logic`, `test`, `cosmetic`. The first matching class wins, with these rules:

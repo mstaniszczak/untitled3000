@@ -154,12 +154,26 @@ class Scenario:
         return {r.rel: r.kind for r in self.rv.model.rows}
 
     def wait_listed(self, want: dict[str, str], timeout: float = 20) -> None:
-        """The model lists exactly ``want`` (rel → kind) and no action runs — and so does
-        the page, when the list is in view."""
-        ok = pump(lambda: self.listed() == want and self.rv.model.busy == "", timeout)
+        """The model lists exactly ``want`` (rel → kind), the counts of every row are in
+        (they arrive after the rows) and no action runs — and so does the page, when the
+        list is in view."""
+        ok = pump(
+            lambda: (
+                self.listed() == want
+                and self.rv.model.busy == ""
+                and not any(r.pending for r in self.rv.model.rows)
+            ),
+            timeout,
+        )
         assert ok, f"listed {self.listed()} (busy {self.rv.model.busy!r}), wanted {want}"
         if self._list is not None and self.rv.tab.shown():
-            self._list.until(ROWS, lambda rows: {r["rel"]: r["kind"] for r in rows} == want)
+            self._list.until(
+                ROWS,
+                lambda rows: (
+                    {r["rel"]: r["kind"] for r in rows} == want
+                    and all(r["counts"] != "…" for r in rows)
+                ),
+            )
 
     def rows(self) -> list[dict[str, Any]]:
         return list(self.show_list().probe(ROWS))

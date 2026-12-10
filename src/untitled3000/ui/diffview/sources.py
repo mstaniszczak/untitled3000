@@ -21,6 +21,7 @@ passes on to ``diffdoc.from_hunks``. Nothing here imports wx.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
@@ -100,6 +101,9 @@ class Loaded:
     #: other files of the same change with both sides, for the review assist's providers
     #: (``DiffFacts.others``: code moved across files); empty: none / unknown
     others: tuple[FileTexts, ...] = ()
+    #: the same, when reading them takes time: awaited off the GUI thread by the annotation
+    #: channel after the diff is shown (used when ``others`` is empty)
+    others_later: Callable[[], Awaitable[tuple[FileTexts, ...]]] | None = None
 
 
 class DiffSource(Protocol):

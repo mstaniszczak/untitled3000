@@ -28,7 +28,9 @@ failures to the pane (one line per file, no dialog per file).
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -38,6 +40,7 @@ from untitled3000.core import history_ui
 from untitled3000.core.async_bridge import run_async
 from untitled3000.core.paths import path_key
 from untitled3000.ui.agent_changes import work
+from untitled3000.ui.agent_changes.flight import Cancellable, SingleFlight
 from untitled3000.ui.agent_changes.pane import PANE, AgentChangesPane
 from untitled3000.ui.agent_changes.risk import RiskView
 
@@ -75,16 +78,20 @@ class AgentReview:
         self.changeset: ChangeSet | None = None
         self.by_key: dict[str, Change] = {}
         self._timer: Any = None
-        self._gen = 0
+        #: the one listing job (``flight.py``): scan, rows at once, then the counts in batches
+        self._listing = SingleFlight()
+        #: line counts by content, shared by the listing and the turn counter (``work``)
+        self.count_cache = work.CountCache()
+        self._counted_fallback = ""  # the fallback encoding the shown counts were made with
         self._dirty = True
         #: the agent's review guide shown as the tour: its id and the current step
         self._tour_guide = 0
         self.tour_index: int | None = None
         #: the "by risk" grouping of the list (``risk.py``)
         self.risk = RiskView(self)
-        #: review per turn: the counting job's generation, the turns already warned about
-        #: in the status bar, and a ``review.show_last_turn`` waiting for the first listing
-        self._count_gen = 0
+        #: review per turn: the counting job (single-flight), the turns already warned
+        #: about in the status bar, and a ``review.show_last_turn`` waiting for the first listing
+        self._counting = SingleFlight()
         self._warned: set[str] = set()
         self._want_turn = False
 
@@ -291,12 +298,17 @@ class AgentReview:
         self.model = ar.PaneModel(root=str(root) if root is not None else None)
         self.changeset, self.by_key = None, {}
         self.risk.reset()
+        self._listing.cancel()
+        self._counting.cancel()
         self._dirty = True
         if self.is_shown() or self.label_shown():
             self.push()
             self.request_refresh(0)
 
     def refresh_now(self) -> None:
+        """List again. One listing runs at a time (``flight.py``): a refresh asked while it
+        runs for the same question — project, checkpoint choice, turn — runs once after it;
+        another question cancels it and starts at once."""
         self._timer = None
         if not self.frame:
             return
@@ -304,66 +316,159 @@ class AgentReview:
         self.model.root = str(root) if root is not None else None
         self.model.enabled = self.hooks.enabled()
         if root is None:
+            self._listing.cancel()
             self.push()
             return
-        self._gen += 1
-        gen = self._gen
-        store, chosen, fallback = self.store, self.model.selected_cp, self.fallback()
-        turn = self.model.selected_turn
         # a project without tree events: look for changed files first (noted before listing)
         # — not for the number in the tab's label alone: when the list itself is shown
         full = self.is_shown()
         self._unscanned = not full
-        scan = self.hooks.unwatched_scan(root) if full else None
+        key = (*self._question(), full)
+        self._listing.ask(key, lambda token: self._launch_listing(token, root, key, full))
 
-        async def listing() -> tuple[work.ScanOutcome | None, Any]:
-            outcome: work.ScanOutcome | None = None
+    def _question(self) -> tuple[str | None, str | None, str | None]:
+        """What the list is asked now: the project, the chosen checkpoint, the chosen turn."""
+        root = self.frame.project_root if self.frame else None
+        return (
+            path_key(root) if root is not None else None,
+            self.model.selected_cp,
+            self.model.selected_turn,
+        )
+
+    def _launch_listing(
+        self, token: int, root: Path, key: tuple[Any, ...], full: bool
+    ) -> Cancellable:
+        store, fallback, cache = self.store, self.fallback(), self.count_cache
+        chosen, turn = key[1], key[2]
+        scan = self.hooks.unwatched_scan(root) if full else None
+        post = self.app.dispatcher.post
+
+        async def listing() -> None:
             if scan is not None:
                 try:
                     outcome = await work.scan_and_note(store, root, scan)
                 except Exception:
                     log.exception("agent changes: looking for changed files failed")
-            return outcome, await work.list_rows(store, root, chosen, fallback, turn)
+                else:
+                    # applied whatever happens to the listing: it names its checkpoint
+                    post(lambda: self.hooks.scanned(outcome))
+            cps, cs, rows = await work.list_changes(
+                store, root, chosen, turn, fallback=fallback, cache=cache
+            )
+            post(lambda: self._listed(token, key, cps, cs, rows, fallback))
+            todo = [c for c, r in zip(cs.changes if cs else (), rows, strict=False) if r.pending]
+            if todo:
+                text = str(root)
+                await work.count_changes(
+                    store,
+                    todo,
+                    fallback,
+                    cache,
+                    on_batch=lambda done: post(lambda: self._counted(token, text, done)),
+                )
 
-        def listed(result: Any) -> None:
-            outcome, (cps, cs, rows) = result
-            if outcome is not None:
-                self.hooks.scanned(outcome)
-            if gen != self._gen or not self.frame:
-                return
-            self.model.set_checkpoints(cps)
-            self.model.set_rows(
-                rows,
-                truncated=bool(cs and cs.truncated),
-                history_enabled=cs.history_enabled if cs else self.store.history_enabled,
-            )
-            cp = self.model.checkpoint
-            until = self.model.until
-            self.model.scan_incomplete = cp is not None and ar.scan_incomplete(
-                cps, cp.id, self.hooks.scan_cut, until.id if until is not None else None
-            )
-            self.changeset = cs
-            self.by_key = {path_key(c.path): c for c in (cs.changes if cs else ())}
-            if cps:
-                self.hooks.known[path_key(root)] = True
-            log.info(
-                "agent changes: the pane shows %d files since %s (%d checkpoints%s)",
-                len(rows),
-                cp.id if cp is not None else "no checkpoint",
-                len(cps),
-                "" if chosen else ", the default start",
-            )
-            self.push()
-            self.risk.refresh()
-            self._turn_listed()
-
-        run_async(
+        return run_async(
             self.app.runtime,
             self.app.dispatcher,
-            listing(),
-            on_done=listed,
-            on_error=self._failed("listing the changes"),
+            self._ending(listing, lambda: self._listing_ended(token, None)),
+            on_done=lambda _none: self._listing_ended(token, None),
+            on_error=lambda exc: self._listing_ended(token, exc),
         )
+
+    async def _ending[T](self, job: Callable[[], Awaitable[T]], cancelled: Callable[[], None]) -> T:
+        """``job()``, with ``cancelled`` called (GUI thread) when it is cancelled: ``run_async``
+        calls nothing back then, and a job cancelled by anything but its own
+        ``SingleFlight`` (which drops the call) would count as running for ever."""
+        try:
+            return await job()
+        except asyncio.CancelledError:
+            self.app.dispatcher.post(cancelled)
+            raise
+
+    def _listing_ended(self, token: int, exc: BaseException | None) -> None:
+        live, again = self._listing.finish(token)
+        if not live or not self.frame:
+            return
+        if exc is not None:
+            self._failed("listing the changes")(exc)
+        if again:
+            self.refresh_now()  # the next listing counts the turn when it ends
+        else:
+            self._count_if_needed()
+
+    def _listed(
+        self,
+        token: int,
+        key: tuple[Any, ...],
+        cps: list[Checkpoint],
+        cs: ChangeSet | None,
+        rows: list[ar.FileRow],
+        fallback: str,
+    ) -> None:
+        """The rows of a listing (GUI thread): shown when it answers what is asked now."""
+        if not self.frame or not self._listing.live(token):
+            return
+        if key[:3] != self._question():
+            # the choice moved without a refresh: this one is for the old question
+            self._listing.cancel()
+            self.request_refresh(0)
+            return
+        root = self.frame.project_root
+        assert root is not None
+        rows = self._carry_over(rows, cs, fallback)
+        self._counted_fallback = fallback
+        chosen = key[1]
+        self.model.set_checkpoints(cps)
+        self.model.set_rows(
+            rows,
+            truncated=bool(cs and cs.truncated),
+            history_enabled=cs.history_enabled if cs else self.store.history_enabled,
+        )
+        cp = self.model.checkpoint
+        until = self.model.until
+        self.model.scan_incomplete = cp is not None and ar.scan_incomplete(
+            cps, cp.id, self.hooks.scan_cut, until.id if until is not None else None
+        )
+        self.changeset = cs
+        self.by_key = {path_key(c.path): c for c in (cs.changes if cs else ())}
+        if cps:
+            self.hooks.known[path_key(root)] = True
+        log.info(
+            "agent changes: the pane shows %d files since %s (%d checkpoints%s)",
+            len(rows),
+            cp.id if cp is not None else "no checkpoint",
+            len(cps),
+            "" if chosen else ", the default start",
+        )
+        self.push()
+        self.risk.refresh()
+        self._turn_listed()
+
+    def _carry_over(
+        self, rows: list[ar.FileRow], cs: ChangeSet | None, fallback: str
+    ) -> list[ar.FileRow]:
+        """A pending row of a file that did not change since the list on screen was made
+        keeps the counts that list had (no "..." again for a file nothing happened to)."""
+        if cs is None or fallback != self._counted_fallback:
+            return rows
+        old = {path_key(r.path): r for r in self.model.rows if not r.pending}
+        if not old:
+            return rows
+        out: list[ar.FileRow] = []
+        for row, change in zip(rows, cs.changes, strict=True):
+            key = path_key(row.path)
+            if row.pending and key in old and self.by_key.get(key) == change:
+                row = old[key]
+            out.append(row)
+        return out
+
+    def _counted(self, token: int, root: str, done: list[tuple[Change, work.Counted]]) -> None:
+        """A batch of counts arrived (GUI thread): the rows get them, nothing else moves."""
+        if not self.frame or not self._listing.live(token):
+            return
+        rows = {path_key(c.path): work.counted_row(c, root, counted) for c, counted in done}
+        if self.model.update_rows(rows):
+            self.push()
 
     def push(self) -> None:
         if not self.frame:
@@ -399,8 +504,24 @@ class AgentReview:
         from untitled3000.ui import diffview
 
         for tab in diffview.tabs(self.frame):
-            if getattr(tab.controller.source, "kind", "") == "agent":
+            src: Any = tab.controller.source
+            if getattr(src, "kind", "") == "agent":
+                self.sync_listed(src)
                 tab.controller.refresh(keep=True)
+
+    def sync_listed(self, source: AgentDiff) -> None:
+        """Give an agent diff tab the changes of the listing it belongs to (the other files
+        of its range: code moved across files), so it asks the store for its own file only.
+        None when the list shows another range."""
+        cs = self.changeset
+        same = (
+            cs is not None
+            and cs.checkpoint is not None
+            and cs.checkpoint.id == source.checkpoint.id
+            and (cs.until.id if cs.until is not None else None)
+            == (source.until.id if source.until is not None else None)
+        )
+        source.listed = tuple(cs.changes) if same and cs is not None else ()
 
     # -- the page ---------------------------------------------------------------------------
     def page_command(self, data: Any, view: AgentChangesPane | None = None) -> None:
@@ -476,6 +597,7 @@ class AgentReview:
         elif name == "new_checkpoint":
             self.new_checkpoint()
         elif name == "refresh":
+            self._listing.cancel()  # start over, whatever the running one waits for
             self.model.loaded = False
             self.model.set_turn_stats(None, None)  # count the turn again too
             self.refresh_now()
@@ -540,17 +662,17 @@ class AgentReview:
             lambda: self.request_refresh(0) if self.frame else None
         )
         source.sync_buffer()
+        self.sync_listed(source)
         for tab in diffview.tabs(frame):
             other: Any = tab.controller.source
             if other.key == source.key and isinstance(other, AgentDiff):
                 other.sync_buffer()
+                self.sync_listed(other)
         reveal = (reveal_side, reveal_line) if reveal_line else None
         diffview.open_source(frame, source, None, reveal=reveal)
 
     async def _ask_async(self, question: str) -> bool:
         """A yes / no question from the runtime (the diff source), answered on the GUI."""
-        import asyncio
-
         loop = asyncio.get_running_loop()
         fut: asyncio.Future[bool] = loop.create_future()
 
@@ -885,12 +1007,15 @@ class AgentReview:
         )
 
     def _turn_listed(self) -> None:
-        """After a listing: the counter has the numbers of the turn it is about, or they are
-        counted (off the GUI thread); a ``review.show_last_turn`` waiting for turns answers."""
+        """After a listing: a ``review.show_last_turn`` waiting for turns answers."""
         if self._want_turn:
             self._want_turn = False
             if not self.model.turns:
                 self.frame.set_status_message(at.NO_TURN)
+
+    def _count_if_needed(self) -> None:
+        """After a listing has ended (its counts came, the cache is warm): the counter has
+        the numbers of the turn it is about, or they are counted (off the GUI thread)."""
         if self.model.turns and not self.model.stats_current():
             self.count_turn()
 
@@ -907,34 +1032,51 @@ class AgentReview:
         if not (lines or files or self.is_shown() or self.label_shown()):
             return  # nothing to say and nobody looking
         which = self.model.selected_turn or "last"
+        key = (path_key(root), which)
+        self._counting.ask(key, lambda token: self._launch_count(token, root, which))
+
+    def _launch_count(self, token: int, root: Path, which: str) -> Cancellable:
         known = self.model.stats_for if self.model.stats_current() else None
-        self._count_gen += 1
-        gen = self._count_gen
-        store, fallback = self.store, self.fallback()
+        store, fallback, cache = self.store, self.fallback(), self.count_cache
 
         async def job() -> tuple[at.Turn | None, at.TurnStats | None]:
             turn = at.pick(at.pair_turns(await store.checkpoints(root)), which)
             if turn is not None and known == (turn.start.id, turn.end.id):
                 return turn, None  # counted already
-            return await work.turn_stats(store, root, which, fallback)
+            return await work.turn_stats(store, root, which, fallback, cache)
 
-        def done(result: tuple[at.Turn | None, at.TurnStats | None]) -> None:
-            turn, stats = result
-            if gen != self._count_gen or not self.frame or turn is None:
-                return
+        return run_async(
+            self.app.runtime,
+            self.app.dispatcher,
+            self._ending(job, lambda: self._counted_turn(token, which, (None, None))),
+            on_done=lambda result: self._counted_turn(token, which, result),
+            on_error=lambda exc: self._count_failed(token, exc),
+        )
+
+    def _counted_turn(
+        self, token: int, which: str, result: tuple[at.Turn | None, at.TurnStats | None]
+    ) -> None:
+        live, again = self._counting.finish(token)
+        if not live or not self.frame:
+            return
+        turn, stats = result
+        current = self.model.selected_turn or "last"
+        if turn is not None and current == which:
             if stats is not None:
                 self.model.set_turn_stats(turn, stats)
                 if which == "last":
                     self._warn(turn, stats)
             self.push()
+        if again or current != which:
+            self.count_turn()
 
-        run_async(
-            self.app.runtime,
-            self.app.dispatcher,
-            job(),
-            on_done=done,
-            on_error=self._failed("counting the turn"),
-        )
+    def _count_failed(self, token: int, exc: BaseException) -> None:
+        live, again = self._counting.finish(token)
+        if not live or not self.frame:
+            return
+        self._failed("counting the turn")(exc)
+        if again:
+            self.count_turn()
 
     def _warn(self, turn: at.Turn, stats: at.TurnStats) -> None:
         """The status bar's hint for a last turn over a limit — once per turn."""

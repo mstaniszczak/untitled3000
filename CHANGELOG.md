@@ -114,6 +114,15 @@ minor versions may still change settings, commands and the plugin API.
   reputation. Linux and macOS packages are unchanged.
 
 ### Fixed
+- **Agent changes: fast lists and diffs in WSL projects.** Git is started a few times for a
+  whole list instead of several times per file; the list shows its files at once and the +/-
+  counts come in after it (Revert is offered once they are there); a new listing no longer
+  throws away the one before it, so the list stays up to date while the agent works; a diff
+  looks at its own file only. Checkpoints and *Revert All* are faster too.
+- **Code review: a pull / merge request's diff opens faster**, most of all in WSL projects:
+  what it needs from git and from `gh` / `glab` is asked for side by side instead of one
+  command after the other, and some of it no longer at all.
+- The status bar no longer raises an error when the mouse moves over it.
 - **Agent changes: turns no longer merge.** A prompt typed while Claude Code was still
   working and sent right after the turn ended could get the same time as that turn's end and
   be paired with it wrongly (two turns shown as one). Checkpoints of a project are now taken

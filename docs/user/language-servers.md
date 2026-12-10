@@ -35,8 +35,8 @@ npm install --save-dev typescript
 
 The editor looks for `tsc` in the project's `node_modules/.bin` first (only in a trusted
 folder), then on `PATH`. Without it the status bar says **`typescript not installed`** and the
-status message shows the npm command; a `tsc` older than 7 has no language server and is
-reported the same way (with the version found). Project options come from `tsconfig.json` /
+status message shows the npm command; a `tsc` older than 7 has no language server, and the status
+bar says **`typescript: tsc older than 7`** (the message has the version found). Project options come from `tsconfig.json` /
 `jsconfig.json` (set `"allowJs": true, "checkJs": true` to get problems in `.js` files).
 
 For a project on **TypeScript 6**, or one that needs tsserver plugins (Vue, Svelte), which
@@ -100,6 +100,12 @@ server. A plugin that answers slowly does not hold the list up: its items join i
 they come, and a question still open is dropped when you leave the word, switch tabs or
 press Esc. `lsp.auto_complete: false` keeps them, like the server's, to Ctrl+Space and
 trigger characters.
+
+**How a server reports problems.** Most servers push them when they have them. A server
+that supports the newer *pull* model (LSP 3.17) is asked by the editor after a file opens,
+shortly after you stop typing and after a save; its problems appear in the same places. The
+editor offers both, so a server that can do both chooses: **ruff** pulls, **basedpyright**
+still pushes. Nothing to set up.
 
 **Plugins report problems too** — a linter, a database that rejected a query: their
 problems look and behave like the language server's (squiggles, the gutter dot, the hover

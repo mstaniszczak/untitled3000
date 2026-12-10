@@ -484,6 +484,8 @@ Find in Files and the file index always skip ignored files.
 - [Editing](editing.md) — multiple selections and carets, find/replace, Markdown preview
 - [Code intelligence](language-servers.md) — completion, go to definition, rename, problems
 - [Git](git.md), [Debugging](debugging.md), [MicroPython](micropython.md)
+- [Agent changes](agent-changes.md) and [Review assist](review-assist.md) — review what Claude
+  Code changed: folded formatting changes, reviewed marks, notes on hunks
 - [Key bindings](keybindings.md) and [Settings](settings.md) — make it yours
 - [Command reference](reference/commands.md) · Help → Documentation shows all of this inside
   the editor

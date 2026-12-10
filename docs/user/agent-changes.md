@@ -48,6 +48,9 @@ may also hold hooks back until you trust the folder (its first-run question). Wi
 are found the slower ways described under Limits. The setting applies to Claude Code
 terminals started after the change.
 
+Checkpoints of one project are taken one after another, in the order they were asked for,
+so two prompts in quick succession never end up as one turn.
+
 The newest 100 checkpoints per project are kept (`agent_changes.keep_checkpoints`); a
 turn takes two, so a Claude Code session of more than about 50 turns loses its oldest
 turns from the list (accept or revert what you reviewed before that). The
@@ -221,8 +224,9 @@ status bar.
   hooks) and whenever the pane refreshes (so a file changed by a shell command shows up
   when the turn ends, or on **Refresh**). The search at the end of a turn belongs to that
   turn: a message you typed while Claude Code was working, which it sends right when the
-  turn ends, waits for it (usually a few seconds), so each turn lists only its own
-  files. In WSL the search runs inside the distribution (`find`);
+  turn ends, waits for it (usually a few seconds, at most 20), so each turn lists only its
+  own files; a search that is cut at that limit still gives the turn's end, and the list
+  says it may be incomplete. In WSL the search runs inside the distribution (`find`);
   elsewhere it walks the folder, at most 5 seconds and 100 000 entries — when a search
   stops early, a note says the list may be incomplete. Deleted files are not found this
   way; inside a git repository they show up once the turn ends (the turn-end checkpoint's

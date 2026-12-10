@@ -301,7 +301,7 @@ separators are indistinguishable without a lexer). JSON only (`tight`, strings c
 lines): outside strings a run collapses and the spaces next to `{ } [ ] , :` drop, on a line
 without `//`, `/*`, `*/` and with balanced quotes (else the line is kept as it is). Indentation
 of YAML, Makefiles, unparsable Python is kept: a re-indentation there can change structure.
-Never for added / deleted files. `WhitespaceAnalyzer` / `whitespace_verdicts` take the
+Blank lines count as lines (adding or removing one is not cosmetic). Never for added / deleted files. `WhitespaceAnalyzer` / `whitespace_verdicts` take the
 language id for the trailing-whitespace cases.
 
 **Other files** (`DiffFacts.others`): the Agent changes diff source (`ui/diffview/agent.py`)
@@ -373,6 +373,8 @@ for `.html` / `.htm`, which skip every other text pattern; `CMakeLists.txt` is n
 are bounded quantifiers on a line cut at `MAX_SCAN_CHARS`; `rm` and the env line are parsed
 in code, not with a regular expression. `install_requires=` and friends in Python are a
 `dep-kw` event (`scan_python`), in `setup.cfg` `_ini_dependency_lines`.
+In text mode the project's `sensitive_calls` are matched against every dotted name of a
+changed line (`_DOTTED_NAME`, `project_call_reason`), wildcards (`billing.*`) included.
 Python signals come from `ast`: `api` = a public def / class / method of a public chain whose
 header lines changed and whose signature (args, returns, decorators, bases) differs or which
 is gone; additions are not api changes; private modules and test files have none.

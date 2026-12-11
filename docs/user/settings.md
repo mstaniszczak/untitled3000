@@ -91,7 +91,7 @@ those choices only in a **trusted** folder.
   `forge.glab_path`, `docker.docker_path`, `plugins.uv_path`, `debug.lldb_dap_path`,
   `debug.lldb_python_dir`, `debug.gdb_path`, `lsp.servers.<name>.command` / `env` /
   `settings.python.pythonPath`, `lsp.clangd.path` / `args` / `query_driver`,
-  `terminal.profiles`, `claude.config_dir`), safety questions a folder must not switch off
+  `terminal.profiles`, `claude.config_dir`, `review.coverage_command`), safety questions a folder must not switch off
   (`terminal.confirm_multiline_paste`, `review.default_critical_paths`) and the project keys `"python"` and
   `"claude": {"config_dir"}`. Plugins can mark their own program settings the same way
   (*machine* scope in their manifest), so a plugin's `my_plugin.compiler` in a folder's

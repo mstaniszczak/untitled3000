@@ -803,3 +803,43 @@ width only while a tab has marks.
 `tests/ui/diffview/test_reviewed_scenarios_ui.py` (CI); editor marks:
 `tests/services/review/test_editor_marks.py`, `tests/ui/test_review_marks.py` (no window),
 `tests/ui/test_editor_review_marks_ui.py` (scenario GUI tests, CI).
+
+## Running the tests with coverage (`review.run_coverage`)
+
+The producing side of the coverage marks; the provider that reads the files is separate.
+
+| Module | What |
+|---|---|
+| `services/review/coverage_run.py` | The steps (`run_coverage`), `resolve_target`, `prepare`, `parse_extra_args`; the seam `Target` with `LocalTarget` and `WslTarget`. wx-free. |
+| `ui/coverage_run/controller.py` | The window side: checks before a start, Debug Console output through the `Dispatcher`, the status field, cancel / close. |
+| `ui/coverage_run/commands.py`, `subsystem.py` | `review.run_coverage`, `review.cancel_coverage`; the status field `coverage_run` (click = cancel); workspace hook (switching away ends the run), `on_close`. |
+
+**Steps** (all through `services/dap/build.run_build`, so the output streams and `stop` kills the
+process tree): probe that coverage and pytest import in the project's Python (never installs) ->
+`coverage run -m pytest <review.coverage_command>` -> `coverage combine` when `.coverage.*` files
+exist -> `coverage json -i --fail-under=0 -o coverage.json.new` (a `fail_under` in the project's
+config must not fail the step; `-i` tolerates a vanished source file). A report is made for pytest
+exit codes 0 and 1 only. `coverage.json` is replaced first, `run.json` last: a reader that sees
+the new report with the old `started` only errs towards "stale".
+
+**Contract with the reader** (`.untitled/local/coverage/`): `coverage.json` = `coverage json`
+output; `run.json` = `{"started": <epoch seconds>}` taken just before the tests start;
+`.coverage` = the data file (`COVERAGE_FILE`). After a report the controller calls
+`registry.changed("coverage")` when the review providers' registry exists.
+
+**The Python** is `services/dap/python.resolve_interpreter` with the project.json value and
+`debuggee_env`; the `bundled` and `editor` results are refused. `backend_transport` (as for plugin
+backends) decides between this machine, WSL and Docker. **WSL**: the Python is looked up through the
+`\\wsl.localhost` share (`.venv` / `venv` / project.json); the command is
+`core/wsl.wsl_command`, whose wrapper turns the kill of `wsl.exe` into SIGTERM / SIGKILL of the
+program's process group inside the distribution, so cancel needs nothing of its own. **Docker (next
+stream)**: add a `Target` that builds a `docker exec` argv and maps paths; `resolve_target` then
+returns it instead of raising for the `"docker"` case.
+
+**Setting** `review.coverage_command`: a list of strings (exact argv, no shell, no quoting that
+differs between Windows, POSIX and WSL); machine scope (`core/settings_scope.py`), it chooses
+arguments of a program the folder's tests run.
+
+**Tests.** `tests/services/review/test_coverage_run.py` with the fake `tests/fake_coverage.py`
+(exit codes, cancel in every step with a child process, a hung process, output that is not UTF-8,
+parallel files, which Python); scenario GUI tests `tests/ui/test_coverage_run_ui.py` (CI).

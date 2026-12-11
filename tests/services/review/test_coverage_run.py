@@ -107,6 +107,7 @@ def test_probe_that_fails_is_reported(tmp_path: Path) -> None:
     out = Run(tmp_path, FAKE_PROBE_RC="1", FAKE_PROBE_OUT="Traceback: boom").go()
     assert out.kind == "failed" and "did not run the check" in out.message
     assert "Traceback: boom" in out.message and "not available" not in out.message
+    assert out.message.splitlines()[0].endswith("(exit code 1): Traceback: boom")
 
 
 def test_the_last_line_of_the_probe_decides(tmp_path: Path) -> None:

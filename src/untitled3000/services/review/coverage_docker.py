@@ -99,7 +99,11 @@ class DockerTarget(PlainTarget):
 
     @property
     def where(self) -> str:
-        how = "running container" if self.mode == "exec" else "a new container"
+        how = (
+            "running container"
+            if self.mode == "exec"
+            else "a new container, without the services it depends on"
+        )
         return f"Docker {self.service} ({how}): {self.python}, in {self.workdir}"
 
     @property

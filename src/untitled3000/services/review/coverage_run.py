@@ -544,10 +544,12 @@ async def run_coverage(
         lines = answer.splitlines()
         last = lines[-1].split() if lines else None
         if rc != 0 or last is None or not set(last) <= {"coverage", "pytest"}:
-            return Outcome(
+            said = [ln.strip() for ln in text.splitlines() if ln.strip()] or ["(no output)"]
+            more = "\n" + text.strip() if len(said) > 1 else ""
+            return Outcome(  # its first line, the one of the error bar, names the cause
                 "failed",
                 f"{target.where} did not run the check for coverage and pytest "
-                f"(exit code {rc}):\n{text.strip() or '(no output)'}",
+                f"(exit code {rc}): {said[-1]}{more}",
             )
         if last:
             return Outcome(
@@ -583,7 +585,10 @@ async def run_coverage(
                 return Outcome("failed", "No coverage report: coverage combine failed.")
         # 4. the report (--fail-under=0: a [report] fail_under must not fail this step;
         # -i: a source file that vanished since the run must not either)
-        await io(_fresh, new_report)
+        try:
+            await io(_fresh, new_report)
+        except OSError as e:
+            return Outcome("failed", f"Cannot write in the coverage folder: {e}")
         args = ["-m", "coverage", "json", "-i", "--fail-under=0", "-o", target.path(new_report)]
         rc, _ = await step(args)
         if rc is None:

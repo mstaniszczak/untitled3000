@@ -159,7 +159,7 @@ def test_annotate_says_not_checked_on_the_first_hunk_only_when_wanted() -> None:
 
 def test_records_are_capped_per_project_and_in_all() -> None:
     r = Records(per_project=2, total=3)
-    rec = Record({}, frozenset())
+    rec = Record({}, {})
     for i in range(4):
         r.add("p", f"cp{i}", rec)
     assert [r.get(f"cp{i}") is not None for i in range(4)] == [False, False, True, True]
@@ -170,8 +170,11 @@ def test_records_are_capped_per_project_and_in_all() -> None:
 
 def test_a_record_answers_for_checked_files_only() -> None:
     d = (diag(1),)
-    rec = Record({"k1": d}, frozenset({"k1", "k2"}))
-    assert rec.before("k1") == d
+    who = frozenset({"srv"})
+    rec = Record({"k1": d}, {"k1": who, "k2": who})
+    assert rec.before("k1") == rec.before("k1", who) == d
+    # a server that had not answered then has diagnostics now: nothing is claimed
+    assert rec.before("k1", who | {"slow"}) is None
     assert rec.before("k2") == ()  # looked at, nothing found
     assert rec.before("k3") is None  # nobody looked: no claim
 
@@ -199,7 +202,7 @@ def test_equal_findings_on_unchanged_lines_use_up_the_old_count_first() -> None:
 
 def test_records_keep_the_start_of_the_newest_session_in_a_long_session() -> None:
     r = Records(per_project=3, total=50)
-    rec = Record({}, frozenset())
+    rec = Record({}, {})
     r.add("p", "old-session", rec, "s0", "prompt")
     r.add("p", "first", rec, "s1", "prompt")
     for i in range(10):  # many prompts and manual ones of the same session

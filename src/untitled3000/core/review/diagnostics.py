@@ -248,17 +248,20 @@ def annotations_for(
 @dataclass(frozen=True, slots=True)
 class Record:
     """The diagnostics at one checkpoint: ``files`` (the stores' key of a file's URI → its
-    diagnostics) and ``checked`` (the files a server had published for, an empty list too,
-    for the document's version then, and those with diagnostics of an extra store)."""
+    diagnostics) and ``servers`` (the key → who had checked the file's text of that moment;
+    an empty result too)."""
 
     files: Mapping[str, tuple[Diagnostic, ...]]
-    checked: frozenset[str]
+    servers: Mapping[str, frozenset[str]]
 
-    def before(self, key: str) -> tuple[Diagnostic, ...] | None:
-        """The file's diagnostics then; None: the file was not checked (no claim)."""
-        if key in self.files:
-            return self.files[key]
-        return () if key in self.checked else None
+    def before(self, key: str, now: frozenset[str] = frozenset()) -> tuple[Diagnostic, ...] | None:
+        """The file's diagnostics then; None = no claim: the file was not checked, or not by
+        each of ``now``, the servers with diagnostics now (a slow server that had not answered
+        yet would have its old problems called new)."""
+        then = self.servers.get(key)
+        if then is None or not now <= then:
+            return None
+        return self.files.get(key, ())
 
 
 class Records:
@@ -323,8 +326,7 @@ class Snapshot:
     diagnostics: tuple[Diagnostic, ...] = ()
     #: the open tab's change counter (None: the file is not open in a tab)
     stamp: int | None = None
-    #: a server published for the file (an empty list too, for the open document's version),
-    #: or an extra store has diagnostics for it
+    #: a server has checked the open document (an empty result too), or there are diagnostics
     checked: bool = False
     #: the editor has an enabled language server for the file's language
     wanted: bool = False

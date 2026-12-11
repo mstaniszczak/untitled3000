@@ -16,11 +16,10 @@ ones) are touched on the GUI thread only. :class:`DiagnosticsSource` is what rea
   still shows is made again: the provider runs again only when one *really* differs (and the
   new snapshot is then the one compared with, so one change is one run).
 
-What a server published counts only for the document version it was made for: for an open
-tab, a publish for an older version than the servers' current one gives no diagnostics (wrong
-lines after a reload) until the server answers; a server that sends no version always counts.
-A file is *checked* when a server published for it (an empty list too) or an extra store has
-diagnostics for it.
+The marks are what the stores hold, the same as the squiggles of the editor. The claim "new"
+needs more: the record of a checkpoint says which servers had checked the text of that moment
+(``LspManager.checked_by``), and nothing is claimed for a file when one that has diagnostics now
+had not. Only an open document can be checked and clean; of a closed one only diagnostics count.
 
 It never opens a file in a language server.
 """
@@ -111,12 +110,6 @@ class DiagnosticsSource:
     def _projects(self) -> list[Any]:
         return list(self.app.lsp.projects.values())
 
-    @staticmethod
-    def _fresh_servers(pub: dict[str, int | None], open_doc: bool, version: int | None) -> set[str]:
-        """The servers whose publish counts: for an open document the version must be the
-        servers' current one (or not given); a closed file's last publish stands."""
-        return {s for s, v in pub.items() if not open_doc or v is None or v == version}
-
     # -- one file -----------------------------------------------------------------------
     def snapshot(
         self, path: Path, checkpoint: str | None = None, *, watch: bool = True
@@ -132,16 +125,12 @@ class DiagnosticsSource:
         checked = False
         if doc is not None:  # the project that owns the document: no other store's copy
             proj = doc.project
-            fresh = self._fresh_servers(
-                proj.store.published(uri), True, proj.manager.doc_version(doc.uri)
-            )
-            diags += (d for d in proj.store.get(uri) if d.server in fresh)
-            checked = bool(fresh)
+            diags += proj.store.get(uri)
+            checked = bool(diags) or bool(proj.manager.checked_by(doc.uri))
         else:
             for proj in self._projects():
-                fresh = self._fresh_servers(proj.store.published(uri), False, None)
-                checked = checked or bool(fresh)
-                diags += (d for d in proj.store.get(uri) if d.server in fresh)
+                diags += proj.store.get(uri)
+            checked = bool(diags)
         for store in self._extra_stores():
             extra = store.get(uri)
             checked = checked or bool(extra)
@@ -161,7 +150,7 @@ class DiagnosticsSource:
         before = None
         record = self.records.get(checkpoint) if checkpoint else None
         if record is not None:
-            before = record.before(key)
+            before = record.before(key, frozenset(d.server for d in diags))
         snap = Snapshot(tuple(_dedupe(diags)), stamp, checked, wanted, text, before)
         if watch:
             self.watched[key] = (path, dataclasses.replace(snap, text=None, before=None))
@@ -284,27 +273,39 @@ class DiagnosticsSource:
 
     # -- checkpoints --------------------------------------------------------------------
     def record(self, checkpoint: str, root: Path, session: str = "", origin: str = "") -> None:
-        """An agent checkpoint was taken: keep the project's diagnostics of this moment —
-        for the files a server had published for, for the document's version then. Files
-        the servers had not answered for are not recorded as checked (no claim later)."""
+        """An agent checkpoint was taken: keep the project's diagnostics of this moment, with
+        who had checked which file's text. A file open in a tab counts for the servers that
+        had answered for its current text, a closed one for those with diagnostics."""
         proj = self.app.lsp.project_of(root)
         files: dict[str, tuple[Diagnostic, ...]] = {}
-        checked: set[str] = set()
+        checked: dict[str, frozenset[str]] = {}
+
+        def keep(key: str, diags: tuple[Diagnostic, ...], servers: frozenset[str]) -> None:
+            files[key] = tuple(_dedupe((*files.get(key, ()), *diags)))
+            checked[key] = checked.get(key, frozenset()) | servers
+
         if proj is not None:
-            merged = proj.store.snapshot()
-            for key, pub in proj.store.published_all().items():
-                view = proj.docs.get(key)
-                doc = getattr(view, "lsp_doc", None) if view is not None else None
-                version = proj.manager.doc_version(doc.uri) if doc is not None else None
-                fresh = self._fresh_servers(pub, doc is not None, version)
-                if fresh:
-                    checked.add(key)
-                    files[key] = tuple(d for d in merged.get(key, ()) if d.server in fresh)
+            documents: set[str] = set()
+            for view in proj.docs.values():
+                doc = getattr(view, "lsp_doc", None)
+                if doc is None:
+                    continue
+                key = uri_key(doc.uri)
+                documents.add(key)
+                servers = proj.manager.checked_by(doc.uri)
+                if servers:
+                    keep(
+                        key,
+                        tuple(d for d in proj.store.get(doc.uri) if d.server in servers),
+                        servers,
+                    )
+            for key, diags in proj.store.snapshot().items():
+                if key not in documents:
+                    keep(key, diags, frozenset(d.server for d in diags))
         for store in self._extra_stores():
             for key, diags in store.snapshot().items():
-                files[key] = tuple(_dedupe((*files.get(key, ()), *diags)))
-                checked.add(key)
+                keep(key, diags, frozenset(d.server for d in diags))
         if len(checked) > MAX_RECORD_FILES:
             return  # too much to keep: no claim for this checkpoint
-        record = Record({k: v for k, v in files.items() if v}, frozenset(checked))
+        record = Record({k: v for k, v in files.items() if v}, checked)
         self.records.add(path_key(root), checkpoint, record, session, origin)

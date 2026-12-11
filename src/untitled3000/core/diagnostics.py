@@ -219,10 +219,6 @@ class DiagnosticStore:
         # workspace totals kept up to date (review W-10: the status field asks after every
         # publishDiagnostics; summing every file each time was O(files) per notification)
         self._total = SeverityCounts()
-        # key -> server -> document version of its last publish, an empty one too (``set``
-        # drops an empty list's entry, so "published nothing" would be lost): "a server
-        # looked at this file, for that version"
-        self._published: dict[str, dict[str, int | None]] = {}
 
     # -- notification ----------------------------------------------------------------------
 
@@ -249,7 +245,6 @@ class DiagnosticStore:
         """Replace ``server``'s diagnostics for ``uri`` (empty → clear)."""
         diags = tuple(d if isinstance(d, Diagnostic) else from_lsp(d, server) for d in diagnostics)
         k = self._key(uri)
-        self._published.setdefault(k, {})[server] = version
         e = self._entries.get(k)
         if e is None:
             if not diags:
@@ -274,10 +269,6 @@ class DiagnosticStore:
 
     def clear_server(self, server: str) -> frozenset[str]:
         """Drop everything ``server`` published (it crashed or was stopped)."""
-        for k in list(self._published):
-            self._published[k].pop(server, None)
-            if not self._published[k]:
-                del self._published[k]
         changed: set[str] = set()
         for k, e in list(self._entries.items()):
             if e.by_server.pop(server, None) is not None:
@@ -290,7 +281,6 @@ class DiagnosticStore:
 
     def clear_uri(self, uri: str) -> frozenset[str]:
         """Drop every server's diagnostics for ``uri``."""
-        self._published.pop(self._key(uri), None)
         e = self._entries.pop(self._key(uri), None)
         if e is not None:
             self._total = _minus(self._total, e.counts)
@@ -299,7 +289,6 @@ class DiagnosticStore:
     def clear(self) -> frozenset[str]:
         changed = {e.uri for e in self._entries.values()}
         self._entries.clear()
-        self._published.clear()
         self._total = SeverityCounts()
         return self._emit(changed)
 
@@ -356,15 +345,6 @@ class DiagnosticStore:
         """Every file's merged diagnostics by the store's key of its URI: references to the
         immutable tuples (O(files); a later change replaces a file's tuple, never edits it)."""
         return {k: e.merged for k, e in self._entries.items()}
-
-    def published(self, uri: str) -> dict[str, int | None]:
-        """The servers that published for ``uri`` (an empty list too) and the document version
-        each published for (None: it sent none)."""
-        return dict(self._published.get(self._key(uri), {}))
-
-    def published_all(self) -> dict[str, dict[str, int | None]]:
-        """:meth:`published` of every file, by the store's key."""
-        return {k: dict(v) for k, v in self._published.items()}
 
     def uris(self) -> list[str]:
         """URIs with diagnostics, sorted by display path (case-insensitive)."""

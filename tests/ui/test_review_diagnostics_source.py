@@ -16,6 +16,7 @@ from untitled3000.core.async_bridge import ManualDispatcher
 from untitled3000.core.diagnostics import DiagnosticStore
 from untitled3000.core.uris import uri_key
 from untitled3000.services.lsp.uris import path_to_uri
+from untitled3000.services.lsp.uris import uri_key as lsp_key
 from untitled3000.ui.review_diagnostics import DEBOUNCE, DiagnosticsSource
 
 
@@ -43,12 +44,13 @@ class World:
         self.store = DiagnosticStore()
         self.extra = DiagnosticStore()
         self.views: list[FakeView] = []
-        self.version: int | None = 1  # the servers' version of every open document
+        #: the servers that have checked the current text of every open document
+        self.checked_by: frozenset[str] = frozenset({"srv"})
         self.proj = SimpleNamespace(
             store=self.store,
             docs={},
             root=root,
-            manager=SimpleNamespace(doc_version=lambda uri: self.version),
+            manager=SimpleNamespace(checked_by=lambda uri: self.checked_by),
         )
         self.handled = True
         hub = SimpleNamespace(
@@ -80,17 +82,17 @@ class World:
         name: str = "a.py",
         *lines: int,
         store: DiagnosticStore | None = None,
-        version: int | None = None,
+        server: str = "srv",
     ) -> None:
         (self.store if store is None else store).set(
-            self.uri(name), "srv", [replace(diag(n, f"m{n}"), server="srv") for n in lines], version
+            self.uri(name), server, [replace(diag(n, f"m{n}"), server=server) for n in lines]
         )
 
     def open(self, name: str, text: str = "x\n") -> FakeView:
         """A tab of ``name`` the project's servers have."""
         view = FakeView(self.root / name, text, proj=self.proj)
         self.views.append(view)
-        self.proj.docs[uri_key(self.uri(name))] = view
+        self.proj.docs[lsp_key(self.uri(name))] = view  # not the stores' kind of key
         return view
 
 
@@ -117,36 +119,24 @@ def test_a_file_that_is_not_open_has_no_text_and_may_be_wanted(tmp_path: Path) -
     assert not snap.checked and not snap.wanted
 
 
-def test_an_empty_publish_counts_as_checked(tmp_path: Path) -> None:
+def test_checked_and_clean_needs_an_open_document(tmp_path: Path) -> None:
     w = World(tmp_path)
-    assert not w.source.snapshot(tmp_path / "a.py").checked
-    w.publish("a.py")  # the server looked and found nothing
+    w.publish("a.py")  # an empty list for a file that is not open says nothing
     snap = w.source.snapshot(tmp_path / "a.py")
-    assert snap.checked and not snap.wanted and snap.diagnostics == ()
+    assert not snap.checked and snap.wanted
+    w.publish("a.py", 3)
+    assert w.source.snapshot(tmp_path / "a.py").checked
+    w.open("b.py")
+    assert w.source.snapshot(tmp_path / "b.py").checked
+    w.checked_by = frozenset()
+    assert not w.source.snapshot(tmp_path / "b.py").checked
 
 
-def test_a_publish_for_an_older_version_gives_no_marks_until_the_server_answers(
-    tmp_path: Path,
-) -> None:
+def test_the_marks_stay_while_a_server_works_on_the_new_text(tmp_path: Path) -> None:
     w = World(tmp_path)
     w.open("a.py")
-    w.publish("a.py", 3, version=1)
-    assert len(w.source.snapshot(tmp_path / "a.py").diagnostics) == 1
-    w.version = 2  # the text was reloaded / edited: the servers have version 2
-    snap = w.source.snapshot(tmp_path / "a.py")
-    assert snap.diagnostics == () and not snap.checked
-    w.version = None  # edits still waiting to be sent
-    assert w.source.snapshot(tmp_path / "a.py").diagnostics == ()
-    w.version = 2
-    w.publish("a.py", 4, version=2)
-    assert [d.message for d in w.source.snapshot(tmp_path / "a.py").diagnostics] == ["m4"]
-
-
-def test_a_server_that_sends_no_version_always_counts(tmp_path: Path) -> None:
-    w = World(tmp_path)
-    w.open("a.py")
-    w.publish("a.py", 3, version=None)
-    w.version = 7
+    w.publish("a.py", 3)
+    w.checked_by = frozenset()  # an edit: the squiggles stay in the editor, and here
     assert len(w.source.snapshot(tmp_path / "a.py").diagnostics) == 1
 
 
@@ -155,7 +145,7 @@ def test_the_owner_of_an_open_document_wins_and_other_stores_are_deduplicated(
 ) -> None:
     w = World(tmp_path)
     other = SimpleNamespace(
-        store=DiagnosticStore(), docs={}, manager=SimpleNamespace(doc_version=lambda u: 1)
+        store=DiagnosticStore(), docs={}, manager=SimpleNamespace(checked_by=lambda u: frozenset())
     )
     w.app.lsp.projects["q"] = other
     other.store.set(w.uri(), "srv", [replace(diag(9, "from the other project"), server="srv")])
@@ -346,7 +336,7 @@ def test_the_watch_list_is_bounded_and_can_be_dropped(tmp_path: Path) -> None:
 def test_a_record_keeps_what_was_published_and_the_files_checked_then(tmp_path: Path) -> None:
     w = World(tmp_path)
     w.publish("a.py", 3)
-    w.publish("clean.py")  # published empty: checked, nothing found
+    w.open("clean.py")  # its server answered: nothing found
     w.source.record("cp-1", tmp_path, "s1", "prompt")
     w.publish("a.py", 3, 9)  # later the store changes: the record must not
     w.publish("c.py", 1)
@@ -361,17 +351,28 @@ def test_a_file_opened_just_before_the_prompt_is_not_checked_until_published(
     tmp_path: Path,
 ) -> None:
     w = World(tmp_path)
-    w.open("open.py")  # the servers have not published for it yet
+    w.open("open.py")
+    w.publish("open.py", 3)  # shown, but for an older text
+    w.checked_by = frozenset()  # no server has answered for the current one yet
     w.source.record("cp-1", tmp_path)
     assert w.source.snapshot(tmp_path / "open.py", "cp-1").before is None
 
 
-def test_a_record_ignores_a_publish_for_an_older_version(tmp_path: Path) -> None:
+def test_a_server_that_had_not_answered_at_the_checkpoint_makes_no_claim(tmp_path: Path) -> None:
     w = World(tmp_path)
     w.open("a.py")
-    w.publish("a.py", 3, version=1)
-    w.version = 2
+    w.publish("a.py", 3)
+    w.source.record("cp-1", tmp_path)  # "slow" is still working on the file
+    assert len(w.source.snapshot(tmp_path / "a.py", "cp-1").before or ()) == 1
+    w.publish("a.py", 7, server="slow")  # an old problem, told late
+    assert w.source.snapshot(tmp_path / "a.py", "cp-1").before is None
+
+
+def test_a_closed_file_without_diagnostics_is_not_known_to_be_clean(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    w.publish("a.py")  # what many servers publish when the file is closed
     w.source.record("cp-1", tmp_path)
+    w.publish("a.py", 3)  # opened again: its old problems are back
     assert w.source.snapshot(tmp_path / "a.py", "cp-1").before is None
 
 

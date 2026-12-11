@@ -659,6 +659,7 @@ class LspManager:
             self._emit(DiagnosticsEvent(uri, srv.name, None, []))
         srv.raw_diagnostics.clear()
         srv.diag_origin.clear()
+        srv.diag_version.clear()
         for key in list(srv.pull_tasks) + list(srv.pull_ids):
             self._drop_pull(srv, key)
         if srv.refresh_handle is not None:
@@ -794,12 +795,22 @@ class LspManager:
             if any(srv.spec.handles(d.language_id, d.uri) for d in self._docs.values()):
                 self._ensure_started(srv)
 
-    def doc_version(self, uri: str) -> int | None:
-        """The text version the servers have of the open document ``uri`` (what a publish's
-        ``version`` is compared with); None: not open, or edits still waiting to be sent (the
-        servers' answers are for older text). One dict lookup and an int read: any thread."""
-        doc = self._docs.get(uri_key(uri))
-        return None if doc is None or doc.pending else doc.version
+    def checked_by(self, uri: str) -> frozenset[str]:
+        """The servers whose diagnostics are for the text of the open document ``uri`` as it
+        is now: they answered for its current version, an empty or repeated list too (or gave
+        no version). Empty: not open, or edits still waiting to be sent. Dict lookups only:
+        any thread."""
+        key = uri_key(uri)
+        doc = self._docs.get(key)
+        if doc is None or doc.pending:
+            return frozenset()
+        now, missing = doc.version, object()
+        out: set[str] = set()
+        for srv in list(self._servers.values()):
+            version = srv.diag_version.get(key, missing)
+            if version is None or version == now:
+                out.add(srv.name)
+        return frozenset(out)
 
     # == document sync ======================================================================
     def _open(self, uri: str, language_id: str, text: str, stamp: int | None = None) -> None:
@@ -959,6 +970,7 @@ class LspManager:
             srv.opened.discard(doc.key)
             srv.raw_diagnostics.pop(doc.key, None)
             srv.diag_origin.pop(doc.key, None)
+            srv.diag_version.pop(doc.key, None)
             self._drop_pull(srv, doc.key)
 
     def _files_changed(self, changes: list[tuple[str, int]]) -> None:
@@ -1043,6 +1055,7 @@ class LspManager:
         key = uri_key(uri)
         raw = list(diagnostics or [])
         if skip_same and srv.raw_diagnostics.get(key) == raw:
+            self._answered(srv, key, version)
             return
         srv.raw_diagnostics[key] = raw
         seq = srv.diag_seq.get(key, 0) + 1
@@ -1055,10 +1068,17 @@ class LspManager:
             srv.diag_origin[key] = {id(c): (c, r) for c, r in zip(out, raw, strict=True)}
             doc = self._docs.get(key)
             self._emit(DiagnosticsEvent(doc.uri if doc else uri, srv.name, version, out))
+            self._answered(srv, key, version)
 
         self._spawn(convert_and_emit())
 
     # -- pull diagnostics (LSP 3.17 textDocument/diagnostic) -------------------------------
+    def _answered(self, srv: Server, key: str, version: int | None) -> None:
+        """``srv`` told the diagnostics of an open document (:meth:`checked_by`); what it
+        says of a closed one (many servers publish an empty list then) tells nothing."""
+        if key in self._docs:
+            srv.diag_version[key] = version
+
     def _drop_pull(self, srv: Server, key: str) -> None:
         srv.pull_ids.pop(key, None)
         task = srv.pull_tasks.pop(key, None)
@@ -1134,7 +1154,9 @@ class LspManager:
         kind, items, rid = report.get("kind"), report.get("items"), report.get("resultId")
         if kind == "full" and isinstance(items, list):
             self._publish(srv, client, doc.uri, version, items, skip_same=True)
-        elif kind != "unchanged":  # "unchanged": what was emitted before still holds
+        elif kind == "unchanged":  # what was emitted before still holds
+            self._answered(srv, key, version)
+        else:
             log.info("LSP %s: ignored a malformed diagnostic report: %r", srv.name, report)
             return
         if isinstance(rid, str):

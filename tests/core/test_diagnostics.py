@@ -264,22 +264,3 @@ def test_speed_status_counts_during_a_workspace_publish() -> None:
         store.set(f"file:///c:/p/f{f}.py", "pyright", diags)
     assert store.counts() == SeverityCounts(10_000, 10_000, 10_000, 10_000)
     assert time.perf_counter() - t < 1.0
-
-
-def test_published_remembers_empty_publishes_and_their_version() -> None:
-    store = DiagnosticStore()
-    uri = "file:///c:/p/a.py"
-    assert store.published(uri) == {}
-    store.set(uri, "ruff", [lsp(1, 0)], 3)
-    store.set(uri, "pyright", [], 4)  # looked, found nothing: the entry is dropped, the fact stays
-    assert store.published(uri) == {"ruff": 3, "pyright": 4}
-    assert len(store) == 1 and set(store.published_all()) == {next(iter(store.snapshot()))}
-    store.set(uri, "pyright", [lsp(2, 0)], None)
-    assert store.published(uri)["pyright"] is None
-    store.clear_server("ruff")
-    assert set(store.published(uri)) == {"pyright"}
-    store.clear_uri(uri)
-    assert store.published(uri) == {}
-    store.set(uri, "ruff", [], 1)
-    store.clear()
-    assert store.published_all() == {}

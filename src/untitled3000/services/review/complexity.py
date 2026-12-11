@@ -28,6 +28,7 @@ from untitled3000.core.review.complexity import (
     hunk_annotations,
 )
 from untitled3000.core.semantic_diff.model import Cancelled
+from untitled3000.core.semantic_diff.python import MAX_AST_CHARS
 
 PROVIDER_ID = "complexity"
 #: where it sits in the merge (``ui/review_assist.py``): after the other providers
@@ -80,6 +81,8 @@ class _Sides:
         self.parses = 0  # texts actually parsed (tests)
 
     def get(self, text: str | None, stop: threading.Event) -> tuple[FunctionInfo, ...] | None:
+        if text is not None and len(text) > MAX_AST_CHARS:
+            return None  # too large to parse: no need to hash it
         key = _digest(text)
         with self._lock:
             if key in self._data:
@@ -132,4 +135,4 @@ class ComplexityProvider:
         if old is None:
             return []
         found = changes(old, new, min_increase=settings.min_increase, warn=settings.warn)
-        return hunk_annotations(found, facts.hunks) if found else []
+        return hunk_annotations(found, facts.hunks, old, new) if found else []

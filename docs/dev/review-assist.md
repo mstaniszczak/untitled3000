@@ -354,19 +354,27 @@ and adds nothing to its parent; its decorators and default values belong to the 
 lambda belongs to its function. The walk is iterative (a deep tree cannot hit the recursion
 limit) and checks `cancel` every 2000 nodes.
 
-**Pairing.** By path: `Class.method`, `outer.inner`; a repeated path (overloads, both branches
-of an `if`) is `name#2`, `name#3` ... in source order. No rename detection: a renamed
+**Pairing.** By path: `Class.method`, `outer.inner`. A path that occurs equally often on both
+sides is paired in source order (getter / setter, overloads); with a different count it is
+skipped (which definition was added or removed is a guess), except a path only on the new
+side: one definition is new, several give the most complex one as new. The user never sees a
+`#N`. No rename detection: a renamed
 function is a new one (the limit is then `review.complexity_warn`). `changes`: `min_increase`
 0 gives nothing; a paired function counts when `new - old >= min_increase`; an unpaired one
 when `new >= warn` (`warn` 0: never). A fall is never reported.
 
 **Placement.** The badge (`kind` `complexity`, text `name: old → new` / `name: new → N`, a
 function named like the reviewed indicator gets `complexity: …` instead; a name is cut to 24
-characters) sits on the first hunk (lowest index) whose new lines overlap the function's
-span (decorators to `end_lineno`), or, for a paired function, whose old lines overlap the old
-span. Several functions in a hunk: the largest rise is the text (+ ` (+N)`), the first six are
-in the tooltip. Not run for a hunks-only document (`complete` false), a deleted file, a
-non-Python path (`.py`, `.pyi`, `.pyw`), text that does not parse or is over the semantic
+characters) sits on the first hunk (lowest index) that **really changed a line** of the
+function: `HunkFacts.added_at` on the new side, `removed_at` on the old one (a paired
+function), never the context rows `new_lines` / `old_lines` include. A changed line belongs
+to the *innermost* function whose span (decorators to `end_lineno`) holds it, so a change in
+a nested function does not touch the outer one; a function no hunk owns that way falls back
+to the first hunk with a changed line anywhere in its span. Several functions in a hunk: the
+largest rise is the text (+ ` (+N)`); the tooltip lists as many as fit in `MAX_TOOLTIP`
+(names cut to 40) then "+N more", its closing sentence always stays. Not run for a
+hunks-only document (`complete` false), a deleted file, a non-Python path (`.py`, `.pyi`,
+`.pyw`), text that does not parse or is over the semantic
 diff's `MAX_AST_CHARS`.
 
 ## Risk triage (provider `risk`, order 40)

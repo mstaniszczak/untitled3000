@@ -89,14 +89,19 @@ def test_a_class_inside_a_function() -> None:
     assert cx(src) == {"f": 1, "f.C.m": 2}
 
 
-def test_duplicate_names_are_numbered_in_source_order() -> None:
+def test_duplicate_names_keep_one_entry_each_in_source_order() -> None:
     src = (
         "from typing import overload\n\n"
         "@overload\ndef f(a: int) -> int: ...\n"
         "@overload\ndef f(a: str) -> str: ...\n"
         "def f(a):\n    if a:\n        pass\n    return a\n"
     )
-    assert cx(src) == {"f": 1, "f#2": 1, "f#3": 2}
+    found = functions_of(src)
+    assert found is not None and [(f.name, f.complexity) for f in found] == [
+        ("f", 1),
+        ("f", 1),
+        ("f", 2),
+    ]
 
 
 def test_span_includes_decorators() -> None:
@@ -111,12 +116,21 @@ def test_text_that_cannot_be_measured() -> None:
     assert functions_of("\ufeffdef f():\r\n    if 1:\r\n        pass\r\n") is not None
 
 
-def test_a_very_deep_tree_does_not_hit_the_recursion_limit() -> None:
-    src = (
-        "def f(a):\n    x = " + "(" * 90 + "1" + ")" * 90 + "\n    return a" + " + a" * 3000 + "\n"
-    )
-    found = functions_of(src)
-    assert found is None or found[0].complexity == 1
+def test_a_deep_statement_tree_is_walked_without_recursion() -> None:
+    depth = 90  # ast.parse allows about 100 nested blocks; the walk must not use the stack
+    src = "def f(a):\n"
+    for i in range(depth):
+        src += "    " * (i + 1) + "if a:\n"
+    src += "    " * (depth + 1) + "pass\n"
+    import sys
+
+    limit = sys.getrecursionlimit()
+    sys.setrecursionlimit(60)  # a recursive walk of 90 levels would fail at once
+    try:
+        found = functions_of(src)
+    finally:
+        sys.setrecursionlimit(limit)
+    assert found is not None and found[0].complexity == depth + 1
 
 
 def test_cancel() -> None:
@@ -160,6 +174,29 @@ def test_a_new_function_is_shown_from_warn() -> None:
     assert pair("", BRANCHY, warn=0) == []  # 0: never for new functions
 
 
+def test_added_overload_is_skipped_not_a_false_jump() -> None:
+    two = "def f(a):\n    pass\ndef f(a, b):\n    pass\n"
+    three = two + BRANCHY
+    assert pair(two, three) == []
+    assert pair(three, two) == []
+
+
+def test_getter_and_setter_are_paired_in_order() -> None:
+    old = "class A:\n    @property\n    def x(self):\n        return 1\n" + (
+        "    @x.setter\n    def x(self, v):\n        pass\n"
+    )
+    new = old.replace(
+        "        pass\n", "".join("        if v:\n            pass\n" for _ in range(4))
+    )
+    assert pair(old, new) == ["A.x: 1 → 5"]
+
+
+def test_all_new_overloads_report_the_worst_as_new() -> None:
+    src = "def g(a):\n    pass\n" + BRANCHY
+    assert pair("", src + "def f(a, b):\n    pass\n", warn=6) == ["f: new → 6"]
+    assert pair("def f(a):\n    pass\n", BRANCHY + "def f(a, b):\n    pass\n") == []
+
+
 def test_a_rename_is_a_new_function() -> None:
     assert pair(BRANCHY, BRANCHY.replace("def f", "def g"), warn=6) == ["g: new → 6"]
 
@@ -183,7 +220,8 @@ def annotate(old: str, new: str, **kw: int) -> list[tuple[int, str, str]]:
     assert o is not None and n is not None
     found = changes(o, n, min_increase=kw.get("inc", 3), warn=kw.get("warn", 10))
     return [
-        (a.hunk, a.badges[0].text, a.badges[0].tooltip) for a in hunk_annotations(found, f.hunks)
+        (a.hunk, a.badges[0].text, a.badges[0].tooltip)
+        for a in hunk_annotations(found, f.hunks, o, n)
     ]
 
 
@@ -222,7 +260,7 @@ def test_a_function_untouched_by_every_hunk_is_dropped() -> None:
     from untitled3000.core.review.complexity import Change
 
     ch = Change("f", 1, 9, (1, 2), (1, 2))
-    assert first_hunks([ch], f.hunks) == {}
+    assert first_hunks([ch], f.hunks, o, o) == {}
 
 
 def test_a_name_that_imitates_the_reviewed_mark_gets_a_plain_text() -> None:
@@ -237,3 +275,74 @@ def test_a_long_name_is_cut() -> None:
         f"def {name}(a):\n    pass\n", BRANCHY.replace("def f", f"def {name}")
     )
     assert text.startswith("…") and text.endswith(": 1 → 6") and len(text) <= 48
+
+
+# -- the lines a hunk really changed -----------------------------------------------------
+
+
+def hunk_of(old: str, new: str) -> list[tuple[int, str]]:
+    return [(h, t) for h, t, _ in annotate(old, new)]
+
+
+def test_context_lines_do_not_touch_the_next_function() -> None:
+    old = "def f(a):\n    x = 1\n    return x\n\n\ndef g(a):\n    pass\n"
+    new = "def f(a):\n    x = 1\n    return x\n\n\ndef g(a):\n" + "    if a:\n        pass\n" * 5
+    # the hunk starts at g's def line (context) but only g's lines changed
+    assert hunk_of(old, new) == [(0, "g: 1 → 6")]
+    old2 = "def f(a):\n    x = 1\n    return x\n\n\ndef g(a):\n    pass\n"
+    new2 = old2.replace("return x", "return x if a else 0 if a > 1 else 3 if a > 2 else 4")
+    assert hunk_of(old2, new2) == [(0, "f: 1 → 4")]  # g sits within 3 context lines: no badge
+
+
+def test_a_change_inside_a_nested_function_does_not_touch_the_outer_one() -> None:
+    old = (
+        "def outer(a):\n    if a:\n        pass\n"
+        "    def inner(b):\n        return b\n    return inner\n"
+    )
+    new = old.replace(
+        "        return b\n", "".join("        if b:\n            pass\n" for _ in range(4))
+    )
+    assert hunk_of(old, new) == [(0, "outer.inner: 1 → 5")]
+
+
+def test_without_an_owning_line_the_changed_lines_in_the_span_decide() -> None:
+    from untitled3000.core.review.complexity import Change
+
+    f = facts("a = 1\nb = 2\nc = 3\nd = 4\n", "a = 1\nb = 2\nc = 33\nd = 4\n")
+    ch = Change("f", 1, 9, None, (2, 4))  # no function on either side owns line 3
+    assert list(first_hunks([ch], f.hunks, [], [])) == [0]
+    far = Change("g", 1, 9, None, (50, 60))
+    assert first_hunks([far], f.hunks, [], []) == {}
+
+
+def test_a_pure_deletion_hunk_elsewhere_gives_no_badge_and_in_the_span_it_counts() -> None:
+    body = "".join(f"    if a == {i}:\n        pass\n" for i in range(4))
+    old = "def f(a):\n    pass\n\n\ndef g(a):\n" + body + "    return a\n"
+    # f gets a rise by a rewrite, g only loses a line far from it
+    new = (
+        "def f(a):\n"
+        + body
+        + "\n\ndef g(a):\n"
+        + body.replace("    if a == 3:\n        pass\n", "")
+        + "    return a\n"
+    )
+    out = hunk_of(old, new)
+    assert [t for _, t in out] == ["f: 1 → 5"]
+
+
+def test_crlf_text_keeps_the_lines() -> None:
+    old = "def f(a):\r\n    pass\r\n\r\n\r\ndef g(a):\r\n    pass\r\n"
+    new = old.replace(
+        "def f(a):\r\n    pass\r\n", "def f(a):\r\n" + "    if a:\r\n        pass\r\n" * 4
+    )
+    assert hunk_of(old, new) == [(0, "f: 1 → 5")]
+
+
+def test_the_tooltip_keeps_its_closing_sentence_and_fits() -> None:
+    from untitled3000.core.review.annotations import MAX_TOOLTIP, utf16_len
+
+    old = "".join(f"def {'x' * 60}{i}(a):\n    pass\n" for i in range(10))
+    new = "".join(f"def {'x' * 60}{i}(a):\n" + "    if a:\n        pass\n" * 5 for i in range(10))
+    ((_, text, tip),) = annotate(old, new)
+    assert utf16_len(tip) <= MAX_TOOLTIP and tip.endswith("counts as new.")
+    assert "more" in tip and "#" not in tip and text.endswith("(+9)")

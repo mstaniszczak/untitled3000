@@ -240,8 +240,11 @@ function counts on its own, not in the function around it; a method is `Class.me
 - `"review.complexity_min_increase": 0` switches the whole feature off.
 
 **This is a heuristic.** Functions are matched by their name (with the class or function
-around them), so a **renamed or moved function counts as new**; several definitions of one
-name (`@overload`) are matched in order. Only Python files are looked at, and nothing is
+around them), so a **renamed or moved function counts as new**. Several definitions of one
+name (`@overload`, a property's getter and setter) are matched in order when both sides have
+the same number of them; when the number changed, that name is left out (which one is new is
+a guess), unless the name is new altogether (the most complex one is shown as new). The badge sits on the first hunk that really *changes a line* of the function (context
+lines do not count; a change inside a nested function belongs to that function). Only Python files are looked at, and nothing is
 shown for a file that does not parse or is very large (over 120 000 characters). A badge
 never folds or hides a hunk.
 

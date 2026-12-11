@@ -78,7 +78,14 @@ _CHOICES: Mapping[str, tuple[str | bool, ...]] = {
 }
 # Settings that take a whole number from 0 up (0 = off): a negative, fractional or absurd
 # value is read as "off" (``core.agent_turns.parse_limit``).
-_WHOLE_NUMBERS = frozenset({"review.turn_warn_lines", "review.turn_warn_files"})
+_WHOLE_NUMBERS = frozenset(
+    {
+        "review.turn_warn_lines",
+        "review.turn_warn_files",
+        "review.complexity_min_increase",
+        "review.complexity_warn",
+    }
+)
 _WHOLE_MAX = 10**9
 # Top-level keys of .untitled/project.json that are project config, not settings.
 PROJECT_KEYS = frozenset(

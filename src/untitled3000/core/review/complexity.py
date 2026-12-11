@@ -18,9 +18,11 @@ function (and a method of a class defined inside a function) counts on its own**
 nothing to its parent; the decorators and the default values of a nested function belong to
 the parent. A class body is not a function: only its methods are measured.
 
-A function is named by its path, ``Class.method`` / ``outer.inner``; a second definition of
-the same path (``@overload``, a definition in both branches of an ``if``) is ``name#2``,
-``name#3`` ... in source order. A renamed function is therefore a new one.
+A function is named by its path, ``Class.method`` / ``outer.inner``. A path that occurs
+the same number of times on both sides is paired in source order (a property's getter and
+setter, ``@overload`` variants); when the count differs the path is skipped (which one was
+added or removed is a guess), except a path that exists only on the new side: one function
+is new, several are reported as the worst one. A renamed function is therefore a new one.
 
 The walk is iterative (no recursion limit) and checks ``cancel`` now and then.
 """
@@ -31,7 +33,14 @@ import ast
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from untitled3000.core.review.annotations import Badge, HunkAnnotation, HunkFacts, imitates_reviewed
+from untitled3000.core.review.annotations import (
+    MAX_TOOLTIP,
+    Badge,
+    HunkAnnotation,
+    HunkFacts,
+    imitates_reviewed,
+    utf16_len,
+)
 from untitled3000.core.semantic_diff.model import CancelCheck, check
 from untitled3000.core.semantic_diff.python import MAX_AST_CHARS, PARSE_NAME, normalise_newlines
 
@@ -41,7 +50,7 @@ DEFAULT_MIN_INCREASE = 3
 DEFAULT_WARN = 10
 #: the longest function name in a badge's text; functions listed in a tooltip
 NAME_CHARS = 24
-MAX_LISTED = 6
+MAX_LISTED = 8
 _CHECK_EVERY = 2000
 _FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)
 
@@ -71,8 +80,8 @@ class Change:
     def delta(self) -> int:
         return self.new - (self.old or 0)
 
-    def text(self) -> str:
-        return f"{self.name}: {'new' if self.old is None else self.old} → {self.new}"
+    def text(self, name: str | None = None) -> str:
+        return f"{name or self.name}: {'new' if self.old is None else self.old} → {self.new}"
 
 
 def _own_cost(node: ast.AST) -> int:
@@ -109,7 +118,6 @@ def functions_of(
     if tree is None:
         return None
     check(cancel)
-    seen: dict[str, int] = {}
     # (node, path prefix, the cost cell of the function the node is in; None: none)
     stack: list[tuple[ast.AST, str, list[int] | None]] = [(tree, "", None)]
     found: list[tuple[str, list[int], int, int]] = []
@@ -122,9 +130,6 @@ def functions_of(
         children: list[tuple[ast.AST, str, list[int] | None]]
         if isinstance(node, _FUNCTION):
             path = prefix + node.name
-            seen[path] = seen.get(path, 0) + 1
-            if seen[path] > 1:
-                path = f"{path}#{seen[path]}"
             own = [1]
             first = min([node.lineno, *(d.lineno for d in node.decorator_list)])
             found.append((path, own, first, node.end_lineno or node.lineno))
@@ -158,53 +163,125 @@ def changes(
     """The functions of ``new`` worth a badge: paired with ``old`` by path, the complexity
     rose by at least ``min_increase``; or without a counterpart, at least ``warn`` (0: new
     functions are never reported). ``min_increase`` 0 switches everything off; a fall is
-    never reported."""
+    never reported. A path occurring equally often on both sides is paired in order; one
+    occurring a different number of times on both is skipped; one only on the new side is
+    new (several definitions: the most complex one)."""
     if min_increase <= 0:
         return ()
-    before = {f.name: f for f in old}
-    out: list[Change] = []
+    before: dict[str, list[FunctionInfo]] = {}
+    for f in old:
+        before.setdefault(f.name, []).append(f)
+    after: dict[str, list[FunctionInfo]] = {}
     for f in new:
-        was = before.get(f.name)
-        span = (f.first, f.last)
+        after.setdefault(f.name, []).append(f)
+    out: list[Change] = []
+    for name, now in after.items():
+        was = before.get(name)
         if was is None:
-            if warn > 0 and f.complexity >= warn:
-                out.append(Change(f.name, None, f.complexity, None, span))
-        elif f.complexity - was.complexity >= min_increase:
-            out.append(Change(f.name, was.complexity, f.complexity, (was.first, was.last), span))
+            best = max(now, key=lambda f: f.complexity)
+            if warn > 0 and best.complexity >= warn:
+                out.append(Change(name, None, best.complexity, None, (best.first, best.last)))
+        elif len(was) == len(now):
+            for w, f in zip(was, now, strict=True):
+                if f.complexity - w.complexity >= min_increase:
+                    out.append(
+                        Change(
+                            name, w.complexity, f.complexity, (w.first, w.last), (f.first, f.last)
+                        )
+                    )
     return tuple(out)
 
 
-def _overlaps(rng: tuple[int, int] | None, span: tuple[int, int] | None) -> bool:
-    return rng is not None and span is not None and rng[0] <= span[1] and span[0] <= rng[1]
+def _owners(lines: Sequence[int], funcs: Sequence[FunctionInfo]) -> set[tuple[int, int]]:
+    """The spans of the innermost function holding each of ``lines`` (none for a line outside
+    every function)."""
+    spans = sorted(((f.first, f.last) for f in funcs), key=lambda r: r[1] - r[0])
+    owners: set[tuple[int, int]] = set()
+    for line in lines:
+        for span in spans:  # smallest first: the innermost
+            if span[0] <= line <= span[1]:
+                owners.add(span)
+                break
+    return owners
 
 
-def first_hunks(found: Sequence[Change], hunks: Sequence[HunkFacts]) -> dict[int, list[Change]]:
-    """Each change under the first hunk that touches the function (by the new side's lines
-    and, for a paired function, the old side's); a change no hunk touches is dropped."""
+def _inside(lines: Sequence[int], span: tuple[int, int] | None) -> bool:
+    return span is not None and any(span[0] <= n <= span[1] for n in lines)
+
+
+def first_hunks(
+    found: Sequence[Change],
+    hunks: Sequence[HunkFacts],
+    old: Sequence[FunctionInfo],
+    new: Sequence[FunctionInfo],
+) -> dict[int, list[Change]]:
+    """Each change under the first hunk that touches the function. Only the lines a hunk
+    really changed count (``added_at`` on the new side, ``removed_at`` on the old), never its
+    context; a changed line belongs to the innermost function holding it, so a change inside
+    a nested function does not touch the outer one. When no hunk owns a function that way,
+    the first with a changed line anywhere in its span (nested functions included) gets it;
+    a change no hunk touches is dropped."""
+    owned = [(h, _owners(h.added_at, new), _owners(h.removed_at, old)) for h in hunks]
     by_hunk: dict[int, list[Change]] = {}
     for ch in found:
-        for h in hunks:
-            if _overlaps(h.new_lines, ch.new_span) or _overlaps(h.old_lines, ch.old_span):
-                by_hunk.setdefault(h.index, []).append(ch)
-                break
+        hit = next(
+            (
+                h
+                for h, on, oo in owned
+                if ch.new_span in on or (ch.old_span is not None and ch.old_span in oo)
+            ),
+            None,
+        )
+        if hit is None:
+            hit = next(
+                (
+                    h
+                    for h in hunks
+                    if _inside(h.added_at, ch.new_span) or _inside(h.removed_at, ch.old_span)
+                ),
+                None,
+            )
+        if hit is not None:
+            by_hunk.setdefault(hit.index, []).append(ch)
     return by_hunk
 
 
-def _short(name: str) -> str:
-    return name if len(name) <= NAME_CHARS else "…" + name[-(NAME_CHARS - 1) :]
+def _short(name: str, limit: int = NAME_CHARS) -> str:
+    return name if len(name) <= limit else "…" + name[-(limit - 1) :]
+
+
+_TIP_HEAD = "Cyclomatic complexity: "
+_TIP_TAIL = ". A heuristic; a renamed function counts as new."
 
 
 def tooltip(group: Sequence[Change]) -> str:
-    listed = "; ".join(c.text() for c in group[:MAX_LISTED])
-    more = f"; +{len(group) - MAX_LISTED} more" if len(group) > MAX_LISTED else ""
-    return f"Cyclomatic complexity: {listed}{more}. A heuristic; a renamed function counts as new."
+    """The functions as many as fit in ``MAX_TOOLTIP`` (the closing sentence stays), then
+    "+N more"."""
+    room = MAX_TOOLTIP - utf16_len(_TIP_HEAD) - utf16_len(_TIP_TAIL) - 12  # "; +NN more"
+    parts: list[str] = []
+    used = 0
+    for c in group[:MAX_LISTED]:
+        text = c.text(_short(c.name, 40))
+        cost = utf16_len(text) + (2 if parts else 0)
+        if used + cost > room:
+            break
+        parts.append(text)
+        used += cost
+    rest = len(group) - len(parts)
+    more = f"; +{rest} more" if rest else ""
+    return f"{_TIP_HEAD}{'; '.join(parts)}{more}{_TIP_TAIL}"
 
 
-def hunk_annotations(found: Sequence[Change], hunks: Sequence[HunkFacts]) -> list[HunkAnnotation]:
+def hunk_annotations(
+    found: Sequence[Change],
+    hunks: Sequence[HunkFacts],
+    old: Sequence[FunctionInfo],
+    new: Sequence[FunctionInfo],
+) -> list[HunkAnnotation]:
     """One badge per hunk that is the first to touch a function in ``found``: the worst one
     (largest rise, then the largest value, then the name) as the text, all in the tooltip."""
     result: list[HunkAnnotation] = []
-    for index, group in sorted(first_hunks(found, hunks).items()):
+    for index, group in sorted(first_hunks(found, hunks, old, new).items()):
         ordered = sorted(group, key=lambda c: (-c.delta, -c.new, c.name))
         worst = ordered[0]
         text = f"{_short(worst.name)}: {'new' if worst.old is None else worst.old} → {worst.new}"

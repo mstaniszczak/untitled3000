@@ -174,13 +174,27 @@ def ensure_local_dir(
             raise OSError(f"{folder} is a link or junction: the editor does not write there")
         folder.mkdir(parents=i == 0, exist_ok=True)
     d = dirs[1]
-    gi = d / GITIGNORE
-    try:
-        with open(gi, "rb"):
-            pass
-    except FileNotFoundError:
-        atomic_write_text(gi, GITIGNORE_TEXT, fsync=False)
+    _ensure_gitignore(d / GITIGNORE)
     return d
+
+
+def _ensure_gitignore(gi: Path) -> None:
+    """Create the self-ignoring ``.gitignore`` in place (``O_CREAT | O_EXCL``, one write): no
+    temp file ever exists in the folder, so a ``git add -A`` running at that moment cannot
+    meet a file that vanishes. An empty file (a crash between create and write, or another
+    editor's create in progress) is filled in place with the same text; any other existing
+    file is left as it is, and so is a link (a repository can ship one: nothing is written
+    through it). Concurrent callers write identical bytes."""
+    data = GITIGNORE_TEXT.encode("utf-8")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(gi, flags, 0o666)
+    except FileExistsError:
+        if not platform.is_redirected(gi) and gi.stat().st_size == 0:
+            gi.write_bytes(data)
+        return
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
 
 
 # --- signing ------------------------------------------------------------------------------------

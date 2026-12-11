@@ -12,8 +12,15 @@ ones) are touched on the GUI thread only. :class:`DiagnosticsSource` is what rea
   in memory (``Records``) to tell later which are new;
 * :meth:`~DiagnosticsSource.stores_changed` — a store (or a tab's server) changed: **cheap**
   (a set lookup, once per edit — squiggles are shifted on every keystroke); only a file a diff
-  tab asked about arms a debounce, and when it fires the snapshot of each such file is made
-  again: the provider runs again only when one *really* differs.
+  tab asked about arms a debounce, and when it fires the snapshot of each file a diff tab
+  still shows is made again: the provider runs again only when one *really* differs (and the
+  new snapshot is then the one compared with, so one change is one run).
+
+What a server published counts only for the document version it was made for: for an open
+tab, a publish for an older version than the servers' current one gives no diagnostics (wrong
+lines after a reload) until the server answers; a server that sends no version always counts.
+A file is *checked* when a server published for it (an empty list too) or an extra store has
+diagnostics for it.
 
 It never opens a file in a language server.
 """
@@ -22,9 +29,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import logging
+import weakref
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -52,6 +61,26 @@ TAKE_TIMEOUT = 10.0
 MAX_WATCHED = 128
 
 
+class _Text(str):
+    """A buffer's text with the change counter it was taken at; held weakly by the source, so
+    it lives while a run uses it (several tabs, several providers) and not longer."""
+
+    stamp: int = -1
+
+
+def _dedupe(diags: Iterable[Diagnostic]) -> list[Diagnostic]:
+    """One of each ``(source, code, message, range)``: two project stores holding the same
+    file report the same problem twice."""
+    seen: set[tuple[Any, ...]] = set()
+    out: list[Diagnostic] = []
+    for d in diags:
+        k = (d.source, d.code_text, d.message, d.range)
+        if k not in seen:
+            seen.add(k)
+            out.append(d)
+    return out
+
+
 class DiagnosticsSource:
     """GUI thread, except :meth:`take` (any loop: it only posts and awaits)."""
 
@@ -60,15 +89,19 @@ class DiagnosticsSource:
         #: called (GUI thread) when a watched file's snapshot really changed
         self.on_change = on_change
         self.records = Records()
-        #: store key of a file → (path, the snapshot the provider last got)
+        #: store key of a file → (path, the snapshot last given / compared, without text)
         self.watched: OrderedDict[str, tuple[Path, Snapshot]] = OrderedDict()
+        self._fresh: set[str] = set()  # watched since the last pass (its tab may not be up yet)
+        self._texts: weakref.WeakValueDictionary[str, _Text] = weakref.WeakValueDictionary()
         self._timer: Any = None
         self.snapshots = 0  # snapshots made (tests)
+        self.texts = 0  # buffer texts taken (tests)
 
     # -- the stores ---------------------------------------------------------------------
     def _extra_stores(self) -> list[DiagnosticStore]:
         stores: list[DiagnosticStore] = []
-        for frame in list(getattr(self.app, "windows", ())):
+        windows: list[Any] = list(getattr(self.app, "windows", ()))
+        for frame in windows:
             bridge = getattr(frame, "lsp", None) if frame else None
             for store in getattr(bridge, "extra_stores", ()):
                 if not any(s is store for s in stores):
@@ -77,6 +110,12 @@ class DiagnosticsSource:
 
     def _projects(self) -> list[Any]:
         return list(self.app.lsp.projects.values())
+
+    @staticmethod
+    def _fresh_servers(pub: dict[str, int | None], open_doc: bool, version: int | None) -> set[str]:
+        """The servers whose publish counts: for an open document the version must be the
+        servers' current one (or not given); a closed file's last publish stands."""
+        return {s for s, v in pub.items() if not open_doc or v is None or v == version}
 
     # -- one file -----------------------------------------------------------------------
     def snapshot(
@@ -87,22 +126,31 @@ class DiagnosticsSource:
         self.snapshots += 1
         uri = path_to_uri(path)
         key = uri_key(uri)
-        diags: list[Diagnostic] = []
-        for proj in self._projects():
-            diags += proj.store.get(uri)
-        for store in self._extra_stores():
-            diags += store.get(uri)
         view = self._view_of(path)
+        doc = getattr(view, "lsp_doc", None) if view is not None else None
+        diags: list[Diagnostic] = []
+        checked = False
+        if doc is not None:  # the project that owns the document: no other store's copy
+            proj = doc.project
+            fresh = self._fresh_servers(
+                proj.store.published(uri), True, proj.manager.doc_version(doc.uri)
+            )
+            diags += (d for d in proj.store.get(uri) if d.server in fresh)
+            checked = bool(fresh)
+        else:
+            for proj in self._projects():
+                fresh = self._fresh_servers(proj.store.published(uri), False, None)
+                checked = checked or bool(fresh)
+                diags += (d for d in proj.store.get(uri) if d.server in fresh)
+        for store in self._extra_stores():
+            extra = store.get(uri)
+            checked = checked or bool(extra)
+            diags += extra
         stamp = text = None
-        served = False
-        syntax = None
         if view is not None:
             stamp = view.change_counter
-            served = view.lsp_doc is not None
-            syntax = view.buffer.syntax
             if watch and view.GetLength() <= MAX_SIZE:
-                text = view.GetText()
-        checked = bool(diags) or served
+                text = self._text_of(key, view, stamp)
         hub = self.app.lsp
         wanted = False
         if not checked and view is None and hub.enabled():
@@ -114,23 +162,37 @@ class DiagnosticsSource:
         record = self.records.get(checkpoint) if checkpoint else None
         if record is not None:
             before = record.before(key)
-        snap = Snapshot(tuple(diags), stamp, checked, wanted, text, before)
+        snap = Snapshot(tuple(_dedupe(diags)), stamp, checked, wanted, text, before)
         if watch:
-            self.watched[key] = (path, snap)
+            self.watched[key] = (path, dataclasses.replace(snap, text=None, before=None))
             self.watched.move_to_end(key)
+            self._fresh.add(key)
             while len(self.watched) > MAX_WATCHED:
                 self.watched.popitem(last=False)
         return snap
 
+    def _text_of(self, key: str, view: Any, stamp: int) -> str:
+        """The buffer's text; the one a run still holds when the buffer did not change."""
+        held = self._texts.get(key)
+        if held is not None and held.stamp == stamp:
+            return held
+        self.texts += 1
+        text = _Text(view.GetText())
+        text.stamp = stamp
+        self._texts[key] = text
+        return text
+
     def _view_of(self, path: Path) -> Any:
         found = None
+        want = path_key(path)
         windows: list[Any] = list(getattr(self.app, "windows", ()))
         for frame in windows:
             if not frame:
                 continue
             views: list[Any] = frame.all_views()
             for view in views:
-                if view.buffer.path == path:
+                vp = view.buffer.path
+                if vp is not None and path_key(vp) == want:
                     if view.lsp_doc is not None:
                         return view
                     found = found or view
@@ -162,41 +224,87 @@ class DiagnosticsSource:
             return None
 
     # -- changes ------------------------------------------------------------------------
-    def stores_changed(self, keys: set[str] | frozenset[str]) -> None:
-        """Files (store keys) whose diagnostics or tab changed. Called on every edit of a file
-        that has diagnostics: nothing but a lookup unless a diff tab asked about one."""
+    def stores_changed(self, uris: Iterable[str]) -> None:
+        """Files (URIs) whose diagnostics or tab changed. Called on every edit of a file that
+        has diagnostics: nothing but a lookup unless a diff tab asked about one."""
         if not self.watched or self._timer is not None:
             return
-        if any(k in self.watched for k in keys):
+        if any(uri_key(u) in self.watched for u in uris):
             self._timer = self.app.dispatcher.call_later(DEBOUNCE, self._fire)
 
+    def shown(self) -> set[str]:
+        """Store keys of the files the open diff tabs show."""
+        from untitled3000.ui import diffview
+
+        keys: set[str] = set()
+        windows: list[Any] = list(getattr(self.app, "windows", ()))
+        for frame in windows:
+            if not frame:
+                continue
+            for tab in diffview.all_tabs(frame):
+                channel = getattr(tab.controller, "annotations", None)
+                facts = channel.facts() if channel is not None else None
+                if facts is not None and facts.worktree is not None:
+                    keys.add(uri_key(path_to_uri(facts.worktree)))
+        return keys
+
     def _fire(self) -> None:
+        """The debounce ran out: forget files no diff tab shows, compare the others with what
+        their run got (that value is replaced, so one change is one run)."""
         self._timer = None
-        for _key, (path, old) in list(self.watched.items()):
-            if self.snapshot(path, watch=False) != old:
-                if self.on_change is not None:
-                    self.on_change()
-                return
+        try:
+            shown = self.shown()
+            fresh, self._fresh = self._fresh, set()
+            changed = False
+            for key, (path, old) in list(self.watched.items()):
+                if key not in shown and key not in fresh:
+                    del self.watched[key]
+                    continue
+                new = dataclasses.replace(self.snapshot(path, watch=False), text=None)
+                if new != old:
+                    self.watched[key] = (path, new)
+                    changed = True
+            if changed and self.on_change is not None:
+                self.on_change()
+        except Exception:  # a destroyed view, a window closing: the next change tries again
+            log.exception("diagnostics: looking at the shown files failed")
 
     def forget(self) -> None:
         """Nothing is watched any more (the provider is off)."""
         self.watched.clear()
+        self._fresh.clear()
         if self._timer is not None:
             self._timer.cancel()
             self._timer = None
 
+    def close(self) -> None:
+        """The application is closing."""
+        self.forget()
+        self.on_change = None
+
     # -- checkpoints --------------------------------------------------------------------
-    def record(self, checkpoint: str, root: Path) -> None:
-        """An agent checkpoint was taken: keep the project's diagnostics of this moment."""
+    def record(self, checkpoint: str, root: Path, session: str = "", origin: str = "") -> None:
+        """An agent checkpoint was taken: keep the project's diagnostics of this moment —
+        for the files a server had published for, for the document's version then. Files
+        the servers had not answered for are not recorded as checked (no claim later)."""
         proj = self.app.lsp.project_of(root)
         files: dict[str, tuple[Diagnostic, ...]] = {}
-        stores = ([proj.store] if proj is not None else []) + self._extra_stores()
-        for store in stores:
-            for k, diags in store.snapshot().items():
-                files[k] = files.get(k, ()) + diags
-        if len(files) > MAX_RECORD_FILES:
+        checked: set[str] = set()
+        if proj is not None:
+            merged = proj.store.snapshot()
+            for key, pub in proj.store.published_all().items():
+                view = proj.docs.get(key)
+                doc = getattr(view, "lsp_doc", None) if view is not None else None
+                version = proj.manager.doc_version(doc.uri) if doc is not None else None
+                fresh = self._fresh_servers(pub, doc is not None, version)
+                if fresh:
+                    checked.add(key)
+                    files[key] = tuple(d for d in merged.get(key, ()) if d.server in fresh)
+        for store in self._extra_stores():
+            for key, diags in store.snapshot().items():
+                files[key] = tuple(_dedupe((*files.get(key, ()), *diags)))
+                checked.add(key)
+        if len(checked) > MAX_RECORD_FILES:
             return  # too much to keep: no claim for this checkpoint
-        checked = set(files)
-        if proj is not None and proj.ready_at is not None and not proj.progress:
-            checked.update(proj.docs)  # open files the servers had settled on
-        self.records.add(path_key(root), checkpoint, Record(files, frozenset(checked)))
+        record = Record({k: v for k, v in files.items() if v}, frozenset(checked))
+        self.records.add(path_key(root), checkpoint, record, session, origin)

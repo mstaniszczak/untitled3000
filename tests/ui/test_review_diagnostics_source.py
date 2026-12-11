@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import queue
 import threading
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -19,9 +20,10 @@ from untitled3000.ui.review_diagnostics import DEBOUNCE, DiagnosticsSource
 
 
 class FakeView:
-    def __init__(self, path: Path, text: str, *, served: bool = True) -> None:
+    def __init__(self, path: Path, text: str, *, proj: Any = None) -> None:
         self.buffer = SimpleNamespace(path=path, syntax="python")
-        self.lsp_doc = object() if served else None
+        # served by the project ``proj`` (None: no language server has the file)
+        self.lsp_doc = SimpleNamespace(project=proj, uri=path_to_uri(path)) if proj else None
         self.change_counter = 1
         self.text = text
 
@@ -41,7 +43,13 @@ class World:
         self.store = DiagnosticStore()
         self.extra = DiagnosticStore()
         self.views: list[FakeView] = []
-        self.proj = SimpleNamespace(store=self.store, docs={}, ready_at=1.0, progress={}, root=root)
+        self.version: int | None = 1  # the servers' version of every open document
+        self.proj = SimpleNamespace(
+            store=self.store,
+            docs={},
+            root=root,
+            manager=SimpleNamespace(doc_version=lambda uri: self.version),
+        )
         self.handled = True
         hub = SimpleNamespace(
             projects={"p": self.proj},
@@ -68,11 +76,22 @@ class World:
         return path_to_uri(self.root / name)
 
     def publish(
-        self, name: str = "a.py", *lines: int, store: DiagnosticStore | None = None
+        self,
+        name: str = "a.py",
+        *lines: int,
+        store: DiagnosticStore | None = None,
+        version: int | None = None,
     ) -> None:
         (self.store if store is None else store).set(
-            self.uri(name), "srv", [diag(n, f"m{n}") for n in lines]
+            self.uri(name), "srv", [replace(diag(n, f"m{n}"), server="srv") for n in lines], version
         )
+
+    def open(self, name: str, text: str = "x\n") -> FakeView:
+        """A tab of ``name`` the project's servers have."""
+        view = FakeView(self.root / name, text, proj=self.proj)
+        self.views.append(view)
+        self.proj.docs[uri_key(self.uri(name))] = view
+        return view
 
 
 def test_snapshot_merges_the_stores_and_the_open_tab(tmp_path: Path) -> None:
@@ -80,7 +99,7 @@ def test_snapshot_merges_the_stores_and_the_open_tab(tmp_path: Path) -> None:
     path = tmp_path / "a.py"
     w.publish("a.py", 3)
     w.publish("a.py", 5, store=w.extra)
-    w.views.append(FakeView(path, "text\n"))
+    w.open("a.py", "text\n")
     snap = w.source.snapshot(path)
     assert sorted(d.message for d in snap.diagnostics) == ["m3", "m5"]
     assert snap.text == "text\n" and snap.stamp == 1 and snap.checked and not snap.wanted
@@ -93,9 +112,97 @@ def test_a_file_that_is_not_open_has_no_text_and_may_be_wanted(tmp_path: Path) -
     w.handled = False
     assert not w.source.snapshot(tmp_path / "b.py").wanted
     # an open tab no server has: nothing is promised
-    w.views.append(FakeView(tmp_path / "c.py", "", served=False))
+    w.views.append(FakeView(tmp_path / "c.py", ""))
     snap = w.source.snapshot(tmp_path / "c.py")
     assert not snap.checked and not snap.wanted
+
+
+def test_an_empty_publish_counts_as_checked(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    assert not w.source.snapshot(tmp_path / "a.py").checked
+    w.publish("a.py")  # the server looked and found nothing
+    snap = w.source.snapshot(tmp_path / "a.py")
+    assert snap.checked and not snap.wanted and snap.diagnostics == ()
+
+
+def test_a_publish_for_an_older_version_gives_no_marks_until_the_server_answers(
+    tmp_path: Path,
+) -> None:
+    w = World(tmp_path)
+    w.open("a.py")
+    w.publish("a.py", 3, version=1)
+    assert len(w.source.snapshot(tmp_path / "a.py").diagnostics) == 1
+    w.version = 2  # the text was reloaded / edited: the servers have version 2
+    snap = w.source.snapshot(tmp_path / "a.py")
+    assert snap.diagnostics == () and not snap.checked
+    w.version = None  # edits still waiting to be sent
+    assert w.source.snapshot(tmp_path / "a.py").diagnostics == ()
+    w.version = 2
+    w.publish("a.py", 4, version=2)
+    assert [d.message for d in w.source.snapshot(tmp_path / "a.py").diagnostics] == ["m4"]
+
+
+def test_a_server_that_sends_no_version_always_counts(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    w.open("a.py")
+    w.publish("a.py", 3, version=None)
+    w.version = 7
+    assert len(w.source.snapshot(tmp_path / "a.py").diagnostics) == 1
+
+
+def test_the_owner_of_an_open_document_wins_and_other_stores_are_deduplicated(
+    tmp_path: Path,
+) -> None:
+    w = World(tmp_path)
+    other = SimpleNamespace(
+        store=DiagnosticStore(), docs={}, manager=SimpleNamespace(doc_version=lambda u: 1)
+    )
+    w.app.lsp.projects["q"] = other
+    other.store.set(w.uri(), "srv", [replace(diag(9, "from the other project"), server="srv")])
+    w.publish("a.py", 3)
+    w.open("a.py")
+    assert [d.message for d in w.source.snapshot(tmp_path / "a.py").diagnostics] == ["m3"]
+    w.views.clear()  # closed: both projects report; the same problem is told once
+    other.store.set(
+        w.uri(),
+        "srv",
+        [
+            replace(diag(3, "m3"), server="srv"),
+            replace(diag(9, "from the other project"), server="srv"),
+        ],
+    )
+    messages = sorted(d.message for d in w.source.snapshot(tmp_path / "a.py").diagnostics)
+    assert messages == ["from the other project", "m3"]
+
+
+def test_views_are_found_by_path_key(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    w.open("a.py")
+    other = tmp_path / "sub" / ".." / "a.py"
+    assert w.source.snapshot(other).stamp == 1
+
+
+def test_the_text_is_reused_while_a_run_holds_it_and_buffer_unchanged(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    view = w.open("a.py", "x\n")
+    first = w.source.snapshot(tmp_path / "a.py")
+    assert w.source.texts == 1
+    assert w.source.snapshot(tmp_path / "a.py").text is first.text and w.source.texts == 1
+    view.change_counter = 2
+    assert w.source.snapshot(tmp_path / "a.py").text == "x\n" and w.source.texts == 2
+    del first
+    import gc
+
+    gc.collect()  # weakly held: nobody holds the old one any more
+    assert len(w.source._texts) <= 1  # pyright: ignore[reportPrivateUsage]
+
+
+def test_watched_keeps_no_text(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    w.open("a.py", "big text\n")
+    w.source.snapshot(tmp_path / "a.py")
+    ((_, snap),) = w.source.watched.values()
+    assert snap.text is None and snap.before is None
 
 
 def test_take_runs_the_snapshot_on_the_gui_thread_for_a_caller_on_the_loop(
@@ -153,16 +260,22 @@ def test_typing_in_an_unwatched_file_arms_nothing(tmp_path: Path) -> None:
     assert w.changes == 0
 
 
-def test_edits_of_a_shown_file_are_debounced_and_rerun_only_on_a_real_change(
+def settle(w: World, shown: set[str]) -> None:
+    """One debounce pass with ``shown`` as the files the diff tabs show."""
+    w.source.shown = lambda: shown  # type: ignore[method-assign]
+    w.dispatcher.advance(DEBOUNCE + 0.01)
+
+
+def test_edits_of_a_shown_file_are_debounced_and_one_change_is_one_run(
     tmp_path: Path,
 ) -> None:
     w = World(tmp_path)
     path = tmp_path / "a.py"
     w.publish("a.py", 3)
-    view = FakeView(path, "x\n")
-    w.views.append(view)
-    w.source.snapshot(path)  # a provider run: now watched
+    view = w.open("a.py")
     key = uri_key(w.uri())
+    w.source.snapshot(path)  # a provider run: now watched
+    w.source.shown = lambda: {key}  # type: ignore[method-assign]
 
     for _ in range(30):
         w.source.stores_changed({key})
@@ -174,7 +287,7 @@ def test_edits_of_a_shown_file_are_debounced_and_rerun_only_on_a_real_change(
     w.source.stores_changed({key})
     w.dispatcher.advance(DEBOUNCE + 0.01)
     assert w.changes == 1
-    w.source.snapshot(path)  # the rerun takes the new state
+    # no rerun happened here (a fake registry): the next pass must not report it again
     w.source.stores_changed({key})
     w.dispatcher.advance(DEBOUNCE + 0.01)
     assert w.changes == 1
@@ -183,6 +296,42 @@ def test_edits_of_a_shown_file_are_debounced_and_rerun_only_on_a_real_change(
     w.source.stores_changed({key})
     w.dispatcher.advance(DEBOUNCE + 0.01)
     assert w.changes == 2
+
+
+def test_a_file_no_diff_tab_shows_any_more_is_dropped_and_never_reruns(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    path = tmp_path / "a.py"
+    w.publish("a.py", 3)
+    view = w.open("a.py")
+    key = uri_key(w.uri())
+    w.source.snapshot(path)
+    w.source.stores_changed({key})
+    settle(w, {key})  # one pass: the tab's run is no longer "new"
+    w.source.stores_changed({key})
+    view.change_counter = 5  # typed in the file, its diff tab is gone
+    settle(w, set())
+    assert w.changes == 0 and not w.source.watched
+    w.source.stores_changed({key})  # nothing is watched: nothing is armed
+    assert w.dispatcher._timers == []  # type: ignore[attr-defined]
+
+
+def test_a_failing_pass_does_not_escape_and_close_cancels_the_timer(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    w.publish("a.py", 3)
+    w.source.snapshot(tmp_path / "a.py")
+    key = uri_key(w.uri())
+
+    def boom() -> set[str]:
+        raise RuntimeError("a destroyed view")
+
+    w.source.shown = boom  # type: ignore[method-assign]
+    w.source.stores_changed({key})
+    w.dispatcher.advance(DEBOUNCE + 0.01)  # must not raise
+    assert w.changes == 0
+    w.source.stores_changed({key})
+    w.source.close()
+    w.dispatcher.advance(DEBOUNCE + 0.01)
+    assert w.changes == 0 and not w.source.watched
 
 
 def test_the_watch_list_is_bounded_and_can_be_dropped(tmp_path: Path) -> None:
@@ -194,25 +343,84 @@ def test_the_watch_list_is_bounded_and_can_be_dropped(tmp_path: Path) -> None:
     assert not w.source.watched
 
 
-def test_a_record_keeps_the_diagnostics_and_the_files_checked_then(tmp_path: Path) -> None:
+def test_a_record_keeps_what_was_published_and_the_files_checked_then(tmp_path: Path) -> None:
     w = World(tmp_path)
     w.publish("a.py", 3)
-    w.proj.docs[uri_key(w.uri("open.py"))] = object()
-    w.source.record("cp-1", tmp_path)
+    w.publish("clean.py")  # published empty: checked, nothing found
+    w.source.record("cp-1", tmp_path, "s1", "prompt")
     w.publish("a.py", 3, 9)  # later the store changes: the record must not
     w.publish("c.py", 1)
-    rec = w.source.records.get("cp-1")
-    assert rec is not None
     assert [d.message for d in w.source.snapshot(tmp_path / "a.py", "cp-1").before or ()] == ["m3"]
-    assert w.source.snapshot(tmp_path / "open.py", "cp-1").before == ()  # looked at, clean
+    assert w.source.snapshot(tmp_path / "clean.py", "cp-1").before == ()
     assert w.source.snapshot(tmp_path / "c.py", "cp-1").before is None  # not checked then
     assert w.source.snapshot(tmp_path / "a.py", "cp-9").before is None  # no such record
     assert w.source.snapshot(tmp_path / "a.py").before is None
 
 
-def test_open_files_count_as_checked_only_when_the_servers_were_ready(tmp_path: Path) -> None:
+def test_a_file_opened_just_before_the_prompt_is_not_checked_until_published(
+    tmp_path: Path,
+) -> None:
     w = World(tmp_path)
-    w.proj.docs[uri_key(w.uri("open.py"))] = object()
-    w.proj.progress = {"x": 1}  # still indexing
+    w.open("open.py")  # the servers have not published for it yet
     w.source.record("cp-1", tmp_path)
     assert w.source.snapshot(tmp_path / "open.py", "cp-1").before is None
+
+
+def test_a_record_ignores_a_publish_for_an_older_version(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    w.open("a.py")
+    w.publish("a.py", 3, version=1)
+    w.version = 2
+    w.source.record("cp-1", tmp_path)
+    assert w.source.snapshot(tmp_path / "a.py", "cp-1").before is None
+
+
+def test_extra_stores_count_as_checked_in_a_record(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    w.publish("s.json", 1, store=w.extra)
+    w.source.record("cp-1", tmp_path)
+    assert len(w.source.snapshot(tmp_path / "s.json", "cp-1").before or ()) == 1
+
+
+def test_checkpoint_taken_records_prompts_and_manual_ones_but_not_turn_ends(
+    tmp_path: Path,
+) -> None:
+    from untitled3000.core.agent_changes import Checkpoint
+    from untitled3000.ui.review_assist import checkpoint_taken
+
+    w = World(tmp_path)
+    w.app._review_diagnostics = w.source  # type: ignore[attr-defined]
+    for i, origin in enumerate(("prompt", "manual", "turn_end")):
+        cp = Checkpoint(f"cp-{i}", 1, str(tmp_path), "", origin, "s1")  # type: ignore[arg-type]
+        checkpoint_taken(w.app, cp, tmp_path)
+    assert [w.source.records.get(f"cp-{i}") is not None for i in range(3)] == [True, True, False]
+
+
+class FakeBridgeFrame:
+    def __init__(self, source: Any) -> None:
+        self.app = SimpleNamespace(
+            _review_diagnostics=source,
+            dispatcher=SimpleNamespace(post_latest=lambda *_a: None, post=lambda _f: None),
+        )
+
+    def all_views(self) -> list[Any]:
+        return []
+
+
+def test_the_lsp_bridge_tells_the_source_which_files_changed(tmp_path: Path) -> None:
+    from untitled3000.ui.lsp.bridge import LspBridge
+
+    seen: list[set[str]] = []
+    source = SimpleNamespace(stores_changed=lambda keys: seen.append(set(keys)))
+    bridge = object.__new__(LspBridge)
+    bridge.frame = FakeBridgeFrame(source)  # type: ignore[assignment]
+    bridge.extra_stores = []
+    bridge.counted_stores = []
+    uri = path_to_uri(tmp_path / "a.py")
+    w_proj: Any = SimpleNamespace()
+    bridge._diagnostics_changed(w_proj, frozenset({uri}))  # pyright: ignore[reportPrivateUsage]
+    bridge._extra_changed(frozenset({uri}))  # pyright: ignore[reportPrivateUsage]
+    assert seen == [{uri}, {uri}]
+    bridge.frame.app._review_diagnostics = None  # no diff tab asked yet: nothing to tell  # type: ignore[attr-defined]
+    bridge._diagnostics_changed(w_proj, frozenset({uri}))  # pyright: ignore[reportPrivateUsage]
+    assert len(seen) == 2

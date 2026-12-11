@@ -178,14 +178,18 @@ def diagnostics_source(app: Any) -> Any:
     return source
 
 
-def checkpoint_taken(app: Any, checkpoint_id: str, root: Any) -> None:
+def checkpoint_taken(app: Any, checkpoint: Any, root: Any) -> None:
     """An agent checkpoint was taken (GUI thread): keep the diagnostics of this moment, to
-    tell later which of them are new."""
-    if diagnostics_wanted(app.settings):
-        try:
-            diagnostics_source(app).record(checkpoint_id, root)
-        except Exception:
-            log.exception("recording the diagnostics of a checkpoint failed")
+    tell later which of them are new. Only a checkpoint a list can start at (``prompt``,
+    ``manual``): a ``turn_end`` one is only the end of a range (its diffs name no checkpoint),
+    so nothing is kept for it. Never raises: it runs before the agent gets its prompt."""
+    try:
+        if checkpoint.origin != "turn_end" and diagnostics_wanted(app.settings):
+            diagnostics_source(app).record(
+                checkpoint.id, root, checkpoint.session, checkpoint.origin
+            )
+    except Exception:
+        log.exception("recording the diagnostics of a checkpoint failed")
 
 
 def install_diagnostics(app: Any, registry: ProviderRegistry) -> None:

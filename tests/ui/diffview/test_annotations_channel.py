@@ -494,3 +494,27 @@ def test_the_facts_carry_the_diffs_encoding(
     h.ctl.refresh(keep=False)
     h.init()
     assert p.calls[0].encoding == "cp1250"
+
+
+def test_the_agent_checkpoint_reaches_the_facts_of_a_provider(runtime: AsyncRuntime) -> None:
+    class Spy:
+        id = "spy"
+
+        def __init__(self) -> None:
+            self.seen: list[DiffFacts] = []
+
+        async def annotate(self, facts: DiffFacts) -> list[HunkAnnotation]:
+            self.seen.append(facts)
+            return []
+
+    spy = Spy()
+    h = Harness(runtime, spy)
+    h.source.checkpoint_id = "cp-1-abc"  # type: ignore[attr-defined]  # an agent diff
+    h.ctl.refresh(keep=False)
+    h.init()
+    assert spy.seen[0].checkpoint == "cp-1-abc"
+    plain = Spy()
+    h2 = Harness(runtime, plain)  # a source without a checkpoint (git, history, a turn)
+    h2.ctl.refresh(keep=False)
+    h2.init()
+    assert plain.seen[0].checkpoint is None

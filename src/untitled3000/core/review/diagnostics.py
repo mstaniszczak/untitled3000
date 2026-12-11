@@ -85,20 +85,34 @@ def findings_of(diagnostics: Iterable[Diagnostic]) -> tuple[Finding, ...]:
     return tuple(out)
 
 
-def classify(now: Sequence[Finding], before: Sequence[Finding] | None) -> list[str | None]:
+def _covers(added: Sequence[int], f: Finding) -> bool:
+    """``f`` covers some line of ``added`` (ascending)."""
+    i = bisect.bisect_left(added, f.first)
+    return i < len(added) and added[i] <= f.last
+
+
+def classify(
+    now: Sequence[Finding], before: Sequence[Finding] | None, added: Sequence[int] = ()
+) -> list[str | None]:
     """For each of ``now``: :data:`NEW`, :data:`BEFORE` or None (``before`` is None: nothing
-    can be said). The diagnostics of the whole file take part — so duplicates are counted
-    right — not only those on changed lines."""
+    can be said). The findings of the whole file take part, so equal ones are counted right:
+    the occurrences on **unchanged** lines (``added``: the sorted added line numbers) use up
+    the old count first — they were certainly there — and the ones on changed lines get what
+    is left, in order; the surplus is new."""
     if before is None:
         return [None] * len(now)
     left = Counter(f.identity for f in before)
-    out: list[str | None] = []
-    for f in now:
-        if left[f.identity] > 0:
-            left[f.identity] -= 1
-            out.append(BEFORE)
-        else:
-            out.append(NEW)
+    out: list[str | None] = [None] * len(now)
+    on_changed = [_covers(added, f) for f in now]
+    for changed in (False, True):
+        for i, f in enumerate(now):
+            if on_changed[i] is not changed:
+                continue
+            if left[f.identity] > 0:
+                left[f.identity] -= 1
+                out[i] = BEFORE
+            else:
+                out[i] = NEW
     return out
 
 
@@ -189,6 +203,10 @@ def _badge_tip(t: _Tally) -> str:
     return text
 
 
+def _added(hunks: Sequence[HunkFacts]) -> list[int]:
+    return sorted(n for h in hunks for n in h.added_at)
+
+
 def not_checked(hunks: Sequence[HunkFacts]) -> list[HunkAnnotation]:
     """A quiet badge on the first hunk: nobody has checked the file."""
     if not hunks:
@@ -221,7 +239,7 @@ def annotations_for(
     ``checked``: some server looked at the file; ``wanted``: the editor has an enabled server
     for its language."""
     if now:
-        return hunk_annotations(hunks, now, classify(now, before))
+        return hunk_annotations(hunks, now, classify(now, before, _added(hunks)))
     if wanted and not checked:
         return not_checked(hunks)
     return []
@@ -230,8 +248,8 @@ def annotations_for(
 @dataclass(frozen=True, slots=True)
 class Record:
     """The diagnostics at one checkpoint: ``files`` (the stores' key of a file's URI → its
-    diagnostics) and ``checked`` (the files some server had looked at then: those with
-    diagnostics and the open ones the servers were ready for)."""
+    diagnostics) and ``checked`` (the files a server had published for, an empty list too,
+    for the document's version then, and those with diagnostics of an extra store)."""
 
     files: Mapping[str, tuple[Diagnostic, ...]]
     checked: frozenset[str]
@@ -244,29 +262,55 @@ class Record:
 
 
 class Records:
-    """In-memory :class:`Record` s by checkpoint id: at most ``per_project`` of a project
-    (the oldest go first) and ``total`` in all. Nothing is written to disk. GUI thread."""
+    """In-memory :class:`Record` s by checkpoint id: ``per_project`` of a project (the
+    oldest go first, the kept ones below excepted) and ``total`` in all. Nothing is written
+    to disk. GUI thread.
+
+    What the Agent changes list compares with stays: the **first record of the newest
+    session** (the list's default start, ``agent_review.default_checkpoint``) and the newest
+    ``manual`` one — however many prompts of a long session follow."""
 
     def __init__(self, per_project: int = RECORDS_PER_PROJECT, total: int = RECORDS_TOTAL) -> None:
         self.per_project = per_project
         self.total = total
-        self._data: OrderedDict[str, tuple[str, Record]] = OrderedDict()
+        # id -> (project, session, origin, record), oldest first
+        self._data: OrderedDict[str, tuple[str, str, str, Record]] = OrderedDict()
 
     def __len__(self) -> int:
         return len(self._data)
 
-    def add(self, project: str, checkpoint: str, record: Record) -> None:
+    def add(
+        self, project: str, checkpoint: str, record: Record, session: str = "", origin: str = ""
+    ) -> None:
         self._data.pop(checkpoint, None)
-        self._data[checkpoint] = (project, record)
-        mine = [c for c, (p, _) in self._data.items() if p == project]
-        for c in mine[: max(0, len(mine) - self.per_project)]:
+        self._data[checkpoint] = (project, session, origin, record)
+        keep = self._protected(project)
+        mine = [c for c, v in self._data.items() if v[0] == project]
+        spare = [c for c in mine if c not in keep]
+        for c in spare[: max(0, len(mine) - self.per_project)]:
             del self._data[c]
-        while len(self._data) > self.total:
-            self._data.popitem(last=False)
+        if len(self._data) > self.total:
+            protected = {c for p in {v[0] for v in self._data.values()} for c in self._protected(p)}
+            for c in [c for c in self._data if c not in protected][: len(self._data) - self.total]:
+                del self._data[c]
+
+    def _protected(self, project: str) -> set[str]:
+        mine = [(c, v) for c, v in self._data.items() if v[0] == project]
+        if not mine:
+            return set()
+        keep: set[str] = set()
+        newest_id, newest = mine[-1]
+        keep.add(newest_id)
+        if newest[1]:
+            keep.add(next(c for c, v in mine if v[1] == newest[1]))
+        manual = [c for c, v in mine if v[2] == "manual"]
+        if manual:
+            keep.add(manual[-1])
+        return keep
 
     def get(self, checkpoint: str) -> Record | None:
         found = self._data.get(checkpoint)
-        return found[1] if found else None
+        return found[3] if found else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -279,7 +323,8 @@ class Snapshot:
     diagnostics: tuple[Diagnostic, ...] = ()
     #: the open tab's change counter (None: the file is not open in a tab)
     stamp: int | None = None
-    #: some server looked at the file: open in a tab it has a server for, or it has diagnostics
+    #: a server published for the file (an empty list too, for the open document's version),
+    #: or an extra store has diagnostics for it
     checked: bool = False
     #: the editor has an enabled language server for the file's language
     wanted: bool = False

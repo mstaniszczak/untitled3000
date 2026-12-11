@@ -259,7 +259,11 @@ tooltip has the message, the source and the code. A label on the hunk counts the
   counted (`2 new errors`): one the file already had at the checkpoint (same source, code and
   message) is "was there before" - still marked, not counted. If the editor has no record of the
   checkpoint, or the file was not checked then, nothing is claimed and all are counted.
-- Shown only when the diff displays the file as it is now (not for an old commit or a past turn).
+- Shown only when the diff displays the file as it is now: an old commit, staged text or most
+  past turns of the agent show nothing (a turn whose result is still the current text does show
+  the marks, without "new").
+- A problem a server reported for older text (just after a reload from disk) is not shown until
+  the server has looked again.
 - A file nobody has checked gets a quiet label `diagnostics: not checked` on its first hunk;
   open the file in a tab to get its problems. The editor never starts a language server for this.
 - `"review.diagnostics": false` switches it off.

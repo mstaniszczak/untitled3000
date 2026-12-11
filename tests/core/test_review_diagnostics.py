@@ -182,3 +182,33 @@ def test_equal_snapshots_ignore_the_text_and_the_record() -> None:
     assert a == b
     assert a != Snapshot((diag(1),), 4, True, False)
     assert Finding(1, 1, Severity.ERROR, "m").identity == ("", "", "m")
+
+
+def test_equal_findings_on_unchanged_lines_use_up_the_old_count_first() -> None:
+    # "dup" twice now: one on an unchanged line (line 1), one on a changed line (line 5);
+    # it was there once before: the unchanged one was certainly it, the changed one is new
+    now = findings_of([diag(1, "dup"), diag(5, "dup")])
+    before = findings_of([diag(9, "dup")])
+    assert classify(now, before, [4, 5]) == [BEFORE, NEW]
+    # both on changed lines: in order, the first takes the old one
+    assert classify(now, before, [1, 5]) == [BEFORE, NEW]
+    # the unchanged one comes later in the file than the changed one: still it that was there
+    now = findings_of([diag(2, "dup"), diag(8, "dup")])
+    assert classify(now, before, [2, 3]) == [NEW, BEFORE]
+
+
+def test_records_keep_the_start_of_the_newest_session_in_a_long_session() -> None:
+    r = Records(per_project=3, total=50)
+    rec = Record({}, frozenset())
+    r.add("p", "old-session", rec, "s0", "prompt")
+    r.add("p", "first", rec, "s1", "prompt")
+    for i in range(10):  # many prompts and manual ones of the same session
+        r.add("p", f"later{i}", rec, "s1", "prompt")
+    r.add("p", "manual", rec, "s1", "manual")
+    for i in range(10):
+        r.add("p", f"last{i}", rec, "s1", "prompt")
+    assert r.get("first") is rec  # the list's default start
+    assert r.get("manual") is rec  # a start the user set
+    assert r.get("old-session") is None and r.get("later0") is None
+    assert r.get("last9") is rec
+    assert len([c for c in ("first", "manual", *[f"last{i}" for i in range(10)]) if r.get(c)]) == 3

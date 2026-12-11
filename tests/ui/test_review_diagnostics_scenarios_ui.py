@@ -48,12 +48,11 @@ def test_new_errors_on_added_lines_are_counted_and_the_store_is_followed(
     # the old finding moved to line 3, a second one is new, one sits on an unchanged line
     publish(store, util, error(1, "naming"), error(2, "unused y"), error(3, "returns a constant"))
     diff = sc.open_diff("util.py")
-    diff.dom.until(f"!!{BADGE}", lambda v: v is True)
-    assert diff.dom.probe(f"{BADGE}.textContent") == "1 new error"
+    diff.dom.until(f"!!{BADGE} && {BADGE}.textContent", lambda v: v == "1 new error")
     assert diff.dom.probe(SIGNS) == 2  # the old one stays marked
     # a store change reaches the open tab (debounced)
     publish(store, util, error(2, "unused y"), error(3, "another"))
-    diff.dom.until(f"{BADGE}.textContent", lambda t: t == "2 new errors")
+    diff.dom.until(f"!!{BADGE} && {BADGE}.textContent", lambda t: t == "2 new errors")
     # nothing left: no marks (a "not checked" label may take the badge's place)
     publish(store, util)
     diff.dom.until(SIGNS, lambda n: n == 0)
@@ -76,6 +75,4 @@ def test_a_file_that_was_not_checked_then_makes_no_claim(sc: Scenario) -> None: 
     sc.wait_listed({"util.py": "modified"})
     publish(store, util, error(2, "unused y"))
     diff = sc.open_diff("util.py")
-    diff.dom.until(f"!!{BADGE}", lambda v: v is True)
-    # no claim about new or old: a plain count
-    assert diff.dom.probe(f"{BADGE}.textContent") == "1 error"
+    diff.dom.until(f"!!{BADGE} && {BADGE}.textContent", lambda v: v == "1 error")  # a plain count

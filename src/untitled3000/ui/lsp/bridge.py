@@ -34,6 +34,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -250,7 +251,7 @@ class LspBridge:
         self.repaint(view)
         self.sync_problems()
         self.update_status()
-        self._review_changed({uri_key(uri)})  # a diff tab's "not checked" label
+        self._review_changed((uri,))  # a diff tab's "not checked" label
 
     def detach(self, view: EditorView) -> None:
         doc: ViewDoc | None = getattr(view, "lsp_doc", None)
@@ -266,7 +267,7 @@ class LspBridge:
         self.hub.doc_closed(doc.project, doc.uri, view)  # closes it on the servers if last
         self.sync_problems()
         self.update_status()
-        self._review_changed({uri_key(doc.uri)})
+        self._review_changed((doc.uri,))
 
     def view_moved(self, old: EditorView, new: EditorView) -> None:
         """``old``'s tab moved to another window as ``new``, a view of the same document
@@ -422,14 +423,15 @@ class LspBridge:
             if doc is not None and doc.project is proj and uri_key(doc.uri) in keys:
                 self._repaint_soon(view)
         self._status_soon()
-        self._review_changed(keys)
+        self._review_changed(uris)
 
-    def _review_changed(self, keys: set[str]) -> None:
+    def _review_changed(self, uris: Iterable[str]) -> None:
         """Tell the diff tabs' diagnostics (``ui/review_diagnostics.py``; None until a diff
-        tab asked) that these files changed — a lookup, called on every shifting edit."""
+        tab asked) that these files (URIs: it keys them like the stores) changed — called on
+        every shifting edit, a lookup there."""
         source = getattr(self.frame.app, "_review_diagnostics", None)
         if source is not None:
-            source.stores_changed(keys)
+            source.stores_changed(uris)
 
     def _repaint_soon(self, view: EditorView) -> None:
         """Repaint ``view``'s diagnostics once per GUI turn - in the view that shows its
@@ -475,7 +477,7 @@ class LspBridge:
 
     def _extra_changed(self, uris: frozenset[str]) -> None:
         keys = {uri_key(u) for u in uris}
-        self._review_changed(keys)
+        self._review_changed(uris)
         for view in self.frame.all_views():
             uri = self._extra_uri(view)
             if uri is not None and uri_key(uri) in keys:

@@ -686,6 +686,9 @@ class Application:
             log.exception("stopping plugins failed")
         self.forge.shutdown()
         self.git.shutdown()
+        source = getattr(self, "_review_diagnostics", None)
+        if source is not None:
+            source.close()  # its debounce timer
         try:
             self.lsp.shutdown()  # shutdown/exit every server, kill what doesn't stop
         except Exception:

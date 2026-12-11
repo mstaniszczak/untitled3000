@@ -456,28 +456,46 @@ answer); the provider never touches a store. A `Snapshot` holds references to im
 (not over 10 MB). Nothing here opens a file in a language server.
 
 **Line numbers.** Open in a tab: `new_side_is_text(facts, buffer)`; otherwise
-`new_side_is_file`; False = nothing. A file open in a tab that has no server is not promised a
-"checked" state.
+`new_side_is_file`; False = nothing. A past turn's diff names no checkpoint, but its new side
+may still be the current text (the newest turn, the file unchanged since): then it shows marks,
+without a new / before claim. Diagnostics a server published for an *older* document version
+than the servers' current one (`LspManager.doc_version`; None while edits wait to be sent) are
+left out until it answers (wrong lines after a reload); a server that sends no version always
+counts. Of two project stores holding one file, the one of the project that owns the open
+document is used; a closed file takes all, deduplicated by `(source, code, message, range)`.
 
-**Not checked.** No diagnostics, the file is not open with a server and the editor has an
-enabled server for its language (`hub.handles`): a quiet badge on hunk 0 only.
+**Checked.** A file is *checked* when a server published for it, an empty list too
+(`DiagnosticStore.published`: the server -> version of its last publish, kept for empty
+publishes as well), or an extra store has diagnostics for it.
+
+**Not checked.** Not checked, not open in a tab and the editor has an enabled server for its
+language (`hub.handles`): a quiet badge on hunk 0 only.
 
 **Keystroke budget.** Every edit of a file with diagnostics shifts its squiggles and emits a
-store change; `LspBridge` passes the keys to `DiagnosticsSource.stores_changed`, which is a
-set lookup and arms a 0.5 s debounce only for a file a diff tab asked about (`watched`, at most
-128). When it fires the snapshots of the watched files are made again (without text) and
-compared (`Snapshot` equality: diagnostics, tab stamp, checked, wanted); the provider runs again
-(`registry.changed("diagnostics")`) only when one differs. Opening / closing a tab of a file
-calls it too.
+store change; `LspBridge` passes the URIs to `DiagnosticsSource.stores_changed`, which is one
+dict lookup when no diff tab asked and otherwise arms a 0.5 s debounce for a file a diff tab
+asked about (`watched`, at most 128, snapshots without text). When it fires, files no open diff
+tab shows are dropped (`shown()`; one asked since the last pass gets a grace pass), the others
+are snapshotted again (without text) and compared (`Snapshot` equality: diagnostics, tab stamp,
+checked, wanted); a changed one replaces the stored value and the provider runs again
+(`registry.changed("diagnostics")`): one change, one run. Opening / closing a tab of a file
+calls it too. A provider run takes the buffer's text on the GUI thread (`GetText` plus a decode:
+about 0.25 ms for 1 MB for the decode, under 1 ms in all; not over 10 MB), reused while the
+buffer's change counter is the same and a run still holds it (weak reference). At most once per
+debounce, only while typing in a file that has diagnostics and is shown in a diff tab.
 
 **New or before (agent diffs).** `DiffFacts.checkpoint` (the checkpoint id; only for "checkpoint
-<-> current text", `AgentDiff.checkpoint_id`). When a checkpoint is taken
-(`AgentHooks.new_checkpoint` -> `review_assist.checkpoint_taken`) the project's stores are kept as
-a `Record` (references, <= 5000 files; 8 per project, 32 in all; memory only). Files with
-diagnostics, and open files while the project's servers were ready and idle, count as *checked*
-then. A finding is *before* when the file had the same `(source, code, message)` then (counted
-per occurrence); otherwise *new*. No record, or file not checked then: no claim (plain counts).
-With a claim the badge counts the new ones only; older ones keep their marks.
+<-> current text", `AgentDiff.checkpoint_id`). When a `prompt` or `manual` checkpoint is taken
+(`AgentHooks.new_checkpoint` -> `review_assist.checkpoint_taken`, never raising; a `turn_end` one
+is only the end of a range and keeps nothing) the project's stores are kept as a `Record`:
+references to the immutable diagnostic tuples of the files a server had published for (current
+version) and of the extra stores; <= 5000 files; in memory only. `Records` keeps ~8 per project
+(32 in all) but never evicts the first record of the newest session (the list's default start,
+`agent_review.default_checkpoint`), the newest `manual` one and the newest. A finding is *before*
+when the file had the same `(source, code, message)` then; the occurrences on unchanged lines use
+up the old count first (they were certainly there), then the changed lines in order; the rest
+are *new*. No record, or the file not checked then: no claim (plain counts). With a claim the
+badge counts the new ones only; older ones keep their marks.
 
 ## Risk triage (provider `risk`, order 40)
 

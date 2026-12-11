@@ -346,9 +346,12 @@ class AgentHooks:
 
         def done(cp: Checkpoint) -> None:
             self.known[path_key(root)] = True
-            from untitled3000.ui import review_assist
+            try:  # before the agent gets its prompt: whatever happens, it must not hold it back
+                from untitled3000.ui import review_assist
 
-            review_assist.checkpoint_taken(self.app, cp.id, root)  # before the agent works
+                review_assist.checkpoint_taken(self.app, cp, root)
+            except Exception:
+                log.exception("agent changes: the diagnostics of a checkpoint were not kept")
             if not self.closed:
                 self.watch(root)
                 self.changed(root, True)

@@ -794,6 +794,13 @@ class LspManager:
             if any(srv.spec.handles(d.language_id, d.uri) for d in self._docs.values()):
                 self._ensure_started(srv)
 
+    def doc_version(self, uri: str) -> int | None:
+        """The text version the servers have of the open document ``uri`` (what a publish's
+        ``version`` is compared with); None: not open, or edits still waiting to be sent (the
+        servers' answers are for older text). One dict lookup and an int read: any thread."""
+        doc = self._docs.get(uri_key(uri))
+        return None if doc is None or doc.pending else doc.version
+
     # == document sync ======================================================================
     def _open(self, uri: str, language_id: str, text: str, stamp: int | None = None) -> None:
         key = uri_key(uri)

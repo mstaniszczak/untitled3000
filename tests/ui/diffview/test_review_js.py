@@ -276,3 +276,104 @@ def test_folded_lines_in_a_range_and_the_nearest_shown_line() -> None:
     assert (got["up"], got["down"], got["shown"]) == (2, 6, 7)
     assert got["edge"] == 2  # nothing above: the other way
     assert got["all"] == -1
+
+
+# -- line marks --------------------------------------------------------------------------------
+def mark(side: str, first: Any, last: Any, kind: Any, tooltip: Any = "") -> dict[str, Any]:
+    return {"side": side, "first": first, "last": last, "kind": kind, "tooltip": tooltip}
+
+
+def test_marks_are_checked_again() -> None:
+    good = mark("new", 3, 5, "uncovered", "a\u202eb")
+    data = [
+        ann(
+            marks=[
+                good,
+                mark("both", 1, 1, "uncovered"),
+                mark("new", 2, 1, "uncovered"),
+                mark("new", 0, 1, "uncovered"),
+                mark("new", 1.5, 2, "uncovered"),
+                mark("new", "1", 2, "uncovered"),
+                mark("new", 1, 1e99, "uncovered"),
+                None,
+                "mark",
+                mark("old", 1, 1, "some-kind"),
+                mark("old", 1, 1, 'x" onclick="y'),
+                mark("old", 1, 1, "constructor"),
+                mark("old", 1, 1, None),
+            ]
+        ),
+        ann(hunk=1),  # no marks at all (an older host)
+        ann(hunk=2, marks="junk"),
+    ]
+    got = run("return R.normalize(data, 3);", data)
+    marks = got["0"]["marks"]
+    assert marks[0] == good | {"tooltip": "ab"}
+    # an unknown kind has the look of an information; nothing else ends up in a class
+    assert [m["kind"] for m in marks[1:]] == ["diag-info"] * 4
+    assert got["1"]["marks"] == [] and got["2"]["marks"] == []
+
+
+def test_the_marks_of_a_row() -> None:
+    data = ann(
+        marks=[
+            mark("new", 3, 5, "uncovered", "block"),
+            mark("old", 4, 4, "diag-error", "gone"),
+            mark("new", 5, 5, "diag-warning", "warn"),
+        ]
+    )
+    got = run(
+        "const a = R.normalize([data], 1)[0];"
+        "const t = (o, n) => R.lineMarks(a, o, n).map(m => m.tooltip);"
+        "return [t(2, 2), t(null, 3), t(4, null), t(4, 4), t(9, 5), t(null, null),"
+        " R.lineMarks(undefined, 1, 3)];",
+        data,
+    )
+    assert got == [[], ["block"], ["gone"], ["block", "gone"], ["block", "warn"], [], []]
+
+
+def look(*marks: dict[str, Any]) -> Any:
+    return run(
+        "const a = R.normalize([data], 1)[0]; return R.markLook(R.lineMarks(a, null, 1));",
+        ann(marks=list(marks)),
+    )
+
+
+def test_marks_on_one_line_are_shown_together() -> None:
+    """One strip and one letter, the most severe of each; every text in the tooltip."""
+    assert look() is None
+    got = look(
+        mark("new", 1, 9, "uncovered-stale", "old data"),
+        mark("new", 1, 9, "uncovered", HOSTILE),
+        mark("new", 1, 1, "diag-info", "hint"),
+        mark("new", 1, 1, "diag-error", "boom"),
+        mark("new", 1, 1, "diag-error", "bang"),
+        mark("new", 1, 1, "diag-error", "boom"),
+        mark("new", 1, 1, "diag-warning"),
+    )
+    assert (got["bar"], got["sign"]) == ("uncovered", "diag-error")
+    # text, not HTML: diff.js sets it as the `title` property
+    assert got["title"].split("\n") == ["boom", "bang", "Warning", "hint", HOSTILE, "old data"]
+    only = look(mark("new", 1, 1, "uncovered"))
+    assert only == {"bar": "uncovered", "sign": "", "title": "Not covered by tests"}
+
+
+def test_a_long_tooltip_says_how_many_more() -> None:
+    got = look(*(mark("new", 1, 1, "diag-info", f"m{i}") for i in range(30)))
+    lines = got["title"].split("\n")
+    assert lines[:2] == ["m0", "m1"] and len(lines) == 13 and lines[-1] == "… and 18 more"
+
+
+def test_mark_caps_and_kinds_agree_with_the_host() -> None:
+    from untitled3000.core.review import annotations as ra
+
+    assert tuple(sorted(run("return Object.keys(R.MARKS);"))) == tuple(sorted(ra.MARK_KINDS))
+    one = mark("new", 1, 1, "uncovered")
+    got = run(
+        "const all = n => Array.from({length: n}, (_, h) => ({hunk: h, marks:"
+        " Array(9000).fill(data)}));"
+        "const out = R.normalize(all(6), 6);"
+        "return Object.keys(out).map(h => out[h].marks.length);",
+        one,
+    )
+    assert got[0] == ra.MAX_HUNK_MARKS and sum(got) == ra.MAX_DIFF_MARKS

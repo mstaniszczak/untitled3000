@@ -149,6 +149,7 @@ class AnnotationChannel:
             "new_text": loaded.new_text,
             "ignore_whitespace": self.ctl.ignore_whitespace,
             "others": loaded.others,
+            "encoding": loaded.encoding,
         }
 
         later = loaded.others_later
@@ -307,7 +308,7 @@ class AnnotationChannel:
             anns: tuple[HunkAnnotation, ...] | None = await run_provider(provider, facts)
             if anns is None:  # failed: keep what it said before
                 return None
-            return clean(pid, anns, count) if anns else ()
+            return clean(pid, anns, count, facts.hunks) if anns else ()
 
         self._job(run, pid, job(), lambda part: self._provider_done(run, pid, part))
 

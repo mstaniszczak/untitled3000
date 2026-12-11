@@ -20,7 +20,7 @@ User guide: [review-assist](../user/review-assist.md). The diff view itself:
 
 | Module | Thread | What |
 |---|---|---|
-| `core/review/annotations.py` | any | The model: `HunkAnnotation` (+ `Badge`, `Note`, `HunkAction`), the facts a provider gets (`DiffFacts`, `HunkFacts`, `facts_of`), cleaning / caps (`clean_text`, `clean`), the merge (`combine`, `merge`), the wire form (`MergedHunk.wire`, `wire`). Pure, no wx. |
+| `core/review/annotations.py` | any | The model: `HunkAnnotation` (+ `Badge`, `Note`, `HunkAction`, `LineMark`), the facts a provider gets (`DiffFacts`, `HunkFacts`, `facts_of`), cleaning / caps (`clean_text`, `clean`), the merge (`combine`, `merge`), the wire form (`MergedHunk.wire`, `wire`). Pure, no wx. |
 | `services/review/providers.py` | GUI (registry) / loop (runs) | `AnnotationProvider` / `ActionProvider` protocols, `ProviderRegistry`, `run_provider` / `run_action` (timeouts, a failing provider isolated, cancellation passed through). No wx. |
 | `ui/diffview/annotations.py` | GUI | `AnnotationChannel`: one per diff tab, hangs on its `DiffController`: starts a run per document, merges, sends; routes `hunkAction`. No wx (tests drive it with a fake page / host). |
 | `ui/review_assist.py` | GUI | `install_providers(app, registry)`: where the built-in providers register. |
@@ -41,6 +41,7 @@ class HunkAnnotation:
     notes: tuple[Note, ...] = ()       # Note(text, author="agent", outdated=False)
     reviewed: bool | None = None       # None = no state
     actions: tuple[HunkAction, ...] = ()  # HunkAction(id, label, tooltip="")
+    marks: tuple[LineMark, ...] = ()   # LineMark(side, first, last, kind, tooltip="")
 ```
 
 - `Badge.kind`, `HunkAction.id`, `Note.author` and provider ids are **tokens**
@@ -64,6 +65,30 @@ class HunkAnnotation:
   4000, an action's status / error text 200 (`MAX_STATUS`); per hunk 6 badges, 20 notes,
   4 actions; note text in one diff 200 000 characters (more is dropped). The page escapes
   every text again — it never becomes HTML.
+- **Badges** are one per provider and hunk (put details into the tooltip): the semantic diff,
+  the risk triage, complexity, coverage and diagnostics make five of the six.
+
+**Line marks.** `LineMark(side, first, last, kind, tooltip="")` marks the lines `first` ..
+`last` (1-based, both included, numbered like `HunkFacts`) of the `old` or `new` side of the
+annotation's hunk. Use one range for a block of lines, not a mark per line.
+
+- `kind` is a token. The page has a look for `MARK_KINDS` (a contract): `uncovered`,
+  `uncovered-stale`, `diag-error`, `diag-warning`, `diag-info`; any other token looks like
+  `diag-info`, an invalid one becomes `diag-info`. An empty tooltip gets the page's own words
+  for the kind ("Not covered by tests", "Error" …).
+- **Bounds**: a mark belongs to the lines of its hunk (context lines inside it included). What
+  goes past `old_lines` / `new_lines` is cut off; a mark wholly outside — also one on a side
+  the hunk has no lines of — is dropped, and so is one with a wrong side, a range that is not
+  two whole numbers or `first` > `last`. `clean` / `merge` need the hunks' facts for that: `clean(pid, anns,
+  len(facts.hunks), facts.hunks)`; without them every mark is dropped (tests of a provider!).
+- **Caps** are *per provider*, so one with many marks never takes another's place: 500 in a
+  hunk (`MAX_MARKS`), 2000 in a diff (`MAX_MARK_TOTAL`), 100 000 UTF-16 units of tooltips in a
+  diff (`MAX_MARK_TEXT`: past it a mark stays, without its tooltip). All providers together:
+  2000 / 8000 (`MAX_HUNK_MARKS`, `MAX_DIFF_MARKS`). What is over is dropped silently, the
+  provider's last ones first; a line without a mark then says nothing, so a provider for which
+  that matters (coverage) gives its counts in the badge.
+- Marks speak about line *numbers*: a provider whose data is about the file as it is now first
+  asks [whether the diff shows that](#is-the-new-side-the-current-file).
 
 **Facts** (what a provider gets, made off the GUI thread for each new document):
 
@@ -79,6 +104,7 @@ class DiffFacts:
     complete: bool = True      # False: hunks only (gaps)
     ignore_whitespace: bool = False
     others: tuple[FileTexts, ...] = ()  # other files of the same diff (path, old_text, new_text), when the source has them
+    encoding: str = "utf-8"    # the codec both texts were decoded with
 
 @dataclass(frozen=True, slots=True)
 class HunkFacts:
@@ -106,6 +132,7 @@ providers in registry order:
 
 - badges, notes, actions: concatenated in provider order (and each provider's own order),
   capped per hunk; one provider's action id counts once per hunk;
+- marks: all of them, in the same order (the page shows several on one line together);
 - `collapsed`: the first provider that collapses the hunk gives the summary (an empty
   summary becomes "collapsed"); **never collapsed unless a provider says so**;
 - `reviewed`, `key`: the first provider that gives one;
@@ -157,6 +184,23 @@ registry.changed(pid | None)                          # GUI thread: run pid (Non
   calls the same service function as `on_action`.
 - `review.enabled` false: no run at all (the tab rebuilds when the setting changes).
 
+### Is the new side the current file?
+
+Coverage data and diagnostics are about the lines of the file as it is *now*; a commit, an old
+turn, staged content or a pull request may show another text, where their numbers would lie.
+`services/review/current.py` (no wx) answers; a provider says nothing on False:
+
+| Function | True only when the diff's new side is … |
+|---|---|
+| `await new_side_is_file(facts)` | … the text of `facts.worktree` on disk now (read in a thread, decoded strictly with `facts.encoding`). An agent or history diff of a tab with unsaved changes shows the buffer: False. |
+| `new_side_is_text(facts, text)` | … `text`: an open tab's buffer, which the *caller* took on the GUI thread (a provider runs on the loop and must not touch a view). In a provider run it through `asyncio.to_thread`. |
+
+Line endings and a byte order mark do not count. False for a deleted or empty new side, no
+file, over 10 MB (`MAX_SIZE`), a document of hunks only (`complete` false), hunks whose added
+lines are not where the new text has them (the file changed while the diff was loaded), bytes
+the encoding cannot decode, and any read error. The answer holds for the moment of the call:
+ask it again after reading slow data (a coverage file), before returning marks.
+
 ## Messages
 
 Additive to the [diff view protocol](diffview.md#page---host-protocol).
@@ -182,7 +226,8 @@ Each item of `annotations` / `hunks`:
   "collapsed": "cosmetic: 12 lines" | null,
   "notes": [{"author": "agent", "text": "Why: …", "outdated": false}],
   "reviewed": true | false | null,
-  "actions": [{"provider": "reviewed", "id": "mark", "label": "Mark reviewed", "tooltip": "…"}]
+  "actions": [{"provider": "reviewed", "id": "mark", "label": "Mark reviewed", "tooltip": "…"}],
+  "marks": [{"side": "new", "first": 10, "last": 14, "kind": "uncovered", "tooltip": "…"}]
 }
 ```
 
@@ -202,7 +247,8 @@ Reviewed" / "Not reviewed" —, badges, the folded summary), `actsHtml` (*Show l
 *Collapse* for a collapsed hunk, then the providers' action buttons, `data-a="hunk-action"
 data-h data-p data-id`), `notesHtml` (a thread-look block: the author kind's label, "local
 only", an *Outdated* badge, the text in `white-space: pre-wrap`; no reply / edit / post),
-`folded`, `openKey`. Everything goes through `DiffModel.esc` — text, `title` and data
+`folded`, `openKey`, `lineMarks` (the marks of a row) and `markLook` (how they are shown).
+Everything goes through `DiffModel.esc` — text, `title` and data
 attributes; no DOM, no HTML sink (guard in `test_page_files.py`).
 
 `diff.js`:
@@ -211,6 +257,19 @@ attributes; no DOM, no HTML sink (guard in `test_page_files.py`).
   blocks re-rendered (`h:<i>`, `n:<i>` block versions).
 - The hunk bar shows `headHtml` after the header and `actsHtml` before the staging buttons.
 - Notes: a block after the hunk's last line (`type: "notes"`).
+- **Line marks** (`marksIn`): put into the gutter cells of the rendered lines, out of the
+  flow (no text shifts, the code cell is untouched: copy and find never see them). Two lanes:
+  a **strip** at the left edge of the +/- column (`uncovered` solid, `uncovered-stale`
+  dashed) and a **letter** on a chip in the comment gutter (`diag-error` E, `diag-warning` W,
+  `diag-info` i — told apart without colour; the hovered line's `+` button gets narrower to
+  leave it room). *Several marks on one line*: each lane shows its most severe kind, and the
+  tooltip — on the line numbers, the +/- column, the strip and the letter — lists every
+  mark: letters before strips, the most severe first, equal texts once, after 12 lines "… and
+  N more". Unified: a row shows the marks of its old and its new number; split: each side
+  shows its own. Only rows of the hunk itself carry marks (not the context around it, not
+  lines loaded into a gap); a folded hunk's marks come with its lines. They are no block: a
+  message that changes only marks redraws them in place, without re-rendering a chunk (a text
+  selection survives).
 - **Collapsed**: a collapsed hunk's lines are *folded into its header bar* — `S.hidden`
   (line → hunk) lines are not rendered (the chunk estimate and `lineTop` leave them out);
   the bar shows the summary and *Show lines*. The user's choice is kept per `openKey` (the
@@ -225,11 +284,12 @@ attributes; no DOM, no HTML sink (guard in `test_page_files.py`).
   and drops a selection over the fold (`caretOffFolds`). So the hunk shortcuts (the hunk at
   the cursor) never act on a hunk the user cannot see. Pure helpers: `review.js` `foldedIn`,
   `nearestShown` (node-tested).
-- `diffview.stats()` adds `annotated`, `hidden`, `notes` (`threads` counts review threads
+- `diffview.stats()` adds `annotated`, `hidden`, `marks` (strips and letters in the DOM), `notes` (`threads` counts review threads
   only).
 - CSS: `.rv` (bar part), `.rv-state` (`.ok` / `.rv-no`), `.rv-b.k-<kind>` (cosmetic /
-  moved / rename in the accent colour), `.rv-folded`, `.rv-sum`, `.rv-notes`, `.rv-text`
-  — theme variables only, both themes.
+  moved / rename in the accent colour), `.rv-folded`, `.rv-sum`, `.rv-notes`, `.rv-text`;
+  `.lm` (`.lm-bar` / `.lm-sign`, `.k-<mark kind>`: `--dv-warning`, `--dv-muted`, `--dv-error`,
+  `--dv-accent`) — theme variables only, both themes.
 
 ## The semantic diff (provider `semantic`, order 20)
 
@@ -578,18 +638,24 @@ question; real `ClaudeActions` over a fake frame and terminal, no window); scena
   agent change; GUI: `tests/ui/diffview/test_semantic_tab.py`.
 
 - `tests/core/test_review_annotations.py` — cleaning, tokens, facts, merge order / caps /
-  bad entries / hostile text, wire form.
+  bad entries / hostile text, line marks (bounds, caps, several providers), wire form.
 - `tests/services/review/test_review_providers.py` — registry order, ids, listeners,
   failing / slow / wrong providers, cancellation, actions.
 - `tests/ui/diffview/test_annotations_channel.py` (no window) — the controller + channel
   with a fake host and `tests/fake_review.FakeProvider`: init field, late message, versions,
   cancellation on a new document and on close, `review.enabled`, `changed` / unregister,
   `hunkAction` and its refusals.
+- `tests/services/review/test_current.py`, `tests/ui/diffview/test_current_sources.py` — "is
+  the new side the current file?": texts, encodings, limits; the real git / agent / history
+  sources.
 - `tests/ui/diffview/test_review_js.py` (node) — `review.js` with hostile text parsed back
-  with Python's HTML parser: only the page's tags / attributes, the text intact.
+  with Python's HTML parser: only the page's tags / attributes, the text intact; line marks:
+  the checks, the marks of a row, several on one line.
 - GUI (`-m gui`, CI): `tests/ui/diffview/test_review_assist_tab.py` — a real diff tab with
   the fake provider: badges, notes, folded hunk, *Show lines* / *Collapse*, *Mark reviewed*,
-  the setting off, cancellation when the tab closes.
+  the setting off, cancellation when the tab closes, line marks of two providers;
+  `tests/ui/diffview/test_diff_page.py` — the rendered line marks (both layouts, folded
+  hunks, scrolling, copying, a message with only marks).
 
 ## Reviewed state (the `reviewed` provider, order 10)
 

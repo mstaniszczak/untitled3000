@@ -18,7 +18,7 @@ from tests.fake_review import HOSTILE, FakeProvider
 from tests.ui.diffview.test_controller import FakeHost
 from untitled3000.core.async_bridge import AsyncRuntime, run_async
 from untitled3000.core.review import annotations as ra
-from untitled3000.core.review.annotations import Badge, DiffFacts, HunkAnnotation
+from untitled3000.core.review.annotations import Badge, DiffFacts, HunkAnnotation, LineMark
 from untitled3000.services.review import AnnotationProvider, ProviderRegistry
 from untitled3000.ui.diffview import sources
 from untitled3000.ui.diffview.annotations import AnnotationChannel
@@ -448,3 +448,49 @@ def test_the_other_files_are_read_after_the_diff_is_shown(runtime: AsyncRuntime)
     h.pump(lambda: bool(p.calls))
     assert p.calls[0].others == (other,)
     h.pump(lambda: bool(h.ops("annotations")))
+
+
+def test_line_marks_reach_the_page_inside_their_hunks(runtime: AsyncRuntime) -> None:
+    def make(facts: DiffFacts) -> list[HunkAnnotation]:
+        return [
+            HunkAnnotation(
+                h.index,
+                marks=(
+                    LineMark("new", 1, 1000, "uncovered", "not\u202e covered"),
+                    LineMark("old", h.removed_at[0], h.removed_at[0], "diag-error", "boom"),
+                    LineMark("new", 1000, 1000, "diag-error", "outside"),
+                ),
+            )
+            for h in facts.hunks
+        ]
+
+    p = FakeProvider(make=make)
+    h = Harness(runtime, p)
+    h.ctl.refresh(keep=False)
+    anns = by_hunk(h.init()["annotations"])
+    assert anns[0]["marks"] == [
+        {"side": "new", "first": 1, "last": 6, "kind": "uncovered", "tooltip": "not covered"},
+        {"side": "old", "first": 3, "last": 3, "kind": "diag-error", "tooltip": "boom"},
+    ]
+    assert [(m["first"], m["last"]) for m in anns[1]["marks"]] == [(27, 33), (30, 30)]
+    # only the marks change: a new message
+    p.make = lambda facts: [HunkAnnotation(0, marks=(LineMark("new", 3, 3, "uncovered-stale"),))]
+    h.registry.changed("fake")
+    h.pump(lambda: bool(h.ops("annotations")))
+    (only,) = h.last_annotations()["hunks"]
+    assert [m["kind"] for m in only["marks"]] == ["uncovered-stale"]
+
+
+def test_the_facts_carry_the_diffs_encoding(
+    runtime: AsyncRuntime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    p = FakeProvider()
+    h = Harness(runtime, p)
+
+    async def load(*, encoding: str | None, fallback: str) -> sources.Loaded:
+        return sources.Loaded(OLD, NEW, None, "cp1250", computed=True, file={"path": "x"})
+
+    monkeypatch.setattr(h.source, "load", load)
+    h.ctl.refresh(keep=False)
+    h.init()
+    assert p.calls[0].encoding == "cp1250"

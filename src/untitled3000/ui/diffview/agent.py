@@ -225,7 +225,7 @@ class AgentDiff:
         return old, new, fmt, change
 
     async def load(self, *, encoding: str | None, fallback: str) -> Loaded:
-        old, new, _fmt, change = await self._texts()
+        old, new, fmt, change = await self._texts()
         exact = change is not None and (change.pre_image.exists is False or old is not None)
         status = STATUS.get(change.kind, "M") if change is not None else "M"
         facts: dict[str, Any] = {
@@ -245,7 +245,7 @@ class AgentDiff:
             old,
             new,
             None,
-            "utf-8",
+            fmt.encoding,
             facts,
             caps(
                 openInEditor=new is not None,

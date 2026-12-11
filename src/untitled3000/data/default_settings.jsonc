@@ -238,6 +238,8 @@
     "complexity_warn": 10, // also label a function that is new in the diff (a renamed one counts as new) when its complexity is at least this; 0 = never label new functions
     // --- coverage: changed lines that no test ran, in the diff ---
     "coverage_file": "", // the coverage.py report to read ("coverage json" or Cobertura "coverage.xml"; relative = to the project); empty = the newest of .untitled/local/coverage/coverage.json, coverage.json and coverage.xml in the project folder; changed lines the report lists as not run are marked in the diff, with a count on the hunk. Machine scope: a project's own value only applies in a trusted folder
+    // --- diagnostics on the changed lines ---
+    "diagnostics": true, // mark the errors and warnings the editor already has (language servers, settings problems, plugins) on the added lines of a diff tab, with a label per hunk ("2 errors, 1 warning"); in an agent diff against a checkpoint only the new ones are counted ("2 new errors"; older ones stay marked); only when the diff shows the file as it is now; a file nobody checked gets a quiet label on its first hunk; never starts a language server; also off while review.enabled is false
     // --- semantic diff: which hunks change no code (Python: equal syntax trees; other files: lines equal but for trailing whitespace, line endings and, in some languages, indentation) ---
     "comments_are_cosmetic": true, // a hunk that changes only comments (and formatting) is labelled cosmetic; false = a changed comment is a change worth reading
     "docstrings_are_cosmetic": false, // a hunk that changes only docstrings (and formatting) is labelled cosmetic; other string literals never are

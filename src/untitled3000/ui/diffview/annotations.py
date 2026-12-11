@@ -150,6 +150,7 @@ class AnnotationChannel:
             "ignore_whitespace": self.ctl.ignore_whitespace,
             "others": loaded.others,
             "encoding": loaded.encoding,
+            "checkpoint": getattr(src, "checkpoint_id", None),
         }
 
         later = loaded.others_later

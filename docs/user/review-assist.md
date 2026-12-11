@@ -255,7 +255,7 @@ test ran**: a solid strip at the left edge of the line, and a badge on the hunk,
 **`3 of 12 changed lines not covered`**. Lines the report does not list (comments, blank
 lines, the continuation of a long statement) are not counted; a hunk whose changed lines all
 ran has no badge. A Python file that is not in the report at all gets the badge **`not in the
-coverage data`** on its first hunk: a new file that no test imports.
+coverage data`** on its first hunk, for example a new file that no test imports.
 
 **Making the report.** Untitled 3000 reads what coverage.py writes, nothing else:
 
@@ -298,6 +298,25 @@ another clock): the report's file time is used instead.
 the file change (it does not for a file your `.gitignore` hides, or on a network share or in
 WSL: the next refresh of the diff reads it). A report you name outside every project is watched;
 a report written by the editor's own run updates them at once.
+
+## Diagnostics on the changed lines
+
+A diff tab marks the errors (red), warnings and information the editor already knows - from the
+language servers, the settings problems and plugins - on the **added lines** they cover; the
+tooltip has the message, the source and the code. A label on the hunk counts them (`2 errors,
+1 warning`).
+
+- In an **agent change** (checkpoint against the current text) only the *new* problems are
+  counted (`2 new errors`): one the file already had at the checkpoint (same source, code and
+  message) is "was there before" - still marked, not counted. If the editor has no record of the
+  checkpoint, or the file was not checked then (it was not open, or a server was still working
+  on it), nothing is claimed and all are counted.
+- Shown only when the diff displays the file as it is now: an old commit, staged text or most
+  past turns of the agent show nothing (a turn whose result is still the current text does show
+  the marks, without "new").
+- A file nobody has checked gets a quiet label `diagnostics: not checked` on its first hunk;
+  open the file in a tab to get its problems. The editor never starts a language server for this.
+- `"review.diagnostics": false` switches it off.
 
 ## Ask the agent about a hunk
 

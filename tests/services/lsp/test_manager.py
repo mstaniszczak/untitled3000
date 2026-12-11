@@ -868,6 +868,31 @@ def test_pull_unchanged_report_keeps_the_old_items(
     settle(m)
     assert pulls(tmp_path)[1]["params"]["previousResultId"] == "v1"
     assert len(recorder.of(DiagnosticsEvent)) == 1  # nothing replaced, nothing cleared
+    assert len(m.checked_by(uri)) == 1
+
+
+def test_checked_by_names_the_servers_that_answered_for_the_current_text(
+    make_manager: Callable[..., LspManager],
+    fake_spec: Callable[..., ServerSpec],
+    recorder: Recorder,
+    tmp_path: Path,
+) -> None:
+    spec = fake_spec(pull=True)
+    m = make_manager(spec)
+    uri = doc_uri(tmp_path)
+    assert m.checked_by(uri) == frozenset()  # not open
+    m.open(uri, "python", "error\n")
+    wait_diags(recorder, uri, n=1)
+    wait_until(lambda: m.checked_by(uri) == {spec.name})
+    # an edit that changes no diagnostic: the same list again is an answer too
+    m.change(uri, 1, 0, "", "x = 1\n")
+    wait_until(lambda: len(pulls(tmp_path)) == 2)
+    settle(m)
+    assert len(recorder.of(DiagnosticsEvent)) == 1
+    assert m.checked_by(uri) == {spec.name}
+    m.close(uri)
+    settle(m)
+    assert m.checked_by(uri) == frozenset()
 
 
 def test_pull_is_cancelled_by_a_newer_change(

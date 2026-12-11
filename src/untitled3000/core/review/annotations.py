@@ -247,7 +247,8 @@ class DiffFacts:
     other files of the same diff with both sides, when the source has them at hand (a
     multi-file change; empty: unknown) — e.g. for code moved from one file to another;
     ``encoding``: the codec both texts were decoded with (bytes to compare with them:
-    ``services.review.current``)."""
+    ``services.review.current``); ``checkpoint``: the id of the agent checkpoint the old side
+    is the content at, for a diff "checkpoint ↔ current text" (None: any other diff)."""
 
     path: str
     kind: str
@@ -259,6 +260,7 @@ class DiffFacts:
     ignore_whitespace: bool = False
     others: tuple[FileTexts, ...] = ()
     encoding: str = "utf-8"
+    checkpoint: str | None = None
 
     def hunk(self, index: int) -> HunkFacts | None:
         return self.hunks[index] if 0 <= index < len(self.hunks) else None
@@ -275,6 +277,7 @@ def facts_of(
     ignore_whitespace: bool = False,
     others: tuple[FileTexts, ...] = (),
     encoding: str = "utf-8",
+    checkpoint: str | None = None,
 ) -> DiffFacts:
     """The :class:`DiffFacts` of ``doc`` (cost: the rows of its hunks)."""
     hunks: list[HunkFacts] = []
@@ -323,6 +326,7 @@ def facts_of(
         ignore_whitespace=ignore_whitespace,
         others=others,
         encoding=encoding,
+        checkpoint=checkpoint,
     )
 
 

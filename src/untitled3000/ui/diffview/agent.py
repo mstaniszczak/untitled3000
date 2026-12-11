@@ -144,6 +144,12 @@ class AgentDiff:
     def worktree_path(self) -> Path | None:
         return self.file
 
+    @property
+    def checkpoint_id(self) -> str | None:
+        """The checkpoint this diff starts at; None for a turn (``until``): its new side is
+        not "now" (``DiffFacts.checkpoint``)."""
+        return self.checkpoint.id if self.until is None else None
+
     # -- texts ------------------------------------------------------------------------------
     async def _current(self) -> tuple[bytes | None, str | None]:
         """``(bytes now, buffer text)``: the open tab's text encoded, else the disk."""

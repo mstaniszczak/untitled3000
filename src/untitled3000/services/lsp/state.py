@@ -45,6 +45,9 @@ class Server:
         default_factory=dict
     )
     diag_seq: dict[str, int] = field(default_factory=dict)
+    # the text version the server's last answer was for (an empty or repeated list too; None:
+    # it did not say), per key of an open document: ``LspManager.checked_by``
+    diag_version: dict[str, int | None] = field(default_factory=dict)
     # pull diagnostics (textDocument/diagnostic), per doc key: the last ``resultId`` the server
     # gave (sent back as ``previousResultId``) and the request in flight
     pull_ids: dict[str, str] = field(default_factory=dict)

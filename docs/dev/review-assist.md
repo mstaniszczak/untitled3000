@@ -160,7 +160,7 @@ registry.changed(pid | None)                          # GUI thread: run pid (Non
 
 - Register in `ui/review_assist.install_providers` (once, on the first diff tab) with the
   fixed order: **10 reviewed state, 20 semantic diff, 30 the agent's review guide, 40 risk
-  triage, 50 ask the agent, 60 complexity, 70 coverage**.
+  triage, 50 ask the agent, 60 complexity, 70 coverage, 80 diagnostics**.
   Import the provider's module inside that function (the startup budget).
 - `annotate` runs on the `AsyncRuntime`'s loop thread, **never the GUI thread**, for every
   document a diff tab shows (each refresh, *Ignore whitespace*, a theme change rebuild).
@@ -484,7 +484,9 @@ candidate's path and of the diff file's path after their common tail. A mapping 
 **other** report entries vouch for it: for up to 20 other entries under `P`, `Q + rest` is an
 existing file of the project (`exists(rel)`: the service stats only a clean relative path, no
 `..`, drive, `:` or leading slash). The mapping with the most vouchers wins; a tie or none is
-`ambiguous` (nothing shown, not even a badge). Exception: no other entry under `P`, then a common
+`ambiguous` (nothing shown, not even a badge). A candidate that is itself another file of the
+project gives no mapping (a report's `app1/models.py` is not a new `app2/models.py`), and over
+50 candidates (`__init__.py`) are `ambiguous`. Exception: no other entry under `P`, then a common
 tail of two or more components is enough. The chosen mapping is kept with the parsed report
 (`Report.mappings`): a file the mapped report lacks is then `absent`.
 
@@ -503,6 +505,67 @@ that is not a test (`is_test_path`: `test_*.py`, `*_test.py`, `conftest.py`, a f
 `test`) when the report covers another file below the same top-level folder of the project (for
 a file in the root: another file in the root; `covers_siblings`); the text says only what is
 known. The page needs no change (`uncovered` / `uncovered-stale` are in `MARK_KINDS`).
+
+## Diagnostics (provider `diagnostics`, order 80)
+
+Marks `diag-error` / `diag-warning` / `diag-info` on the **added** lines a diagnostic covers
+(hints are not shown) and a badge per hunk (`2 errors, 1 warning`), setting `review.diagnostics`.
+
+| Module | Thread | What |
+|---|---|---|
+| `core/review/diagnostics.py` | any | `Finding` (a diagnostic as shown, 1-based lines), `findings_of`, `classify` (new / before, duplicates counted over the whole file), `hunk_annotations`, `annotations_for`, `Snapshot`, `Record` / `Records`. Pure. |
+| `services/review/diagnostics.py` | loop | `DiagnosticsProvider(take, enabled)`: gets a `Snapshot`, checks the new side, computes in a thread. |
+| `ui/review_diagnostics.py` | GUI | `DiagnosticsSource`: reads the stores, `take` (loop -> GUI hand-off), the debounce, the checkpoint records. |
+
+**Threading.** The stores (`proj.store` in `ui/lsp/hub.py`, the extra stores of each window's
+`LspBridge`) belong to the GUI thread. `take(path, checkpoint)` posts `snapshot` through the
+dispatcher and awaits a future settled with `call_soon_threadsafe` (timeout 10 s, then no
+answer); the provider never touches a store. A `Snapshot` holds references to immutable
+`Diagnostic` tuples, the open tab's change counter and, only for a provider run, its buffer text
+(not over 10 MB). Nothing here opens a file in a language server.
+
+**Line numbers.** Open in a tab: `new_side_is_text(facts, buffer)`; otherwise
+`new_side_is_file`; False = nothing. A past turn's diff names no checkpoint, but its new side
+may still be the current text (the newest turn, the file unchanged since): then it shows marks,
+without a new / before claim. The marks are what the stores hold, like the editor's squiggles
+(an edit shifts them; after a reload from disk they are right again when the server answers).
+Of two project stores holding one file, the one of the project that owns the open document is
+used; a closed file takes all, deduplicated by `(source, code, message, range)`.
+
+**Checked.** `LspManager.checked_by(uri)`: the servers that answered for the current text of an
+**open** document, an empty or unchanged list too (a server that gives no version counts once it
+answered). A closed file is checked only when there are diagnostics for it: many servers publish
+an empty list when a file is closed, which says nothing. Diagnostics of an extra store count.
+
+**Not checked.** Not checked, not open in a tab and the editor has an enabled server for its
+language (`hub.handles`): a quiet badge on hunk 0 only.
+
+**Keystroke budget.** Every edit of a file with diagnostics shifts its squiggles and emits a
+store change; `LspBridge` passes the URIs to `DiagnosticsSource.stores_changed`, which is one
+dict lookup when no diff tab asked and otherwise arms a 0.5 s debounce for a file a diff tab
+asked about (`watched`, at most 128, snapshots without text). When it fires, files no open diff
+tab shows are dropped (`shown()`; one asked since the last pass gets a grace pass), the others
+are snapshotted again (without text) and compared (`Snapshot` equality: diagnostics, tab stamp,
+checked, wanted); a changed one replaces the stored value and the provider runs again
+(`registry.changed("diagnostics")`): one change, one run. Opening / closing a tab of a file
+calls it too. A provider run takes the buffer's text on the GUI thread (`GetText` plus a decode:
+about 0.25 ms for 1 MB for the decode, under 1 ms in all; not over 10 MB), reused while the
+buffer's change counter is the same and a run still holds it (weak reference). At most once per
+debounce, only while typing in a file that has diagnostics and is shown in a diff tab.
+
+**New or before (agent diffs).** `DiffFacts.checkpoint` (the checkpoint id; only for "checkpoint
+<-> current text", `AgentDiff.checkpoint_id`). When a `prompt` or `manual` checkpoint is taken
+(`AgentHooks.new_checkpoint` -> `review_assist.checkpoint_taken`, never raising; a `turn_end` one
+is only the end of a range and keeps nothing) the project's stores are kept as a `Record`:
+references to the immutable diagnostics and, per file, the servers that had checked its text
+(above); <= 5000 files; in memory only. `Records` keeps ~8 per project
+(32 in all) but never evicts the first record of the newest session (the list's default start,
+`agent_review.default_checkpoint`), the newest `manual` one and the newest. A finding is *before*
+when the file had the same `(source, code, message)` then; the occurrences on unchanged lines use
+up the old count first (they were certainly there), then the changed lines in order; the rest
+are *new*. No record, or the file not checked then by each server that has diagnostics for it
+now (a slow one would have its old problems called new): no claim (plain counts). With a claim the
+badge counts the new ones only; older ones keep their marks.
 
 ## Risk triage (provider `risk`, order 40)
 

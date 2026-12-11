@@ -84,6 +84,9 @@ def main(argv: list[str]) -> int:
     if calls:
         append_line(calls, json.dumps({"args": args}))
     key = _key(args)
+    if args[:1] == ["exec"] and "-T" in args[: args.index("python") if "python" in args else None]:
+        sys.stderr.write("unknown shorthand flag: 'T' in -T\n")  # it is ``compose exec``'s
+        return 125
     resp = state.get("responses", {}).get(key)
     if resp is None:
         resp = next((m for m in state.get("matches", []) if m["contains"] in key), None)

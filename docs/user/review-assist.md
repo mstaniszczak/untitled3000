@@ -408,8 +408,8 @@ the project's folder.
   shell line cannot be run under coverage: the message says so. `review.coverage_command` is added
   to a pytest command only. The project must be bind-mounted (`volumes: - .:/app`, not read-only):
   the report is written to `.untitled/local/coverage/` through the mount, with file names relative
-  to the project. Coverage and pytest must be in the image (nothing is installed, built or started
-  for you). Cancel ends the tests *inside* the container (a new container is removed), also when
+  to the project. Coverage and pytest must be in the image: nothing is installed or started for
+  you (only an image that was never built or pulled is made by Compose first, which takes a while). Cancel ends the tests *inside* the container (a new container is removed), also when
   you close the window. Docker inside a WSL distribution works too.
 - **`review.coverage_command`** - extra arguments for pytest, a list with one string per argument
   (`["-x", "tests/unit"]`), `[]` by default. A list rather than a command line: nothing is split

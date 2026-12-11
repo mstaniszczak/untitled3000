@@ -13,8 +13,9 @@ command by ``core/review/coverage_command``.
 ``.untitled/local/coverage`` through the same bind mount, so ``coverage json`` (run in the
 project's folder) names the files relative to the project, which is what the reader matches
 exactly. No bind mount that covers the project (and so that folder), or a read-only one, is a
-message. Never installs, builds or starts anything: ``compose run`` of a one-off container is
-the only exception, and it does not start the service's dependencies (``--no-deps``).
+message. Never installs or starts anything: ``compose run`` of a one-off container is the only
+exception (Compose itself builds or pulls an image that is missing), and it does not start the
+service's dependencies (``--no-deps``).
 
 **Cancel**: killing ``docker exec`` leaves the tests running in the container. In ``exec`` mode
 each step starts through a small launcher (``coverage_command.LAUNCHER``) that makes its own
@@ -130,7 +131,7 @@ class DockerTarget(PlainTarget):
         if self.mode == "exec":
             self._pidfile = f"{PID_DIR}/u3k-cov-{self.token}-{self._step}.pid"
             inner = cc.launch_args(self.python, self._pidfile, args)
-            head = ["exec", "-T", "-w", self.workdir]
+            head = ["exec", "-w", self.workdir]  # no -T: that is compose's; no TTY is the default
             for k, v in env.items():
                 head += ["-e", f"{k}={v}"]
             argv, _cwd = self.cli.argv([*head, self.container, *inner])

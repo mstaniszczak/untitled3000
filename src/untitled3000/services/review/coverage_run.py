@@ -498,13 +498,16 @@ async def run_coverage(
     ) -> tuple[int | None, str]:
         """``(exit code | None when stopped, the tail of the output when capture)``; the
         output goes to ``emit`` when ``show``; raises ``OSError``."""
+        nonlocal answer
         argv, penv = target.launch(args, env)
-        kept = ""
+        kept = answer = ""
 
         def sink(category: str, text: str) -> None:
-            nonlocal kept
+            nonlocal kept, answer
             if capture:
                 kept = _tail(kept + text)
+                if category == "stdout":
+                    answer = _tail(answer + text)
             if show:
                 emit(category, text)
 
@@ -524,11 +527,13 @@ async def run_coverage(
             raise OSError(failed)
         return rc, kept
 
+    answer = ""  # what the last captured step wrote to stdout
     if stop.is_set():
         return Outcome("cancelled")
     try:
         # 1. can the project's Python import coverage and pytest? It prints the missing
-        # names on its last line.
+        # names on its last line of stdout (``docker compose run`` tells its progress on
+        # stderr, which may arrive later).
         try:
             probe = PROBE if target.needs_pytest else PROBE_COVERAGE
             rc, text = await step(["-c", probe], show=False, capture=True)
@@ -536,7 +541,7 @@ async def run_coverage(
             return Outcome("failed", f"Cannot start {target.where}: {e}")
         if rc is None:
             return Outcome("cancelled")
-        lines = text.splitlines()
+        lines = answer.splitlines()
         last = lines[-1].split() if lines else None
         if rc != 0 or last is None or not set(last) <= {"coverage", "pytest"}:
             return Outcome(

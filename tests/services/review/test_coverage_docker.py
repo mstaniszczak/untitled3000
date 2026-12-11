@@ -142,8 +142,8 @@ def test_exec_into_the_running_container(tmp_path: Path) -> None:
     assert "running container" in t.where
     argv, penv = t.launch(["-m", "coverage", "json"], {"COVERAGE_FILE": "/app/x"})
     tail = argv[argv.index("exec") :]
-    assert tail[:4] == ["exec", "-T", "-w", "/app"]
-    assert tail[4:6] == ["-e", "COVERAGE_FILE=/app/x"]
+    assert tail[:3] == ["exec", "-w", "/app"]
+    assert tail[3:5] == ["-e", "COVERAGE_FILE=/app/x"]
     i = tail.index(WEB_ID)
     assert tail[i + 1 : i + 4] == ["python", "-c", cc.LAUNCHER]
     assert tail[i + 5 :] == ["python", "-m", "coverage", "json"]
@@ -364,3 +364,20 @@ def test_cancel_while_docker_is_not_answering(tmp_path: Path) -> None:
             await task
 
     asyncio.run(asyncio.wait_for(main(), 30))
+
+
+def test_the_progress_of_compose_is_not_taken_for_the_answer_of_the_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def run_build(argv: Sequence[str], *, emit: Any, **_kw: Any) -> int:
+        if any("find_spec" in a for a in argv):
+            emit("stdout", "\n")  # nothing is missing
+            emit("stderr", " Container u3k-cov-x Created\n")  # read after the answer
+            return 0
+        return 5  # the check passed: the tests ran (and found none)
+
+    env = Env(tmp_path, running=False)
+    target = env.resolve()
+    monkeypatch.setattr(cr.build, "run_build", run_build)
+    outcome, _ = env.run(target)
+    assert outcome.message.startswith("No coverage report:"), outcome

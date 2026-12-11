@@ -16,6 +16,11 @@ must be killed; ``"hold": s`` keeps the stream open that long after the lines, l
 (binary output such as ``cp <ctr>:<path> -``, a tar archive; with ``"chunk": n,
 "delay": s`` slowly). Used
 by the Docker support tests; never talks to a real engine.
+
+``"matches"`` is a list of responses tried in order when no key is equal: ``{"contains": "<text>",
+…}`` answers every command whose arguments (joined by spaces) contain the text, for commands that
+carry a long program text or a random name. ``"files": {path: text}`` in a response writes those
+files before it answers (what ``coverage json -o`` would make).
 """
 
 from __future__ import annotations
@@ -78,10 +83,15 @@ def main(argv: list[str]) -> int:
     calls = state.get("calls")
     if calls:
         append_line(calls, json.dumps({"args": args}))
-    resp = state.get("responses", {}).get(_key(args))
+    key = _key(args)
+    resp = state.get("responses", {}).get(key)
+    if resp is None:
+        resp = next((m for m in state.get("matches", []) if m["contains"] in key), None)
     if resp is None:
         sys.stderr.write(f"unknown command: docker {' '.join(args)}\n")
         return 1
+    for name, text in resp.get("files", {}).items():
+        Path(name).write_text(text, encoding="utf-8")
     if "lines" in resp:
         delay = float(resp.get("delay", 0))
         lines = list(resp["lines"])

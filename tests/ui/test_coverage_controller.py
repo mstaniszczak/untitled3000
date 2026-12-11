@@ -60,9 +60,10 @@ class Frame:
             alive=False, panes=SimpleNamespace(console=self.console, show=lambda *_a: None)
         )
         self.ext = SimpleNamespace(
+            has=lambda _n: False,
             status=SimpleNamespace(
                 set=lambda n, t: self.fields.__setitem__(n, t), set_tip=lambda n, t: None
-            )
+            ),
         )
         trust = SimpleNamespace(is_trusted=lambda _r: self.trusted, ask_for=self.ask_for)
         self.app = SimpleNamespace(
@@ -297,3 +298,80 @@ def test_json_of_run_is_made(setup: Any) -> None:
     s.frame.pump(lambda: not s.ctl.running())
     p = s.root / ".untitled" / "local" / "coverage" / "run.json"
     assert "started" in json.loads(p.read_text(encoding="utf-8"))
+
+
+def _docker_project(s: Any, mp: pytest.MonkeyPatch, resolver: Any) -> None:
+    from untitled3000.services.review import coverage_docker
+
+    def in_a_container(_root: Path) -> Any:
+        raise service.DockerRequired("in a container")
+
+    mp.setattr(service, "resolve_target", in_a_container)
+    mp.setattr(coverage_docker, "resolve_docker_target", resolver)
+
+
+def test_a_docker_project_is_resolved_with_the_docker_settings(
+    setup: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s = setup()
+    s.frame.settings.update(
+        {
+            "review.coverage_command": ["-x"],
+            "docker.run_mode": "run",
+            "docker.test_command": "pytest -q",
+            "docker.docker_path": "/opt/docker",
+        }
+    )
+    seen: list[Any] = []
+
+    async def resolver(root: Path, extra: list[str], settings: Any) -> Any:
+        seen.append((root, extra, settings))
+        return s.target
+
+    _docker_project(s, monkeypatch, resolver)
+    s.ctl.start()
+    s.frame.pump(lambda: not s.ctl.running())
+    root, extra, settings = seen[0]
+    assert (root, extra) == (s.root, ["-x"])
+    assert (settings.run_mode, settings.test_command, settings.docker_path) == (
+        "run",
+        "pytest -q",
+        "/opt/docker",
+    )
+    assert "Coverage report made" in s.frame.console.text()
+
+
+def test_a_docker_message_is_shown_like_any_other(
+    setup: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s = setup()
+
+    async def resolver(*_a: Any) -> Any:
+        raise service.CoverageError("Docker does not answer: engine down")
+
+    _docker_project(s, monkeypatch, resolver)
+    s.ctl.start()
+    s.frame.pump(lambda: not s.ctl.running())
+    assert s.frame.errors == ["Docker does not answer: engine down"]
+
+
+def test_cancel_ends_the_wait_for_docker(setup: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    s = setup()
+    started, ended = threading.Event(), threading.Event()
+
+    async def resolver(*_a: Any) -> Any:
+        import asyncio
+
+        started.set()
+        try:
+            await asyncio.sleep(60)  # docker that does not answer
+        finally:
+            ended.set()
+
+    _docker_project(s, monkeypatch, resolver)
+    s.ctl.start()
+    assert started.wait(10)
+    assert s.ctl.cancel()
+    s.frame.pump(lambda: not s.ctl.running(), timeout=10)
+    assert ended.wait(5)  # the pending docker call was cancelled, not left behind
+    assert "cancelled" in " ".join(s.frame.messages).lower()

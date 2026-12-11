@@ -226,7 +226,7 @@ list that way.
 
 When a change makes a **Python function clearly more complex**, the first hunk that touches
 it gets a badge such as **`parse: 6 → 14`**; the tooltip lists every function of that hunk
-(the badge shows the worst) and says how the number is counted.
+(the badge shows the worst).
 
 The number is the *cyclomatic complexity* of the function: 1, plus 1 for each `if` / `elif`,
 `for`, `while`, `except` handler, conditional expression (`a if c else b`), extra operand of
@@ -314,6 +314,8 @@ tooltip has the message, the source and the code. A label on the hunk counts the
 - Shown only when the diff displays the file as it is now: an old commit, staged text or most
   past turns of the agent show nothing (a turn whose result is still the current text does show
   the marks, without "new").
+- The marks are as fresh as the servers' last answer: just after a file changes on disk (an agent
+  edited it, above all one that is not open) they can sit on the old lines for a moment.
 - A file nobody has checked gets a quiet label `diagnostics: not checked` on its first hunk;
   open the file in a tab to get its problems. The editor never starts a language server for this.
 - `"review.diagnostics": false` switches it off.
@@ -429,7 +431,8 @@ the project's folder.
   the report is written to `.untitled/local/coverage/` through the mount, with file names relative
   to the project. Coverage and pytest must be in the image: nothing is installed or started for
   you (only an image that was never built or pulled is made by Compose first, which takes a while). Cancel ends the tests *inside* the container (a new container is removed), also when
-  you close the window. Docker inside a WSL distribution works too.
+  you close the window (the editor waits for that at most 2 seconds; a slower Docker may leave
+  them running). Docker inside a WSL distribution works too.
 - **`review.coverage_command`** - extra arguments for pytest, a list with one string per argument
   (`["-x", "tests/unit"]`), `[]` by default. A list rather than a command line: nothing is split
   or quoted, so it means the same on Windows, Linux and inside WSL. A machine setting: a project's

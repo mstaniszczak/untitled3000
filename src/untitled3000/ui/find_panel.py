@@ -54,6 +54,12 @@ def _eol(view: EditorView) -> str:
     return {stc.STC_EOL_CRLF: "\r\n", stc.STC_EOL_CR: "\r"}.get(view.GetEOLMode(), "\n")
 
 
+def _template(field: wx.TextCtrl) -> str:
+    """The replacement typed into ``field``. A line break in a one-line field reads back as a
+    lone CR on macOS, which would go into the text as it is."""
+    return field.GetValue().replace("\r\n", "\n").replace("\r", "\n")
+
+
 class FindPanel(wx.Panel):
     def __init__(
         self,
@@ -422,7 +428,7 @@ class FindPanel(wx.Panel):
 
             try:
                 rep = expand_replacement(
-                    self.query, hit, self.replace_text.GetValue(), eol=_eol(view)
+                    self.query, hit, _template(self.replace_text), eol=_eol(view)
                 )
             except FindError as e:
                 self._set_info(str(e), error=True)
@@ -445,7 +451,7 @@ class FindPanel(wx.Panel):
             pairs = replace_all(
                 view.GetText(),
                 q,
-                self.replace_text.GetValue(),
+                _template(self.replace_text),
                 start=start,
                 end=end,
                 eol=_eol(view),

@@ -125,6 +125,8 @@ minor versions may still change settings, commands and the plugin API.
 - **Find: the first search after the editor started.** On a slow start the first search as
   you type could find nothing and ask for Enter: the time to load the search engine counted
   as a slow pattern.
+- **Replace on macOS:** a line break in the replacement field went into the text as a lone
+  carriage return.
 - The status bar no longer raises an error when the mouse moves over it.
 - **Agent changes: turns no longer merge.** A prompt typed while Claude Code was still
   working and sent right after the turn ended could get the same time as that turn's end and

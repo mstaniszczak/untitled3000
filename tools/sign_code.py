@@ -58,9 +58,10 @@ MAX_CODES = 6
 
 # transient failures (GitHub 5xx, network) are retried after these pauses (seconds)
 BACKOFF = (2.0, 5.0, 10.0, 20.0)
-# a code older than this is never sent again: it is valid about 30 s, the runner ignores one
-# older than 15 s by GitHub's clock; ask for a new one instead
-CODE_MAX_AGE = 20.0
+# a code older than this is never sent again; ask for a new one instead. It is valid about
+# 30 s and is typed with at least 20 s left, the runner needs a few seconds to use it, and a
+# code that expired on the way costs one of the runner's two logins
+CODE_MAX_AGE = 10.0
 _TRANSIENT = re.compile(
     r"HTTP 5\d\d|bad gateway|service unavailable|gateway time-?out|timed? ?out"
     r"|connection (?:reset|refused|closed)|error connecting|no such host|dial tcp|\bEOF\b"

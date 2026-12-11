@@ -384,7 +384,7 @@ def test_an_expired_code_is_never_sent_a_new_one_is_asked(sc: ModuleType) -> Non
     gh = FakeGh(
         jobs=[[job([(LOGIN, "in_progress", None)])], [job([(LOGIN, "completed", "success")])]]
     )
-    flaky = Flaky(gh, sc, "set", 4)  # pauses 2 + 5 + 10 s, then 20 s more would pass the age limit
+    flaky = Flaky(gh, sc, "set", 4)  # pauses 2 + 5 s, then 10 s more would pass the age limit
     h, said = helper(sc, flaky, ["111111", "222222"])  # type: ignore[arg-type]
     assert h.run(RUN, 0) == 0
     assert gh.sent() == ["4242.2:222222"]  # the old code never went out after it expired

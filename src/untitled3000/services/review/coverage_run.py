@@ -61,9 +61,9 @@ RUN_FILE = "run.json"
 DATA_FILE = ".coverage"
 #: pytest's exit codes after which a report is made: 0 = all passed, 1 = some tests failed
 REPORT_CODES = (0, 1)
-#: environment of the tests (the programs inside WSL get it through ``wsl_command``)
 #: how much of a captured step output (the probe) is kept: its tail
 CAPTURE_LIMIT = 8000
+#: environment of the tests (the programs inside WSL get it through ``wsl_command``)
 RUN_ENV = {"PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
 #: prints the names of the modules the project's Python cannot import
 PROBE = (

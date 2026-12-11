@@ -428,7 +428,7 @@ def command_text(rec: CommandRecord) -> str:
 
 def command_detail(rec: CommandRecord) -> str:
     """The log row's second line: the first stderr line of a failed command, then where it
-    ran (``fatal: … · WSL Ubuntu-22.04 · /home/…/payment``)."""
+    ran (``fatal: … · WSL Ubuntu-22.04 · /home/…/orders``)."""
     first = rec.first_error_line if command_failed(rec) else ""
     return " · ".join(s for s in (first, rec.place) if s)
 

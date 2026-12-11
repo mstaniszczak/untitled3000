@@ -242,7 +242,17 @@ def test_changes_during_a_build_survive_it(tree: Path, monkeypatch: pytest.Monke
     asyncio.run(main())
 
 
-def test_build_cancel(tree: Path) -> None:
+def test_build_cancel(tree: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    stopped = threading.Event()
+
+    def walk(*args: object, cancel: threading.Event, **kwargs: object) -> list[str]:
+        # the real walk of this small tree may end before the build is cancelled
+        if cancel.wait(10):
+            stopped.set()
+        return []
+
+    monkeypatch.setattr(_fi, "list_files_walk", walk)
+
     async def main() -> None:
         idx = FileIndex(tree)
         t = asyncio.create_task(idx.build())
@@ -253,6 +263,7 @@ def test_build_cancel(tree: Path) -> None:
         assert not idx.ready
 
     asyncio.run(main())
+    assert stopped.is_set()  # the thread was told to stop
 
 
 def test_build_missing_root(tmp_path: Path) -> None:

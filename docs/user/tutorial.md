@@ -409,6 +409,11 @@ in its terminal, with your own login, and connects to it locally.
 6. Claude Code prints paths such as `books/views.py:9`: **Ctrl+click** one to open it.
    (Claude Code cannot open files in the editor by itself.)
 
+To see everything Claude Code changed in one list, open the **Agent changes** tab of its
+terminal; the diffs there fold changes that only touch formatting, mark what you have
+reviewed and let you ask the agent about a hunk. More in [Agent changes](agent-changes.md) and
+[Review assist](review-assist.md).
+
 More in [Claude Code](claude-code.md) and [Claude actions](claude-actions.md).
 
 ## 11. Code review
@@ -461,7 +466,8 @@ You have seen the highlights. When you are ready for the details:
 - [Git](git.md) — hunks and lines, branches, remotes, merge conflicts
 - [Debugging](debugging.md) — breakpoints, launch configurations, attaching
 - [Terminal and Claude Code](terminal.md), [Claude Code](claude-code.md),
-  [Claude actions](claude-actions.md)
+  [Claude actions](claude-actions.md), [Agent changes](agent-changes.md),
+  [Review assist](review-assist.md)
 - [Docker](docker.md) — the pane, shells, tests, debugging and packages in containers
 - [Code review](code-review.md), [MicroPython](micropython.md), [C and C++](cpp.md),
   [Projects inside WSL](wsl.md), [Plugins](plugins.md)

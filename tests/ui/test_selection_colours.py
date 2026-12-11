@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
 import wx
 
 from tests.ui.conftest import pump
@@ -62,6 +63,9 @@ def test_selection_foreground_and_inactive_colours(wx_app: Any) -> None:
     assert ed.calls["SetSelBackground"] == (True, "#aaccff")
 
 
+# macOS: wx.Window.FindFocus reads the key window's first responder, and a quiet window is
+# never the key window (FindFocus is None); elsewhere it works in a quiet window
+@pytest.mark.gui_focus(platforms=("darwin",))
 def test_view_selection_goes_inactive_with_the_focus_except_in_the_find_panel(u3k: Any) -> None:
     view = u3k.new_file()
     view.SetText("one area two area\n")

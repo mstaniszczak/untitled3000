@@ -51,6 +51,21 @@
         "message_width": 480
       },
       "expected": 20
+    },
+    {
+      "id": "message_field_not_first",
+      "input": {
+        "available": 1560,
+        "widths": [
+          160,
+          -1,
+          120,
+          120,
+          100
+        ],
+        "message_width": 1000
+      },
+      "expected": 60
     }
   ]
 }

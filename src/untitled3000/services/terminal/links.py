@@ -36,8 +36,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import unquote
 
-from untitled3000.core.claude_target import PathMapper, PathNotMappable
-from untitled3000.core.paths import IS_WINDOWS
+from untitled3000.core.paths import IS_WINDOWS, PathMapper, PathNotMappable
 
 if TYPE_CHECKING:
     from untitled3000.core.docker import ContainerMapper

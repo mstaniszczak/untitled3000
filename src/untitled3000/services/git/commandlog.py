@@ -92,7 +92,7 @@ class CommandRecord:
 
     @property
     def place(self) -> str:
-        """Where it ran, short: ``WSL Ubuntu-22.04 · /home/…/payment``, ``D:\\…\\payment``."""
+        """Where it ran, short: ``WSL Ubuntu-22.04 · /home/…/orders``, ``D:\\…\\orders``."""
         if self.wsl is not None:
             return f"WSL {self.wsl[0]} · {abbreviate_path(self.wsl[1])}"
         return abbreviate_path(self.cwd)
@@ -109,8 +109,8 @@ class CommandRecord:
 
 
 def abbreviate_path(path: str) -> str:
-    """``/home/me/work/payment`` → ``/home/…/payment``; ``D:\\work\\a\\payment`` →
-    ``D:\\…\\payment``; paths of three parts or fewer unchanged."""
+    """``/home/me/work/orders`` → ``/home/…/orders``; ``D:\\work\\a\\orders`` →
+    ``D:\\…\\orders``; paths of three parts or fewer unchanged."""
     sep = "\\" if "\\" in path and "/" not in path else "/"
     body = path.rstrip(sep)
     lead = body[: len(body) - len(body.lstrip(sep))]  # "/" or "\\\\" (UNC)

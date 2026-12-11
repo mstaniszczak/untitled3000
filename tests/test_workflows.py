@@ -38,12 +38,82 @@ def test_only_the_three_allowed_workflows() -> None:
     assert names == {"history-guard.yml", "release.yml", "tests.yml"}
 
 
+_KEY_VALUE = re.compile(r"^(\s*(?:- )?)[A-Za-z_][\w-]*: (.*)$")
+
+
+def _plain_values_with_a_colon(text: str) -> list[int]:
+    """Line numbers of plain (unquoted) values holding ": " outside block scalars."""
+    bad: list[int] = []
+    block_indent: int | None = None
+    for number, line in enumerate(text.splitlines(), 1):
+        if block_indent is not None:
+            if not line.strip() or len(line) - len(line.lstrip()) > block_indent:
+                continue
+            block_indent = None
+        m = _KEY_VALUE.match(line)
+        if m is None:
+            continue
+        value = m.group(2).strip()
+        if value.startswith(("|", ">")):
+            block_indent = len(m.group(1))
+        elif value and value[0] not in "'\"[{&*!#" and ": " in value.split(" #")[0]:
+            bad.append(number)
+    return bad
+
+
+def test_no_plain_value_holds_a_colon_and_a_space() -> None:
+    # A plain YAML value with ": " inside is a syntax error: GitHub rejects the whole file
+    # and runs nothing, so a broken release.yml shows only on the next tag. Quote such a
+    # value or write it as a block scalar (run: |).
+    for wf in WORKFLOWS.glob("*.yml"):
+        assert _plain_values_with_a_colon(_text(wf)) == [], wf.name
+
+
+def test_the_plain_value_check_finds_the_mistake() -> None:
+    text = (
+        "steps:\n"
+        "  - name: ok\n"
+        '    run: "throw refused: start it on the ref"\n'
+        "  - run: throw refused: start it on the ref\n"
+        "  - run: |\n"
+        "      echo key: value: inside a block is fine\n"
+        "    env:\n"
+        "      A: b: c\n"
+    )
+    assert _plain_values_with_a_colon(text) == [4, 8]
+
+
 def test_least_privilege_and_no_pull_request_target() -> None:
     for wf in WORKFLOWS.glob("*.yml"):
         text = _text(wf)
         assert "pull_request_target" not in text, wf.name
         assert re.search(r"^permissions:\n  contents: read\n", text, re.MULTILINE), wf.name
-        assert "secrets." not in text, f"{wf.name}: no secrets on the public repository"
+        if wf != RELEASE:
+            assert "secrets." not in text, f"{wf.name}: no secrets on the public repository"
+
+
+def _job(text: str, name: str) -> str:
+    start = text.index(f"\n  {name}:\n")
+    nxt = re.search(r"^  [a-z][a-z0-9-]*:$", text[start + 2 :], re.MULTILINE)
+    return text[start : start + 2 + nxt.start()] if nxt else text[start:]
+
+
+def test_signing_secrets_only_in_the_signing_job() -> None:
+    # The only secrets: the code-signing ones (docs/dev/packaging.md, "Code signing"), read
+    # only by the job that runs in the protected environment "code-signing" and runs none of
+    # the build's dependencies; every step that sees them runs only when signing.
+    text = _text(RELEASE)
+    job = _job(text, "package-windows")
+    assert set(re.findall(r"secrets\.(\w+)", text)) == {"CERTUM_USERNAME", "SIGN_MAILBOX_TOKEN"}
+    assert text.count("secrets.") == job.count("secrets.")
+    env = re.search(r"^    environment: (.*)$", job, re.MULTILINE)
+    assert env is not None
+    assert "'code-signing'" in env.group(1)
+    for step in job.split("\n      - "):
+        if "secrets." in step:
+            assert "if: env.SIGN == '1'" in step, step
+    # the build job (pip packages, PyInstaller hooks, downloads) never sees a signing session
+    assert "simplysign" not in _job(text, "build-windows").lower()
 
 
 def test_every_action_is_pinned_to_one_commit() -> None:
@@ -88,11 +158,13 @@ def test_release_keeps_the_same_webview2_check_as_the_script() -> None:
     script = _text(ROOT / ".github" / "scripts" / "ensure-webview2.ps1")
     body = script[script.index("$client = ") :].split("\n")
     release = _text(RELEASE)
-    start = release.index("$client = ")
-    end = release.index('Write-Host "Edge WebView2 runtime $pv"', start)
-    inline = [*release[start:end].split("\n"), 'Write-Host "Edge WebView2 runtime $pv"']
 
     def norm(lines: list[str]) -> list[str]:
         return [ln.strip() for ln in lines if ln.strip()]
 
-    assert norm(inline) == norm(body)
+    starts = [m.start() for m in re.finditer(re.escape("$client = "), release)]
+    assert len(starts) == 2  # build-windows (self-test of the app), package-windows (packages)
+    for start in starts:
+        end = release.index('Write-Host "Edge WebView2 runtime $pv"', start)
+        inline = [*release[start:end].split("\n"), 'Write-Host "Edge WebView2 runtime $pv"']
+        assert norm(inline) == norm(body)

@@ -58,33 +58,6 @@ def toggle_block_comment(text: str, start: str, end: str) -> str:
     return f"{start} {text} {end}"
 
 
-def map_column[S: (str, bytes)](old: S, new: S, col: int) -> int:
-    """Map a column in ``old`` to the same character position in ``new``.
-
-    Assumes ``new`` differs from ``old`` by one contiguous edit (insert / delete / replace),
-    which holds for comment toggling and indentation changes. A column before the edit stays,
-    a column after it shifts by the length difference, a column inside a deleted/replaced
-    region moves to the end of the replacement. Columns are in the same units as the strings
-    (callers pass byte strings for Scintilla positions).
-    """
-    if old == new:
-        return col
-    prefix = 0
-    limit = min(len(old), len(new))
-    while prefix < limit and old[prefix] == new[prefix]:
-        prefix += 1
-    suffix = 0
-    while suffix < limit - prefix and old[len(old) - 1 - suffix] == new[len(new) - 1 - suffix]:
-        suffix += 1
-    old_end = len(old) - suffix  # edit region in old: [prefix, old_end)
-    new_end = len(new) - suffix
-    if col < prefix or (col == prefix and old_end > prefix):
-        return col
-    if col >= old_end:
-        return col + (len(new) - len(old))
-    return new_end
-
-
 _TRAILING_WS = re.compile(rb"(?<![ \t])[ \t]++(?=\r\n|\n|\r|\Z)")
 
 

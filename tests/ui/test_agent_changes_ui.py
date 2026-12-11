@@ -132,6 +132,15 @@ def _agent_diff(u3k: Any, tmp_path: Path) -> tuple[Any, Any, Path]:
     return rv, tab, f
 
 
+def _text_now(f: Path) -> str | None:
+    """The file's text, None while it cannot be opened: on Windows a file being replaced
+    (the editor's atomic write: temp file + ``os.replace``) refuses to open for a moment."""
+    try:
+        return f.read_text(encoding="utf-8")
+    except PermissionError:
+        return None
+
+
 def test_revert_hunk_of_a_file_that_is_not_open_writes_the_file(u3k: Any, tmp_path: Path) -> None:
     """Marcin, 2026-12-07: the hunk was reverted "nowhere" — the file stayed as the agent
     left it. A file without a tab is written on disk, and no tab is opened for it."""
@@ -142,7 +151,7 @@ def test_revert_hunk_of_a_file_that_is_not_open_writes_the_file(u3k: Any, tmp_pa
     tab.controller.cursor = _row(tab, "THREE")
     assert u3k.run_command("agent.revert_hunk")
     want = OLD.replace("line 25\n", "TWENTYFIVE\n")  # the other hunk stays
-    assert pump(lambda: f.read_text(encoding="utf-8") == want, 15)
+    assert pump(lambda: _text_now(f) == want, 15)
     assert pump(lambda: tab.controller.busy is False, 15)
     assert find_open_view(u3k, f) is None  # nothing opened behind the diff
     # the diff follows the file: one hunk left
@@ -157,7 +166,7 @@ def test_revert_hunk_of_a_file_that_is_not_open_writes_the_file(u3k: Any, tmp_pa
     # the second hunk: the file is the checkpoint's again and leaves the list
     tab.controller.cursor = _row(tab, "TWENTYFIVE")
     assert u3k.run_command("agent.revert_hunk")
-    assert pump(lambda: f.read_text(encoding="utf-8") == OLD, 15)
+    assert pump(lambda: _text_now(f) == OLD, 15)
     assert pump(lambda: rv.model.rows == [], 15)
 
 

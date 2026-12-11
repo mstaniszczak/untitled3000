@@ -1,5 +1,5 @@
 {
-  "description": "Status bar widths (message field first, -1; fixed px; 0 = collapsed) fitted into available px so the message field keeps min_message (default 280): unchanged when they fit, else the part of each fixed field above floor (default 40) scaled by one factor; too narrow: the floors. overhead: px the bar spends besides the widths (negative = 0).",
+  "description": "Status bar widths (message field: the first -1, usually first; fixed px; 0 = collapsed) fitted into available px so the message field keeps min_message (default 280): unchanged when they fit, else the part of each fixed field above floor (default 40) scaled by one factor; too narrow: the floors. overhead: px the bar spends besides the widths (negative = 0).",
   "cases": [
     {
       "id": "fits_unchanged",
@@ -164,6 +164,26 @@
         -1,
         300,
         300
+      ]
+    },
+    {
+      "id": "message_field_not_first",
+      "input": {
+        "widths": [
+          160,
+          -1,
+          120,
+          120,
+          100
+        ],
+        "available": 600
+      },
+      "expected": [
+        96,
+        -1,
+        77,
+        77,
+        68
       ]
     }
   ]

@@ -383,7 +383,7 @@ def head_matches(new_text: str, fd: FileDiff, encoding: str = "utf-8") -> bool:
         for ln in h.lines:
             if ln.kind == "-":
                 continue
-            text = _line_text(ln, encoding)
+            text = line_text(ln, encoding)
             if n >= len(new) or new[n].removeprefix("\ufeff") != text.removeprefix("\ufeff"):
                 return False
             n += 1
@@ -421,7 +421,7 @@ def expand_step(
     return a + take, b
 
 
-def _line_text(ln: DiffLine, encoding: str) -> str:
+def line_text(ln: DiffLine, encoding: str) -> str:
     """A hunk line's text: decoded (invalid bytes replaced), without the ``\r`` of CRLF."""
     if encoding.lower().replace("_", "-") in ("utf-8", "utf8"):
         return ln.text
@@ -463,7 +463,7 @@ def _whole(
         dk = len(hunks)
         first = len(rows)
         for idx, ln in enumerate(h.lines):
-            text = _line_text(ln, encoding)
+            text = line_text(ln, encoding)
             old_no = new_no = None
             if ln.kind != "+":
                 if o >= la or a[o] != text or ln.no_newline != (ae[o] == ""):
@@ -559,7 +559,7 @@ def _hunks_only(
         dk = len(hunks)
         first = len(rows)
         for idx, ln in enumerate(h.lines):
-            text = _line_text(ln, encoding)
+            text = line_text(ln, encoding)
             rows.append(Row(ln.kind, ln.old_lineno, ln.new_lineno, text, dk, idx, ln.no_newline))
             cr.append(ln.content.endswith(b"\r"))
         hunks.append(DocHunk(first, len(rows) - 1, h.header, k))
@@ -580,6 +580,12 @@ def _hunks_only(
     return _finish(rows, cr, hunks, complete)
 
 
+def ignore_whitespace_key(line: str) -> str:
+    """The comparison key of a line when whitespace is ignored (``from_texts(...,
+    ignore_whitespace=True)``): the line with every whitespace run removed."""
+    return _WS.sub("", line)
+
+
 def from_texts(
     old_text: str | None,
     new_text: str | None,
@@ -591,8 +597,8 @@ def from_texts(
     a, ae = _split(old_text or "")
     b, be = _split(new_text or "")
     if ignore_whitespace:
-        ka = [_WS.sub("", x) for x in a]
-        kb = [_WS.sub("", x) for x in b]
+        ka = [ignore_whitespace_key(x) for x in a]
+        kb = [ignore_whitespace_key(x) for x in b]
     else:  # git compares the "\r" of CRLF and the missing final newline too
         ka = [x + _EOL_KEY[e] for x, e in zip(a, ae, strict=True)]
         kb = [x + _EOL_KEY[e] for x, e in zip(b, be, strict=True)]

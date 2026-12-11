@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import time
 from bisect import bisect_left
 from collections.abc import Callable
 from typing import TYPE_CHECKING
@@ -21,6 +20,7 @@ from untitled3000.core.find import (
 )
 from untitled3000.core.keymap import key_label
 from untitled3000.core.theme import Theme
+from untitled3000.ui.editor.apply_edits import apply_edits
 from untitled3000.ui.editor.styling import colour
 
 if TYPE_CHECKING:
@@ -52,6 +52,12 @@ def define_find_indicator(ed: stc.StyledTextCtrl, theme: Theme, *, minimap: bool
 def _eol(view: EditorView) -> str:
     """The buffer's line end: what a line break in a replacement becomes."""
     return {stc.STC_EOL_CRLF: "\r\n", stc.STC_EOL_CR: "\r"}.get(view.GetEOLMode(), "\n")
+
+
+def _template(field: wx.TextCtrl) -> str:
+    """The replacement typed into ``field``. A line break in a one-line field reads back as a
+    lone CR on macOS, which would go into the text as it is."""
+    return field.GetValue().replace("\r\n", "\n").replace("\r", "\n")
 
 
 class FindPanel(wx.Panel):
@@ -288,7 +294,7 @@ class FindPanel(wx.Panel):
                     start=start,
                     end=end,
                     limit=MAX_HIGHLIGHTS,
-                    deadline=time.monotonic() + INCREMENTAL_BUDGET,
+                    budget=INCREMENTAL_BUDGET,
                 )
                 self._partial = len(self.matches) >= MAX_HIGHLIGHTS
             else:
@@ -422,7 +428,7 @@ class FindPanel(wx.Panel):
 
             try:
                 rep = expand_replacement(
-                    self.query, hit, self.replace_text.GetValue(), eol=_eol(view)
+                    self.query, hit, _template(self.replace_text), eol=_eol(view)
                 )
             except FindError as e:
                 self._set_info(str(e), error=True)
@@ -445,7 +451,7 @@ class FindPanel(wx.Panel):
             pairs = replace_all(
                 view.GetText(),
                 q,
-                self.replace_text.GetValue(),
+                _template(self.replace_text),
                 start=start,
                 end=end,
                 eol=_eol(view),
@@ -457,11 +463,8 @@ class FindPanel(wx.Panel):
             self._set_info("No results", error=True)
             return
         # one undo step; the language servers get all the changes in one message
-        with view.undo_group(), view.batched_text_changes():
-            for m, rep in reversed(pairs):
-                if rep != m.text:  # replacing a match with itself would only add undo work
-                    view.SetTargetRange(m.start, m.end)
-                    view.ReplaceTarget(rep)
+        # (a match replaced by itself would only add undo work)
+        apply_edits(view, [(m.start, m.end, rep) for m, rep in pairs if rep != m.text])
         self._clear_highlights()
         self.matches = []
         self._set_info(f"Replaced {len(pairs)}")

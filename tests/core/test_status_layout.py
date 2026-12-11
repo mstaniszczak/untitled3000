@@ -4,7 +4,14 @@ from __future__ import annotations
 
 import pytest
 
-from untitled3000.core.status_layout import MIN_MESSAGE, fit_bar, fit_widths, measure_overhead
+from untitled3000.core.status_layout import (
+    FIELD_FLOOR,
+    MIN_MESSAGE,
+    fit_bar,
+    fit_widths,
+    measure_overhead,
+    message_index,
+)
 
 # the built-in fields of MainFrame + MicroPython (170) + the review inbox (110)
 CROWDED = [-1, 120, 120, 100, 120, 50, 100, 230, 160, 170, 0, 0, 0, 110]
@@ -36,6 +43,44 @@ def test_edge_cases() -> None:
     assert fit_widths([], 800) == []
     assert fit_widths([-1], 800) == [-1]
     assert fit_widths(CROWDED, 0) == CROWDED  # not laid out yet
+
+
+def test_the_message_field_may_stand_anywhere() -> None:
+    """Another field first (a branch name in front of the messages): the message field is
+    the variable one, wherever it is — the fixed fields in front of it are fitted like the
+    others, and the overhead is measured from its width."""
+    widths = [160, -1, 120, 120, 100]
+    assert message_index(widths) == 1 and message_index([-1, 50]) == 0
+    assert message_index([50, 60]) == 0 and message_index([]) == 0
+    assert fit_widths(widths, 2000) == widths  # room: unchanged
+    out = fit_widths(widths, 600)
+    assert out[1] == -1 and out[0] < 160 and all(w >= FIELD_FLOOR for w in (out[0], *out[2:]))
+    assert sum(w for w in out if w > 0) <= 600 - MIN_MESSAGE
+    # the same fields with the message first: the same fixed widths, only moved
+    first = fit_widths([-1, 160, 120, 120, 100], 600)
+    assert [out[0], *out[2:]] == first[1:]
+    # the message field drawn 1000 px wide in a 1560 px bar: only the gaps are overhead
+    assert measure_overhead(1560, widths, 1000) == 1560 - 500 - 1000
+    assert measure_overhead(1560, [-1, 160, 120, 120, 100], 1000) == 60
+
+
+def test_fit_bar_with_the_message_field_second() -> None:
+    """The report: a wide window, the branch field moved in front of the message field —
+    every fixed field was squeezed to the floor, because the first field's width (the
+    branch) was read as the message field's."""
+    requested = [160, -1, 120, 120, 100, 120, 50, 100, 230]
+    gap, available = 6, 1560
+    have: list[int] = []
+
+    def message_width() -> int:  # what the native bar draws for field 1
+        fixed = sum(w for i, w in enumerate(have) if i != 1 and w > 0)
+        return max(0, available - fixed - gap * len(have))
+
+    def apply(widths: list[int]) -> None:
+        have[:] = widths
+
+    assert fit_bar(requested, available, message_width, apply, []) == requested
+    assert fit_bar(requested, available, message_width, apply, list(have)) == requested
 
 
 def test_overhead_is_taken_off_the_available_width() -> None:

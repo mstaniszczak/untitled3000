@@ -40,6 +40,10 @@ from untitled3000.core.wsl import Distro
 if TYPE_CHECKING:
     from untitled3000.services.agent_changes import AgentChanges
     from untitled3000.services.local_history.recorder import HistoryRecorder
+    from untitled3000.services.review import ProviderRegistry
+    from untitled3000.services.review.guides import GuideStore
+    from untitled3000.services.review.questions import QuestionStore
+    from untitled3000.services.review.state_store import ReviewService
     from untitled3000.ui.main_frame import MainFrame
 
 log = logging.getLogger(__name__)
@@ -188,6 +192,10 @@ class Application:
         self.windows: list[MainFrame] = []
         self._history_recorder: HistoryRecorder | None = None
         self._agent_changes: AgentChanges | None = None
+        self._review_providers: ProviderRegistry | None = None
+        self._review_state: ReviewService | None = None
+        self._review_guides: GuideStore | None = None
+        self._review_questions: QuestionStore | None = None
         #: the open project roots for the history's threads (made on the GUI thread)
         self._history_roots_snapshot: tuple[Path, ...] = ()
         self.recent_commands: list[str] = []
@@ -499,6 +507,67 @@ class Application:
             )
         return svc
 
+    @property
+    def agent_changes_if_used(self) -> AgentChanges | None:
+        """The agent changes store when something has made it already, else None — for code
+        on the runtime's loop thread, which must not create it (it is made on the GUI thread)."""
+        return self._agent_changes
+
+    @property
+    def review_guides(self) -> GuideStore:
+        """The agent's review guides received (``docs/dev/review-assist.md``), in memory and
+        bounded; made on first use (a guide arrives, or the first diff tab)."""
+        store = self._review_guides
+        if store is None:
+            from untitled3000.services.review.guides import GuideStore
+
+            store = self._review_guides = GuideStore()
+        return store
+
+    @property
+    def review_questions(self) -> QuestionStore:
+        """The questions asked the agent about hunks (``docs/dev/review-assist.md``), in
+        memory and bounded; made on first use."""
+        store = self._review_questions
+        if store is None:
+            from untitled3000.services.review.questions import QuestionStore
+
+            store = self._review_questions = QuestionStore()
+        return store
+
+    @property
+    def review_providers(self) -> ProviderRegistry:
+        """The review assist's annotation providers (``docs/dev/review-assist.md``), made
+        when the first diff tab asks: nothing of it is imported at startup."""
+        reg = self._review_providers
+        if reg is None:
+            from untitled3000.services.review import ProviderRegistry
+            from untitled3000.ui.review_assist import install_providers
+
+            reg = self._review_providers = ProviderRegistry()
+            install_providers(self, reg)
+        return reg
+
+    @property
+    def review_state(self) -> ReviewService:
+        """The reviewed state of hunks (``docs/dev/review-assist.md``), made on first use:
+        ``<user data>/review/<project-id>.json``, loaded and saved off the GUI thread. A
+        change in it makes every open diff tab ask the ``reviewed`` provider again."""
+        svc = self._review_state
+        if svc is None:
+            from untitled3000.services.review.state_store import ReviewService, ReviewStore
+
+            if wx.IsMainThread():
+                self.refresh_history_roots()
+
+            def changed() -> None:
+                self.dispatcher.post(lambda: self.review_providers.changed("reviewed"))
+
+            svc = self._review_state = ReviewService(
+                ReviewStore(self.paths.data_dir / "review"), self._history_roots, changed=changed
+            )
+        return svc
+
     def _history_corrupt_found(self, root: str, index: Path) -> None:
         """A project's own history index is damaged (any thread): ask on the GUI thread."""
         self.dispatcher.post(lambda: self._ask_history_corrupt(root, index))
@@ -635,6 +704,8 @@ class Application:
         if self._history_recorder is not None:  # before the runtime cancels its tasks
             self._history_recorder.drain(HISTORY_DRAIN_S)
         self.runtime.shutdown()
+        if self._review_state is not None:
+            self._review_state.shutdown()  # the last marks reach the disk
         if self._agent_changes is not None:
             self._agent_changes.shutdown()
         if self._history_recorder is not None:

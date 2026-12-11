@@ -352,3 +352,15 @@ def test_change_groups() -> None:
         b"diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,5 +1,5 @@\n-a\n+A\n b\n c\n-d\n+D\n"
     )
     assert fd.hunks[0].change_groups() == [[0, 1], [4, 5]]
+
+
+def test_first_change_line_is_where_an_editor_shows_the_hunk() -> None:
+    patch = (
+        b"diff --git a/f b/f\n--- a/f\n+++ b/f\n"
+        b"@@ -1,5 +1,5 @@\n a\n b\n-c\n+C\n d\n e\n"  # change at line 3
+        b"@@ -10,5 +10,4 @@\n j\n k\n-l\n m\n n\n"  # removal: the line after it (12)
+        b"@@ -20,3 +19,0 @@\n-t\n-u\n-v\n"  # pure deletion, no context: line 20
+        b"@@ -30,0 +30,2 @@\n+x\n+y\n"  # pure addition
+    )
+    hunks = parse_diff(patch)[0].hunks
+    assert [h.first_change_line() for h in hunks] == [3, 12, 20, 30]

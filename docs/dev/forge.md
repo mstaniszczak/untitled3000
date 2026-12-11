@@ -219,6 +219,8 @@ service.update_settings(new_settings)        # paths / hosts / list limit change
 | `reply(cr, thread, body, *, review=None) -> Comment` | |
 | `set_resolved(cr, thread, resolved)` | |
 | `add_general_comment(cr, body)`, `edit_comment(cr, comment, body)`, `delete_comment(cr, comment)` | own comments (`viewer_can_edit`) |
+| `review_state(cr) -> (threads, pending)` | `threads` and `pending_review` side by side (GitLab: the draft notes asked for once) |
+| `recheck(cr) -> ChangeRequest` | the change request's commits, state and title now; what no diff shows (GitLab: approvals, pipeline jobs) is left out — GitLab: one request, `get` takes two steps |
 | `pending_review(cr)`, `start_review(cr) -> PendingReview` | `start_review` returns the existing one if any |
 | `submit_review(cr, review, verdict, body="") -> warnings` | `verdict`: `approve` / `request_changes` / `comment`; `review=None` = a review without line comments (needs `body` except for approve) |
 | `discard_review(cr, review)`, `approve(cr)`, `unapprove(cr)` | `unapprove`: GitLab only |
@@ -617,7 +619,7 @@ pane is visible.
 Details = `get`, then `threads` + `comments` + `files` + the description rendered with
 `core.markdown.render(…, RenderOptions(untrusted=True))` (worker thread: anyone who can
 open a pull request writes it — no raw HTML, no image loads, links only http / https /
-mailto) **side by side** (`_together`, a TaskGroup that
+mailto) **side by side** (`provider.together`, a TaskGroup that
 re-raises the first error as is; GitLab's `threads` and `comments` share one running
 `…/discussions` request) → `model.details_html` (editor actions are
 `model.action_href(nonce, …)` = `u3k:<nonce>:thread:<i>:open|reply|resolve`,

@@ -39,8 +39,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from untitled3000.core.claude_target import PathMapper, PathNotMappable
-from untitled3000.core.paths import is_windows_path, rel_under, safe_join, wsl_parts
+from untitled3000.core.paths import (
+    PathMapper,
+    PathNotMappable,
+    is_windows_path,
+    rel_under,
+    safe_join,
+    wsl_parts,
+)
 from untitled3000.core.wsl import wsl_command
 
 COMPOSE_FILES = ("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml")

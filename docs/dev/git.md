@@ -66,6 +66,8 @@ Every command: `git --no-pager -c core.quotepath=false -c color.ui=false
 - `progress=callback`: stderr is read incrementally, split on `\r` / `\n`, lines like
   `Receiving objects:  45% (450/1000)` become `Progress(phase, percent, current, total,
   remote, done, line)`; other lines are kept as the command's stderr (messages, errors).
+- `max_output=n`: git is stopped once more than `n` bytes of stdout came; the first ones are
+  returned with `GitOutput.cut` (a listing nobody can bound in advance).
 - Errors: `GitException` (base) → `GitError(argv, returncode, stdout_tail, stderr)` (+
   `.command` as typed by a user, `.summary` = first meaningful line without `fatal:`),
   `GitTimeout`, `GitNotFound`, `NotARepository`. Hook output (pre-commit, commit-msg) ends up
@@ -103,7 +105,8 @@ one).
 `GitRunner(trust=…)` (the app passes `RepoHub.trusted_root`, backed by `app.trust`) gets
 the trusted folder of a command's cwd, or None. For an untrusted cwd the runner lists the
 repository's configuration first (`core/git_safety.LIST_ARGS`, itself run with the fixed
-overrides; cached 2 s, `forget_trust()` clears it) and runs the command with
+overrides; cached 2 s, commands started meanwhile share one listing, `forget_trust()`
+clears it) and runs the command with
 `core/git_safety`'s overrides — `GIT_CONFIG_COUNT` / `KEY_n` / `VALUE_n` entries (command
 scope, inherited by git's own children and by the git of `gh` / `glab`; passed into WSL
 too) plus a few flags (`--no-ext-diff --no-textconv`, `--ignore-submodules=dirty`,
@@ -226,6 +229,7 @@ repo.watch() -> RepoWatch(files, dirs)        # index, HEAD, refs/, packed-refs,
 | Method | Notes |
 |---|---|
 | `status(paths=None, *, ignored=False, untracked=True) -> Status` | `--porcelain=v2 -z --branch --show-stash --untracked-files=all` |
+| `read_blobs([(oid, path), …], *, config=None, max_output=None) -> dict[int, bytes]` | many files with one process (`cat-file --batch --filters`), as `show(filters=True)`; what is not in the result was not answered: use `show` |
 | `show(rev, path, *, filters=False) -> bytes \| None` | `rev=""` index, `":1"`/`":2"`/`":3"` conflict stages; `filters` = checkout conversions (autocrlf) |
 | `diff(paths=None, *, staged=False, context=3, renames=False, rev=None) -> list[FileDiff]` | worktree↔index, index↔HEAD (`staged`), or vs `rev`; works before the first commit |
 | `stage(paths=None)` | `add -A` (also marks conflicts resolved) |

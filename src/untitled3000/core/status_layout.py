@@ -1,11 +1,12 @@
 """Status bar field widths that always leave room for the message field. Pure, no wx.
 
-The first field (status messages: "-- Waiting for second key", errors, plugin notices) is
-variable (``-1``) and gets what the fixed fields leave. With every built-in and contributed
-field shown, the fixed fields add up to about the width of a 1280 px window, so the message
-field shrank to nothing and messages were invisible. :func:`fit_widths` shrinks the fixed
-fields (proportionally, not below ``floor``) until the message field has ``min_message``
-pixels; a window too narrow even for that gets the floors.
+The message field (status messages: "-- Waiting for second key", errors, plugin notices) is
+variable (``-1``) and gets what the fixed fields leave; it is the first field of the built-in
+layout, but nothing here depends on its place (:func:`message_index`). With every built-in
+and contributed field shown, the fixed fields add up to about the width of a 1280 px window,
+so the message field shrank to nothing and messages were invisible. :func:`fit_widths`
+shrinks the fixed fields (proportionally, not below ``floor``) until the message field has
+``min_message`` pixels; a window too narrow even for that gets the floors.
 
 The native status bar spends space that is not in the widths: a gap / border around every
 field and the size grip (about 270 px with 14 fields on Windows 11, less on macOS), and
@@ -23,6 +24,12 @@ MIN_MESSAGE = 280  # px kept for the message field while the fixed fields can gi
 FIELD_FLOOR = 40  # px a fixed field never shrinks below (collapsed fields stay 0)
 
 
+def message_index(widths: Sequence[int]) -> int:
+    """The index of the message field: the first variable (negative) width; 0 when there
+    is none."""
+    return next((i for i, w in enumerate(widths) if w < 0), 0)
+
+
 def fit_widths(
     widths: Sequence[int],
     available: int,
@@ -31,14 +38,16 @@ def fit_widths(
     min_message: int = MIN_MESSAGE,
     floor: int = FIELD_FLOOR,
 ) -> list[int]:
-    """``widths``: the message field first (``-1``), then fixed pixel widths (0 = collapsed).
+    """``widths``: the message field (``-1``, anywhere: :func:`message_index`) and fixed
+    pixel widths (0 = collapsed).
     ``overhead``: what the bar spends besides the widths (field gaps, size grip).
     Returns widths for ``SetStatusWidths``: unchanged when the message field already has
     ``min_message`` pixels of ``available``, else the fixed fields scaled down."""
     out = list(widths)
     if not out or available <= 0:
         return out
-    fixed = [i for i, w in enumerate(out) if i > 0 and w > 0]
+    message = message_index(out)
+    fixed = [i for i, w in enumerate(out) if i != message and w > 0]
     total = sum(out[i] for i in fixed)
     budget = available - max(overhead, 0) - min_message
     if total <= budget or not fixed:
@@ -60,10 +69,12 @@ def fit_widths(
 def measure_overhead(available: int, widths: Sequence[int], message_width: int) -> int:
     """What a laid-out status bar spends besides its fields' widths: ``available`` minus
     the fixed ``widths`` it has (``SetStatusWidths``) minus the message field's drawn width
-    (``GetFieldRect(0).width``). Never negative. Exact while the message field has room;
+    (``GetFieldRect(message_index(widths)).width``). Never negative. Exact while the message
+    field has room;
     while the fixed fields overflow the bar the message field is clipped, so it comes out
     too small — fit again with a new measurement (:func:`fit_bar` does)."""
-    fixed = sum(w for w in widths[1:] if w > 0)
+    message = message_index(widths)
+    fixed = sum(w for i, w in enumerate(widths) if i != message and w > 0)
     return max(0, available - fixed - message_width)
 
 

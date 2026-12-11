@@ -522,6 +522,56 @@ html.busy .act {
   font-size: 0.9em;
   padding: 0 6px;
 }
+/* the review assist on a hunk bar (review.js): reviewed state, badges, a folded hunk */
+.hunk .rv {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+  flex: 0 1 auto;
+}
+.hunk .rv .badge {
+  line-height: 1.3;
+}
+.rv-state.rv-no {
+  border-style: dashed;
+}
+/* a provider's badge: square and dotted, never the pill of the reviewed indicator */
+.rv-b {
+  border-radius: 2px;
+  border-style: dotted;
+}
+.rv-state {
+  font-weight: 600;
+}
+.rv-b.k-cosmetic,
+.rv-b.k-moved,
+.rv-b.k-rename {
+  color: var(--dv-accent);
+  border-color: var(--dv-accent);
+}
+/* risk triage badges: the classes that need attention are warm, the rest are quiet */
+.rv-b.k-risk-api,
+.rv-b.k-risk-dependency,
+.rv-b.k-risk-sensitive {
+  color: var(--dv-warning);
+  border-color: var(--dv-warning);
+}
+.rv-b.k-risk-logic,
+.rv-b.k-risk-test {
+  opacity: 0.75;
+}
+.hunk.rv-folded {
+  border-bottom-style: dashed;
+}
+.rv-sum {
+  font-style: italic;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
 .thread,
 .composer.outer,
 .orphans {
@@ -534,6 +584,18 @@ html.busy .act {
 }
 .thread.outdated {
   border-style: dashed;
+}
+/* notes of the review assist under a hunk: a thread's look, plain text, never posted */
+.rv-notes {
+  border-left: 3px solid var(--dv-accent);
+}
+.rv-notes .rv-who {
+  color: var(--dv-accent);
+  border-color: var(--dv-accent);
+}
+.rv-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .th-head {
   display: flex;

@@ -24,6 +24,7 @@ import re
 from collections.abc import Iterable
 
 from untitled3000.core.diffdoc import DiffDocument, Row
+from untitled3000.core.lines import content_lines
 
 _EOL = re.compile(r"(\r\n|\r|\n)")
 
@@ -46,7 +47,7 @@ def editor_lines(text: str) -> list[str]:
     """The lines of ``text`` the way the editor numbers them (``\\r\\n``, ``\\r``, ``\\n``
     only — not ``str.splitlines()``, which also splits on ``\\x0c``, ``\\x85``, U+2028 ...).
     Line ``i`` here is Scintilla's line ``i``."""
-    return [line for line, _ in split_keep(text)]
+    return content_lines(text)
 
 
 def hunk_rows(doc: DiffDocument, hunk: int) -> range:

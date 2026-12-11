@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import concurrent.futures
+import contextlib
+import json
+import sys
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -46,7 +49,7 @@ def make_manager(
     def make(*specs: ServerSpec, **kw: Any) -> LspManager:
         kw.setdefault("change_debounce", 0.05)
         kw.setdefault("trusted", True)  # tests of settings, not of trust
-        m = LspManager(runtime, tmp_path, specs, recorder, **kw)
+        m = LspManager(runtime, kw.pop("root", tmp_path), specs, recorder, **kw)
         managers.append(m)
         return m
 
@@ -799,3 +802,461 @@ def test_switch_source_header_can_be_disabled(
     assert m.switch_source_header(src).result(TIMEOUT) is None
     log = read_log(tmp_path / "fake.jsonl")
     assert not [x for x in log if str(x.get("method", "")).endswith("SourceHeader")]
+
+
+# -- pull diagnostics (LSP 3.17 textDocument/diagnostic) ----------------------------------------
+def pulls(tmp_path: Path, name: str = "fake") -> list[dict[str, Any]]:
+    return [
+        x
+        for x in read_log(tmp_path / f"{name}.jsonl")
+        if x.get("method") == "textDocument/diagnostic"
+    ]
+
+
+def settle(m: LspManager) -> None:
+    """A round trip to the server, then a moment for answers still on their way."""
+    m.execute_command("fake.state").result(TIMEOUT)
+    time.sleep(0.3)
+
+
+def test_pull_full_report_is_emitted_like_a_push(
+    make_manager: Callable[..., LspManager],
+    fake_spec: Callable[..., ServerSpec],
+    recorder: Recorder,
+    tmp_path: Path,
+) -> None:
+    m = make_manager(fake_spec(pull=True))
+    uri = doc_uri(tmp_path)
+    m.open(uri, "python", TEXT)
+    ev = wait_diags(recorder, uri, n=2)
+    assert ev.version == 1
+    assert [d["range"]["start"] for d in ev.diagnostics] == [p(*ERR1_UTF8), p(2, 0)]
+    log = read_log(tmp_path / "fake.jsonl")
+    init = next(x for x in log if x.get("method") == "initialize")
+    caps = init["params"]["capabilities"]
+    assert caps["textDocument"]["diagnostic"] == {
+        "dynamicRegistration": False,
+        "relatedDocumentSupport": False,
+    }
+    assert caps["workspace"]["diagnostics"] == {"refreshSupport": True}
+    (req,) = pulls(tmp_path)
+    assert req["params"] == {"textDocument": {"uri": uri}}  # no previousResultId yet
+    # typing: debounced didChange, then one pull with the previous result id
+    m.change(uri, 2, 5, "", "!")
+    m.change(uri, 2, 6, "", "!")
+    wait_until(lambda: len(pulls(tmp_path)) == 2)
+    settle(m)
+    assert len(pulls(tmp_path)) == 2  # two edits, one debounced change, one pull
+    assert pulls(tmp_path)[1]["params"]["previousResultId"] == "v1"
+    m.change(uri, 0, 0, "x", "error")
+    ev = wait_diags(recorder, uri, n=3)
+    assert ev.version == 3
+
+
+def test_pull_unchanged_report_keeps_the_old_items(
+    make_manager: Callable[..., LspManager],
+    fake_spec: Callable[..., ServerSpec],
+    recorder: Recorder,
+    tmp_path: Path,
+) -> None:
+    m = make_manager(fake_spec(pull=True))
+    uri = doc_uri(tmp_path)
+    m.open(uri, "python", "error\n")
+    wait_diags(recorder, uri, n=1)
+    m.save(uri)  # the text did not change: the server answers "unchanged"
+    wait_until(lambda: len(pulls(tmp_path)) == 2)
+    settle(m)
+    assert pulls(tmp_path)[1]["params"]["previousResultId"] == "v1"
+    assert len(recorder.of(DiagnosticsEvent)) == 1  # nothing replaced, nothing cleared
+
+
+def test_pull_is_cancelled_by_a_newer_change(
+    make_manager: Callable[..., LspManager],
+    fake_spec: Callable[..., ServerSpec],
+    recorder: Recorder,
+    tmp_path: Path,
+) -> None:
+    m = make_manager(fake_spec(pull=True))
+    uri = doc_uri(tmp_path)
+    m.open(uri, "python", "hang error\n")  # the fake never answers a pull for "hang"
+    wait_until(lambda: len(pulls(tmp_path)) == 1)
+    first = pulls(tmp_path)[0]["id"]
+    m.change(uri, 0, 0, "hang", "fine")
+    ev = wait_diags(recorder, uri, n=1)
+    assert ev.version == 2
+    cancels = [
+        x["params"]["id"]
+        for x in read_log(tmp_path / "fake.jsonl")
+        if x.get("method") == "$/cancelRequest"
+    ]
+    assert cancels == [first]
+    assert len(recorder.of(DiagnosticsEvent)) == 1  # the outdated pull published nothing
+
+
+def test_pull_again_on_workspace_diagnostic_refresh(
+    make_manager: Callable[..., LspManager],
+    fake_spec: Callable[..., ServerSpec],
+    recorder: Recorder,
+    tmp_path: Path,
+) -> None:
+    m = make_manager(fake_spec(pull=True))
+    uri = doc_uri(tmp_path)
+    m.open(uri, "python", "error\n")
+    wait_diags(recorder, uri, n=1)
+    assert m.execute_command("fake.refresh").result(TIMEOUT) == "ok"  # the client answered it
+    wait_until(lambda: len(pulls(tmp_path)) == 2)
+    assert pulls(tmp_path)[1]["params"]["previousResultId"] == "v1"
+
+
+def test_pull_error_is_not_fatal(
+    make_manager: Callable[..., LspManager],
+    fake_spec: Callable[..., ServerSpec],
+    recorder: Recorder,
+    tmp_path: Path,
+) -> None:
+    m = make_manager(fake_spec(pull=True, pull_error=True))
+    uri = doc_uri(tmp_path)
+    m.open(uri, "python", "error\n")
+    wait_until(lambda: len(pulls(tmp_path)) == 1)
+    settle(m)
+    assert recorder.of(DiagnosticsEvent) == []
+    assert m.server_states() == {"fake": "running"}
+    m.change(uri, 0, 0, "", "x")  # the next change pulls again
+    wait_until(lambda: len(pulls(tmp_path)) == 2)
+
+
+def test_server_that_pulls_and_pushes_emits_once(
+    make_manager: Callable[..., LspManager],
+    fake_spec: Callable[..., ServerSpec],
+    recorder: Recorder,
+    tmp_path: Path,
+) -> None:
+    m = make_manager(fake_spec(pull=True, push_too=True))
+    uri = doc_uri(tmp_path)
+    m.open(uri, "python", "error\n")
+    wait_diags(recorder, uri, n=1)
+    wait_until(lambda: len(pulls(tmp_path)) == 1)
+    settle(m)
+    assert len(recorder.of(DiagnosticsEvent)) == 1  # the pull repeated the push: no duplicate
+
+
+def test_push_only_server_is_never_pulled(
+    make_manager: Callable[..., LspManager],
+    fake_spec: Callable[..., ServerSpec],
+    recorder: Recorder,
+    tmp_path: Path,
+) -> None:
+    m = make_manager(fake_spec())
+    uri = doc_uri(tmp_path)
+    m.open(uri, "python", "error\n")
+    wait_diags(recorder, uri, n=1)
+    m.change(uri, 0, 0, "", "x")
+    m.save(uri)
+    wait_diags(recorder, uri, n=0)  # "xerror" is no longer the word
+    assert pulls(tmp_path) == []
+
+
+# -- TypeScript: tsc --lsp needs TypeScript 7 -------------------------------------------------
+def make_fake_tsc(
+    tmp_path: Path, version: str, config: Path | None = None, dest: Path | None = None
+) -> Path:
+    """A ``tsc`` (``tsc.cmd`` on Windows) in its own folder: ``--version`` prints
+    ``Version <version>``, anything else runs the fake server; every call is appended to
+    ``calls.txt`` next to it. Returns the folder (the search path)."""
+    from lsp_helpers import FAKE_SERVER
+
+    bin_dir = dest if dest is not None else tmp_path / "tscbin"
+    bin_dir.mkdir(parents=True)
+    server = f'"{sys.executable}" "{FAKE_SERVER}" "{config}"' if config else "exit 1"
+    if sys.platform == "win32":
+        (bin_dir / "tsc.cmd").write_text(
+            "@echo off\r\n"
+            'echo %*>>"%~dp0calls.txt"\r\n'
+            f'if "%1"=="--version" (echo Version {version}& exit /b 0)\r\n'
+            f"{server}\r\n",
+            encoding="utf-8",
+        )
+    else:
+        script = bin_dir / "tsc"
+        script.write_text(
+            "#!/bin/sh\n"
+            'echo "$@" >> "$(dirname "$0")/calls.txt"\n'
+            f'if [ "$1" = "--version" ]; then echo "Version {version}"; exit 0; fi\n'
+            f"exec {server}\n",
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
+    return bin_dir
+
+
+def tsc_calls(bin_dir: Path) -> list[str]:
+    f = bin_dir / "calls.txt"
+    return [x.strip() for x in f.read_text().splitlines()] if f.exists() else []
+
+
+def tsc_spec() -> ServerSpec:
+    return ServerSpec("typescript", ("tsc", "--lsp", "--stdio"), ("python",))
+
+
+def test_tsc_before_7_is_reported_not_started(
+    make_manager: Callable[..., LspManager], recorder: Recorder, tmp_path: Path
+) -> None:
+    bin_dir = make_fake_tsc(tmp_path, "6.0.3")
+    m = make_manager(tsc_spec(), search_path=str(bin_dir))
+    uri = doc_uri(tmp_path)
+    m.open(uri, "python", "x\n")
+    ev = recorder.wait(ServerStateEvent, lambda e: e.state == "missing", TIMEOUT)
+    assert "TypeScript 6.0.3" in ev.message and "TypeScript 7" in ev.message
+    assert "npm install --save-dev typescript@latest" in ev.message
+    assert "lsp.servers.typescript.command" in ev.message
+    assert ev.will_restart is False
+    m.open(doc_uri(tmp_path, "b.py"), "python", "y\n")  # no second check, no start
+    time.sleep(0.5)
+    assert tsc_calls(bin_dir) == ["--version"]
+    assert [e.state for e in recorder.of(ServerStateEvent)].count("missing") == 1
+
+
+def test_tsc_7_starts_and_is_checked_once(
+    make_manager: Callable[..., LspManager],
+    fake_spec: Callable[..., ServerSpec],
+    recorder: Recorder,
+    tmp_path: Path,
+) -> None:
+    cfg = tmp_path / "cfg.json"
+    cfg.write_text(json.dumps({"pull": True}), encoding="utf-8")
+    bin_dir = make_fake_tsc(tmp_path, "7.0.2", cfg)
+    m = make_manager(tsc_spec(), search_path=str(bin_dir))
+    uri = doc_uri(tmp_path)
+    m.open(uri, "python", "error\n")  # the .cmd / script starts the fake server, which pulls
+    recorder.wait(ServerStateEvent, lambda e: e.state == "running", TIMEOUT)
+    wait_diags(recorder, uri, server="typescript", n=1)
+    assert tsc_calls(bin_dir) == ["--version", "--lsp --stdio"]
+    m.stop().result(TIMEOUT)
+    m.open(uri, "python", "error\n")  # a restart of the same manager reuses the answer
+    recorder.wait(ServerStateEvent, lambda e: e.state == "running", TIMEOUT)
+    assert tsc_calls(bin_dir).count("--version") == 1
+
+
+def test_tsc_with_an_unreadable_version_is_tried_anyway(
+    make_manager: Callable[..., LspManager], recorder: Recorder, tmp_path: Path
+) -> None:
+    cfg = tmp_path / "cfg.json"
+    cfg.write_text("{}", encoding="utf-8")
+    bin_dir = make_fake_tsc(tmp_path, "unknown", cfg)
+    m = make_manager(tsc_spec(), search_path=str(bin_dir))
+    m.open(doc_uri(tmp_path), "python", "x\n")
+    recorder.wait(ServerStateEvent, lambda e: e.state == "running", TIMEOUT)
+
+
+def test_a_server_for_the_typescript_wire_id_serves_only_those_files(
+    make_manager: Callable[..., LspManager],
+    fake_spec: Callable[..., ServerSpec],
+    recorder: Recorder,
+    tmp_path: Path,
+) -> None:
+    m = make_manager(fake_spec(languages=("typescript",)))
+    js, ts = doc_uri(tmp_path, "a.js"), doc_uri(tmp_path, "a.ts")
+    m.open(js, "javascript", "error\n")  # one syntax, announced as "javascript": not its file
+    time.sleep(0.3)
+    assert m.server_states() == {"fake": "stopped"} and recorder.events == []
+    m.open(ts, "javascript", "error\n")
+    wait_diags(recorder, ts, n=1)
+    assert [x for x in recorder.of(DiagnosticsEvent) if x.uri == js] == []
+    log = read_log(tmp_path / "fake.jsonl")
+    opened = [x["params"]["textDocument"] for x in log if x.get("method") == "textDocument/didOpen"]
+    assert [(d["uri"], d["languageId"]) for d in opened] == [(ts, "typescript")]
+
+
+# -- pull diagnostics: hardening ---------------------------------------------------------------
+def pull_prev(tmp_path: Path) -> list[str | None]:
+    return [x["params"].get("previousResultId") for x in pulls(tmp_path)]
+
+
+def test_pull_after_close_and_reopen_starts_without_a_previous_result(
+    make_manager: Callable[..., LspManager],
+    fake_spec: Callable[..., ServerSpec],
+    recorder: Recorder,
+    tmp_path: Path,
+) -> None:
+    m = make_manager(fake_spec(pull=True))
+    uri = doc_uri(tmp_path)
+    m.open(uri, "python", "error\n")
+    wait_diags(recorder, uri, n=1)
+    m.close(uri)
+    wait_diags(recorder, uri, n=0)  # closing clears the problems
+    m.open(uri, "python", "error\n")
+    wait_until(lambda: len(pulls(tmp_path)) == 2)
+    assert pull_prev(tmp_path) == [None, None]
+    wait_until(lambda: len(recorder.of(DiagnosticsEvent)) >= 3)  # shown again, not "unchanged"
+
+
+def test_pull_result_ids_are_forgotten_when_the_server_restarts(
+    make_manager: Callable[..., LspManager],
+    fake_spec: Callable[..., ServerSpec],
+    recorder: Recorder,
+    tmp_path: Path,
+) -> None:
+    m = make_manager(fake_spec(pull=True))
+    uri = doc_uri(tmp_path)
+    m.open(uri, "python", "error\n")
+    wait_diags(recorder, uri, n=1)
+    with contextlib.suppress(Exception):  # the server dies before it answers
+        m.execute_command("fake.crash").result(TIMEOUT)
+    wait_until(lambda: len(pulls(tmp_path)) == 2, 30)  # restarted, document reopened, pulled
+    assert pull_prev(tmp_path) == [None, None]
+
+
+def test_an_answer_for_older_text_is_dropped(
+    make_manager: Callable[..., LspManager],
+    fake_spec: Callable[..., ServerSpec],
+    recorder: Recorder,
+    tmp_path: Path,
+) -> None:
+    m = make_manager(fake_spec(pull=True))
+    uri = doc_uri(tmp_path)
+    m.open(uri, "python", "late error\n")  # the fake answers this pull after 0.5 s
+    wait_until(lambda: len(pulls(tmp_path)) == 1)
+    m.change(uri, 0, 0, "late", "soon")  # newer text: answered at once
+    ev = wait_diags(recorder, uri, n=1)
+    time.sleep(0.8)  # the late answer for version 1 would be here by now
+    assert ev.version == 2
+    assert [e.version for e in recorder.of(DiagnosticsEvent)] == [2]
+
+
+@pytest.mark.parametrize(
+    "result",
+    [None, {}, {"kind": "full"}, {"kind": "full", "items": "x"}, {"kind": "other"}, [], 7],
+)
+def test_a_malformed_pull_report_is_ignored(
+    make_manager: Callable[..., LspManager],
+    fake_spec: Callable[..., ServerSpec],
+    recorder: Recorder,
+    tmp_path: Path,
+    result: Any,
+) -> None:
+    m = make_manager(fake_spec(pull=True, pull_result=result))
+    uri = doc_uri(tmp_path)
+    m.open(uri, "python", "error\n")
+    wait_until(lambda: len(pulls(tmp_path)) == 1)
+    settle(m)
+    assert recorder.of(DiagnosticsEvent) == []
+    assert m.server_states() == {"fake": "running"}
+    m.change(uri, 0, 0, "", "x")  # and the next pull still happens
+    wait_until(lambda: len(pulls(tmp_path)) == 2)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        {"code": -32801, "message": "content modified"},
+        {"code": -32802, "message": "cancelled", "data": {"retriggerRequest": True}},
+    ],
+)
+def test_a_pull_is_repeated_once_after_content_modified_or_server_cancelled(
+    make_manager: Callable[..., LspManager],
+    fake_spec: Callable[..., ServerSpec],
+    recorder: Recorder,
+    tmp_path: Path,
+    error: dict[str, Any],
+) -> None:
+    m = make_manager(fake_spec(pull=True, pull_errors=[error]))
+    uri = doc_uri(tmp_path)
+    m.open(uri, "python", "error\n")
+    wait_diags(recorder, uri, n=1)
+    assert len(pulls(tmp_path)) == 2
+
+
+@pytest.mark.parametrize(
+    "errors",
+    [
+        [{"code": -32603, "message": "boom"}],
+        [{"code": -32802, "message": "cancelled", "data": {"retriggerRequest": False}}],
+        [{"code": -32801, "message": "a"}, {"code": -32801, "message": "b"}],  # only once
+    ],
+)
+def test_other_pull_errors_are_not_repeated(
+    make_manager: Callable[..., LspManager],
+    fake_spec: Callable[..., ServerSpec],
+    recorder: Recorder,
+    tmp_path: Path,
+    errors: list[dict[str, Any]],
+) -> None:
+    m = make_manager(fake_spec(pull=True, pull_errors=errors))
+    uri = doc_uri(tmp_path)
+    m.open(uri, "python", "error\n")
+    wait_until(lambda: len(pulls(tmp_path)) >= 1)
+    settle(m)
+    assert len(pulls(tmp_path)) == min(len(errors), 2)  # the retry happened only where allowed
+    assert recorder.of(DiagnosticsEvent) == []
+
+
+def test_a_burst_of_diagnostic_refreshes_pulls_once(
+    make_manager: Callable[..., LspManager],
+    fake_spec: Callable[..., ServerSpec],
+    recorder: Recorder,
+    tmp_path: Path,
+) -> None:
+    m = make_manager(fake_spec(pull=True))
+    uri = doc_uri(tmp_path)
+    m.open(uri, "python", "error\n")
+    wait_diags(recorder, uri, n=1)
+    assert m.execute_command("fake.refresh_burst").result(TIMEOUT) == "ok"
+    wait_until(lambda: len(pulls(tmp_path)) == 2)
+    settle(m)
+    assert len(pulls(tmp_path)) == 2  # five refreshes, one pull
+
+
+def test_untrusted_folder_never_runs_its_own_node_modules_tsc(
+    make_manager: Callable[..., LspManager], recorder: Recorder, tmp_path: Path
+) -> None:
+    project = tmp_path / "proj"
+    project.mkdir()
+    bin_dir = make_fake_tsc(tmp_path, "6.0.3", dest=project / "node_modules" / ".bin")
+    elsewhere = tmp_path / "empty"
+    elsewhere.mkdir()
+    m = make_manager(tsc_spec(), search_path=str(elsewhere), trusted=False, root=project)
+    m.open(doc_uri(project), "python", "x\n")
+    ev = recorder.wait(ServerStateEvent, lambda e: e.state == "missing", TIMEOUT)
+    assert "npm install" in ev.message
+    time.sleep(0.5)
+    assert tsc_calls(bin_dir) == []  # not even `tsc --version`
+    m.set_trusted(True)  # now it is the project's own choice
+    recorder.wait(ServerStateEvent, lambda e: "TypeScript 6.0.3" in e.message, TIMEOUT)
+    assert tsc_calls(bin_dir) == ["--version"]
+
+
+def test_retry_missing_forgets_the_tsc_version_and_the_give_up(
+    make_manager: Callable[..., LspManager], recorder: Recorder, tmp_path: Path
+) -> None:
+    bin_dir = make_fake_tsc(tmp_path, "6.0.3")
+    m = make_manager(tsc_spec(), search_path=str(bin_dir))
+    uri = doc_uri(tmp_path)
+    m.open(uri, "python", "x\n")
+    recorder.wait(ServerStateEvent, lambda e: e.state == "missing", TIMEOUT)
+    assert "LSP: Restart Language Servers" in recorder.of(ServerStateEvent)[-1].message
+    m.close(uri)
+    m.open(uri, "python", "x\n")  # without a restart: still given up, no second check
+    time.sleep(0.5)
+    assert tsc_calls(bin_dir) == ["--version"]
+    m.retry_missing()
+    m.close(uri)
+    m.open(uri, "python", "x\n")
+    wait_until(lambda: tsc_calls(bin_dir) == ["--version", "--version"])
+
+
+def test_completion_triggers_are_those_of_the_servers_for_that_file(
+    make_manager: Callable[..., LspManager],
+    fake_spec: Callable[..., ServerSpec],
+    recorder: Recorder,
+    tmp_path: Path,
+) -> None:
+    m = make_manager(fake_spec(languages=("typescript",)))
+    ts = doc_uri(tmp_path, "a.ts")
+    m.open(ts, "javascript", "x\n")
+    recorder.wait(ServerStateEvent, lambda e: e.state == "running", TIMEOUT)
+    assert m.trigger_characters("javascript", ts)[0] == frozenset(".")
+    assert m.trigger_characters("javascript", doc_uri(tmp_path, "a.js")) == (
+        frozenset(),
+        frozenset(),
+    )
+    assert m.trigger_characters("javascript")[0] == frozenset(".")  # no file: the syntax

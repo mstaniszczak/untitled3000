@@ -30,6 +30,7 @@ MARGIN_COUNT = 6  # Scintilla has 5 margins by default: EditorView asks for one 
 #               thread (ui/forge/decor.py),
 #               25-31 fold markers (Scintilla)
 #   indicators: 9 find matches (find_panel.py), 10-14 diagnostics (decorations.py),
+#               15 first line of an unreviewed hunk, minimap only (review_decor.py),
 #               16-23 plugin highlights / line marks, a pool (ui/plugins/decor.py)
 #   styles:     200 git blame EOL annotation (git_decor.py); review thread annotations
 #               (below the line) use *extended* styles (AllocateExtendedStyles +
@@ -39,7 +40,9 @@ MARGIN_COUNT = 6  # Scintilla has 5 margins by default: EditorView asks for one 
 #               notes and region rules on other lines (extended style offset + 7, + 8-15,
 #               ui/plugins/decor.py); end-of-line annotations = git blame of the caret line
 #               (git_decor.py)
-#   margin text: the plugin gutter column (MARGIN_PLUGIN, ui/plugins/margins.py)
+#   margin text: the plugin gutter column (MARGIN_PLUGIN, ui/plugins/margins.py), also used
+#               for the unreviewed-hunk dot (owner ("untitled3000", "review"),
+#               ui/git/review_marks.py)
 # Own documents (no clash with the above): MicroPython REPL styles 0-3 (micropython/repl.py).
 
 

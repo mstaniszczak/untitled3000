@@ -17,11 +17,12 @@ import base64
 import binascii
 import hashlib
 from abc import ABC, abstractmethod
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from untitled3000.core.gitdiff import DiffLine
+from untitled3000.core.lines import content_lines
 from untitled3000.core.review_lines import LineMap, find_diff_line, old_line_outside_hunks
 from untitled3000.services.forge.errors import (
     BranchNotPushed,
@@ -125,6 +126,25 @@ class BranchInfo:
     oid: str = ""
 
 
+#: Versions of files read at once for :meth:`ForgeRepo.commented_lines`.
+_TEXTS_AT_ONCE = 8
+
+
+async def together(*aws: Awaitable[Any]) -> list[Any]:
+    """Await ``aws`` concurrently; the first failure cancels the rest and is raised as is
+    (not as an exception group: the error reporting classifies it)."""
+    try:
+        async with asyncio.TaskGroup() as tg:
+            tasks = [tg.create_task(_awaited(a)) for a in aws]
+    except BaseExceptionGroup as eg:
+        raise eg.exceptions[0] from None
+    return [t.result() for t in tasks]
+
+
+async def _awaited(a: Awaitable[Any]) -> Any:
+    return await a
+
+
 class ForgeRepo(ABC):
     kind: ProviderKind
     #: The host accepts comments on unchanged lines outside the diff hunks (GitLab).
@@ -145,6 +165,8 @@ class ForgeRepo(ABC):
         self._viewer: str | None = None
         self._auth: AuthStatus | None = None
         self._files: dict[tuple[int, str], list[ChangedFile]] = {}
+        #: commits known to be in the local repository (a missing one may be fetched later)
+        self._commits: set[str] = set()
         #: file text per (commit, path): a commit never changes (W-19)
         self._texts: dict[tuple[str, str], str] = {}
         #: line maps per (commit, path, hash of the current text); newest last
@@ -256,6 +278,21 @@ class ForgeRepo(ABC):
     @abstractmethod
     async def comments(self, cr: ChangeRequest) -> list[Comment]:
         """The conversation (comments not attached to code), oldest first."""
+
+    async def review_state(
+        self, cr: ChangeRequest
+    ) -> tuple[list[ReviewThread], PendingReview | None]:
+        """:meth:`threads` and :meth:`pending_review` (None unless ``cr`` is open), read side
+        by side: each CLI call costs a process start, inside WSL a ``wsl.exe`` one."""
+        if not cr.is_open:
+            return await self.threads(cr), None
+        threads, pending = await together(self.threads(cr), self.pending_review(cr))
+        return threads, pending
+
+    async def recheck(self, cr: ChangeRequest) -> ChangeRequest:
+        """``cr`` as the host has it now, for a diff: its commits, state and title. What a
+        diff does not show (approvals, check runs) may be left out: use :meth:`get` for it."""
+        return await self.get(cr.number)
 
     @abstractmethod
     async def set_draft(self, cr: ChangeRequest, draft: bool) -> ChangeRequest:
@@ -693,13 +730,34 @@ class ForgeRepo(ABC):
         commits locally (None: the commit is missing)."""
         from untitled3000.services.forge.patch import needs_text
 
+        wanted = [t for t in threads if needs_text(t, cr.head_sha)]
+        places = {t.id: self._commented_place(t) for t in wanted}
+        # each version of a file once, side by side: every one costs a git process
+        versions = list({(c, path): None for c, path, _line in filter(None, places.values())})
+        gate = asyncio.Semaphore(_TEXTS_AT_ONCE)
+
+        async def read(commit: str, path: str) -> list[str] | None:
+            async with gate:
+                text = await self._text_at(commit, path)
+            return content_lines(text) if text is not None else None
+
+        read_rows = await together(*(read(c, path) for c, path in versions))
+        rows_of: dict[tuple[str, str], list[str] | None] = dict(
+            zip(versions, read_rows, strict=True)
+        )
         texts: dict[str, str | None] = {}
-        for t in threads:
-            if needs_text(t, cr.head_sha):
-                texts[t.id] = await self._commented_line(t)
+        for tid, place in places.items():
+            texts[tid] = None
+            if place is not None:
+                commit, path, line = place
+                rows = rows_of[commit, path]
+                if rows is not None and 0 < line <= len(rows):
+                    texts[tid] = rows[line - 1]
         return texts
 
-    async def _commented_line(self, t: ReviewThread) -> str | None:
+    @staticmethod
+    def _commented_place(t: ReviewThread) -> tuple[str, str, int] | None:
+        """The commit, the path and the line (from 1) thread ``t`` was made on."""
         p = t.position
         line = t.original_line or t.line
         if p is None or not line or t.path is None:
@@ -708,11 +766,7 @@ class ForgeRepo(ABC):
             commit, path = p.base_sha, t.old_path or p.old_path or t.path
         else:
             commit, path = p.head_sha, t.path
-        text = await self._text_at(commit, path)
-        if text is None:
-            return None
-        rows = text.splitlines()
-        return rows[line - 1] if 0 < line <= len(rows) else None
+        return (commit, path, line) if commit else None
 
     async def suggestion_edit(
         self,
@@ -733,7 +787,7 @@ class ForgeRepo(ABC):
         if loc.line is None:
             raise ForgeException(f"cannot place the suggestion: {loc.reason}")
         current = await self._current_text(loc.path, text) or ""
-        count = len(current.splitlines())
+        count = len(content_lines(current))
         return suggestion_edit(
             loc.path,
             s,
@@ -756,8 +810,13 @@ class ForgeRepo(ABC):
         """``sha`` is a commit of the local repository."""
         if not sha:
             return False
+        if sha in self._commits:
+            return True
         out = await self.git.git("cat-file", "-e", f"{sha}^{{commit}}", ok=(0, 1, 128))
-        return out.returncode == 0
+        if out.returncode != 0:
+            return False
+        self._commits.add(sha)
+        return True
 
     async def merge_base(self, cr: ChangeRequest) -> str | None:
         """The commit the change request's diff starts at: GitLab's ``diff_refs.base_sha``;
@@ -766,12 +825,13 @@ class ForgeRepo(ABC):
         target branch moved since the last fetch): the merge base with the remote-tracking
         target branch — usually the same commit; the diff view checks the texts against the
         host's hunks anyway."""
-        if not await self.has_commit(cr.head_sha):
+        base = cr.base_sha
+        head_here, base_here = await together(self.has_commit(cr.head_sha), self.has_commit(base))
+        if not head_here:
             return None
         if self.kind == "gitlab":
-            return cr.base_sha if await self.has_commit(cr.base_sha) else None
-        base = cr.base_sha
-        if not await self.has_commit(base):
+            return base if base_here else None
+        if not base_here:
             if not cr.target_branch:
                 return None
             base = f"refs/remotes/{self.ref.remote or 'origin'}/{cr.target_branch}"

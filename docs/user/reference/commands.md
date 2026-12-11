@@ -443,6 +443,24 @@ Every feature is a named command. Run it from the command palette (**Ctrl+Shift+
 | `project.trust_folder` | Project: Trust This Folder |  | `path`: str | None = `None` | window | Trust the project folder (or ``path``): its `.untitled/project.json` may then choose the programs the editor runs (settings such as `search.rg_path`, `git.path`, language server commands, `"python"`), and its `.venv` / `venv` and launch configurations are used. Folders inside a trusted folder are trusted too. The project's settings apply at once and what was held back (language servers, git) starts again. |
 | `project.untrust_folder` | Project: Stop Trusting This Folder |  | `path`: str | None = `None` | window | Stop trusting the project folder (or ``path``): the settings of its project.json that choose programs are ignored again and its `.venv` is not used. When the folder is trusted because a parent folder is, that parent is no longer trusted either (the status bar names it). |
 
+## `review.*`
+
+| Command id | Title (palette) | Default keys | Args | Kind | Description |
+|---|---|---|---|---|---|
+| `review.ask_agent` | Review: Ask the Agent About This Hunk |  |  | window | Ask the project's Claude Code about the hunk at the cursor of the active diff tab (the hunk's *Ask the agent* button does the same). The prompt box opens prefilled with the file and lines of the hunk and a question id; type the question and press Enter. The agent answers in the terminal and, through its `answer_review_question` tool, as a note next to the hunk (marked as the agent's, local only). Until then the hunk shows "Asked"; an agent that never calls the tool leaves the answer in the terminal only. Needs `review.agent_guide` and a Claude Code started by the editor's terminal. |
+| `review.clear_file` | Review: Clear File Review |  |  | window | Take the reviewed mark off every hunk of the active diff tab's file. |
+| `review.copy_agent_instructions` | Review: Copy Agent Instructions |  |  | window | Copy a short snippet for your project's CLAUDE.md that asks the agent to call `submit_review_guide` at the end of a turn that changed files and to answer a review question (see `review.ask_agent`) with `answer_review_question`. The editor never edits CLAUDE.md itself: paste it where you want it. |
+| `review.group_by_file` | Review: Group Agent Changes by File |  |  | window | List the Agent changes pane one row per changed file (the default; see `review.group_by_risk` for the other way). |
+| `review.group_by_risk` | Review: Group Agent Changes by Risk |  |  | window | List the Agent changes pane's hunks under their risk class (public API changes, dependencies, sensitive code, logic, tests, cosmetic), each line with the file, the lines and the reason; a click opens the diff at the hunk. The classes are heuristics: the reason is always shown and no hunk is hidden because of its class. |
+| `review.mark_file` | Review: Mark File Reviewed |  |  | window | Mark every hunk of the active diff tab's file as reviewed. |
+| `review.mark_hunk` | Review: Mark Hunk Reviewed | `Ctrl+K, Ctrl+M` |  | window | Mark the hunk at the cursor of the active diff tab as reviewed. The mark follows the hunk's content (not its place): it shows in every diff of the same change, and a hunk whose changed lines differ is unreviewed again. |
+| `review.next_tour_step` | Review: Next Tour Step |  |  | window | Go to the next file or line range of the agent's review guide (the tour in the Agent changes pane: what the agent says to read first, in its order) and open it as a diff. |
+| `review.next_unreviewed` | Review: Next Unreviewed Hunk | `Ctrl+K, Ctrl+J` |  | window | Move the active diff tab's cursor to the next hunk not marked reviewed (wraps round; the status bar says which one). Clicking the "N/M reviewed" status field does the same. |
+| `review.prev_tour_step` | Review: Previous Tour Step |  |  | window | Go back to the previous step of the agent's review guide (see `review.next_tour_step`). |
+| `review.prev_unreviewed` | Review: Previous Unreviewed Hunk | `Ctrl+K, Ctrl+Shift+J` |  | window | Move the active diff tab's cursor to the previous hunk not marked reviewed. |
+| `review.show_last_turn` | Review: Show Last Turn |  |  | window | Show the Agent changes list on the last complete turn of the agent (from your prompt to the moment it stopped): only what changed during that turn, read-only — Accept and Revert work on "since a checkpoint". The list shows how many lines and files the turn changed and warns when it is over `review.turn_warn_lines` / `review.turn_warn_files`. |
+| `review.unmark_hunk` | Review: Mark Hunk Unreviewed | `Ctrl+K, Ctrl+Shift+M` |  | window | Take the reviewed mark off the hunk at the cursor of the active diff tab. |
+
 ## `sidebar.*`
 
 | Command id | Title (palette) | Default keys | Args | Kind | Description |

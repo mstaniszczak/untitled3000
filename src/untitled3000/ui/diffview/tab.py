@@ -30,6 +30,7 @@ from untitled3000.ui.diffview.controller import DiffController, MenuItem, StyleR
 
 if TYPE_CHECKING:
     from untitled3000.core.theme import Theme
+    from untitled3000.ui.diffview.annotations import Job
     from untitled3000.ui.diffview.review import ReviewController
     from untitled3000.ui.diffview.sources import BufferEdit, DiffSource
     from untitled3000.ui.forge.hub import ForgeState
@@ -73,6 +74,7 @@ class DiffTab(wx.Panel):
         sizer.Add(self.page, 1, wx.EXPAND)
         self.SetSizer(sizer)
         self.controller = DiffController(source, self._send, self)
+        self._attach_review_assist()
         if hasattr(source, "before_discard"):  # a git source: local history keeps what goes
             source.before_discard = self.app.history_recorder.snapshot_before_revert  # pyright: ignore[reportAttributeAccessIssue]
         #: the review side of a pull / merge request's file (``review.py``), else None
@@ -99,11 +101,56 @@ class DiffTab(wx.Panel):
         if evt.GetEventObject() is not self:
             return
         self.controller.close()
+        self._settings_sub.dispose()
         if self._on_repo in self.app.git.listeners:
             self.app.git.listeners.remove(self._on_repo)
         if self._on_forge in self.app.forge.listeners:
             self.app.forge.listeners.remove(self._on_forge)
         self._theme.dispose()
+
+    # -- review assist --------------------------------------------------------------------------
+    def _attach_review_assist(self) -> None:
+        """The per-hunk annotations of the review assist (``docs/dev/review-assist.md``):
+        providers run off the GUI thread for each document this tab shows."""
+        from untitled3000.ui.diffview.annotations import AnnotationChannel
+
+        channel = AnnotationChannel(
+            self.controller,
+            self.app.review_providers,
+            self._submit,
+            enabled=lambda: bool(self.app.settings.get("review.enabled", True)),
+        )
+        channel.on_counts = self._counts_changed
+        self._settings_sub = self.app.settings.subscribe(self._on_settings)
+
+    def _counts_changed(self) -> None:
+        """The reviewed counts of this tab changed: the status field follows when it is the
+        active tab (``ui/reviewed/subsystem.py``)."""
+        if not self or not self.frame or not self.frame.ext.has("review_field"):
+            return
+        from untitled3000.ui import diffview
+
+        if diffview.active_tab(self.frame) is self:
+            self.frame.ext.get("review_field").update()
+
+    def _submit(
+        self,
+        coro: Coroutine[Any, Any, Any],
+        on_done: Callable[[Any], None],
+        on_error: Callable[[BaseException], None],
+    ) -> Job:
+        return run_async(
+            self.app.runtime,
+            self.app.dispatcher,
+            coro,
+            on_done=lambda r: on_done(r) if self else None,
+            on_error=lambda e: on_error(e) if self else None,
+        )
+
+    def _on_settings(self, changed: set[str]) -> None:
+        if self and "review.enabled" in changed:
+            # rebuilt without reloading: the annotations come (or go) with the new init
+            self.controller.refresh(keep=True, reload=False)
 
     # -- page ---------------------------------------------------------------------------------
     def _boot(self) -> dict[str, Any]:

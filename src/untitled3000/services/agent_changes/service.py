@@ -24,8 +24,9 @@ See docs/dev/agent-changes.md. The pure model is ``core/agent_changes.py``.
 
 Threading: every public coroutine must run on the ``AsyncRuntime`` loop. The model is
 changed on one writer thread (FIFO: a note and a checkpoint are applied in the order they
-were asked) under a lock; file reads and hashing run on the loop's default executor, git
-on the loop, local history on its own threads. :meth:`AgentChanges.note_changed` is a plain
+were asked) under a lock; a listing's or a checkpoint's files are read and hashed on a few
+threads of its own, other file work runs on the loop's default executor, git on the loop,
+local history on its own threads. :meth:`AgentChanges.note_changed` is a plain
 method, cheap and safe from any thread. No public call raises for an I/O problem (logged,
 answered with a neutral result); a wrong argument value raises ``ValueError``.
 """
@@ -40,10 +41,11 @@ import logging
 import os
 import threading
 import time
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from pathspec import GitIgnoreSpec
 
@@ -68,8 +70,10 @@ from untitled3000.core.paths import default_paths, is_wsl_path, rel_under
 from untitled3000.core.project_state import AGENT_CHANGES_DIR, SIGNATURE_KEY, LocalState
 from untitled3000.core.settings import Settings
 from untitled3000.platform import IS_WINDOWS
+from untitled3000.services.agent_changes import blobs
+from untitled3000.services.agent_changes.blobs import BlobRef, ByteCache, CommitTree, TreeEntry
 from untitled3000.services.agent_changes.repos import RepoScan, nested_repos
-from untitled3000.services.git import GitException, GitRepo, GitRunner, discover
+from untitled3000.services.git import GitException, GitRepo, GitRunner, GitTimeout, discover
 from untitled3000.services.git.parsers import parse_status_v2
 from untitled3000.services.local_history import LocalHistory
 
@@ -102,8 +106,27 @@ SIGN_CONTEXT = "untitled3000 agent-changes checkpoint v1"
 STATUS_TIMEOUT = 30.0
 #: a git blob bigger than this is not read as a pre-image (unknown, with a reason)
 GIT_BLOB_LIMIT = 32 * 1024 * 1024
-#: concurrent git / history look-ups of one ``changes`` call
+#: concurrent git / history look-ups of one ``changes`` / ``prefetch`` call
 RESOLVE_CONCURRENCY = 8
+#: threads reading and hashing the files of a listing or a checkpoint
+IO_THREADS = 8
+#: files a checkpoint reads ahead of the one whose turn it is
+CAPTURE_AHEAD = 2 * IO_THREADS
+#: the listing of a whole commit: more output, or longer, and its files are asked for one
+#: by one; a listing that failed is not tried again for a while
+TREE_MAX_OUTPUT = 8 * 1024 * 1024
+TREE_TIMEOUT = 20.0
+TREE_RETRY_S = 60.0
+#: reading many blobs with one process: the stored bytes (a bigger file is read alone) and
+#: files of one, its output (a filter can make a small blob huge), how many run at a time
+#: (all callers together), and how often what one left unanswered is tried together again
+BATCH_BYTES = 8 * 1024 * 1024
+BATCH_FILES = 500
+BATCH_OUTPUT = 32 * 1024 * 1024
+BATCH_CONCURRENCY = 4
+BATCH_ROUNDS = 3
+#: characters of folder names on one ``ls-files`` command line
+FOLDER_ARGS_CHARS = 8000
 #: the nested repositories found in a project are reused by checkpoints for this long
 NESTED_TTL_S = 60.0
 #: ... a search that failed, timed out or hit a bound only for this long
@@ -230,13 +253,27 @@ def case_insensitive_fs(root: str) -> bool:
     return False
 
 
-def _entry_fields(meta: bytes) -> tuple[str, int | None] | None:
-    """``(type, size)`` of an ``ls-tree -l`` line's ``<mode> <type> <oid> <size>`` part."""
-    fields = meta.split()
-    if len(fields) != 4:
-        return None
-    size = fields[3]
-    return fields[1].decode("ascii", "replace"), int(size) if size.isdigit() else None
+def _partial_clone(common_dir: Path) -> bool:
+    """The repository may lack objects (``git clone --filter``): asking for the size of one
+    it lacks makes git download it (blocking)."""
+    try:
+        with open(common_dir / "config", "rb") as f:
+            return b"partialclone" in f.read(1024 * 1024).lower()
+    except OSError:
+        return False
+
+
+def _folder_args(folders: Sequence[str]) -> list[list[str]]:
+    """``folders`` in groups that fit a command line."""
+    out: list[list[str]] = []
+    room = 0
+    for f in folders:
+        if not out or len(f) > room:
+            out.append([])
+            room = FOLDER_ARGS_CHARS
+        out[-1].append(f)
+        room -= len(f)
+    return out
 
 
 def _same(a: str | os.PathLike[str], b: str | os.PathLike[str]) -> bool:
@@ -254,14 +291,34 @@ def _log_bad(path: Path, reason: str) -> None:
 
 
 @dataclass(frozen=True, slots=True)
-class _Blob:
-    """What a commit says about a path: ``found`` (``name``, ``data``), ``absent`` (proven
-    not there) or ``unknown`` (``reason``)."""
+class _NoFile:
+    """A commit holds no file to read at a path: it is proven not there (``reason`` ""), or
+    it cannot be told (``reason``)."""
 
-    state: Literal["found", "absent", "unknown"]
-    name: str = ""
-    data: bytes | None = None
     reason: str = ""
+
+    @property
+    def pre_image(self) -> PreImage:
+        return PreImage.unknown(self.reason) if self.reason else PreImage.absent("git_blob")
+
+
+@dataclass(frozen=True, slots=True)
+class _NoTree:
+    """A commit that cannot be listed: not worth trying again for ``retry_s`` seconds, for
+    commit ``head`` ("": for any of the repository)."""
+
+    retry_s: float
+    head: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class _File:
+    """The file to read for pre-image ``index`` of a list: ``name`` at commit ``head``."""
+
+    index: int
+    head: str
+    name: str
+    entry: TreeEntry
 
 
 @dataclass
@@ -334,6 +391,7 @@ class AgentChanges:
         self._monotonic = monotonic
         self._lock = threading.Lock()
         self._chains: dict[str, _Chain] = {}  # file_key(root) -> chain
+        self._cp_locks: dict[str, asyncio.Lock] = {}  # file_key(root) -> checkpoint order
         self._owner: dict[str, str] = {}  # checkpoint id -> file_key(root)
         self._memory: dict[str, bytes] = {}  # digest -> bytes
         self._memory_bytes = 0
@@ -345,7 +403,18 @@ class AgentChanges:
         self._warned: set[str] = set()
         # (file_key, digest) of pre-images whose last read failed (git error / time-out)
         self._read_failed: set[tuple[str, str]] = set()
+        # what git was asked before (loop thread; see ``blobs``)
+        self._bytes = ByteCache()
+        self._trees = blobs.TreeCache()
+        self._tree_loads: dict[blobs.CommitKey, asyncio.Event] = {}  # commits being listed
+        # not listed until (monotonic); commit "": no commit of that repository
+        self._no_tree: dict[blobs.CommitKey, float] = {}
+        # file_key(root) -> pre-images of the project are being looked for
+        self._resolve_locks: dict[str, asyncio.Lock] = {}
+        self._prefetch_lock = asyncio.Lock()
+        self._batches = asyncio.Semaphore(BATCH_CONCURRENCY)
         self._writer = DaemonThreadPool(1, name="u3k-agent-changes")
+        self._file_pool = DaemonThreadPool(IO_THREADS, name="u3k-agent-files")
 
     @classmethod
     def from_settings(
@@ -366,8 +435,9 @@ class AgentChanges:
         )
 
     def shutdown(self) -> None:
-        """Stop the writer thread (call :meth:`flush` first to keep the last notes)."""
+        """Stop the threads (call :meth:`flush` first to keep the last notes)."""
         self._writer.shutdown(wait=False)
+        self._file_pool.shutdown(wait=False)
 
     @property
     def history_enabled(self) -> bool:
@@ -401,6 +471,10 @@ class AgentChanges:
 
     async def _io[T](self, fn: Callable[[], T]) -> T:
         return await asyncio.get_running_loop().run_in_executor(None, fn)
+
+    def _file_io[T](self, fn: Callable[[], T]) -> asyncio.Future[T]:
+        """``fn`` on the threads for a project's files: a few at a time, whoever asks."""
+        return asyncio.get_running_loop().run_in_executor(self._file_pool, fn)
 
     def _warn_once(self, what: str, exc: BaseException) -> None:
         if what not in self._warned:
@@ -737,44 +811,33 @@ class AgentChanges:
         return pre
 
     async def _image_bytes(self, checkpoint_id: str, pre: PreImage, path: str) -> bytes | None:
+        """The bytes of ``pre``, checked against its size and digest (those in the byte
+        cache are kept under their digest: they are what was recorded)."""
         if pre.exists is not True or pre.digest is None:
             return None
         data: bytes | None = None
+        cached = self._bytes.get(pre.digest)
         failed_key = (ac.file_key(path), pre.digest)
         try:
             if pre.where == "memory":
                 with self._lock:
                     data = self._memory.get(pre.digest)
             elif pre.where == "history" and pre.snapshot_id is not None:
-                data = await self.history.read(pre.snapshot_id)
+                data = cached if cached is not None else await self.history.read(pre.snapshot_id)
             elif pre.where == "git" and pre.git_oid is not None and pre.git_path is not None:
-                chain = self._chain_of(checkpoint_id)
-                with self._lock:
-                    owner = self._data_of(checkpoint_id)
-                    found = owner.git_for(path) if owner is not None else None
-                git = found[0] if found is not None else None
-                repo = (
-                    await self._repo_for(chain, owner, git)
-                    if chain is not None and owner is not None and git is not None
-                    else None
-                )
-                # only from the repository the facts were taken in (the one holding the
-                # file now), and only that repository's commit at the checkpoint
-                if (
-                    repo is not None
-                    and git is not None
-                    and _same(repo.root, git.repo_root)
-                    and pre.git_oid == git.head
-                ):
+                repo = await self._git_source(checkpoint_id, pre, path)
+                if repo is not None:
                     # the stored size first: a blob over the cap is never read into memory
                     entry = await self._tree_entry(repo, pre.git_oid, pre.git_path)
                     if (
                         entry is not None
-                        and entry[0] == "blob"
-                        and entry[1] is not None
-                        and entry[1] <= GIT_BLOB_LIMIT
+                        and entry.type == "blob"
+                        and entry.size is not None
+                        and entry.size <= GIT_BLOB_LIMIT
                     ):
-                        data = await self._show_checked_out(repo, pre.git_oid, pre.git_path)
+                        data = cached
+                        if data is None:
+                            data = await self._show_checked_out(repo, pre.git_oid, pre.git_path)
         except GitException as e:
             log.info("agent changes: reading a git blob failed: %s", e)
             self._read_failed.add(failed_key)
@@ -786,10 +849,115 @@ class AgentChanges:
         self._read_failed.discard(failed_key)
         if data is None or len(data) != pre.size:
             return None  # gone (pruned) or not what was recorded
+        if data is cached:  # kept under its digest
+            return data
         got = data
         if await self._io(lambda: _sha(got)) != pre.digest:
             return None
-        return data
+        if pre.where != "memory":
+            self._bytes.put(pre.digest, got)
+        return got
+
+    async def _git_source(self, checkpoint_id: str, pre: PreImage, path: str) -> GitRepo | None:
+        """The repository to read the git pre-image ``pre`` of ``path`` from: only the one
+        the facts were taken in (the one holding the file now), and only that repository's
+        commit at the checkpoint. None: it cannot be read from git any more."""
+        chain = self._chain_of(checkpoint_id)
+        with self._lock:
+            owner = self._data_of(checkpoint_id)
+        found = owner.git_for(path) if owner is not None else None
+        if chain is None or owner is None or found is None or pre.git_oid != found[0].head:
+            return None
+        repo = await self._repo_for(chain, owner, found[0])
+        return repo if repo is not None and _same(repo.root, found[0].repo_root) else None
+
+    async def prefetch(self, changes: Sequence[Change]) -> None:
+        """Read the pre-images (and recorded targets) of ``changes`` into the byte cache
+        with as few git processes as possible, so that showing them
+        (:meth:`pre_image_bytes`, :meth:`target_bytes`) is fast. At most what the cache
+        holds, the first ones first. Best effort: never raises, what it could not read is
+        read when it is asked for. One at a time: a second call finds what the first read."""
+        try:
+            async with self._prefetch_lock:
+                await self._prefetch(changes)
+        except Exception:
+            log.exception("agent changes: reading pre-images ahead failed")
+
+    async def _prefetch(self, changes: Sequence[Change]) -> None:
+        wanted: dict[str, tuple[str, PreImage, str]] = {}  # digest -> checkpoint, image, path
+        room = self._bytes.budget
+        for c in changes:
+            images = [(c.checkpoint_id, c.pre_image)]
+            if c.target is not None and c.target_checkpoint_id is not None:
+                images.append((c.target_checkpoint_id, c.target))
+            for cp_id, pre in images:
+                if pre.exists is not True or pre.digest is None or pre.digest in wanted:
+                    continue
+                cost = ByteCache.cost(pre.size or 0)
+                if pre.where not in ("history", "git") or cost > room:
+                    continue
+                room -= cost
+                wanted[pre.digest] = (cp_id, pre, c.path)
+        # (looked up: the ones there already become the newest, nothing here pushes them out)
+        todo = {d: v for d, v in wanted.items() if self._bytes.get(d) is None}
+        gate = asyncio.Semaphore(RESOLVE_CONCURRENCY)
+
+        async def from_history(digest: str, snapshot_id: str) -> None:
+            async with gate:
+                data = await self.history.read(snapshot_id)
+            if data is not None and await self._io(lambda: _sha(data)) == digest:
+                self._bytes.put(digest, data)
+
+        await asyncio.gather(
+            self._prefetch_git([v for v in todo.values() if v[1].where == "git"], set(todo), gate),
+            *(
+                from_history(d, pre.snapshot_id)
+                for d, (_, pre, _) in todo.items()
+                if pre.where == "history" and pre.snapshot_id is not None
+            ),
+        )
+
+    async def _prefetch_git(
+        self, images: list[tuple[str, PreImage, str]], digests: set[str], gate: asyncio.Semaphore
+    ) -> None:
+        """The git part of :meth:`prefetch`, by the same rules as :meth:`_image_bytes`."""
+
+        async def find(cp_id: str, pre: PreImage, path: str) -> tuple[GitRepo, BlobRef] | None:
+            if pre.git_oid is None or pre.git_path is None:
+                return None
+            try:
+                async with gate:
+                    repo = await self._git_source(cp_id, pre, path)
+                    if repo is None:
+                        return None
+                    entry = await self._tree_entry(repo, pre.git_oid, pre.git_path)
+            except GitException as e:
+                log.info("agent changes: looking for a git blob failed: %s", e)
+                return None
+            ref = blobs.batch_ref(entry, pre.git_path, BATCH_BYTES) if entry is not None else None
+            return (repo, ref) if ref is not None else None
+
+        # one file of every repository first: that finds the repository for the others
+        firsts: dict[str, tuple[str, PreImage, str]] = {}
+        with self._lock:
+            for image in images:
+                owner = self._data_of(image[0])
+                at = owner.git_for(image[2]) if owner is not None else None
+                if at is not None:
+                    firsts.setdefault(ac.file_key(at[0].repo_root), image)
+        await asyncio.gather(*(find(*image) for image in firsts.values()))
+        refs: dict[str, tuple[GitRepo, dict[BlobRef, None]]] = {}
+        for got in await asyncio.gather(*(find(*image) for image in images)):
+            if got is not None:
+                refs.setdefault(ac.file_key(got[0].root), (got[0], {}))[1][got[1]] = None
+
+        def take(_ref: BlobRef, digest: str, data: bytes) -> None:
+            if digest in digests:
+                self._bytes.put(digest, data)
+
+        await asyncio.gather(
+            *(self._read_blobs(repo, list(some), take) for repo, some in refs.values())
+        )
 
     # ------------------------------------------------------------------ git
 
@@ -891,37 +1059,57 @@ class AgentChanges:
         worktree of the project's own repository is no separate one: skipped."""
         if self._runner is None:
             return None, (), []
-        top_repo = await self._repo(chain, refresh=True)
+        known = chain.repo
+        finding = asyncio.ensure_future(self._repo(chain, refresh=True))
+
+        async def find_top() -> GitRepo | None:
+            return await finding
 
         async def outer() -> tuple[GitFacts, list[str]] | None:
-            return await self._status(top_repo) if top_repo is not None else None
+            return await self._fresh_status(known, find_top)
 
         async def inner() -> list[tuple[GitFacts, list[str]]]:
-            roots = await self._nested_roots(chain, SEARCH_BUDGET_S)
+            roots, top_repo = await asyncio.gather(
+                self._nested_roots(chain, SEARCH_BUDGET_S), find_top()
+            )
             if top_repo is not None:
                 roots = tuple(r for r in roots if not _same(r, top_repo.root))
             loop = asyncio.get_running_loop()
             deadline = loop.time() + NESTED_BUDGET_S
             gate = asyncio.Semaphore(NESTED_CONCURRENCY)
 
+            def linked(repo: GitRepo | None) -> bool:
+                """A linked worktree of the project's repository."""
+                return (
+                    repo is not None
+                    and top_repo is not None
+                    and _same(repo.common_dir, top_repo.common_dir)
+                )
+
             async def nested(root: str) -> tuple[GitFacts, list[str]] | None:
                 got: tuple[GitFacts, list[str]] | None = None
+                skip = False
+
+                async def find() -> GitRepo | None:
+                    nonlocal skip
+                    repo = await self._repo_at(chain, root, refresh=True)
+                    skip = linked(repo)
+                    return None if skip else repo
+
                 async with gate:
                     left = min(NESTED_STATUS_TIMEOUT, deadline - loop.time())
+                    before = chain.repos.get(ac.file_key(root))
+                    if linked(before):
+                        before = None
                     try:
                         async with asyncio.timeout(max(0.0, left)):
-                            repo = await self._repo_at(chain, root, refresh=True)
-                            if (
-                                repo is not None
-                                and top_repo is not None
-                                and _same(repo.common_dir, top_repo.common_dir)
-                            ):
-                                return None  # a linked worktree of the project's repository
-                            got = await self._status(repo) if repo is not None else None
+                            got = await self._fresh_status(before, find)
                     except TimeoutError:
                         log.info("agent changes: git status of %s took too long", root)
                     except Exception:
                         log.exception("agent changes: git status of %s failed", root)
+                if skip:
+                    return None
                 if got is None or not _same(got[0].repo_root, root):
                     return GitFacts(root, None, (), complete=False), []
                 return got
@@ -929,10 +1117,37 @@ class AgentChanges:
             done = await asyncio.gather(*(nested(r) for r in roots))
             return [d for d in done if d is not None]
 
-        root_got, inner_got = await asyncio.gather(outer(), inner())
+        try:
+            root_got, inner_got = await asyncio.gather(outer(), inner())
+        finally:
+            finding.cancel()
         top = root_got[0] if root_got is not None else None
         captures = ([root_got] if root_got is not None else []) + inner_got
         return top, tuple(f for f, _ in inner_got), captures
+
+    async def _fresh_status(
+        self, known: GitRepo | None, find: Callable[[], Awaitable[GitRepo | None]]
+    ) -> tuple[GitFacts, list[str]] | None:
+        """The status of the repository ``find()`` finds now. ``known``: the one found last
+        time — its status is asked for meanwhile, and counts when it is still the one."""
+        early = asyncio.ensure_future(self._status(known)) if known is not None else None
+        try:
+            repo = await find()
+            if repo is None:
+                return None
+            if (
+                early is not None
+                and known is not None
+                and _same(repo.root, known.root)
+                and _same(repo.git_dir, known.git_dir)
+                and _same(repo.common_dir, known.common_dir)
+            ):
+                return await early
+            return await self._status(repo)
+        finally:
+            if early is not None and not early.done():
+                early.cancel()
+                await asyncio.wait([early])  # its git is gone when this returns
 
     async def _status(self, repo: GitRepo) -> tuple[GitFacts, list[str]] | None:
         """``git status`` of ``repo`` now: its facts and the paths of changed / untracked
@@ -968,7 +1183,7 @@ class AgentChanges:
         ]
         # a wholly untracked folder is listed as "dir/": its files are captured too
         folders = [e.path for e in st.entries if e.kind == "untracked" and e.path.endswith("/")]
-        for folder in folders:
+        for some in _folder_args(folders):
             if len(capture) >= CAPTURE_MAX_FILES:
                 break
             try:
@@ -978,11 +1193,11 @@ class AgentChanges:
                     "--others",
                     "--exclude-standard",
                     "--",
-                    ":(literal)" + folder,
+                    *(":(literal)" + folder for folder in some),
                     timeout=STATUS_TIMEOUT,
                 )
             except GitException as e:
-                log.info("agent changes: listing %s failed: %s", folder, e)
+                log.info("agent changes: listing %s failed: %s", ", ".join(some), e)
                 continue
             for raw in out.stdout.split(b"\0"):
                 if raw and len(capture) < CAPTURE_MAX_FILES:
@@ -990,145 +1205,250 @@ class AgentChanges:
         facts = GitFacts(hp.display_path(repo.root), st.branch.oid, dirty, complete)
         return facts, capture
 
-    async def _tree_entry(
-        self, repo: GitRepo, head: str, rel: str
-    ) -> tuple[str, int | None] | None:
-        """``(type, size)`` of the entry named exactly ``rel`` in commit ``head`` (``blob``,
-        ``tree``, ``commit`` = a submodule's gitlink; size for blobs), None: no such entry.
-        Raises :class:`GitException`."""
-        args = ["ls-tree", "-z", "-l", head]
-        if rel:
-            args += ["--", rel]
-        out = await repo.git(*args)
-        for rec in out.stdout.split(b"\0"):
-            meta, _, raw = rec.partition(b"\t")
-            if raw.decode("utf-8", "surrogateescape") != rel:
-                continue
-            return _entry_fields(meta)
-        return None
+    async def _commit_tree(self, repo: GitRepo, head: str) -> CommitTree | None:
+        """Everything in commit ``head``, listed with one process and kept; None: it cannot
+        be had so (no such commit, too much, too slow, a partial clone): ask per path."""
+        key = (ac.file_key(repo.root), head)
+        while True:
+            tree = self._trees.tree(key)
+            if tree is not None:
+                return tree
+            now, never = self._monotonic(), float("-inf")
+            if now < max(self._no_tree.get(k, never) for k in (key, (key[0], ""))):
+                return None
+            loading = self._tree_loads.get(key)
+            if loading is None:
+                break
+            await loading.wait()  # (one that was cancelled leaves it to the next)
+        done = self._tree_loads[key] = asyncio.Event()
+        try:
+            tree = await self._load_tree(repo, head)
+            if isinstance(tree, CommitTree):
+                self._trees.add_tree(key, tree)
+                return tree
+            if len(self._no_tree) >= blobs.ENTRIES_KEPT:
+                self._no_tree.clear()
+            self._no_tree[key[0], tree.head] = self._monotonic() + tree.retry_s
+            return None
+        finally:
+            del self._tree_loads[key]
+            done.set()
+
+    async def _load_tree(self, repo: GitRepo, head: str) -> CommitTree | _NoTree:
+        if await self._io(lambda: _partial_clone(repo.common_dir)):
+            return _NoTree(float("inf"))  # the sizes of all files: each would be downloaded
+        try:
+            out = await repo.runner.run(
+                ["ls-tree", "-r", "-t", "-z", "-l", f"{head}^{{commit}}"],
+                cwd=repo.root,
+                timeout=TREE_TIMEOUT,
+                max_output=TREE_MAX_OUTPUT,
+            )
+        except GitException as e:
+            log.info("agent changes: listing commit %s of %s failed: %s", head, repo.root, e)
+            return _NoTree(TREE_RETRY_S, "" if isinstance(e, GitTimeout) else head)
+        if out.cut:
+            log.info("agent changes: commit %s of %s is too big to list", head, repo.root)
+            return _NoTree(float("inf"))
+        if out.stdout and not out.stdout.endswith(b"\0"):  # a name missing here = "absent"
+            log.warning("agent changes: the listing of commit %s is cut short", head)
+            return _NoTree(TREE_RETRY_S, head)
+        return await self._io(lambda: CommitTree(out.stdout))
+
+    async def _commit_exists(self, repo: GitRepo, head: str) -> bool:
+        """``head`` is a commit of the repository. Raises :class:`GitException`."""
+        if await self._commit_tree(repo, head) is not None:
+            return True
+        ok = await repo.git("cat-file", "-e", f"{head}^{{commit}}", ok=(0, 1, 128))
+        return ok.returncode == 0
+
+    async def _tree_entry(self, repo: GitRepo, head: str, rel: str) -> TreeEntry | None:
+        """The entry named exactly ``rel`` in commit ``head`` (``blob``, ``tree``,
+        ``commit`` = a submodule's gitlink; size for blobs), None: no such entry. Raises
+        :class:`GitException`."""
+        key = (ac.file_key(repo.root), head)
+        entry = self._trees.entry(key, rel)
+        if entry is not None:
+            return entry
+        tree = await self._commit_tree(repo, head)
+        if tree is not None:
+            entry = tree.entry(rel)
+        else:
+            out = await repo.git("ls-tree", "-z", "-l", head, "--", rel)
+            entry = blobs.find_entry(out.stdout, rel)
+        if entry is not None:
+            self._trees.add_entry(key, rel, entry)
+        return entry
 
     async def _case_variant(
         self, repo: GitRepo, head: str, parent: str, rel: str
-    ) -> tuple[str, tuple[str, int | None]] | None:
+    ) -> tuple[str, TreeEntry] | None:
         """An entry of folder ``parent`` at ``head`` whose name differs from ``rel`` only in
-        case (case-insensitive file systems only)."""
-        args = ["ls-tree", "-z", "-l", head]
-        if parent:
-            args += ["--", parent + "/"]
-        out = await repo.git(*args)
-        want = rel.casefold()
-        for rec in out.stdout.split(b"\0"):
-            meta, _, raw = rec.partition(b"\t")
-            name = raw.decode("utf-8", "surrogateescape")
-            fields = meta.split()
-            if name.casefold() == want and len(fields) == 4:
-                size = fields[3]
-                return name, (
-                    fields[1].decode("ascii", "replace"),
-                    int(size) if size.isdigit() else None,
-                )
-        return None
+        case (case-insensitive file systems only). Raises :class:`GitException`."""
+        tree = await self._commit_tree(repo, head)
+        if tree is None:
+            args = ["ls-tree", "-z", "-l", head]
+            if parent:
+                args += ["--", parent + "/"]
+            out = await repo.git(*args)
+            tree = await self._io(lambda: CommitTree(out.stdout))
+        return tree.variant(parent, rel)
 
-    async def _git_blob(self, repo: GitRepo, head: str, rel: str, *, fold: bool) -> _Blob:
-        """The blob of ``rel`` at commit ``head`` (with the checkout conversions). "The file
-        did not exist" is concluded only from a positive check: the commit exists, and the
-        nearest existing folder above ``rel`` is a folder of that commit (not a submodule)
-        holding no such name — on a case-insensitive file system (``fold``) no name
-        differing only in case either. Any other failure (a submodule, a filter that fails,
-        a blob over :data:`GIT_BLOB_LIMIT`, git errors) gives ``unknown``, never "absent"."""
+    async def _locate(
+        self, repo: GitRepo, head: str, rel: str, *, fold: bool
+    ) -> _NoFile | tuple[str, TreeEntry]:
+        """The file ``rel`` of commit ``head`` (which exists): its name there and its entry,
+        a blob that may be read. "The file did not exist" is concluded only from a positive
+        check: the nearest existing folder above ``rel`` is a folder of that commit (not a
+        submodule) holding no such name — on a case-insensitive file system (``fold``) no
+        name differing only in case either. Anything else (a submodule, a blob over
+        :data:`GIT_BLOB_LIMIT`) gives a reason, never "absent". Raises
+        :class:`GitException`."""
+        name = rel
+        entry = await self._tree_entry(repo, head, rel)
+        if entry is None:
+            parts = rel.split("/")
+            for i in range(len(parts) - 1, -1, -1):
+                folder = "/".join(parts[:i])
+                above = (
+                    await self._tree_entry(repo, head, folder)
+                    if folder
+                    else TreeEntry("tree", None)
+                )
+                if above is None:
+                    parent = "/".join(parts[: i - 1])
+                    if fold and await self._case_variant(repo, head, parent, folder):
+                        # the folder is there, spelled differently: cannot tell
+                        return _NoFile(ac.REASON_GIT_UNREADABLE)
+                    continue  # missing too: look further up
+                if above.type != "tree":  # a submodule (or a file) on the way
+                    return _NoFile(ac.REASON_GIT_SUBMODULE)
+                if fold and i == len(parts) - 1:
+                    variant = await self._case_variant(repo, head, folder, rel)
+                    if variant is not None:
+                        name, entry = variant
+                        break
+                return _NoFile()
+        if entry is None:
+            return _NoFile()
+        if entry.type != "blob":
+            return _NoFile(ac.REASON_GIT_SUBMODULE)
+        if entry.size is None or entry.size > GIT_BLOB_LIMIT:
+            return _NoFile(ac.REASON_TOO_BIG)
+        return name, entry
+
+    async def _locate_all(
+        self, repo: GitRepo, head: str, rels: Sequence[str], gate: asyncio.Semaphore, *, fold: bool
+    ) -> list[_NoFile | tuple[str, TreeEntry]]:
+        """:meth:`_locate` of every one of ``rels``; a git error gives a reason."""
+        unreadable = _NoFile(ac.REASON_GIT_UNREADABLE)
         try:
-            ok = await repo.git("cat-file", "-e", f"{head}^{{commit}}", ok=(0, 1, 128))
-            if ok.returncode != 0:
-                return _Blob("unknown", reason=ac.REASON_GIT_UNREADABLE)
-            name = rel
-            entry = await self._tree_entry(repo, head, rel)
-            if entry is None:
-                parts = rel.split("/")
-                for i in range(len(parts) - 1, -1, -1):
-                    folder = "/".join(parts[:i])
-                    above = await self._tree_entry(repo, head, folder) if folder else ("tree", None)
-                    if above is None:
-                        parent = "/".join(parts[: i - 1])
-                        if fold and await self._case_variant(repo, head, parent, folder):
-                            # the folder is there, spelled differently: cannot tell
-                            return _Blob("unknown", reason=ac.REASON_GIT_UNREADABLE)
-                        continue  # missing too: look further up
-                    if above[0] != "tree":  # a submodule (or a file) on the way
-                        return _Blob("unknown", reason=ac.REASON_GIT_SUBMODULE)
-                    if fold and i == len(parts) - 1:
-                        variant = await self._case_variant(repo, head, folder, rel)
-                        if variant is not None:
-                            name, entry = variant
-                            break
-                    return _Blob("absent")
-            if entry is None:
-                return _Blob("absent")
-            if entry[0] != "blob":
-                return _Blob("unknown", reason=ac.REASON_GIT_SUBMODULE)
-            if entry[1] is None or entry[1] > GIT_BLOB_LIMIT:
-                return _Blob("unknown", reason=ac.REASON_TOO_BIG)
-            data = await self._show_checked_out(repo, head, name)
+            async with gate:
+                exists = await self._commit_exists(repo, head)
         except GitException as e:
-            log.info("agent changes: git blob of %s: %s", rel, e)
-            return _Blob("unknown", reason=ac.REASON_GIT_UNREADABLE)
-        if data is None:  # e.g. a required smudge filter failed
-            return _Blob("unknown", reason=ac.REASON_GIT_UNREADABLE)
-        return _Blob("found", name, data)
+            log.info("agent changes: git commit %s of %s: %s", head, repo.root, e)
+            exists = False
+        if not exists:
+            return [unreadable] * len(rels)
+
+        async def one(rel: str) -> _NoFile | tuple[str, TreeEntry]:
+            try:
+                async with gate:
+                    return await self._locate(repo, head, rel, fold=fold)
+            except GitException as e:
+                log.info("agent changes: git blob of %s: %s", rel, e)
+                return unreadable
+
+        return list(await asyncio.gather(*(one(r) for r in rels)))
+
+    async def _read_blobs(
+        self,
+        repo: GitRepo,
+        refs: Sequence[BlobRef],
+        take: Callable[[BlobRef, str, bytes], None],
+    ) -> None:
+        """Read ``refs`` (``blobs.batch_ref``) with as few processes as their size allows:
+        ``take(ref, SHA-256, bytes)`` for each one read. The others (git did not answer, a
+        filter failed) are the caller's to read one by one (:meth:`_show_checked_out`)."""
+        try:
+            config = await self._checkout_config(repo)
+        except GitException as e:
+            log.info("agent changes: reading git blobs of %s failed: %s", repo.root, e)
+            return
+
+        async def read(some: list[BlobRef]) -> list[BlobRef]:
+            """One process; returns the refs worth another one."""
+            async with self._batches:
+                try:
+                    got = await repo.read_blobs(
+                        [(r.oid, r.path) for r in some], config=config, max_output=BATCH_OUTPUT
+                    )
+                except GitException as e:
+                    log.info("agent changes: reading git blobs of %s failed: %s", repo.root, e)
+                    return []
+                digests = await self._io(lambda: {i: _sha(data) for i, data in got.items()})
+                for i, data in got.items():
+                    take(some[i], digests[i], data)
+            left = [r for i, r in enumerate(some) if i not in got]
+            return left[1:]  # the first one is what it stopped at
+
+        todo = list(refs)
+        for _ in range(BATCH_ROUNDS):
+            if not todo:
+                return
+            parts = blobs.chunks(todo, BATCH_BYTES, BATCH_FILES)
+            todo = [r for left in await asyncio.gather(*(read(p) for p in parts)) for r in left]
+
+    async def _checkout_config(self, repo: GitRepo) -> dict[str, str] | None:
+        """Settings to read blobs with so that they come out as the checkout's own git
+        writes them (``cat-file --filters``). A repository on a WSL path was checked out by
+        the Linux git of the distribution; when Git for Windows reads it (``git.wsl_mode``
+        "windows", or the fallback) it converts like a Linux git: ``core.eol=lf`` and
+        ``core.autocrlf`` = the repository's own value, else false — the Windows system /
+        global ``autocrlf`` does not apply; ``.gitattributes`` (``eol=crlf``, ``-text``,
+        filters) still does. None: as it is. Raises :class:`GitException`."""
+        runner = self._runner
+        if (
+            runner is None
+            or not is_wsl_path(repo.root)
+            or await runner.wsl_target(repo.root) is not None
+        ):
+            return None
+        local = await repo.git("config", "--local", "--get", "core.autocrlf", ok=(0, 1))
+        value = local.stdout.decode("utf-8", "replace").strip() if local.returncode == 0 else ""
+        return {"core.eol": "lf", "core.autocrlf": value or "false"}
 
     async def _show_checked_out(self, repo: GitRepo, head: str, name: str) -> bytes | None:
         """The blob of ``name`` at ``head`` as the checkout's own git writes it
-        (``cat-file --filters``). A repository on a WSL path was checked out by the Linux git
-        of the distribution; when Git for Windows reads it (``git.wsl_mode`` "windows", or
-        the fallback) it converts like a Linux git: ``core.eol=lf`` and ``core.autocrlf`` =
-        the repository's own value, else false — the Windows system / global ``autocrlf``
-        does not apply; ``.gitattributes`` (``eol=crlf``, ``-text``, filters) still does.
-        Raises :class:`GitException`."""
-        config: dict[str, str] | None = None
-        runner = self._runner
-        if (
-            runner is not None
-            and is_wsl_path(repo.root)
-            and await runner.wsl_target(repo.root) is None
-        ):
-            local = await repo.git("config", "--local", "--get", "core.autocrlf", ok=(0, 1))
-            value = local.stdout.decode("utf-8", "replace").strip() if local.returncode == 0 else ""
-            config = {"core.eol": "lf", "core.autocrlf": value or "false"}
+        (:meth:`_checkout_config`). None: git could not (e.g. a required smudge filter
+        failed). Raises :class:`GitException`."""
+        config = await self._checkout_config(repo)
         return await repo.show(head, name, filters=True, config=config)
 
     # ------------------------------------------------------------------ resolving
 
-    async def _resolve(self, chain: _Chain, owner: CheckpointData, path: str) -> PreImage:
-        """A noted file's content at ``owner``'s checkpoint, found afterwards: the git blob
-        when the innermost repository holding it said the file was clean then (``git_blob``;
-        not in that commit = it did not exist), else the newest local-history version at or
-        before the checkpoint whose reason says it was the file's content on disk
-        (``core.agent_changes.BASELINE_REASONS``: ``history``), else ``unknown``."""
-        found = owner.git_for(path)
-        unknown = PreImage.unknown()
-        if found is not None and self._runner is not None:
-            git, rel = found
-            fold = await self._folds(chain)
-            if git.clean(rel, fold=fold):
-                repo = await self._repo_for(chain, owner, git)
-                if repo is not None and _same(repo.root, git.repo_root):
-                    if git.head is None:  # no commit yet and not untracked: it did not exist
-                        return PreImage.absent("git_blob")
-                    blob = await self._git_blob(repo, git.head, rel, fold=fold)
-                    if blob.state == "absent":
-                        return PreImage.absent("git_blob")
-                    if blob.state == "found" and blob.data is not None:
-                        got = blob.data
-                        digest = await self._io(lambda: _sha(got))
-                        return PreImage(
-                            "git_blob",
-                            True,
-                            digest,
-                            len(got),
-                            "git",
-                            git_oid=git.head,
-                            git_path=blob.name,
-                        )
-                    unknown = PreImage.unknown(blob.reason)
+    async def _resolve_all(
+        self, chain: _Chain, wanted: Sequence[tuple[CheckpointData, str]]
+    ) -> list[PreImage]:
+        """The content of noted files at their checkpoints (``(owner, path)``), found
+        afterwards: the git blob when the innermost repository holding the file said it was
+        clean then (``git_blob``; not in that commit = it did not exist), else the newest
+        local-history version at or before the checkpoint whose reason says it was the
+        file's content on disk (``core.agent_changes.BASELINE_REASONS``: ``history``), else
+        ``unknown``. Git is asked about all of them together."""
+        gate = asyncio.Semaphore(RESOLVE_CONCURRENCY)
+        from_git = await self._git_pre_images(chain, wanted, gate)
+
+        async def one(i: int, owner: CheckpointData, path: str) -> PreImage:
+            pre = from_git.get(i, PreImage.unknown())
+            if pre.known:
+                return pre
+            async with gate:
+                return await self._history_pre_image(owner, path) or pre
+
+        return list(await asyncio.gather(*(one(i, o, p) for i, (o, p) in enumerate(wanted))))
+
+    async def _history_pre_image(self, owner: CheckpointData, path: str) -> PreImage | None:
         try:
             limit = owner.checkpoint.time_ms
             entry = next(
@@ -1142,10 +1462,96 @@ class AgentChanges:
             data = await self.history.read(entry.id) if entry is not None else None
         except Exception:
             log.exception("agent changes: reading local history failed")
-            entry = data = None
-        if entry is not None and data is not None and _sha(data) == entry.blob:
-            return PreImage("history", True, entry.blob, len(data), "history", snapshot_id=entry.id)
-        return unknown
+            return None
+        if entry is None or data is None or _sha(data) != entry.blob:
+            return None
+        self._bytes.put(entry.blob, data)
+        return PreImage("history", True, entry.blob, len(data), "history", snapshot_id=entry.id)
+
+    async def _git_pre_images(
+        self,
+        chain: _Chain,
+        wanted: Sequence[tuple[CheckpointData, str]],
+        gate: asyncio.Semaphore,
+    ) -> dict[int, PreImage]:
+        """Index in ``wanted`` → what git says (possibly unknown, with a reason); not there:
+        git does not vouch for the file. One listing per commit and, usually, one process
+        for all the blobs of a repository."""
+        if self._runner is None:
+            return {}
+        fold = await self._folds(chain)
+        # (the project's own repository?, file_key(root)) -> commit -> (index, path there)
+        asked: dict[tuple[bool, str], dict[str | None, list[tuple[int, str]]]] = {}
+        facts: dict[tuple[bool, str], tuple[CheckpointData, GitFacts]] = {}
+        for i, (owner, path) in enumerate(wanted):
+            found = owner.git_for(path)
+            if found is None or not found[0].clean(found[1], fold=fold):
+                continue
+            git, rel = found
+            key = (git is owner.git, ac.file_key(git.repo_root))
+            facts.setdefault(key, (owner, git))
+            asked.setdefault(key, {}).setdefault(git.head, []).append((i, rel))
+        out: dict[int, PreImage] = {}
+
+        async def ask(key: tuple[bool, str]) -> None:
+            owner, git = facts[key]
+            repo = await self._repo_for(chain, owner, git)
+            if repo is None or not _same(repo.root, git.repo_root):
+                return
+            files: list[_File] = []
+
+            async def locate(head: str, items: list[tuple[int, str]]) -> None:
+                rels = [rel for _, rel in items]
+                places = await self._locate_all(repo, head, rels, gate, fold=fold)
+                for (i, _), place in zip(items, places, strict=True):
+                    if isinstance(place, _NoFile):
+                        out[i] = place.pre_image
+                    else:
+                        files.append(_File(i, head, *place))
+
+            for i, _ in asked[key].get(None, []):  # no commit yet and not untracked
+                out[i] = PreImage.absent("git_blob")
+            await asyncio.gather(*(locate(h, v) for h, v in asked[key].items() if h is not None))
+            out.update(await self._read_files(repo, files, gate))
+
+        await asyncio.gather(*(ask(key) for key in asked))
+        return out
+
+    async def _read_files(
+        self, repo: GitRepo, files: Sequence[_File], gate: asyncio.Semaphore
+    ) -> dict[int, PreImage]:
+        """``_File.index`` → its ``git_blob`` pre-image; the bytes stay in the cache."""
+        refs = {f.index: blobs.batch_ref(f.entry, f.name, BATCH_BYTES) for f in files}
+        read: dict[BlobRef, tuple[str, int]] = {}
+
+        def take(ref: BlobRef, digest: str, data: bytes) -> None:
+            self._bytes.put(digest, data)
+            read[ref] = (digest, len(data))
+
+        together = list(dict.fromkeys(r for r in refs.values() if r is not None))
+        if len(together) > 1:
+            await self._read_blobs(repo, together, take)
+
+        async def one(f: _File) -> PreImage:
+            ref = refs[f.index]
+            got = read.get(ref) if ref is not None else None
+            if got is None:
+                try:
+                    async with gate:
+                        data = await self._show_checked_out(repo, f.head, f.name)
+                except GitException as e:
+                    log.info("agent changes: git blob of %s: %s", f.name, e)
+                    data = None
+                if data is None:
+                    return PreImage.unknown(ac.REASON_GIT_UNREADABLE)
+                content = data
+                got = (await self._io(lambda: _sha(content)), len(content))
+                self._bytes.put(got[0], content)
+            digest, size = got
+            return PreImage("git_blob", True, digest, size, "git", git_oid=f.head, git_path=f.name)
+
+        pres = await asyncio.gather(*(one(f) for f in files))
+        return {f.index: pre for f, pre in zip(files, pres, strict=True)}
 
     def _store_resolved(self, found: list[tuple[str, str, PreImage]]) -> None:
         touched: set[str] = set()
@@ -1166,6 +1572,7 @@ class AgentChanges:
         label: str = "",
         origin: Origin = "manual",
         session: str = "",
+        before: Callable[[], Awaitable[object]] | None = None,
     ) -> Checkpoint:
         """Take a checkpoint of the project now and make it the newest: record ``git
         status``, and the exact content (``disk``) of the files of the previous checkpoint
@@ -1173,10 +1580,34 @@ class AgentChanges:
         agent only after this returned — a file the agent changes meanwhile would be
         captured changed. Older checkpoints beyond ``agent_changes.keep_checkpoints`` are
         pruned. ``session``: the agent session it belongs to (``Checkpoint.session``; a
-        value that is no tag is dropped)."""
+        value that is no tag is dropped).
+
+        Checkpoints of one project are taken one at a time, in the order of the calls.
+        ``before()`` is awaited first, in that order too: no other checkpoint of the project
+        is taken until it returned, so the newest checkpoint stays the newest while it runs
+        (the scan of a project without file events, whose notes must belong to the range
+        ending at this checkpoint). It must be bounded and must not take a checkpoint of the
+        same project (it would wait for itself); when it raises, no checkpoint is taken."""
         if origin not in ac.ORIGINS:
             raise ValueError(f"unknown checkpoint origin {origin!r}")
         root = hp.display_path(project_root)
+        # one at a time per project, in the order of the calls (asyncio.Lock is FIFO): a
+        # checkpoint takes its time from the chain, so a second one must not read the chain
+        # before the first is published (equal or swapped times would glue turns together)
+        async with self._cp_locks.setdefault(ac.file_key(root), asyncio.Lock()):
+            if before is not None:
+                await before()
+            return await self._new_checkpoint_locked(root, label, origin, session)
+
+    def checkpoint_pending(self, project_root: str | os.PathLike[str]) -> bool:
+        """A checkpoint of the project is being taken (with its ``before``) or waits for its
+        turn now (loop thread)."""
+        lock = self._cp_locks.get(ac.file_key(hp.display_path(project_root)))
+        return lock is not None and lock.locked()
+
+    async def _new_checkpoint_locked(
+        self, root: str, label: str, origin: Origin, session: str
+    ) -> Checkpoint:
         started = self._monotonic()
         chain = await self._w(lambda: self._chain_sync(root))
         with self._lock:
@@ -1193,30 +1624,8 @@ class AgentChanges:
         git, nested, dirty = await self._git_facts(chain)
         fold = await self._folds(chain) if dirty else False
         plan = await self._w(lambda: self._capture_plan(chain, dirty, fold=fold))
-        max_file = self._max_file_bytes()
-
-        def read_all() -> list[bytes | _Skip | None]:
-            total = 0
-            out: list[bytes | _Skip | None] = []
-            for _key, path, _prev in plan:
-                got = _read_capped(path, max_file, root) if total < CAPTURE_MAX_BYTES else SKIP
-                if isinstance(got, bytes):
-                    total += len(got)
-                out.append(got)
-            return out
-
-        reads = await self._io(read_all)
         data = CheckpointData(cp, git, nested=nested)
-        for (key, path, _prev), got in zip(plan, reads, strict=True):
-            if isinstance(got, _Skip):
-                continue
-            if got is None:
-                pre = PreImage.absent("disk")
-            else:
-                # stored again even when an older checkpoint holds the same bytes: that one
-                # can be pruned (local history keeps one copy of equal content anyway)
-                pre = await self._store(cp, path, got, "disk")
-            data.files[key] = FileRecord(path, pre)
+        data.files.update(await self._capture(cp, [(key, path) for key, path, _ in plan]))
 
         def publish() -> None:
             try:
@@ -1239,6 +1648,42 @@ class AgentChanges:
             self._monotonic() - started,
         )
         return cp
+
+    async def _capture(
+        self, cp: Checkpoint, plan: Sequence[tuple[str, str]]
+    ) -> dict[str, FileRecord]:
+        """Read and keep the files of ``plan`` (``(key, path)``, the important ones first)
+        as ``cp``'s ``disk`` pre-images: in its order until :data:`CAPTURE_MAX_BYTES` are
+        read, several at a time, the first ones being kept while the next are read."""
+        max_file = self._max_file_bytes()
+        reads: list[asyncio.Future[bytes | _Skip | None]] = []  # of the first files
+        kept: list[tuple[str, str, asyncio.Future[PreImage] | None]] = []
+        total = 0
+        try:
+            for i, (key, path) in enumerate(plan):
+                if total >= CAPTURE_MAX_BYTES:
+                    break
+                for _, ahead in plan[len(reads) : i + CAPTURE_AHEAD]:
+                    read = partial(_read_capped, ahead, max_file, cp.project_root)
+                    reads.append(self._file_io(read))
+                got = await reads[i]
+                if isinstance(got, _Skip):
+                    continue
+                if got is None:
+                    kept.append((key, path, None))
+                    continue
+                total += len(got)
+                # stored again even when an older checkpoint holds the same bytes: that one
+                # can be pruned (local history keeps one copy of equal content anyway)
+                store = asyncio.ensure_future(self._store(cp, path, got, "disk"))
+                kept.append((key, path, store))
+            return {
+                key: FileRecord(path, PreImage.absent("disk") if store is None else await store)
+                for key, path, store in kept
+            }
+        finally:  # what is still under way: read too far ahead, or cancelled
+            for f in (*reads, *(store for _, _, store in kept if store is not None)):
+                f.cancel()
 
     async def capture_before_write(
         self,
@@ -1477,14 +1922,16 @@ class AgentChanges:
         *,
         until: Checkpoint | None = None,
         current: Mapping[str | os.PathLike[str], bytes | None] | None = None,
+        paths: Collection[str | os.PathLike[str]] | None = None,
     ) -> ChangeSet:
         """The files changed since ``checkpoint`` (until the checkpoint ``until`` of the same
         project, None = now), sorted by path. "Now" is the disk, read and hashed off the
         loop — or ``current`` (path → bytes, None = absent) for the files the caller knows.
         A file changed and changed back is not listed. Pre-images found on the way (git,
-        history) are kept. An unknown checkpoint (pruned meanwhile) gives an empty set."""
+        history) are kept. An unknown checkpoint (pruned meanwhile) gives an empty set.
+        ``paths``: look at these files only (None: all of them)."""
         try:
-            return await self._changes(checkpoint, until, current)
+            return await self._changes(checkpoint, until, current, paths)
         except Exception:
             log.exception("agent changes: listing the changes failed")
             return ChangeSet(checkpoint, until, history_enabled=self.history_enabled)
@@ -1494,8 +1941,10 @@ class AgentChanges:
         checkpoint: Checkpoint,
         until: Checkpoint | None,
         current: Mapping[str | os.PathLike[str], bytes | None] | None,
+        paths: Collection[str | os.PathLike[str]] | None,
     ) -> ChangeSet:
         hist = self.history_enabled
+        only = None if paths is None else {ac.file_key(p) for p in paths}
 
         def plan() -> tuple[_Chain, list[_Row], bool] | None:
             chain = self._chain_sync(checkpoint.project_root)
@@ -1511,6 +1960,8 @@ class AgentChanges:
                 rows: list[_Row] = []
                 cands = ac.candidates(chain.items, start, stop)
                 for key, path in sorted(cands.items()):
+                    if only is not None and key not in only:
+                        continue
                     base = ac.record_at(chain.items, start, key)
                     if base is None:  # cannot happen: a candidate has a record in range
                         continue
@@ -1534,29 +1985,18 @@ class AgentChanges:
         chain, rows, truncated = planned
         given = {ac.file_key(k): v for k, v in (current or {}).items()}
         need = [r for r in rows if r.target is None and r.key not in given]
-        digests: dict[str, str | None] = await self._io(
-            lambda: {r.key: digest_file(r.path) for r in need}
-        )
+        hashed = await asyncio.gather(*(self._file_io(partial(digest_file, r.path)) for r in need))
+        digests = {r.key: d for r, d in zip(need, hashed, strict=True)}
         for k, v in given.items():
             digests[k] = None if v is None else _sha(v)
 
-        found: list[tuple[str, str, PreImage]] = []
-        gate = asyncio.Semaphore(RESOLVE_CONCURRENCY)
+        pres = await self._pre_images(chain, rows)
 
-        async def pre_of(rec: FileRecord, owner: CheckpointData, key: str) -> PreImage:
-            if rec.pre is not None and rec.pre.known:
-                return rec.pre
-            async with gate:
-                pre = await self._resolve(chain, owner, rec.path)
-            if pre.known:
-                found.append((owner.checkpoint.id, key, pre))
-            return pre
-
-        async def row(r: _Row) -> Change | None:
-            base = await pre_of(r.base, r.base_owner, r.key)
+        def row(r: _Row) -> Change | None:
+            base = pres[r.base_owner.checkpoint.id, r.key]
             target: PreImage | None = None
             if r.target is not None and r.target_owner is not None:
-                target = await pre_of(r.target, r.target_owner, r.key)
+                target = pres[r.target_owner.checkpoint.id, r.key]
                 cur = (
                     ac.UNHASHED
                     if not target.known
@@ -1577,13 +2017,11 @@ class AgentChanges:
                 cur if target is None else None,
                 self._present(target) if target is not None else None,
                 r.target_owner.checkpoint.id if r.target_owner is not None else None,
+                until is not None,
             )
 
-        results = await asyncio.gather(*(row(r) for r in rows))
-        if found:
-            await self._w(lambda: self._store_resolved(found))
-        out = [c for c in results if c is not None]
-        if current is None:  # the pane's listing (a diff tab passes the bytes it shows)
+        out = [c for c in map(row, rows) if c is not None]
+        if current is None and paths is None:  # the pane's listing (a diff tab names its file)
             log.info(
                 "agent changes: since %s (%s)%s: %d of %d tracked files differ%s",
                 checkpoint.id,
@@ -1600,6 +2038,39 @@ class AgentChanges:
             truncated or len(out) > self._max_files,
             hist,
         )
+
+    async def _pre_images(
+        self, chain: _Chain, rows: Sequence[_Row]
+    ) -> dict[tuple[str, str], PreImage]:
+        """``(checkpoint id, key)`` → the pre-image, of every record of ``rows``; those found
+        only now are kept. One listing of a project looks for them at a time: one that
+        waited finds what the other one found."""
+        out: dict[tuple[str, str], PreImage] = {}
+        todo: dict[tuple[str, str], tuple[CheckpointData, str]] = {}
+        for r in rows:
+            for rec, owner in ((r.base, r.base_owner), (r.target, r.target_owner)):
+                if rec is None or owner is None:
+                    continue
+                at = (owner.checkpoint.id, r.key)
+                if rec.pre is not None and rec.pre.known:
+                    out[at] = rec.pre
+                else:
+                    todo[at] = (owner, rec.path)
+        if not todo:
+            return out
+        async with self._resolve_locks.setdefault(ac.file_key(chain.root), asyncio.Lock()):
+            with self._lock:
+                for at, (owner, _) in list(todo.items()):
+                    rec = owner.files.get(at[1])
+                    if rec is not None and rec.pre is not None and rec.pre.known:
+                        out[at] = rec.pre  # found while this one waited
+                        del todo[at]
+            found = await self._resolve_all(chain, list(todo.values()))
+            out.update(zip(todo, found, strict=True))
+            known = [(*at, pre) for at, pre in zip(todo, found, strict=True) if pre.known]
+            if known:
+                await self._w(lambda: self._store_resolved(known))
+        return out
 
     async def revert_plan(self, change: Change, current: bytes | None) -> RevertPlan:
         """How to revert ``change`` — the one call a revert goes through. ``current``: the

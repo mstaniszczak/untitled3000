@@ -19,17 +19,20 @@ from untitled3000.core.claude_hooks import (
     WRITE_TOOLS,
     HookEvent,
     HookPayloadError,
+    claude_argv,
     has_settings_flag,
     hook_argv,
     hook_root,
     hooks_settings,
     hooks_settings_json,
+    mcp_config,
     parse_hook,
     split_hook_path,
+    split_mcp_path,
     tool_file,
 )
-from untitled3000.core.claude_target import LOGIN_SCRIPT, BridgeEndpoint, PathMapper
-from untitled3000.core.paths import wsl_path
+from untitled3000.core.claude_target import LOGIN_SCRIPT, BridgeEndpoint
+from untitled3000.core.paths import PathMapper, wsl_path
 from untitled3000.core.terminal_profiles import Profile, plan_launch
 from untitled3000.platform import IS_WINDOWS
 
@@ -113,6 +116,69 @@ def test_own_settings_flag_keeps_the_arguments() -> None:
     # after a launcher's own arguments: the flag is Claude Code's, not the launcher's
     argv = hook_argv(["@anthropic-ai/claude-code"], "127.0.0.1", 9)
     assert argv[:2] == ["@anthropic-ai/claude-code", "--settings"]
+
+
+def test_the_mcp_config_names_the_endpoint_of_the_terminal_and_never_holds_the_token() -> None:
+    doc = mcp_config("172.29.128.1", 4712, "t3")
+    server = doc["mcpServers"]["untitled3000"]
+    assert server["type"] == "http"
+    assert server["url"] == "http://172.29.128.1:4712/mcp/t3"
+    assert server["headers"] == {"Authorization": "Bearer ${U3K_HOOK_TOKEN}"}
+    assert mcp_config("::1", 5)["mcpServers"]["untitled3000"]["url"] == "http://[::1]:5/mcp"
+    assert mcp_config("127.0.0.1", 5, "a b")["mcpServers"]["untitled3000"]["url"].endswith(":5/mcp")
+
+
+def test_mcp_paths() -> None:
+    assert split_mcp_path("/mcp") == (True, "")
+    assert split_mcp_path("/mcp/t3") == (True, "t3")
+    for bad in ("/mcp/", "/mcp/a/b", "/mcp/t 1", "/mcpx", "/prompt/t1", "/", "/mcp/t3?x"):
+        assert split_mcp_path(bad) == (False, ""), bad
+
+
+def test_the_guide_argv_has_the_mcp_config_and_the_permission_next_to_the_hooks() -> None:
+    argv = claude_argv(["--model", "x"], "127.0.0.1", 9, "t1", guide=True)
+    assert argv[:2] == ["--model", "x"]
+    flags = dict(zip(argv[2::2], argv[3::2], strict=True))
+    assert list(flags) == ["--settings", "--mcp-config"]
+    settings = json.loads(flags["--settings"])
+    assert settings["hooks"] == hooks_settings("127.0.0.1", 9, "t1")["hooks"]
+    assert settings["permissions"] == {
+        "allow": [
+            "mcp__untitled3000__submit_review_guide",
+            "mcp__untitled3000__answer_review_question",
+        ]
+    }
+    assert json.loads(flags["--mcp-config"]) == mcp_config("127.0.0.1", 9, "t1")
+    assert "--strict-mcp-config" not in argv
+    assert all(a.isascii() and "\n" not in a for a in argv)
+
+
+def test_the_guide_without_hooks_has_a_settings_document_with_the_permission_only() -> None:
+    argv = claude_argv([], "127.0.0.1", 9, "t1", hooks=False, guide=True)
+    assert json.loads(argv[1]) == {
+        "permissions": {
+            "allow": [
+                "mcp__untitled3000__submit_review_guide",
+                "mcp__untitled3000__answer_review_question",
+            ]
+        }
+    }
+    assert claude_argv(["--resume"], "127.0.0.1", 9, hooks=False, guide=False) == ["--resume"]
+    assert claude_argv(["--resume"], "127.0.0.1", 9)[1] == "--settings"  # hooks as before
+    assert "--mcp-config" not in claude_argv(["--resume"], "127.0.0.1", 9)
+
+
+def test_a_profiles_own_flags_are_handled() -> None:
+    # its own --settings stays alone; ours only adds the MCP server (the tool then asks)
+    argv = claude_argv(["--settings", "mine.json"], "127.0.0.1", 9, "t1", guide=True)
+    assert argv[:2] == ["--settings", "mine.json"]
+    assert argv.count("--settings") == 1 and argv[2] == "--mcp-config"
+    # its own --mcp-config: both are given (the flag may repeat), the profile's first
+    argv = claude_argv(["--mcp-config", "mine.json"], "127.0.0.1", 9, "t1", guide=True)
+    assert argv[:2] == ["--mcp-config", "mine.json"] and argv.count("--mcp-config") == 2
+    # a launcher's arguments stay in front
+    argv = claude_argv(["@anthropic-ai/claude-code"], "127.0.0.1", 9, "t1", guide=True)
+    assert argv[0] == "@anthropic-ai/claude-code" and argv[1] == "--settings"
 
 
 PROMPT_BODY = {
@@ -320,6 +386,34 @@ def test_windows_claude_gets_the_settings_flag_and_the_token_in_its_environment(
         "--settings",
         hooks_settings_json("127.0.0.1", 4800, "t1"),
     )
+    assert plan.spec.env[HOOK_TOKEN_ENV] == "tok"
+
+
+@pytest.mark.skipif(not IS_WINDOWS, reason="Windows paths")
+def test_the_guide_flags_follow_the_endpoint() -> None:
+    from untitled3000.core.claude_hooks import claude_argv
+
+    root = r"C:\Work\proj"
+    exe = r"C:\u\claude.exe"
+    ep = BridgeEndpoint(4711, "ws", hooks_port=4800, hooks_token="tok", guide=True)
+    target = _plan(CLAUDE, root).target.with_bridge(ep, None)
+    plan = _plan(CLAUDE, root, target, program=exe)
+    assert plan.spec.argv == (
+        exe,
+        *claude_argv(("--model", "opus"), "127.0.0.1", 4800, "t1", guide=True),
+    )
+    assert plan.spec.env[HOOK_TOKEN_ENV] == "tok"
+    assert "tok" not in " ".join(plan.spec.argv)
+    # only the guide (hook events off): the permission + the MCP server, still the token
+    only = BridgeEndpoint(
+        4711, "ws", hooks_port=4800, hooks_token="tok", hooks_events=False, guide=True
+    )
+    plan = _plan(CLAUDE, root, target.with_bridge(only, None), program=exe)
+    assert '"hooks"' not in " ".join(plan.spec.argv) and "--mcp-config" in plan.spec.argv
+    # a profile with its own --settings: no hooks, the MCP server stays
+    own = Profile("mine", "Mine", "claude", ("claude",), args=("--settings", "mine.json"))
+    plan = _plan(own, root, _plan(own, root).target.with_bridge(ep, None), program=exe)
+    assert plan.spec.argv.count("--settings") == 1 and "--mcp-config" in plan.spec.argv
     assert plan.spec.env[HOOK_TOKEN_ENV] == "tok"
 
 

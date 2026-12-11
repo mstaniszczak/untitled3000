@@ -84,6 +84,17 @@ class Hunk:
         """Indices of the ``+``/``-`` lines."""
         return [i for i, ln in enumerate(self.lines) if ln.kind != " "]
 
+    def first_change_line(self) -> int:
+        """The 1-based new-side line of the first ``+``/``-`` line (for a removal: the line
+        that follows it) — where an editor shows the hunk; at least 1."""
+        line = self.new_start if self.new_count else self.new_start + 1
+        for ln in self.lines:
+            if ln.kind != " ":
+                return max(1, ln.new_lineno if ln.new_lineno is not None else line)
+            if ln.new_lineno is not None:
+                line = ln.new_lineno + 1
+        return max(1, line)
+
     def change_groups(self) -> list[list[int]]:
         """Indices of each contiguous run of ``+``/``-`` lines (split points for a hunk)."""
         groups: list[list[int]] = []

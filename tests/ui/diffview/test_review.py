@@ -10,6 +10,7 @@ GitLab local incl. "changed"), missing commits → hunks only + Fetch, render, l
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import shutil
 import time
@@ -868,6 +869,59 @@ def test_gitlab_threads_positions_and_review(gl: tuple[FakeForgeCli, Scenario, H
     assert res["ok"], res
     assert fake.calls("graphql ForgeRequestChanges")[0]["vars"]["iid"] == "1"
     assert "Revoke My Approval" in [label for label, _ in h.review.menu_items(None)]
+
+
+def test_gitlab_opening_a_diff_asks_the_host_for_little(
+    gl: tuple[FakeForgeCli, Scenario, H, Any],
+) -> None:
+    """Every request is a process of its own (inside WSL a second or so)."""
+    fake, _s, h, _store = gl
+    h.init()
+    asked_first = sorted(c["key"].split("?")[0] for c in fake.calls("GET "))
+    assert asked_first == [
+        f"GET {MR}/1/discussions",
+        f"GET {MR}/1/draft_notes",
+    ]
+    # again: is there a newer head? There is not, so the files are not read again
+    fake.clear_calls()
+    h.ctl.refresh(keep=True)
+    h.init(2)
+    asked = {c["key"].split("?")[0] for c in fake.calls("GET ")}
+    assert asked - {"GET user"} == {
+        f"GET {MR}/1",
+        f"GET {MR}/1/discussions",
+        f"GET {MR}/1/draft_notes",
+    }
+
+
+def test_the_texts_and_the_review_are_read_side_by_side(
+    gl: tuple[FakeForgeCli, Scenario, H, Any],
+    runtime: AsyncRuntime,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _fake, _s, h, _store = gl
+    h.init()
+    repo = h.source.repo
+    waiting: set[str] = set()
+    all_here = asyncio.Event()
+
+    def meet(name: str) -> None:
+        real = getattr(repo, name)
+
+        async def call(*args: Any) -> Any:
+            waiting.add(name)
+            if len(waiting) == 3:
+                all_here.set()
+            await asyncio.wait_for(all_here.wait(), 20)  # one after the other: never
+            return await real(*args)
+
+        monkeypatch.setattr(repo, name, call)
+
+    for name in ("merge_base", "review_state", "viewed_files"):
+        meet(name)
+    loaded = runtime.submit(h.source.load(encoding=None, fallback="utf-8")).result(40)
+    assert loaded.old_text and loaded.new_text
+    assert len(waiting) == 3
 
 
 def same_pos(s: Scenario) -> dict[str, Any]:

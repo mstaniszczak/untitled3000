@@ -11,6 +11,8 @@ is a fake.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -153,12 +155,26 @@ class Scenario:
         return {r.rel: r.kind for r in self.rv.model.rows}
 
     def wait_listed(self, want: dict[str, str], timeout: float = 20) -> None:
-        """The model lists exactly ``want`` (rel → kind) and no action runs — and so does
-        the page, when the list is in view."""
-        ok = pump(lambda: self.listed() == want and self.rv.model.busy == "", timeout)
+        """The model lists exactly ``want`` (rel → kind), the counts of every row are in
+        (they arrive after the rows) and no action runs — and so does the page, when the
+        list is in view."""
+        ok = pump(
+            lambda: (
+                self.listed() == want
+                and self.rv.model.busy == ""
+                and not any(r.pending for r in self.rv.model.rows)
+            ),
+            timeout,
+        )
         assert ok, f"listed {self.listed()} (busy {self.rv.model.busy!r}), wanted {want}"
         if self._list is not None and self.rv.tab.shown():
-            self._list.until(ROWS, lambda rows: {r["rel"]: r["kind"] for r in rows} == want)
+            self._list.until(
+                ROWS,
+                lambda rows: (
+                    {r["rel"]: r["kind"] for r in rows} == want
+                    and all(r["counts"] != "…" for r in rows)
+                ),
+            )
 
     def rows(self) -> list[dict[str, Any]]:
         return list(self.show_list().probe(ROWS))
@@ -166,6 +182,8 @@ class Scenario:
     def select(self, rel: str) -> int:
         """Click the row of ``rel``; its index."""
         dom = self.show_list()
+        # a page that was just opened shows its rows a moment later
+        dom.until(ROWS, lambda rows: rel in [r["rel"] for r in rows])
         index = [r["rel"] for r in self.rows()].index(rel)
         dom.click("table.files tr", index)
         key = path_key(self.proj / rel)
@@ -173,8 +191,12 @@ class Scenario:
         return index
 
     def press(self, action: str) -> None:
-        """Click a button under the list (it must be enabled)."""
-        self.show_list().click(f"#foot button[data-action={action}]")
+        """Click a button under the list. The buttons are off while the action before is
+        still running, so this waits for the button like a person does; one that stays
+        disabled fails the click."""
+        dom, selector = self.show_list(), f"#foot button[data-action={action}]"
+        pump(lambda: dom.enabled(selector), 10)
+        dom.click(selector)
 
     def can(self, action: str) -> bool:
         return self.show_list().enabled(f"#foot button[data-action={action}]")
@@ -234,6 +256,16 @@ class Scenario:
         monkeypatch.setattr(idx, "listeners", [])  # no tree events reach the review
         time.sleep(0.2)  # past the slack of the local clock: later writes are "after"
 
+    @contextlib.contextmanager
+    def list_held(self, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+        """The list stays as it is: the refreshes of the turn are over, and a file event (or
+        a late hook) starts no other. What the user does still refreshes it."""
+        rv = self.rv
+        assert pump(lambda: rv._timer is None and not rv._listing.running, 20)
+        with monkeypatch.context() as m:
+            m.setattr(rv, "request_refresh", lambda *_a, **_kw: None)
+            yield
+
     def wait_said(self, text: str) -> None:
         """The status bar showed a message containing ``text``."""
         assert pump(lambda: any(text in m for m in self.messages), 20), self.messages
@@ -274,7 +306,14 @@ def _scenario(
         messages.append(message)
         say(message, timeout)
 
+    say_action = u3k.set_status_action
+
+    def record_action(message: str, action: Any, timeout: float = 60.0, **kw: Any) -> None:
+        messages.append(message)  # a message with a click action is a message too
+        say_action(message, action, timeout, **kw)
+
     monkeypatch.setattr(u3k, "set_status_message", record)
+    monkeypatch.setattr(u3k, "set_status_action", record_action)
     t = term.start_claude()
     assert pump(lambda: t.state == "running", timeout=10)
     claude = ClaudeSession(u3k, t, proj)
@@ -455,7 +494,9 @@ def test_revert_all_reverts_writes_and_deletes_after_one_question(sc: Scenario) 
     assert view.get_text() == UTIL and view.dirty
 
 
-def test_revert_all_of_a_file_changed_behind_the_list_says_so_then_works(sc: Scenario) -> None:
+def test_revert_all_of_a_file_changed_behind_the_list_says_so_then_works(
+    sc: Scenario, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The file changed after the list was made and nothing told the editor: the revert is
     refused with the reason in the status bar and in the row; the list is made again by
     itself, and the next revert works."""
@@ -465,9 +506,10 @@ def test_revert_all_of_a_file_changed_behind_the_list_says_so_then_works(sc: Sce
     c.stop()
     sc.show_list()
     sc.wait_listed({"app.py": "modified"})
-    (sc.proj / "app.py").write_text(TWO, encoding="utf-8", newline="")  # nobody is told
-    sc.press("revert_all")
-    sc.wait_said("app.py not reverted: the file changed since the list was made")
+    with sc.list_held(monkeypatch):  # nobody is told
+        (sc.proj / "app.py").write_text(TWO, encoding="utf-8", newline="")
+        sc.press("revert_all")
+        sc.wait_said("app.py not reverted: the file changed since the list was made")
     assert sc.disk("app.py") == TWO
     sc.show_list().until(ROWS, lambda rows: rows and rows[0]["counts"] == "+2 -2")
     sc.press("revert_all")
@@ -979,3 +1021,238 @@ def test_a_prompt_from_the_editor_takes_one_checkpoint_and_a_revert_asks_while_i
     sc.press("revert_all")
     sc.wait_disk("app.py", OLD)
     sc.wait_listed({})
+
+
+# == review per turn ============================================================================
+CHOOSE = (
+    "(function () { var s = document.getElementById('cp'); s.value = %s;"
+    " s.dispatchEvent(new Event('change', {bubbles: true})); return s.value; })()"
+)
+OPTIONS = (
+    "Array.prototype.map.call(document.getElementById('cp').options, function (o) {"
+    " return {id: o.value, text: o.textContent, on: o.selected}; })"
+)
+
+
+def _two_turns(sc: Scenario) -> None:
+    """Turn 1 edits app.py; turn 2 edits util.py; after the second turn the agent's
+    background work (not a turn of its own) edits app.py again."""
+    c = sc.claude
+
+    def ended(n: int) -> None:
+        # the Stop hook is answered at once and its checkpoint is taken on the runtime: a
+        # person types the next prompt seconds later, a script must not race it (two
+        # checkpoints taken at once may order the other way round)
+        sc.show_list()
+        assert pump(
+            lambda: sum(cp.origin == "turn_end" for cp in sc.rv.model.checkpoints) == n, 20
+        ), sc.rv.model.checkpoints
+
+    c.prompt("first task")
+    c.edit(sc.proj / "app.py", ONE)
+    c.stop()
+    ended(1)
+    c.prompt("second task")
+    c.edit(sc.proj / "util.py", UTIL2)
+    c.stop()
+    ended(2)
+    sc.show_list()
+    sc.wait_listed({"app.py": "modified", "util.py": "modified"})
+    assert pump(lambda: len(sc.rv.model.turns) == 2, 20), sc.rv.model.turns
+
+
+def test_a_prompt_typed_while_the_agent_worked_makes_its_own_turn(sc: Scenario) -> None:
+    """Claude Code sends the next prompt right after the Stop hook (the person typed it
+    while the agent worked): the two checkpoints are taken one after the other, in that
+    order, and the turns stay two."""
+    c = sc.claude
+    c.prompt("first task")
+    c.edit(sc.proj / "app.py", ONE)
+    c.stop()
+    c.prompt("second task")  # no wait for the turn end's checkpoint
+    c.edit(sc.proj / "util.py", UTIL2)
+    c.stop()
+    sc.show_list()
+    assert pump(lambda: sum(cp.origin == "turn_end" for cp in sc.rv.model.checkpoints) == 2, 20)
+    assert pump(lambda: len(sc.rv.model.turns) == 2, 20), sc.rv.model.checkpoints
+    oldest = list(reversed(sc.rv.model.checkpoints))
+    assert [cp.origin for cp in oldest][-4:] == ["prompt", "turn_end", "prompt", "turn_end"]
+    times = [cp.time_ms for cp in oldest]
+    assert times == sorted(set(times))
+
+
+def test_a_prompt_typed_while_the_agent_worked_in_a_project_without_file_events(
+    sc: Scenario, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same in a project without file events (WSL, a share): the turn end first looks
+    for the changed files, which takes a while, and the next prompt's hook comes meanwhile.
+    It waits for that turn end: two turns, each listing only its own shell change."""
+    from untitled3000.services.agent_changes import scan as scan_mod
+
+    c = sc.claude
+    c.connect()
+    sc.without_file_events(monkeypatch)
+    real = scan_mod.modified_since
+    slow_next: list[bool] = []
+
+    async def modified_since(*args: Any, **kw: Any) -> Any:
+        got = await real(*args, **kw)
+        if slow_next:  # a find in a WSL distribution taking its time
+            slow_next.clear()
+            await asyncio.sleep(1.5)
+        return got
+
+    monkeypatch.setattr(scan_mod, "modified_since", modified_since)
+    c.prompt("first task")
+    c.bash(lambda: (sc.proj / "app.py").write_text(ONE, encoding="utf-8", newline=""))
+    slow_next.append(True)
+    c.stop()
+    c.prompt("second task")  # sent while the turn end's scan runs
+    c.bash(lambda: (sc.proj / "util.py").write_text(UTIL2, encoding="utf-8", newline=""))
+    c.stop()
+    sc.show_list()
+    assert pump(lambda: sum(cp.origin == "turn_end" for cp in sc.rv.model.checkpoints) == 2, 20)
+    oldest = list(reversed(sc.rv.model.checkpoints))
+    assert [cp.origin for cp in oldest] == ["prompt", "turn_end", "prompt", "turn_end"]
+    assert pump(lambda: len(sc.rv.model.turns) == 2, 20), sc.rv.model.checkpoints
+    _choose_turn(sc, "first task")
+    sc.wait_listed({"app.py": "modified"})
+    _choose_turn(sc, "second task")
+    sc.wait_listed({"util.py": "modified"})
+
+
+def _choose_turn(sc: Scenario, label: str) -> str:
+    """Pick the chooser's entry of the turn whose prompt is ``label`` (a real change event)."""
+    dom = sc.show_list()
+
+    def turn_of(options: Any) -> list[str]:
+        return [
+            o["id"] for o in options or () if o["id"].startswith("turn:") and label in o["text"]
+        ]
+
+    # the page gets the new turns a moment after the model has them
+    entry = turn_of(dom.until(OPTIONS, lambda options: bool(turn_of(options))))[0]
+    assert dom.probe(CHOOSE % repr(entry)) == entry
+    return str(entry)
+
+
+def test_choosing_a_turn_lists_only_what_that_turn_changed(sc: Scenario) -> None:
+    """The chooser has a group of turns: "This turn" is the last complete one, another entry
+    is the first. Each lists only its own files; neither accepts nor reverts."""
+    _two_turns(sc)
+    dom = sc.show_list()
+    options = dom.probe(OPTIONS)
+    turns = [o for o in options if o["id"].startswith("turn:")]
+    assert turns[0]["id"] == "turn:last" and turns[0]["text"].startswith("This turn")
+    assert any("first task" in o["text"] for o in turns)
+    assert dom.probe(CHOOSE % repr("turn:last")) == "turn:last"
+    sc.wait_listed({"util.py": "modified"})
+    assert not sc.can("accept_all") and not sc.can("revert_all")
+    _choose_turn(sc, "first task")
+    sc.wait_listed({"app.py": "modified"})
+    sc.select("app.py")
+    assert not sc.can("accept_file") and not sc.can("revert_file")
+    assert sc.disk("app.py") == ONE  # nothing was touched
+    # back to "since": everything again, accept works again
+    since = [o["id"] for o in options if not o["id"].startswith("turn:")][-1]  # oldest
+    assert dom.probe(CHOOSE % repr(since)) == since
+    sc.wait_listed({"app.py": "modified", "util.py": "modified"})
+    assert pump(lambda: sc.can("accept_all"), 10)
+
+
+def test_the_diff_of_a_turn_shows_the_turn_not_what_came_after(sc: Scenario) -> None:
+    """After the turn the file changes again (a shell command, the user): the turn's diff
+    still shows the start of the turn against its end, and no hunk can be reverted from it —
+    not through the palette either."""
+    _two_turns(sc)
+    c = sc.claude
+    c.prompt("third task")  # a later prompt: the second turn is complete, the file moves on
+    c.edit(sc.proj / "app.py", TWO)
+    _choose_turn(sc, "first task")
+    sc.wait_listed({"app.py": "modified"})
+    diff = sc.open_diff("app.py")
+    src = diff.tab.controller.source
+    assert src.until is not None and diff.tab.controller.source.suffix().startswith("turn ")
+    assert pump(lambda: bool(diff.changed_texts()), 20)
+    assert diff.changed_texts() == ["line 3", "THREE"]  # not the later TWENTYFIVE
+    # greyed out (docs/dev/agent-changes.md): the palette does not run them, nothing is said
+    assert not sc.u3k.run_command("agent.revert_hunk")
+    assert not sc.u3k.run_command("agent.revert_file")
+    pump(lambda: False, 1)  # let anything that was queued run
+    assert sc.disk("app.py") == TWO  # the file is as the agent left it
+    assert sc.rv.model.failures == {}
+
+
+def test_a_turn_over_the_limit_gets_a_quiet_warning(
+    sc: Scenario, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A turn that changed more files than ``review.turn_warn_files`` says so in the
+    pane (its counter and a quiet line) and once in the status bar; a small turn after it
+    only has the counter."""
+    monkeypatch.setattr(sc.rv, "turn_limits", lambda: (0, 1))
+    c = sc.claude
+    sc.show_list()
+    c.prompt("big task")
+    c.edit(sc.proj / "app.py", ONE)
+    c.write(sc.proj / "new.py", "print('new')\n")
+    c.stop()
+    sc.wait_said("too big")
+    dom = sc.show_list()
+    dom.until("document.getElementById('counter').textContent", lambda v: "2 files" in v)
+    assert "The last turn" in dom.probe("document.getElementById('counter').textContent")
+    warning = dom.probe("(document.querySelector('#notes .turn-warning') || {}).textContent")
+    assert "2 files (limit 1)" in warning and "too big" in warning
+    said = [m for m in sc.messages if "too big" in m]
+    assert len(said) == 1
+    c.prompt("small task")
+    c.edit(sc.proj / "util.py", UTIL2)
+    c.stop()
+    assert pump(lambda: len(sc.rv.model.turns) == 2, 20)
+    dom.until("document.getElementById('counter').textContent", lambda v: "1 file." in v)
+    assert dom.probe("document.querySelector('#notes .turn-warning')") is None
+    assert len([m for m in sc.messages if "too big" in m]) == 1  # said once, for the big turn
+
+
+def test_show_last_turn_from_the_palette(sc: Scenario) -> None:
+    """*Review: Show Last Turn* opens the list on the last complete turn; without one it says
+    so."""
+    c = sc.claude
+    sc.u3k.run_command("review.show_last_turn")
+    sc.wait_said("no complete turn yet")
+    c.prompt("only task")
+    c.edit(sc.proj / "app.py", ONE)
+    c.stop()
+    assert pump(lambda: len(sc.rv.model.turns) == 1, 20), sc.rv.model.turns
+    sc.u3k.run_command("review.show_last_turn")
+    dom = sc.show_list()
+    sc.wait_listed({"app.py": "modified"})
+    assert dom.probe("document.getElementById('cp').value") == "turn:last"
+    dom.until("document.getElementById('counter').textContent", lambda v: "1 file" in v)
+
+
+def test_a_turn_tab_cannot_revert_after_the_chooser_went_back_to_since(sc: Scenario) -> None:
+    """The turn's diff tab stays open and active while the list goes back to "since": the
+    file commands must not act through it (they would revert the whole since-range, the
+    user's edits included). They are greyed out; nothing on disk changes."""
+    _two_turns(sc)
+    _choose_turn(sc, "first task")
+    sc.wait_listed({"app.py": "modified"})
+    diff = sc.open_diff("app.py")
+    assert diff.tab.controller.source.until is not None
+    dom = sc.show_list()
+    options = dom.probe(OPTIONS)
+    since = [o["id"] for o in options if not o["id"].startswith("turn:")][-1]  # oldest
+    assert dom.probe(CHOOSE % repr(since)) == since
+    sc.wait_listed({"app.py": "modified", "util.py": "modified"})
+    from untitled3000.ui import diffview
+
+    assert diffview.active_tab(sc.u3k) is diff.tab or pump(
+        lambda: diffview.active_tab(sc.u3k) is diff.tab, 5
+    )
+    before = (sc.disk("app.py"), sc.disk("util.py"))
+    for command in ("agent.revert_file", "agent.accept_file"):
+        sc.u3k.run_command(command)
+    sc.u3k.run_command("agent.revert_hunk")
+    pump(lambda: False, 1)  # let anything that was queued run
+    assert (sc.disk("app.py"), sc.disk("util.py")) == before
+    sc.wait_listed({"app.py": "modified", "util.py": "modified"})  # nothing was accepted

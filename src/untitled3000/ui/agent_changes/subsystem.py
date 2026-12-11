@@ -79,6 +79,14 @@ def install(frame: MainFrame) -> None:
         if not frame:
             return
         hooks.hook()
+        if ext.has("claude_bridge") and hasattr(ext.get("claude_bridge"), "guide_listeners"):
+            listeners = ext.get("claude_bridge").guide_listeners
+            listeners.append(rv.guide_received)
+            ext.on_close(
+                lambda: (
+                    listeners.remove(rv.guide_received) if rv.guide_received in listeners else None
+                )
+            )
         if ext.has("terminal"):
             rv.embed(ext.get("terminal"))
 

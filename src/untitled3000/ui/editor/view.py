@@ -864,7 +864,10 @@ class EditorView(stc.StyledTextCtrl):
             return
         self.ClearSelections()
         a0, c0 = sels[0]
-        self.SetSelection(a0, c0)
+        # Not SetSelection(a0, c0): on Windows it drops the direction of a backwards range
+        # (anchor after the caret) and leaves an empty selection.
+        self.SetAnchor(a0)
+        self.SetCurrentPos(c0)
         for a, c in sels[1:]:
             self.AddSelection(c, a)  # AddSelection(caret, anchor)
         self.SetMainSelection(max(0, min(main, len(sels) - 1)))

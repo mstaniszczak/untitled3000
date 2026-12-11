@@ -246,6 +246,58 @@ def test_gitlab_commit_suggestion_uses_the_native_api(
 # ------------------------------------------------------------------------------ commits
 
 
+def test_a_commit_found_once_is_not_looked_for_again(
+    gh_repo: ForgeRepo, gh_scenario: Scenario, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real, calls = gh_repo.git.git, list[str]()
+
+    async def git(*args: str, **kw: Any) -> Any:
+        calls.append(args[-1])
+        return await real(*args, **kw)
+
+    monkeypatch.setattr(gh_repo.git, "git", git)
+    head, gone = gh_scenario.head, "0" * 40
+    for _ in range(2):
+        assert run(gh_repo.has_commit(head)) and not run(gh_repo.has_commit(gone))
+    # a missing one may have been fetched meanwhile
+    assert calls == [f"{head}^{{commit}}", f"{gone}^{{commit}}", f"{gone}^{{commit}}"]
+
+
+def test_commented_lines_read_each_version_once(
+    gl_repo: ForgeRepo, gl_scenario: Scenario, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s = gl_scenario
+    cr = _cr(s, "gitlab")
+
+    def thread(tid: str, line: int, head: str) -> ReviewThread:
+        pos = gl_position(PATH, new_line=line, head_sha=head, base_sha=s.base, start_sha=s.base)
+        t = parse_discussion(
+            gl_discussion(tid, notes=(gl_note(int(tid[1:]), position=pos),)), head_sha=s.head
+        )
+        assert t is not None
+        return t
+
+    asked: list[tuple[str, str]] = []
+    real = gl_repo._text_at  # pyright: ignore[reportPrivateUsage]
+
+    async def text_at(commit: str | None, path: str) -> str | None:
+        asked.append((commit or "", path))
+        return await real(commit, path)
+
+    monkeypatch.setattr(gl_repo, "_text_at", text_at)
+    gone = "c" * 40
+    threads = [
+        thread("D1", 1, s.base),
+        thread("D2", 2, s.base),
+        thread("D3", 9999, s.base),
+        thread("D4", 1, gone),
+        thread("D5", 2, gone),
+    ]
+    texts = run(gl_repo.commented_lines(cr, threads))
+    assert texts == {"D1": "line 1", "D2": "line 2", "D3": None, "D4": None, "D5": None}
+    assert sorted(asked) == sorted([(s.base, PATH), (gone, PATH)])
+
+
 def test_merge_base_checked_out_and_has_commit(gh_repo: ForgeRepo, gh_scenario: Scenario) -> None:
     s = gh_scenario
     cr = _cr(s)

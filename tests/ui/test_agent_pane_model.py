@@ -531,13 +531,26 @@ def test_the_file_commands_are_off_while_the_pane_is_busy() -> None:
     from untitled3000.ui.agent_changes import commands as cmds
 
     rv = SimpleNamespace(
-        model=ar.PaneModel(), change_for=lambda: _change("/p/a.py"), active_source=lambda: object()
+        model=ar.PaneModel(),
+        change_for=lambda: _change("/p/a.py"),
+        active_source=lambda: SimpleNamespace(until=None),
+        ranged=lambda: False,
+        tab_mismatch=lambda: False,
+        by_key={"x": 1},
     )
     ext = SimpleNamespace(has=lambda n: n == "agent_changes", get=lambda n: rv)
     ctx: Any = SimpleNamespace(window=SimpleNamespace(ext=ext, project_root=Path("/p")))
     assert cmds._has_target(ctx) and cmds._in_agent_diff(ctx)
     rv.model.busy = "Reverting…"
     assert not cmds._has_target(ctx) and not cmds._in_agent_diff(ctx)
+    rv.model.busy = ""
+    assert cmds._can_change(ctx) and cmds._has_changes(ctx)
+    rv.ranged = lambda: True  # the list shows a turn: greyed out, open diff still works
+    assert not cmds._can_change(ctx) and not cmds._has_changes(ctx) and cmds._has_target(ctx)
+    rv.ranged, rv.tab_mismatch = lambda: False, lambda: True
+    assert not cmds._can_change(ctx)
+    rv.active_source = lambda: SimpleNamespace(until=object())  # a turn's tab
+    assert not cmds._in_agent_diff(ctx)
 
 
 def test_messages_name_the_real_cause() -> None:
@@ -586,3 +599,15 @@ def test_the_console_is_marked_only_while_it_is_covered_and_wants_the_user() -> 
     assert ar.console_marked("done", True) and ar.console_marked("waiting", True)
     assert not ar.console_marked("", True)  # Claude Code works again
     assert not ar.console_marked("done", False)  # the console is in view
+
+
+def test_the_tour_travels_in_the_state_and_its_command_is_validated() -> None:
+    from untitled3000.core.agent_review import PaneModel, parse_command
+
+    m = PaneModel()
+    assert m.wire()["tour"] is None
+    m.tour = {"summary": "s", "attention": [], "steps": [], "current": None}
+    assert m.wire()["tour"]["summary"] == "s"
+    assert parse_command({"type": "tour", "index": 2}, {}).index == 2  # type: ignore[union-attr]
+    for bad in (-1, True, "1", 5000, None):
+        assert parse_command({"type": "tour", "index": bad}, {}) is None

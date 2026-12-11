@@ -8,6 +8,153 @@ minor versions may still change settings, commands and the plugin API.
 
 ## [Unreleased]
 
+### Added
+- **Review assist: the groundwork.** Diff tabs can now show labels, a collapsed state,
+  notes and a reviewed state on each hunk, worked out in the background while the tab is
+  open (docs/user/review-assist.md); the parts that fill them in follow in this release.
+  New setting `review.enabled` (default `true`) switches all of it off. Text from an agent
+  is always shown as plain text.
+- **Review assist: the reviewed state of hunks.** Mark a hunk reviewed with the button on its
+  header in a diff tab; the mark follows the hunk's content (a changed hunk is unreviewed
+  again) and is shared by every diff of the same change. New commands `review.mark_hunk`,
+  `review.unmark_hunk`, `review.mark_file`, `review.clear_file`, `review.next_unreviewed`,
+  `review.prev_unreviewed`, context keys `review_hunk` and `review_unreviewed`, an "N/M
+  reviewed" status bar field (diff tab keys Ctrl+K Ctrl+M / Ctrl+K Ctrl+Shift+M mark /
+  unmark the hunk, Ctrl+K Ctrl+J / Ctrl+K Ctrl+Shift+J go to the next / previous unreviewed
+  one) and a non-blocking "N unreviewed hunks" note after a commit (setting
+  `review.warn_on_commit`, default `true`).
+  Editor tabs also mark the hunks of their file (against `HEAD`) that are not reviewed: a dot
+  in the gutter and a bar on the minimap, new theme key `review_unreviewed`, new setting
+  `review.editor_marks` (default `true`). The marks are kept per repository / project in a
+  new file in the editor's data folder, `review/<project id>.json` (format version 1, see
+  docs/dev/review-assist.md); marks older than 90 days are dropped.
+- **Review assist: semantic diff.** Hunks that change no code are labelled *cosmetic* and
+  folded ("cosmetic: N lines", one click to show): for Python the two sides must be exactly
+  the same program (formatting, ordinary comments, the order of names inside one
+  `from x import (...)`); a changed tool directive comment (`# type:`, `# noqa`,
+  `# pragma`, ...) is never cosmetic. Other files, unparseable Python and Python files
+  over 120 000 characters are cosmetic only when lines differ in trailing whitespace, line
+  endings or — in JSON, JavaScript, CSS, C / C++ and SQL without a multi-line string —
+  indentation; whitespace inside a line is never cosmetic (it can sit in a string or a
+  regex), nor is trailing whitespace after a line-continuation backslash or a Markdown
+  hard break. Reordered import
+  statements get *imports reordered* (not folded). Hunks get *looks like rename X → Y*
+  (local names, or names defined in the file and replaced everywhere; never attributes,
+  keywords, imported names or builtins) and *moved from / to* labels; a definition moved
+  into another scope, past a use of its name, or to another file reads *moved (scope or
+  order changed)*. In the Agent changes review, moves between the changed Python files of
+  one change are found too. New settings `review.collapse_cosmetic` (default `true`),
+  `review.comments_are_cosmetic` (default `true`) and `review.docstrings_are_cosmetic`
+  (default `false`).
+- **The agent's review guide.** A Claude Code terminal started by the editor can hand over a
+  guide to its work (summary, files to read first, notes on lines, things to check) through a
+  local MCP server the editor passes to it. The notes show on the hunks of diff tabs as the
+  agent's own (local only), the reading order is a tour in the Agent changes pane
+  (`review.next_tour_step`, `review.prev_tour_step`), and `review.copy_agent_instructions`
+  copies a snippet for your `CLAUDE.md`. New setting `review.agent_guide` (default `true`).
+- **Ask the agent about a hunk.** Every hunk of a diff tab has an *Ask the agent* button (and
+  the command `review.ask_agent` asks about the hunk at the cursor): the prompt box opens
+  prefilled with the file, the lines and a question id; you type the question and it goes to
+  your Claude Code terminal like any prompt of the Claude actions. The agent answers in the
+  terminal and, through a new tool `answer_review_question` on the same local MCP server
+  (allowed without asking in terminals the editor starts), as a note next to the hunk, marked
+  as the agent's and local only; until then the hunk shows "Asked". The snippet of
+  `review.copy_agent_instructions` mentions the tool. Plugin-visible contract: the tool's
+  schema v1 (`docs/dev/review-assist.md`). Needs `review.agent_guide`.
+- **Review assist: risk triage.** Every hunk of a diff tab shows a badge with its risk class
+  (api change, dependency, sensitive, logic, test) and the reasons in its tooltip, worked out
+  from the code (Python is parsed; other languages by path and words on the changed lines).
+  The Agent changes list can group the changed hunks by risk (new commands
+  `review.group_by_risk` / `review.group_by_file`, a *By file* / *By risk* switch, setting
+  `review.default_grouping`, default `"file"`); a click opens the diff at the hunk (of the
+  shown turn's range when a turn is chosen).
+  `.untitled/project.json` takes `"review": {"critical_paths", "sensitive_calls",
+  "test_paths"}` (they only raise a hunk's risk). A heuristic: nothing is hidden because of
+  a class. Built in for non-Python files: a change in a CI workflow, Dockerfile, compose
+  file, shell / PowerShell / batch script, `.env` file, `setup.py` / `setup.cfg` /
+  `package.json` / `.npmrc` is at least "sensitive" (new setting
+  `review.default_critical_paths`, a list you can edit or set to `[]`; a machine setting, so
+  a folder you have not trusted cannot empty it), and text signals name `curl … | sh`,
+  `Invoke-Expression`, `powershell -enc`, `rm -rf` of an absolute path, unquoted secrets in
+  `.env` files, npm lifecycle scripts, `index-url`, a remote `<script src>` / `eval(` in HTML;
+  `install_requires` counts as a dependency; `.html` files and `CMakeLists.txt` are no longer
+  skipped as prose. Plugin API unchanged.
+- **Agent changes: review per turn.** The Agent changes list can show what the agent changed
+  for **one prompt** — from the checkpoint before it to the moment it stopped — instead of
+  everything since a checkpoint: *This turn* (the last complete one) and a list of turns
+  (time, terminal, start of the prompt) in the box next to **Since**; the diff tabs of a turn
+  compare the file at the turn's start with its end. A turn is read-only (Accept and Revert
+  stay with "since a checkpoint"). The pane says "This turn changed N lines in M files" and
+  quietly warns when a turn is over `review.turn_warn_lines` (new setting, default `1000`) or
+  `review.turn_warn_files` (new, default `20`); `0` = off; a hint in the status bar when a
+  turn ends over a limit. New command `review.show_last_turn`.
+- **TypeScript / JavaScript language server.** `.js`, `.jsx`, `.ts`, `.tsx` (and `.mjs`,
+  `.cjs`, `.mts`, `.cts`) files now start TypeScript 7's own server (`tsc --lsp --stdio`,
+  built-in server `typescript` in `lsp.servers`), found in the project's `node_modules/.bin`
+  (trusted folders) or on `PATH`. Not installed, or older than 7: the status bar says so and
+  shows the npm command. Files are announced with their own language id (`typescript`,
+  `typescriptreact`, `javascriptreact`, `javascript`). The language servers guide shows how to
+  set up typescript-language-server for TypeScript 6 or tsserver plugins. If you already
+  have your own `lsp.servers` entry for typescript-language-server, set
+  `"typescript": {"enabled": false}` in `lsp.servers` so `.ts` files do not get two servers.
+- **Language servers that pull diagnostics now show their problems.** The LSP client
+  supports the 3.17 pull model (`textDocument/diagnostic`, `workspace/diagnostic/refresh`):
+  for a server that offers it, diagnostics are requested after a file opens, after typing
+  (debounced like the change notifications) and after a save, and appear in the Problems
+  pane and the margin like pushed ones. The editor now announces pull support to every
+  server, so a server that supports both models may switch to pull: **ruff server** does
+  (checked: its problems arrive after opening, editing and saving); basedpyright
+  still pushes. A server that only pushes is unchanged.
+
+### Changed
+- **The Windows packages are code-signed.** `untitled3000.exe`, the setup and its
+  uninstaller carry an Authenticode signature (Certum open source code-signing
+  certificate, timestamped), so Windows shows the publisher instead of "Unknown
+  publisher". SmartScreen may still ask until the new certificate has built a
+  reputation. Linux and macOS packages are unchanged.
+
+### Fixed
+- **Agent changes: fast lists and diffs in WSL projects.** Git is started a few times for a
+  whole list instead of several times per file; the list shows its files at once and the +/-
+  counts come in after it (Revert is offered once they are there); a new listing no longer
+  throws away the one before it, so the list stays up to date while the agent works; a diff
+  looks at its own file only. Checkpoints and *Revert All* are faster too.
+- **Code review: a pull / merge request's diff opens faster**, most of all in WSL projects:
+  what it needs from git and from `gh` / `glab` is asked for side by side instead of one
+  command after the other, and some of it no longer at all.
+- **Find: the first search after the editor started.** On a slow start the first search as
+  you type could find nothing and ask for Enter: the time to load the search engine counted
+  as a slow pattern.
+- **Replace on macOS:** a line break in the replacement field went into the text as a lone
+  carriage return.
+- The status bar no longer raises an error when the mouse moves over it.
+- **Agent changes: turns no longer merge.** A prompt typed while Claude Code was still
+  working and sent right after the turn ended could get the same time as that turn's end and
+  be paired with it wrongly (two turns shown as one). Checkpoints of a project are now taken
+  one after another, in the order they were requested.
+- **Agent changes: turns in WSL and network projects.** In a project whose files send no
+  change events (a WSL folder, a network share) a message typed while Claude Code was
+  working no longer merges two turns: the end of the turn — with the search for the files
+  it changed — is now taken before the next prompt's checkpoint, which waits for it, so each
+  turn lists only its own files.
+- **Backwards main selection survives.** After a command that sets several selections
+  (change case, undo selection, ...) a main selection made right to left no longer turns into
+  an empty caret on Windows.
+- **Multi-range edits.** Toggle comment no longer unifies the line endings of a file that
+  has mixed ones; toggle block comment and change case no longer garble the text when
+  several carets are on the same line / in the same word.
+- **Line numbers no longer drift on form feeds and Unicode line separators.** The
+  Markdown outline, review-comment placement (the commented line and the line count a
+  suggestion is applied against) and the `# board:` comment of a MicroPython file split
+  text with `str.splitlines()`, which also breaks on form feed, vertical tab, `\x1c`-`\x1e`,
+  NEL, U+2028 and U+2029; the editor counts only LF, CRLF and CR. A file holding such a
+  character now gets the same line numbers everywhere (`core/lines.py`).
+- **Status bar fields keep their widths when the message field is not the first one.**
+  The layout read the first field's width as the message field's: with the fields
+  reordered in the source (the branch in front, for example) every other field was
+  squeezed to its minimum however wide the window was. The message field is now found
+  by its variable width, wherever it stands. The built-in layout is unchanged.
+
 ## [0.8.1] - 2026-12-08
 
 ### Added

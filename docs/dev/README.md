@@ -197,6 +197,9 @@ Agent changes review (checkpoints before an AI agent changes files, pre-images t
 history, git facts, the review model, accept / revert, the signed checkpoint files; the UI
 follows): [agent-changes](agent-changes.md).
 
+Review assist (per-hunk annotations of the diff tab from providers: the model, the provider
+contract, the page channel): [review-assist](review-assist.md).
+
 Settings, themes and syntaxes (adding a setting, a theme, a syntax; the settings import):
 [settings-themes](settings-themes.md).
 

@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import math
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -73,11 +74,29 @@ ALSO_TYPES: Mapping[str, tuple[str, ...]] = {
 _CHOICES: Mapping[str, tuple[str | bool, ...]] = {
     "claude.enabled": ("auto", True, False),
     "diff.layout": ("unified", "split"),
+    "review.default_grouping": ("file", "risk"),
 }
+# Settings that take a whole number from 0 up (0 = off): a negative, fractional or absurd
+# value is read as "off" (``core.agent_turns.parse_limit``).
+_WHOLE_NUMBERS = frozenset({"review.turn_warn_lines", "review.turn_warn_files"})
+_WHOLE_MAX = 10**9
 # Top-level keys of .untitled/project.json that are project config, not settings.
 PROJECT_KEYS = frozenset(
-    {"name", "exclude", "python", "lsp", "micropython", "docker", "terminal", "settings", "syntax"}
+    {
+        "name",
+        "exclude",
+        "python",
+        "lsp",
+        "micropython",
+        "docker",
+        "terminal",
+        "review",
+        "settings",
+        "syntax",
+    }
 )
+#: the lists of project.json's ``"review"`` object (``core.review.risk.RULE_KEYS``)
+REVIEW_RULE_KEYS = ("critical_paths", "sensitive_calls", "test_paths")
 _MAX_MOVES = 3  # "a → b" pairs listed in one message
 UNTRUSTED_HINT = (
     "this folder is not trusted and the setting chooses a program to run — "
@@ -438,6 +457,23 @@ class _Checker:
             return
         if path == ("theme",) and isinstance(value, str):
             self.theme(v, value, shown)
+        if ".".join(path) in _WHOLE_NUMBERS and isinstance(value, int | float):
+            whole = (
+                not isinstance(value, bool)
+                and math.isfinite(value)
+                and value == int(value)
+                and 0 <= value <= _WHOLE_MAX
+            )
+            if not whole:
+                self.report(
+                    f"{_fmt(shown)} should be a whole number from 0 to {_WHOLE_MAX} "
+                    f"(0 = off), not {json.dumps(value)}; it is read as off",
+                    shown,
+                    v.start,
+                    v.end,
+                    code="type",
+                )
+                return
         choices = _CHOICES.get(".".join(path))
         if choices is not None and not any(type(value) is type(c) and value == c for c in choices):
             listed = [json.dumps(c) for c in choices]
@@ -691,6 +727,47 @@ class _Checker:
             for sm in m.value.members:
                 self._machine(sm, (*path, sm.key), (*shown, sm.key))
 
+    def review_rules(self, m: Member) -> None:
+        """project.json ``"review": {"critical_paths": […], "sensitive_calls": […],
+        "test_paths": […]}``: lists of strings (the risk triage rules; they only raise)."""
+        if m.value.kind != "object":
+            self.report(
+                '"review" must be an object with the lists '
+                + ", ".join(f'"{k}"' for k in REVIEW_RULE_KEYS),
+                ("review",),
+                m.value.start,
+                m.value.end,
+                code="type",
+            )
+            return
+        for sm in m.value.members:
+            s, e = self.key_span(sm)
+            if sm.key not in REVIEW_RULE_KEYS:
+                near = difflib.get_close_matches(sm.key, REVIEW_RULE_KEYS, n=1)
+                hint = f" — did you mean `{near[0]}`?" if near else ""
+                self.report(
+                    f"`review.{sm.key}` is not read; the project rules are "
+                    + ", ".join(f"`{k}`" for k in REVIEW_RULE_KEYS)
+                    + hint,
+                    ("review", sm.key),
+                    s,
+                    e,
+                    code="unknown",
+                )
+                continue
+            v = sm.value
+            items = v.items if v.kind == "array" else []
+            if v.kind != "array" or any(
+                self.text[i.value.start : i.value.start + 1] != '"' for i in items
+            ):
+                self.report(
+                    f"`review.{sm.key}` must be a list of strings",
+                    ("review", sm.key),
+                    v.start,
+                    v.end,
+                    code="type",
+                )
+
     def project_file(self, root: Node) -> None:
         if root.kind != "object":
             return  # reported by the loader
@@ -731,6 +808,8 @@ class _Checker:
                         e,
                         code="moved",
                     )
+            elif m.key == "review":
+                self.review_rules(m)
             elif m.key not in PROJECT_KEYS and m.key in (self.schema.root.children or {}):
                 node = self.schema.root.children[m.key] if self.schema.root.children else None
                 if node is not None and node.open:

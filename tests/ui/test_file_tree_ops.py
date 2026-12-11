@@ -270,6 +270,9 @@ def test_delete_key_and_f2_target_the_selected_tree_item(u3k, answers, trash, tm
 
 
 # -- file tree: find in folder / menu -------------------------------------------------------------
+# macOS: wx.Window.FindFocus reads the key window's first responder, and a quiet window is
+# never the key window (FindFocus is None); elsewhere it works in a quiet window
+@pytest.mark.gui_focus(platforms=("darwin",))
 def test_find_in_folder_sets_where(u3k, tmp_path: Path) -> None:
     root = tmp_path / "proj"
     (root / "pkg").mkdir(parents=True)

@@ -6,7 +6,8 @@ whole files, and the scan of a project whose tree is not watched. Coroutines for
 :func:`scan_and_note` looks for files modified since the project's newest checkpoint and
 notes them (``note_changed``: queued on the store's FIFO writer, so a listing or a new
 checkpoint asked after it sees them); :func:`checkpoint_after_scan` does that first and
-then takes the checkpoint — unless a newer checkpoint (a prompt) came meanwhile.
+then takes the checkpoint, both in the project's checkpoint order (a checkpoint asked for
+meanwhile — the next prompt — comes after it).
 
 **Revert** follows the store's one call order (``docs/dev/agent-changes.md``, "Accept and
 revert"): :func:`plan_reverts` reads, right before planning, the bytes about to be
@@ -26,14 +27,17 @@ import asyncio
 import hashlib
 import logging
 import time
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 from untitled3000.core import agent_review as ar
+from untitled3000.core import agent_turns as at
 from untitled3000.core import history_ui
 from untitled3000.core.agent_changes import (
+    REASON_RANGE,
     REASON_STALE,
     UNHASHED,
     Change,
@@ -57,6 +61,19 @@ log = logging.getLogger(__name__)
 
 #: files whose +/- lines are counted per listing (the rest show no counts)
 COUNT_FILES = 200
+#: files counted / triaged at the same time, and loaded by one ``store.prefetch`` call
+PARALLEL = 8
+PREFETCH_CHUNK = 50
+#: seconds between two page updates while counts come in (not one per file)
+BATCH_S = 0.3
+#: line counts kept (``CountCache``)
+CACHE_SIZE = 4096
+#: seconds the scan before a checkpoint is awaited at most (``checkpoint_after_scan``): the
+#: project's next checkpoint — a prompt sent right after ``Stop`` — waits for it. The scan's
+#: own bounds (``services/agent_changes/scan.py``) are a few seconds normally; only a
+#: ``find`` and the ignore filter that both run to their limits, or a wait for another scan
+#: of the project, come near this.
+SCAN_CAP_S = 20.0
 
 
 def _read(path: Path) -> bytes | None:
@@ -81,50 +98,252 @@ def read_failed(store: Any, change: Change) -> bool:
         return False
 
 
+async def end_bytes(store: AgentChanges, change: Change) -> bytes | None:
+    """The file's content at the end of the change's range: what a checkpoint recorded for
+    a turn (``target_bytes``), else the disk now (None: absent, or unreadable for a range)."""
+    if change.target_checkpoint_id is not None:
+        return await store.target_bytes(change)
+    return await read(Path(change.path))
+
+
+#: ``(+/- line counts or None, ar.before_missing)`` of one listed change
+type Counted = tuple[tuple[int, int] | None, str]
+
+
+class CountCache:
+    """A bounded LRU of line counts. They are a pure function of the content before the
+    change, the content at its end and the fallback encoding, so the key is the two
+    digests (``Change.pre_image`` / ``current_digest`` or the range's ``target``) and the
+    fallback: a listing after a note reads only the files that changed. Used from the
+    runtime's loop only. A change without a known digest on either side (missing, or
+    :data:`UNHASHED`) has no key: it is never looked up or stored."""
+
+    def __init__(self, size: int = CACHE_SIZE) -> None:
+        self.size = size
+        self._items: OrderedDict[tuple[str, str, str], tuple[int, int]] = OrderedDict()
+
+    @staticmethod
+    def key(change: Change, fallback: str) -> tuple[str, str, str] | None:
+        pre = change.pre_image
+        before = "-" if pre.exists is False else pre.digest
+        if change.target is not None:
+            end = "-" if change.target.exists is False else change.target.digest
+        elif change.current_digest == UNHASHED:
+            end = None
+        elif change.current_digest is None:
+            end = "-" if change.kind == "deleted" else None
+        else:
+            end = change.current_digest
+        if before is None or end is None:
+            return None
+        return before, end, fallback
+
+    def get(self, change: Change, fallback: str) -> tuple[int, int] | None:
+        key = self.key(change, fallback)
+        if key is None or key not in self._items:
+            return None
+        self._items.move_to_end(key)
+        return self._items[key]
+
+    def put(self, change: Change, fallback: str, counts: tuple[int, int]) -> None:
+        key = self.key(change, fallback)
+        if key is None:
+            return
+        self._items[key] = counts
+        self._items.move_to_end(key)
+        while len(self._items) > self.size:
+            self._items.popitem(last=False)
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+
+async def prefetch(store: Any, changes: Sequence[Change]) -> None:
+    """``store.prefetch`` (loads the bytes of ``changes`` with few processes so the reads
+    that follow are fast), in chunks of :data:`PREFETCH_CHUNK`; a store without it, or one
+    that fails, is no loss: the reads then go one by one."""
+    if not callable(getattr(store, "prefetch", None)):
+        return
+    for i in range(0, len(changes), PREFETCH_CHUNK):
+        try:
+            await store.prefetch(changes[i : i + PREFETCH_CHUNK])
+        except Exception:
+            log.debug("agent changes: prefetch failed", exc_info=True)
+
+
 async def _counts(
-    store: AgentChanges, change: Change, fallback: str
-) -> tuple[tuple[int, int] | None, str]:
+    store: AgentChanges, change: Change, fallback: str, cache: CountCache | None = None
+) -> Counted:
     """``(+/- line counts or None, ar.before_missing)`` of one listed change."""
+    if cache is not None:
+        hit = cache.get(change, fallback)
+        if hit is not None:
+            return hit, ""
     before = await store.pre_image_bytes(change)
     missing = ar.before_missing(change, before, read_failed=read_failed(store, change))
     if missing:
         return None, missing  # nothing to count against
-    now = await read(Path(change.path))
+    now = await end_bytes(store, change)
+    if now is None and change.target is not None and change.target.exists is not False:
+        return None, ""  # the end of a range is recorded but cannot be read now: no counts
     if max(len(before or b""), len(now or b"")) > ar.COUNT_MAX_BYTES:
         return None, ""
 
-    def count() -> tuple[int, int]:
+    def count() -> tuple[tuple[int, int], bool]:
         fmt = ar.text_format(now, before, fallback)
         old = None if before is None else ar.decode(before, fmt)
         new = None if now is None else ar.decode(now, fmt)
-        return ar.line_counts(from_texts(old, new))
+        # the file read now is the one that was listed (its digest): else it changed since
+        # and the numbers do not belong to the key
+        same = change.target is not None or (
+            (None if now is None else hashlib.sha256(now).hexdigest()) == change.current_digest
+        )
+        return ar.line_counts(from_texts(old, new)), same
 
-    return await asyncio.to_thread(count), ""
+    counts, same = await asyncio.to_thread(count)
+    if cache is not None and same:
+        cache.put(change, fallback, counts)
+    return counts, ""
 
 
-async def list_rows(
-    store: AgentChanges, root: Path, chosen: str | None, fallback: str
+async def count_changes(
+    store: AgentChanges,
+    changes: Sequence[Change],
+    fallback: str,
+    cache: CountCache | None = None,
+    *,
+    on_batch: Callable[[list[tuple[Change, Counted]]], None] | None = None,
+    parallel: int | None = None,
+    interval: float | None = None,
+    clock: Callable[[], float] = time.monotonic,
+) -> list[Counted]:
+    """:func:`_counts` of every change, at most ``parallel`` at a time, the bytes prefetched
+    in chunks. What the cache has costs nothing. ``on_batch(done)`` (called on the loop,
+    not per file: at most once per ``interval`` seconds, and at the end) gets the changes
+    counted since its last call; the cached ones are not in it. A change whose count fails
+    has no counts (and is not said to be missing its pre-image)."""
+    parallel = PARALLEL if parallel is None else parallel
+    interval = BATCH_S if interval is None else interval
+    out: list[Counted | None] = [None] * len(changes)
+    todo: list[int] = []
+    for i, change in enumerate(changes):
+        hit = cache.get(change, fallback) if cache is not None else None
+        if hit is not None:
+            out[i] = (hit, "")
+        else:
+            todo.append(i)
+    batch: list[tuple[Change, Counted]] = []
+    last = clock()
+
+    def flush(*, force: bool = False) -> None:
+        nonlocal batch, last
+        if batch and on_batch is not None and (force or clock() - last >= interval):
+            sent, batch = batch, []
+            last = clock()
+            on_batch(sent)
+
+    sem = asyncio.Semaphore(max(1, parallel))
+
+    async def one(i: int) -> None:
+        async with sem:
+            try:
+                got = await _counts(store, changes[i], fallback, cache)
+            except Exception:
+                log.debug("agent changes: no line counts for %s", changes[i].path, exc_info=True)
+                got = (None, "")
+        out[i] = got
+        batch.append((changes[i], got))
+        flush()
+
+    for k in range(0, len(todo), PREFETCH_CHUNK):
+        chunk = todo[k : k + PREFETCH_CHUNK]
+        await prefetch(store, [changes[i] for i in chunk])
+        await asyncio.gather(*(one(i) for i in chunk))
+    flush(force=True)
+    return [o if o is not None else (None, "") for o in out]
+
+
+async def list_changes(
+    store: AgentChanges,
+    root: Path,
+    chosen: str | None,
+    turn: str | None = None,
+    *,
+    fallback: str = "",
+    cache: CountCache | None = None,
 ) -> tuple[list[Checkpoint], ChangeSet | None, list[ar.FileRow]]:
     """The project's checkpoints (newest first), the changes since ``chosen`` (else
     ``ar.default_checkpoint``: the first prompt of the newest agent session) and the pane's
-    rows. The
-    first :data:`COUNT_FILES` rows get +/- counts and say when the content before the
-    change cannot be read (``ar.before_missing``: no revert)."""
+    rows — at once, without reading any file's content. ``turn`` (``"last"`` or a turn's
+    start id, ``core.agent_turns``): the changes of that turn instead — between its two
+    checkpoints; a turn that is gone lists since ``chosen`` / the default. A row of the
+    first :data:`COUNT_FILES` files has no counts yet and is ``pending`` (``ar.FileRow``)
+    unless the cache knows them; :func:`count_changes` gives the rest."""
     cps = await store.checkpoints(root)
-    cp = next((c for c in cps if c.id == chosen), ar.default_checkpoint(cps))
+    picked = at.pick(at.pair_turns(cps), turn) if turn else None
+    cp = picked.start if picked is not None else None
+    cp = cp or next((c for c in cps if c.id == chosen), ar.default_checkpoint(cps))
     if cp is None:
         return cps, None, []
-    cs = await store.changes(cp)
+    cs = (
+        await store.changes(cp, until=picked.end) if picked is not None else await store.changes(cp)
+    )
     rows: list[ar.FileRow] = []
     for i, change in enumerate(cs.changes):
-        counts, missing = None, ""
-        if i < COUNT_FILES:
-            try:
-                counts, missing = await _counts(store, change, fallback)
-            except Exception:
-                log.debug("agent changes: no line counts for %s", change.path, exc_info=True)
-        rows.append(ar.row_for(change, str(root), counts, missing))
+        counts = cache.get(change, fallback) if cache is not None and i < COUNT_FILES else None
+        pending = i < COUNT_FILES and counts is None
+        rows.append(ar.row_for(change, str(root), counts, pending=pending))
     return cps, cs, rows
+
+
+def counted_row(change: Change, root: str, counted: Counted) -> ar.FileRow:
+    """The row of ``change`` once its counts (and ``before_missing``) are known."""
+    return ar.row_for(change, root, counted[0], counted[1])
+
+
+async def list_rows(
+    store: AgentChanges,
+    root: Path,
+    chosen: str | None,
+    fallback: str,
+    turn: str | None = None,
+    cache: CountCache | None = None,
+) -> tuple[list[Checkpoint], ChangeSet | None, list[ar.FileRow]]:
+    """:func:`list_changes` with every row counted (the first :data:`COUNT_FILES` rows get
+    +/- counts and say when the content before the change cannot be read:
+    ``ar.before_missing``, no revert)."""
+    cps, cs, rows = await list_changes(store, root, chosen, turn, fallback=fallback, cache=cache)
+    if cs is None:
+        return cps, cs, rows
+    todo = [i for i, r in enumerate(rows) if r.pending]
+    got = await count_changes(store, [cs.changes[i] for i in todo], fallback, cache)
+    for i, counted in zip(todo, got, strict=True):
+        rows[i] = counted_row(cs.changes[i], str(root), counted)
+    return cps, cs, rows
+
+
+async def turn_stats(
+    store: AgentChanges,
+    root: Path,
+    which: str | None,
+    fallback: str,
+    cache: CountCache | None = None,
+) -> tuple[at.Turn | None, at.TurnStats | None]:
+    """What a turn changed (``which``: ``"last"`` or a turn's start id): its files and the
+    +/- lines of the first :data:`COUNT_FILES` of them. ``(None, None)``: no such turn."""
+    turn = at.pick(at.pair_turns(await store.checkpoints(root)), which or "last")
+    if turn is None:
+        return None, None
+    cs = await store.changes(turn.start, until=turn.end)
+    got = await count_changes(store, cs.changes[:COUNT_FILES], fallback, cache)
+    added = removed = 0
+    uncounted = len(cs.changes) - len(got)
+    for counts, _missing in got:
+        if counts is None:
+            uncounted += 1
+        else:
+            added, removed = added + counts[0], removed + counts[1]
+    return turn, at.TurnStats(len(cs.changes), added, removed, uncounted, cs.truncated)
 
 
 # -- the scan of an unwatched project ---------------------------------------------------------
@@ -170,27 +389,59 @@ async def checkpoint_after_scan(
     label: str = "",
     origin: Origin = "turn_end",
     session: str = "",
-) -> tuple[Checkpoint | None, ScanOutcome]:
-    """:func:`scan_and_note`, then a new checkpoint: the notes are queued first, so they
-    belong to the checkpoint that was the newest (the store applies them in order). When
-    another checkpoint (a prompt) was taken during the scan, none is taken: it would fall
-    in the middle of the next turn."""
-    try:
-        outcome = await scan_and_note(store, root, scan)
-    except Exception:
-        log.exception("agent changes: the scan before a checkpoint failed")
-        outcome = ScanOutcome(None, complete=False)
-    if outcome.checkpoint_id is not None:
-        cps = await store.checkpoints(root)
-        if cps and cps[0].id != outcome.checkpoint_id:
+) -> tuple[Checkpoint, ScanOutcome]:
+    """:func:`scan_and_note`, then a new checkpoint — one unit in the project's checkpoint
+    order (``new_checkpoint(before=…)``): its place is fixed when this is called, so a
+    checkpoint asked for during the scan (the next prompt, sent right after ``Stop``) waits
+    for it and comes after it. The newest checkpoint stays the newest during the scan, the
+    notes are queued first, so they belong to the range ending at the new checkpoint (the
+    store applies them in order). The scan is awaited at most :data:`SCAN_CAP_S`; a scan
+    that fails or is cut still gives the checkpoint (the outcome says it is incomplete).
+
+    A ``prompt`` asked for while another checkpoint of the project is still being taken
+    (the prompt Claude Code sends right after ``Stop``: the turn end scans and captures)
+    does not scan: that one is published right before it, so the scan would only cover the
+    moment between the two — and the prompt's answer, which Claude Code waits for, would
+    wait for a second scan."""
+    outcome = ScanOutcome(None)
+    follows = origin == "prompt" and store.checkpoint_pending(root)
+
+    async def scan_first() -> None:
+        nonlocal outcome
+        if follows:
             log.info(
-                "agent changes: no %s checkpoint: %s was taken during the scan",
-                origin,
-                cps[0].id,
+                "agent changes: no scan before the prompt checkpoint: it follows one that"
+                " was being taken"
             )
-            return None, outcome
-    cp = await store.new_checkpoint(root, label=label, origin=origin, session=session)
+            return
+        cap = asyncio.timeout(SCAN_CAP_S)
+        try:
+            async with cap:
+                outcome = await scan_and_note(store, root, scan)
+        except Exception:
+            if cap.expired():
+                log.warning(
+                    "agent changes: the scan before a %s checkpoint took over %g s: cut",
+                    origin,
+                    SCAN_CAP_S,
+                )
+            else:
+                log.exception("agent changes: the scan before a checkpoint failed")
+            outcome = await _cut(store, root)
+
+    cp = await store.new_checkpoint(
+        root, label=label, origin=origin, session=session, before=scan_first
+    )
     return cp, outcome
+
+
+async def _cut(store: AgentChanges, root: Path) -> ScanOutcome:
+    """The outcome of a scan that did not end: incomplete, for the newest checkpoint."""
+    try:
+        cps = await store.checkpoints(root)
+    except Exception:
+        cps = []
+    return ScanOutcome(cps[0].id if cps else None, complete=False)
 
 
 # -- accept ----------------------------------------------------------------------------------
@@ -202,6 +453,9 @@ async def accept_files(
     Returns the failures ``(path, why)``."""
     failed: list[tuple[str, str]] = []
     for c in changes:
+        if c.ranged:  # a range is read-only: its baseline is not the file's to accept into
+            failed.append((c.path, REASON_RANGE))
+            continue
         now = await read(Path(c.path))
         digest = None if now is None else hashlib.sha256(now).hexdigest()
         if c.current_digest != UNHASHED and digest != c.current_digest:
@@ -238,6 +492,7 @@ async def plan_reverts(
     ``checkpoint``: the one the targets' changes were listed since (None: a tab with
     unsaved edits is not planned again, its plan stays ``none``)."""
     out: list[Planned] = []
+    await prefetch(store, [t.change for t in targets])
     for t in targets:
         current: bytes | None
         if t.buffer is not None:
@@ -270,7 +525,8 @@ async def _plan_for_tab(
     the tab is what a revert replaces (one undo step, nothing is lost). So the file is
     listed again with ``current`` as its content, as its diff tab does: no change left =
     the tab already has the checkpoint's text (only saving it is missing)."""
-    cs = await store.changes(checkpoint, current={Path(target.change.path): current})
+    file = Path(target.change.path)
+    cs = await store.changes(checkpoint, current={file: current}, paths=[file])
     key = path_key(target.change.path)
     fresh = next((c for c in cs.changes if path_key(c.path) == key), None)
     if fresh is None:

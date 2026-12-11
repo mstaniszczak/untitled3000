@@ -15,6 +15,7 @@ from untitled3000.services.lsp import servers as servers_mod
 from untitled3000.services.lsp import types as T
 from untitled3000.services.lsp.convert import PositionMapper, UriCollector
 from untitled3000.services.lsp.globs import glob_match
+from untitled3000.services.lsp.manager import missing_message
 from untitled3000.services.lsp.servers import (
     ServerSpec,
     apply_clangd_options,
@@ -23,10 +24,13 @@ from untitled3000.services.lsp.servers import (
     effective_settings,
     find_venv,
     is_clangd,
+    is_tsc,
     lookup_section,
     merge_overlay,
+    parse_tsc_version,
     resolve_command,
     specs_from_settings,
+    tsc_too_old,
     venv_python,
     wire_language_id,
 )
@@ -135,6 +139,68 @@ def test_resolve_command_prefers_the_project_venv(tmp_path: Path) -> None:
     assert Path(found[0]).parent == bin_dir and found[1:] == ["--stdio"]
     assert find_venv(tmp_path) == tmp_path / ".venv"
     assert venv_python(tmp_path) is not None
+
+
+def _fake_node_bin(root: Path, name: str = "tsc") -> Path:
+    """What npm leaves: ``node_modules/.bin/tsc`` (a shell script) and, on Windows,
+    ``tsc.cmd``."""
+    bin_dir = root / "node_modules" / ".bin"
+    bin_dir.mkdir(parents=True)
+    (bin_dir / name).write_bytes(b"")
+    if IS_WINDOWS:
+        (bin_dir / f"{name}.cmd").write_bytes(b"")
+        (bin_dir / f"{name}.ps1").write_bytes(b"")
+    else:
+        (bin_dir / name).chmod(0o755)
+    return bin_dir
+
+
+def test_resolve_command_finds_npm_tools_in_node_modules_bin(tmp_path: Path) -> None:
+    bin_dir = _fake_node_bin(tmp_path)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / ("tsc.exe" if IS_WINDOWS else "tsc")).write_bytes(b"")
+    if not IS_WINDOWS:
+        (elsewhere / "tsc").chmod(0o755)
+    argv = ["tsc", "--lsp", "--stdio"]
+    found = resolve_command(argv, tmp_path, search_path=str(elsewhere), trusted=True)
+    assert found is not None and Path(found[0]).parent == bin_dir  # before PATH
+    assert Path(found[0]).name.lower() == ("tsc.cmd" if IS_WINDOWS else "tsc")  # PATHEXT: the .cmd
+    assert found[1:] == ["--lsp", "--stdio"]
+    # an untrusted folder's node_modules is never searched: PATH only
+    found = resolve_command(argv, tmp_path, search_path=str(elsewhere))
+    assert found is not None and Path(found[0]).parent == elsewhere
+    assert resolve_command(argv, tmp_path, search_path=str(tmp_path / "none")) is None
+
+
+def test_venv_comes_before_node_modules_bin(tmp_path: Path) -> None:
+    venv_bin = _fake_venv(tmp_path)
+    _fake_node_bin(tmp_path, "my-ls")
+    found = resolve_command(["my-ls"], tmp_path, search_path=str(tmp_path / "none"), trusted=True)
+    assert found is not None and Path(found[0]).parent == venv_bin
+
+
+def test_tsc_helpers() -> None:
+    assert is_tsc(["tsc", "--lsp", "--stdio"])
+    assert is_tsc(["C:/p/node_modules/.bin/TSC.CMD", "--lsp"])
+    assert not is_tsc(["tsc"]) and not is_tsc(["typescript-language-server", "--stdio"])
+    assert not is_tsc([])
+    assert parse_tsc_version("Version 7.0.2\n") == (7, 0, 2)
+    assert parse_tsc_version("6.0.3") == (6, 0, 3)
+    assert parse_tsc_version("Version 7.1.0-dev.20261201") == (7, 1, 0)
+    assert parse_tsc_version("garbage") is None
+    assert tsc_too_old((6, 9, 9)) and not tsc_too_old((7, 0, 0)) and not tsc_too_old((8, 0))
+    assert not tsc_too_old(None)  # unreadable: tried anyway
+
+
+def test_missing_message_gives_an_npm_hint_for_npm_tools() -> None:
+    msg = missing_message("typescript", "tsc")
+    assert "npm install --save-dev typescript" in msg and "uv tool" not in msg
+    assert "lsp.servers.typescript.command" in msg
+    assert "npm install --save-dev typescript-language-server" in missing_message(
+        "x", "typescript-language-server.cmd"
+    )
+    assert "uv tool install ruff" in missing_message("ruff", "ruff")
 
 
 def test_untrusted_folder_venv_and_relative_commands_are_not_used(tmp_path: Path) -> None:
@@ -478,10 +544,12 @@ def test_default_settings_define_basedpyright_ruff_and_clangd() -> None:
         ("basedpyright", ("basedpyright-langserver", "--stdio")),
         ("ruff", ("ruff", "server")),
         ("clangd", ("clangd",)),
+        ("typescript", ("tsc", "--lsp", "--stdio")),
     ]
     assert specs[1].disabled_features == frozenset({"hover"})
     assert all(s.handles("python") for s in specs[:2])
     assert specs[2].handles("cpp") and not specs[2].handles("python")
+    assert specs[3].handles("javascript") and not specs[3].handles("python")
     # with the lsp.clangd section applied (what the hub does)
     specs = specs_from_settings(
         settings.get("lsp.servers"), clangd=settings.get("lsp.clangd") or {}
@@ -605,6 +673,26 @@ def test_wire_language_id() -> None:
     assert wire_language_id("python", "file:///p/a.c") == "python"
 
 
+@pytest.mark.parametrize(
+    ("name", "wire"),
+    [
+        ("a.ts", "typescript"),
+        ("a.MTS", "typescript"),
+        ("a.cts", "typescript"),
+        ("a.tsx", "typescriptreact"),
+        ("a.jsx", "javascriptreact"),
+        ("a.js", "javascript"),
+        ("a.mjs", "javascript"),
+        ("a.cjs", "javascript"),
+        ("a.min.JS", "javascript"),
+        ("a.json5", "javascript"),  # not a known extension: the syntax id is kept
+        ("Makefile", "javascript"),
+    ],
+)
+def test_wire_language_id_of_the_javascript_family(name: str, wire: str) -> None:
+    assert wire_language_id("javascript", f"file:///p/{name}") == wire
+
+
 def test_switch_source_header_is_a_valid_disabled_feature(caplog: pytest.LogCaptureFixture) -> None:
     raw = {
         "c": {
@@ -646,3 +734,22 @@ def test_closed_file_lines_are_cached_until_the_file_changes(tmp_path: Path) -> 
     again = M.file_lines(f)
     assert again is not first and again is not None and again[0] == "changed = True"
     assert M.file_lines(tmp_path / "missing.py") is None
+
+
+def test_languages_match_the_syntax_id_or_the_wire_id() -> None:
+    ts = "file:///p/a.ts"
+    tsx, jsx, js = "file:///p/a.tsx", "file:///p/a.jsx", "file:///p/a.js"
+    everything = ServerSpec("s", ("x",), ("javascript",))  # today's entries keep working
+    assert all(everything.handles("javascript", u) for u in (ts, tsx, jsx, js))
+    assert everything.handles("javascript")  # without a file: by the syntax
+    only_ts = ServerSpec("s", ("x",), ("typescript",))
+    assert only_ts.handles("javascript", ts) and only_ts.handles("javascript", "file:///p/a.MTS")
+    assert not only_ts.handles("javascript", tsx) and not only_ts.handles("javascript", js)
+    assert not only_ts.handles("javascript")  # a syntax alone says nothing about the file
+    assert only_ts.syntax_ids == {"typescript", "javascript"}
+    react = ServerSpec("s", ("x",), ("typescriptreact", "javascriptreact"))
+    assert react.handles("javascript", tsx) and react.handles("javascript", jsx)
+    assert not react.handles("javascript", ts) and not react.handles("python", ts)
+    assert not ServerSpec("s", ("x",), ("typescript",), enabled=False).handles("javascript", ts)
+    c_only = ServerSpec("s", ("x",), ("c",))
+    assert c_only.handles("cpp", "file:///p/a.c") and not c_only.handles("cpp", "file:///p/a.cpp")

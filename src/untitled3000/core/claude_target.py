@@ -95,7 +95,17 @@ from pathlib import Path
 from typing import Any, Literal, Protocol
 
 from untitled3000.core.disposable import Disposable
-from untitled3000.core.paths import normalize_path, path_key, rel_under, wsl_parts, wsl_path
+
+# PathMapper / PathNotMappable moved to core.paths; re-exported here until 0.10.0.
+from untitled3000.core.paths import (
+    PathMapper,
+    PathNotMappable,  # noqa: F401
+    normalize_host_path,
+    path_key,
+    rel_under,
+    wsl_parts,
+    wsl_path,
+)
 from untitled3000.core.wsl import WSL_EXE_ENV
 from untitled3000.platform import IS_WINDOWS
 
@@ -139,121 +149,6 @@ AUTH_HEADER = "x-claude-code-ide-authorization"
 WS_SUBPROTOCOL = "mcp"
 
 
-class PathNotMappable(ValueError):
-    """A path that has no counterpart on the other side (another distribution, a network
-    share inside a WSL target, a relative path without a working directory …)."""
-
-
-# == paths ===================================================================================
-@dataclass(frozen=True, slots=True)
-class PathMapper:
-    r"""Translates paths between the editor (host) and the ``claude`` process (target).
-
-    ``distro=None`` is the identity mapper (Windows, Linux and macOS targets: ``claude``
-    sees the same file system as the editor; paths are only normalised). For a WSL target:
-
-    * ``to_target``: ``\\wsl.localhost\<distro>\home\me\p`` and ``\\wsl$\<distro>\…`` (any
-      slash, ``\\?\UNC\`` prefix, any host case) → ``/home/me/p``; a Windows drive path
-      ``C:\Work\x`` → ``/mnt/c/Work/x`` (WSL's automount; ``mount_root`` when
-      ``/etc/wsl.conf`` moves it); another distribution, a network share or a drive path
-      whose ``..`` climbs above the drive's root (``C:\..\etc``) →
-      :class:`PathNotMappable`.
-    * ``to_host``: ``/home/me/p`` → ``\\wsl.localhost\<distro>\home\me\p`` (canonical form);
-      ``/mnt/c/Work/x`` → ``C:\Work\x``; relative paths are taken relative to ``cwd``.
-      A path that already is a host path is accepted as well — a ``claude`` in WSL sends
-      ``openDiff`` paths as Windows paths for a ``runningInWindows`` lock: a UNC path of
-      this distribution (any spelling) → canonical UNC, another distribution →
-      :class:`PathNotMappable`, ``C:\…`` → normalised.
-
-    ``..`` is resolved lexically and never climbs above ``/``. Pure string work — no file
-    system access, safe on the GUI thread.
-    """
-
-    distro: str | None = None
-    mount_root: str = "/mnt"
-
-    @property
-    def identity(self) -> bool:
-        return self.distro is None
-
-    def to_target(self, path: str | os.PathLike[str]) -> str:
-        """The path as ``claude`` must see it (protocol messages, lock file)."""
-        s = os.fspath(path)
-        if self.distro is None:
-            return str(_normalize(s))
-        parts = wsl_parts(s)
-        if parts is not None:
-            if parts[0].casefold() != self.distro.casefold():
-                raise PathNotMappable(f"{s} is in WSL distribution {parts[0]}, not {self.distro}")
-            return parts[1]
-        drive = _drive_path(s)
-        if drive is None:
-            raise PathNotMappable(f"{s} is not reachable from WSL distribution {self.distro}")
-        letter, rest = drive
-        rest = posixpath.normpath(rest) if rest else "."
-        if rest == ".." or rest.startswith("../"):  # C:\..\etc would become /etc
-            raise PathNotMappable(f"{s} leaves the root of drive {letter.upper()}:")
-        root = self.mount_root.strip("/")
-        return posixpath.normpath(f"/{root}/{letter.lower()}/{rest}".replace("//", "/"))
-
-    def to_host(self, path: str, *, cwd: str | None = None) -> Path:
-        """The editor's path of a path ``claude`` sent (relative ones against ``cwd``, a
-        target path)."""
-        if self.distro is None:
-            if not _is_absolute_host(path):
-                if cwd is None:
-                    raise PathNotMappable(f"relative path {path!r} without a working directory")
-                path = os.path.join(cwd, path)
-            return _normalize(path)
-        parts = wsl_parts(path)
-        if parts is not None:
-            if parts[0].casefold() != self.distro.casefold():
-                raise PathNotMappable(
-                    f"{path} is in WSL distribution {parts[0]}, not {self.distro}"
-                )
-            return wsl_path(self.distro, parts[1])
-        drive = _drive_path(path)
-        if drive is not None:
-            letter, rest = drive
-            return Path(
-                f"{letter.upper()}:\\" + posixpath.normpath("/" + rest)[1:].replace("/", "\\")
-            )
-        p = path.replace("\\", "/")
-        if not p.startswith("/"):
-            if cwd is None:
-                raise PathNotMappable(f"relative path {path!r} without a working directory")
-            p = posixpath.join(cwd, p)
-        p = posixpath.normpath("/" + p.lstrip("/"))
-        root = posixpath.normpath("/" + self.mount_root.strip("/"))
-        prefix = root.rstrip("/") + "/"
-        if p.startswith(prefix):
-            first, _, rest = p[len(prefix) :].partition("/")
-            if len(first) == 1 and first.isalpha():
-                return Path(f"{first.upper()}:\\" + rest.replace("/", "\\"))
-        return wsl_path(self.distro, p)
-
-
-def _normalize(path: str) -> Path:
-    # like core.paths.normalize_path, but WSL paths get their canonical spelling on any OS
-    parts = wsl_parts(path)
-    return wsl_path(*parts) if parts is not None else normalize_path(path)
-
-
-def _drive_path(s: str) -> tuple[str, str] | None:
-    r"""``("C", "Work/x")`` for ``C:\Work\x`` / ``C:/Work/x`` / ``\\?\C:\Work\x``."""
-    t = s.replace("/", "\\")
-    if t[:4] == "\\\\?\\":
-        t = t[4:]
-    drive, rest = ntpath.splitdrive(t)
-    if len(drive) != 2 or drive[1] != ":" or not drive[0].isalpha():
-        return None
-    return drive[0], rest.replace("\\", "/").strip("/")
-
-
-def _is_absolute_host(path: str) -> bool:
-    return os.path.isabs(path) or wsl_parts(path) is not None or _drive_path(path) is not None
-
-
 # == the target ==============================================================================
 @dataclass(frozen=True, slots=True)
 class BridgeEndpoint:
@@ -269,6 +164,11 @@ class BridgeEndpoint:
     #: no hooks for this launch (``agent_changes.cli_hooks`` off)
     hooks_port: int | None = None
     hooks_token: str = field(default="", repr=False)
+    #: what the listener serves: the hook events (``agent_changes.cli_hooks``) and / or the
+    #: MCP endpoint of the agent's review guide (``review.agent_guide``); ``claude`` gets the
+    #: flags of what is on (``core.claude_hooks.claude_argv``)
+    hooks_events: bool = True
+    guide: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -358,8 +258,8 @@ def make_target(
     ``kind="wsl"`` with ``distro`` runs a Windows-drive project inside that distribution
     (cwd via ``/mnt/<drive>``). Inconsistent combinations raise :class:`ValueError`.
     """
-    root = _normalize(os.fspath(project_root))
-    where = _normalize(os.fspath(cwd)) if cwd is not None else root
+    root = normalize_host_path(os.fspath(project_root))
+    where = normalize_host_path(os.fspath(cwd)) if cwd is not None else root
     in_wsl = wsl_parts(where)
     if kind is None:
         kind = "posix" if not is_windows else "wsl" if in_wsl is not None else "windows"
@@ -447,7 +347,7 @@ class TargetRegistry:
         it ended)."""
         if root is None:
             return None
-        tid = self._active.get(path_key(_normalize(os.fspath(root))))
+        tid = self._active.get(path_key(normalize_host_path(os.fspath(root))))
         return self._targets.get(tid) if tid is not None else None
 
     def active_for(self, root: str | os.PathLike[str] | None) -> ClaudeTarget | None:
@@ -482,7 +382,7 @@ class TargetRegistry:
         """Targets of one project, oldest first."""
         if root is None:
             return []
-        key = path_key(_normalize(os.fspath(root)))
+        key = path_key(normalize_host_path(os.fspath(root)))
         return [t for t in self._targets.values() if path_key(t.project_root) == key]
 
     def on_change(

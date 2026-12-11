@@ -108,6 +108,7 @@ def client_capabilities() -> T.ClientCapabilities:
             "executeCommand": {"dynamicRegistration": False},
             "workspaceFolders": True,
             "configuration": True,
+            "diagnostics": {"refreshSupport": True},
         },
         "window": {
             "workDoneProgress": True,
@@ -183,6 +184,7 @@ def client_capabilities() -> T.ClientCapabilities:
                 "prepareSupport": True,
                 "prepareSupportDefaultBehavior": T.PrepareSupportDefaultBehavior.Identifier,
             },
+            "diagnostic": {"dynamicRegistration": False, "relatedDocumentSupport": False},
             "publishDiagnostics": {
                 "relatedInformation": True,
                 "tagSupport": {
@@ -291,6 +293,17 @@ def _offers(value: Any, flag: str | None) -> bool:
     if flag is None:
         return True
     return isinstance(value, dict) and bool(value.get(flag))
+
+
+def pulls_diagnostics(caps: Mapping[str, Any]) -> str | None:
+    """The ``identifier`` to send (possibly ``""``) when the server answers
+    ``textDocument/diagnostic`` (``diagnosticProvider``, static only: dynamic registration is
+    not offered), else None."""
+    opts = caps.get("diagnosticProvider")
+    if opts is None or opts is False:
+        return None
+    ident = opts.get("identifier") if isinstance(opts, dict) else None
+    return ident if isinstance(ident, str) else ""
 
 
 def trigger_characters(caps: T.ServerCapabilities) -> tuple[list[str], list[str]]:

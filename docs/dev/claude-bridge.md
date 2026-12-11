@@ -124,7 +124,7 @@ subagent handing back, a finished background task), `Stop` (a turn ended) and `P
   and closed with the endpoint. A listener that fails to start closes its socket and is dropped: the port is already in the launch, and a refused connection is a fast, non-blocking hook error where an open port nobody accepts on would hold every prompt for the 20 s hook timeout. Asyncio streams, one request per connection: `POST` to
   `/prompt`, `/stop`, `/pre-tool` or `/post-tool` only (`404` / `405`), `Authorization` compared with
   `secrets.compare_digest` (`401`), `Content-Length` (or chunked) required (`411`), caps
-  16 KiB header / 1 MiB body (`413`) / 10 s to send the request / 16 connections. The answer
+  16 KiB header / 1 MiB body (`413`) / 10 s to send the request / 16 connections. A refused client is drained before the close (else the reset loses the answer): for 1 s when it was authenticated, but only 0.2 s and **without holding a connection slot** when it was not (bad / missing token, refused `Host` / `Origin`, no HTTP, header over the cap), so a local process without the token cannot keep the 16 slots busy (it can still hold one while it is *sending* its header, up to the 10 s). The answer
   is always `200` with **no body** (also for a body it cannot parse): Claude Code waits for
   the answer before it works on the prompt and a body like `{"decision": "block"}` blocks it.
   Nothing raises into the loop.
@@ -178,6 +178,15 @@ subagent handing back, a finished background task), `Stop` (a turn ended) and `P
   then no events arrive and the review falls back to the gate + `TurnWatch`); old Claude
   Code versions meeting an unknown hook type; two `--settings` flags; whether `Stop` fires
   after an Esc interrupt.
+
+## The review guide endpoint
+
+The hook listener also serves an MCP endpoint (`/mcp/<terminal id>`, `mcp_http.py`) with two
+tools, `submit_review_guide` and `answer_review_question` (ask the agent about a hunk); the launch adds an inline `--mcp-config` (server `untitled3000`,
+`Authorization: Bearer ${U3K_HOOK_TOKEN}`) and `permissions.allow` in the `--settings`
+document (`claude_argv`). Protocol subset, security and the tool contract:
+[review-assist](review-assist.md#the-agents-review-guide). `--strict-mcp-config` is never
+passed.
 
 ## The protocol (`protocol.py`)
 

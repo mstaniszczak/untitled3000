@@ -30,7 +30,9 @@ def test_drag_follows_the_fraction_and_a_still_mouse_does_not_move_the_editor(u3
     y = geo.track_px // 2 + int(mm._grab)
     mm.ProcessEvent(_mouse(wx.wxEVT_MOTION, y))
     first = view.GetFirstVisibleLine()
-    assert abs(first - geo.editor_first(0.5)) <= 1
+    # y is a whole pixel (the halves of an odd track / grab are cut off): up to one pixel
+    # off the middle, and a pixel of the track is editor_span / track_px lines
+    assert abs(first - geo.editor_first(0.5)) <= geo.editor_span / geo.track_px + 1
     for _ in range(5):  # still mouse: no drift
         mm.ProcessEvent(_mouse(wx.wxEVT_MOTION, y))
     assert view.GetFirstVisibleLine() == first

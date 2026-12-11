@@ -85,7 +85,7 @@ WORDS = [
     "account",
     "billing",
     "invoice",
-    "payment",
+    "pricing",
     "order",
     "cart",
     "product",

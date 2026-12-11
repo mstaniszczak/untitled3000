@@ -11,7 +11,7 @@ import wx
 import wx.stc as stc
 
 from untitled3000.ui import minimap as minimap_mod
-from untitled3000.ui.editor import decorations, git_decor
+from untitled3000.ui.editor import decorations, git_decor, review_decor
 from untitled3000.ui.find_panel import FIND_INDICATOR
 
 SCI_MARKERSYMBOLDEFINED = 2529  # no wrapper in wxPython
@@ -31,6 +31,7 @@ def test_minimap_defines_a_look_for_every_decoration_number(u3k: Any) -> None:
         FIND_INDICATOR: stc.STC_INDIC_FULLBOX,
         decorations.INDICATORS[decorations.ERROR]: stc.STC_INDIC_COMPOSITIONTHICK,
         decorations.INDICATORS[decorations.WARNING]: stc.STC_INDIC_COMPOSITIONTHICK,
+        review_decor.INDICATOR: stc.STC_INDIC_FULLBOX,  # first line of an unreviewed hunk
     }
     for ind in range(stc.STC_INDICATOR_MAX + 1):
         want = shown_indicators.get(ind, stc.STC_INDIC_HIDDEN)

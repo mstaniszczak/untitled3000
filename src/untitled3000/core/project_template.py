@@ -129,6 +129,9 @@ def project_template(*, docker: DockerTemplate | None = None) -> str:
         "terminal profiles new terminals / Claude Code use here",
         '  // "micropython": {"sync_root": "esp32"}, // MicroPython: sync root, device root, '
         "port … for this project",
+        '  // "review": {"critical_paths": ["src/auth/**"], "sensitive_calls": ["send_email"]}, '
+        "// risk triage: files and calls that always count as sensitive (they only raise a "
+        "hunk's risk)",
     ]
     if docker is not None:
         lines += docker_section(docker)

@@ -71,6 +71,12 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 AppMutex={#AppMutexName}
 CloseApplications=yes
+#ifdef SignSetup
+; build_windows.ps1 -SignThumbprint: ISCC /Su3ksign=... (packaging\windows\sign_files.ps1) signs
+; the setup and the uninstaller it embeds
+SignTool=u3ksign
+SignedUninstaller=yes
+#endif
 RestartApplications=no
 SetupIconFile=..\icons\untitled3000.ico
 UninstallDisplayIcon={app}\{#AppExe}

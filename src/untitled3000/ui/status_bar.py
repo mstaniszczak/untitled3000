@@ -30,7 +30,9 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 # the built-in fields; subsystems add theirs after them (frame.ext.status: MicroPython board,
-# debug session …; ui/extensions.py)
+# debug session …; ui/extensions.py). The widths and the names below are one list in two
+# places: to reorder the fields move both entries. The message field is the one with -1;
+# it may stand anywhere (the layout finds it by that width)
 STATUS_FIELDS = (-1, 120, 120, 100, 120, 50, 100, 230, 160)
 (
     SB_MESSAGE,
@@ -55,6 +57,11 @@ def _syntax_name(syntax_id: str) -> str:
     return get_syntax(syntax_id).name
 
 
+#: the default style without ``wxSTB_SHOW_TIPS``: wx asserts when a tooltip is set by hand
+#: (``on_motion``) on a bar that shows the tips of its own
+BAR_STYLE = wx.STB_DEFAULT_STYLE & ~wx.STB_SHOW_TIPS
+
+
 class StatusBarController:
     """Creates the window's status bar and owns everything shown in it. ``area``: a
     floating window's editor area (the bar goes into its host); None: the main window's."""
@@ -71,14 +78,14 @@ class StatusBarController:
         self.fitted: list[int] = []  # what SetStatusWidths got
         self.refit_pending = False
         if area is None:
-            self.bar = window.CreateStatusBar(window.ext.status.count())
+            self.bar = window.CreateStatusBar(window.ext.status.count(), style=BAR_STYLE)
             window.ext.status.attach(
                 self.bar,
                 relayout=self.apply_widths,
                 run_command=lambda cid: window.run_command(cid, None, "menu"),
             )
         else:  # a floating window: the built-in fields only (the subsystems' stay in main)
-            self.bar = area.host.CreateStatusBar(len(STATUS_FIELDS))
+            self.bar = area.host.CreateStatusBar(len(STATUS_FIELDS), style=BAR_STYLE)
         self.bar.Bind(wx.EVT_LEFT_UP, self.on_click)
         self.bar.Bind(wx.EVT_MOTION, self.on_motion)
         self.bar.Bind(wx.EVT_SIZE, self.on_size)
@@ -146,7 +153,7 @@ class StatusBarController:
         self.fitted = fit_bar(
             self.widths,
             bar.GetClientSize().width,
-            lambda: bar.GetFieldRect(0).width,
+            lambda: bar.GetFieldRect(SB_MESSAGE).width,
             bar.SetStatusWidths,
             self.fitted,
         )

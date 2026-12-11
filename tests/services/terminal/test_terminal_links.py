@@ -67,9 +67,8 @@ def test_not_links() -> None:
 
 
 def test_host_paths_per_terminal_kind(tmp_path: Path) -> None:
-    from untitled3000.core.claude_target import PathMapper
     from untitled3000.core.docker import ContainerMapper, PathMapping
-    from untitled3000.core.paths import wsl_path
+    from untitled3000.core.paths import PathMapper, wsl_path
 
     # WSL: Linux paths (absolute, or relative to the terminal's folders) → UNC paths
     wsl = PathMapper("Ubuntu-22.04")
@@ -144,8 +143,8 @@ def test_network_paths_are_never_probed() -> None:
 
 
 def test_host_paths_skip_network_shares() -> None:
-    from untitled3000.core.claude_target import PathMapper
     from untitled3000.core.docker import ContainerMapper, PathMapping
+    from untitled3000.core.paths import PathMapper
 
     # a compose mapping that lands on a share (a bind mount of a network folder)
     mapper = ContainerMapper((PathMapping(r"\\evil.example\s", "/app", r"\\evil.example\s"),))
@@ -163,7 +162,7 @@ def test_host_paths_skip_network_shares() -> None:
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows paths through the identity mapper")
 def test_host_paths_skip_unc_output_on_windows(tmp_path: Path) -> None:
-    from untitled3000.core.claude_target import PathMapper
+    from untitled3000.core.paths import PathMapper
 
     for text in (r"\\evil.example\s\a.py:1", "file://evil.example/s/a.py"):
         (m,) = find_links(text)

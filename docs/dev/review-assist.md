@@ -1,0 +1,698 @@
+# Review assist (0.9.0)
+
+> **Status:** the frame is built — the model, the provider registry, the per-hunk channel of
+> the diff tab and the page's rendering. Built-in providers: the reviewed state (order 10,
+> below) and the semantic diff (order 20,
+> [below](#the-semantic-diff-provider-semantic-order-20)); the agent's review guide adds its own.
+> The message shapes, the provider contract and `review.enabled` are a contract: changes go
+> through the architect.
+
+The review assist shows things **per hunk in the DIFF tabs**: labels, a collapsed state, notes
+and the reviewed state, plus buttons on a hunk's header. Every part of it is a **provider**;
+the diff tab runs the providers for each document it shows, merges their answers and sends
+them to the page through one channel. A new part adds a provider — it does not touch
+`diff.js`, `controller.py` or the page protocol.
+
+User guide: [review-assist](../user/review-assist.md). The diff view itself:
+[diffview](diffview.md).
+
+## Layers
+
+| Module | Thread | What |
+|---|---|---|
+| `core/review/annotations.py` | any | The model: `HunkAnnotation` (+ `Badge`, `Note`, `HunkAction`), the facts a provider gets (`DiffFacts`, `HunkFacts`, `facts_of`), cleaning / caps (`clean_text`, `clean`), the merge (`combine`, `merge`), the wire form (`MergedHunk.wire`, `wire`). Pure, no wx. |
+| `services/review/providers.py` | GUI (registry) / loop (runs) | `AnnotationProvider` / `ActionProvider` protocols, `ProviderRegistry`, `run_provider` / `run_action` (timeouts, a failing provider isolated, cancellation passed through). No wx. |
+| `ui/diffview/annotations.py` | GUI | `AnnotationChannel`: one per diff tab, hangs on its `DiffController`: starts a run per document, merges, sends; routes `hunkAction`. No wx (tests drive it with a fake page / host). |
+| `ui/review_assist.py` | GUI | `install_providers(app, registry)`: where the built-in providers register. |
+| `core/semantic_diff/` | any | The semantic diff's analysis: `model` (`Options`, `Verdict`, `Move`), `python` (the `ast` analyzer), `whitespace` (the fallback), `registry` (language id → analyzer, `analyze`). Pure, no wx. |
+| `services/review/semantic.py` | loop (+ `to_thread`) | `SemanticProvider` (`semantic`, order 20): runs the analysis off the loop, caches it, turns verdicts into badges / folds. |
+| `App.review_providers` (`ui/app.py`) | GUI | The registry, made when the first diff tab asks (nothing at startup). |
+| `data/webview/diff/review.js` | page | `window.DiffReview`: annotations → escaped HTML strings (no DOM); `diff.js` places them. |
+
+## The model (`core/review/annotations.py`)
+
+```python
+@dataclass(frozen=True, slots=True)
+class HunkAnnotation:
+    hunk: int                          # index into DiffDocument.hunks (HunkFacts.index)
+    key: str | None = None             # the provider's content key of the hunk (optional)
+    badges: tuple[Badge, ...] = ()     # Badge(kind, text, tooltip="")
+    collapsed: str | None = None       # one-line summary ("cosmetic: 12 lines"); None = shown
+    notes: tuple[Note, ...] = ()       # Note(text, author="agent", outdated=False)
+    reviewed: bool | None = None       # None = no state
+    actions: tuple[HunkAction, ...] = ()  # HunkAction(id, label, tooltip="")
+```
+
+- `Badge.kind`, `HunkAction.id`, `Note.author` and provider ids are **tokens**
+  (`[a-z0-9][a-z0-9_.-]{0,47}`): they end up in CSS classes and data attributes. A badge
+  with an invalid kind becomes `info`; an action with an invalid id is dropped. A note's
+  author must be one the page knows (`AUTHORS`, review.js `AUTHORS`: `agent` → "Agent"),
+  else the note is dropped — a provider cannot sign a note as somebody else.
+- **The reviewed indicator is the page's own.** A badge whose text contains "reviewed" (any
+  case) or a check mark (U+2611, U+2705, U+2713, U+2714) is dropped (`imitates_reviewed`;
+  review.js `imitates`); badges are drawn square and dotted, never like the indicator.
+- `key`: `[A-Za-z0-9_.:+/=-]{1,128}` (a hash in hex or base64), else dropped.
+- **Untrusted text.** Every text may come from an agent. `clean_text` removes C0 / C1
+  controls (tab and newline kept in notes), invisible and direction marks (ALM U+061C,
+  U+200B–U+200F, word joiner U+2060), bidi embeddings / overrides / isolates
+  (U+202A–U+202E, U+2066–U+2069), the BOM and lone surrogates (`REMOVED`); the line and
+  paragraph separators (U+2028, U+2029) become a line break in notes and a space elsewhere;
+  whitespace is collapsed (notes keep their line breaks) and the text cut to the cap with
+  "…". Caps count **UTF-16 code units** (like JavaScript's `length`) and never split a
+  character (`cut`); review.js cleans and cuts the same way, so what the host sends passes
+  the page unchanged. Caps: badge text / action label 48, tooltips 300, summary 120, a note
+  4000, an action's status / error text 200 (`MAX_STATUS`); per hunk 6 badges, 20 notes,
+  4 actions; note text in one diff 200 000 characters (more is dropped). The page escapes
+  every text again — it never becomes HTML.
+
+**Facts** (what a provider gets, made off the GUI thread for each new document):
+
+```python
+@dataclass(frozen=True, slots=True)
+class DiffFacts:
+    path: str                  # as the source names it (git: repository-relative, "/")
+    kind: str                  # source kind: working, staged, untracked, commit, compare, pr, history, agent …
+    worktree: Path | None      # the file on disk (None: none)
+    old_text: str | None       # the two sides (None: does not exist / unknown)
+    new_text: str | None
+    hunks: tuple[HunkFacts, ...]
+    complete: bool = True      # False: hunks only (gaps)
+    ignore_whitespace: bool = False
+    others: tuple[FileTexts, ...] = ()  # other files of the same diff (path, old_text, new_text), when the source has them
+
+@dataclass(frozen=True, slots=True)
+class HunkFacts:
+    index: int                 # what HunkAnnotation.hunk names
+    header: str                # "@@ -a,b +c,d @@ …"
+    first_row: int; last_row: int
+    old_lines: tuple[int, int] | None   # first / last old line the hunk covers (context inside included)
+    new_lines: tuple[int, int] | None
+    removed: tuple[str, ...]   # "-" rows' texts in order (no EOL)
+    added: tuple[str, ...]
+    removed_at: tuple[int, ...]  # their old line numbers
+    added_at: tuple[int, ...]    # the "+" rows' new line numbers
+```
+
+**Hunk identity.** An annotation names its hunk by index of *the document its facts were
+made from*; the channel only ever shows it with that document (`version`). A provider that
+recognises hunks by content (the reviewed state: a hash of the path and the hunk's removed +
+added lines) computes the key from `HunkFacts` itself and returns it as `key`. The merged
+annotation keeps it; the page sees it (it remembers the user's *Show lines* by it) but never
+sends it back — the channel hands it to `on_action` itself (the page names only the hunk
+index, the provider and the action).
+
+**Merge** (`merge(results, hunk_count)` = `combine(clean(pid, anns, n) …)`), deterministic —
+providers in registry order:
+
+- badges, notes, actions: concatenated in provider order (and each provider's own order),
+  capped per hunk; one provider's action id counts once per hunk;
+- `collapsed`: the first provider that collapses the hunk gives the summary (an empty
+  summary becomes "collapsed"); **never collapsed unless a provider says so**;
+- `reviewed`, `key`: the first provider that gives one;
+- hunks out of range, wrong types, invalid ids: dropped; hunks left with nothing: absent.
+
+`clean` (one provider, the costly part: text cleaning) runs on the loop thread right after
+the provider answered; `combine` (cheap) on the GUI thread each time one provider's answer
+arrives.
+
+## The provider contract (`services/review/providers.py`)
+
+```python
+class AnnotationProvider(Protocol):
+    @property
+    def id(self) -> str: ...                    # a token: "reviewed", "semantic", "guide"
+    async def annotate(self, facts: DiffFacts) -> Sequence[HunkAnnotation]: ...
+
+class ActionProvider(AnnotationProvider, Protocol):   # only if it offers HunkActions
+    async def on_action(self, action: str, hunk: HunkFacts, key: str | None,
+                        facts: DiffFacts) -> str | None: ...   # status message; ValueError = refused
+
+registry.register(provider, order=…) -> Disposable   # GUI thread
+registry.changed(pid | None)                          # GUI thread: run pid (None: all) again in every open diff tab
+```
+
+- Register in `ui/review_assist.install_providers` (once, on the first diff tab) with the
+  fixed order: **10 reviewed state, 20 semantic diff, 30 the agent's review guide, 40 risk
+  triage, 50 ask the agent**.
+  Import the provider's module inside that function (the startup budget).
+- `annotate` runs on the `AsyncRuntime`'s loop thread, **never the GUI thread**, for every
+  document a diff tab shows (each refresh, *Ignore whitespace*, a theme change rebuild).
+  CPU work → `asyncio.to_thread`; I/O with the async helpers; never wx. State shared with the
+  GUI thread must be safe to read from there. Return `[]` for a diff the provider has
+  nothing to say about (filter by `facts.kind` / `facts.path` yourself).
+- Isolation: an exception, a timeout (30 s, `ANNOTATE_TIMEOUT`) or a result that is not a
+  sequence is a failure (logged; `run_provider` gives `None`): on a rerun for the same
+  document (after an action or `changed()`) the tab keeps the provider's earlier answer; on
+  a new document the provider shows nothing. Items that are not `HunkAnnotation` are dropped. Each provider runs on its own: a slow one does not hold the
+  others back.
+- **Cancellation**: `CancelledError` at an `await` when the tab closes or a newer document
+  replaces the one being annotated. Let it through (clean up in `finally`).
+- Actions: the page sends `hunkAction`; the channel checks that the provider offered that
+  action on that hunk of the shown document, calls `on_action` (loop thread, 30 s) with the
+  hunk's facts and the merged `key`, answers the page's `req`, shows the returned message
+  in the status bar, and **runs that provider's `annotate` again** for this tab. If the
+  action changes what other tabs show (a reviewed mark), call `registry.changed(pid)` on
+  the GUI thread. A provider's keyboard command (such as `review.mark_hunk`) works on the hunk at the
+  cursor of the active diff tab (`DiffController.cursor` → `core.diffview.hunk_at_row`) and
+  calls the same service function as `on_action`.
+- `review.enabled` false: no run at all (the tab rebuilds when the setting changes).
+
+## Messages
+
+Additive to the [diff view protocol](diffview.md#page---host-protocol).
+
+**Host → page**
+
+- `init` gains `annotations`: the merged list of the document, when every provider answered
+  before the init went out (the controller waits for the annotations like for the syntax
+  colours, at most `STYLE_WAIT` = 150 ms); else `[]` and the rest follows.
+- `{"op": "openFolds"}` — open every folded hunk (no reply).
+- `{"op": "annotations", "version": int, "hunks": [...]}` — the **whole** merged list of
+  document `version` (not a delta), sent when a provider answers after the init, when a
+  provider runs again (`changed`, an action) or a provider leaves. The page drops one for
+  another version.
+
+Each item of `annotations` / `hunks`:
+
+```jsonc
+{
+  "hunk": 3,                                  // index into doc.hunks of that version
+  "key": "9f2c…" | null,                      // content key (informative for the page)
+  "badges": [{"kind": "cosmetic", "text": "cosmetic", "tooltip": "Only formatting changed"}],
+  "collapsed": "cosmetic: 12 lines" | null,
+  "notes": [{"author": "agent", "text": "Why: …", "outdated": false}],
+  "reviewed": true | false | null,
+  "actions": [{"provider": "reviewed", "id": "mark", "label": "Mark reviewed", "tooltip": "…"}]
+}
+```
+
+**Page → host**
+
+- `{"op": "hunkAction", "req", "version", "hunk", "provider", "action"}` — versioned
+  (`controller.VERSIONED_OPS`: another version → `result` `ok: false`, "The diff changed —
+  try again"). Exactly one `result`; refused when the action is not offered there ("This
+  action is not offered on that hunk"), the provider is gone, or the same action on the same
+  hunk is still running.
+
+## The page (`review.js`, `diff.js`)
+
+`review.js` (classic script between `model.js` and `diff.js`, node-tested): `normalize`
+(checks every field again: tokens, caps, hunk range), `headHtml` (reviewed indicator — "✓
+Reviewed" / "Not reviewed" —, badges, the folded summary), `actsHtml` (*Show lines* /
+*Collapse* for a collapsed hunk, then the providers' action buttons, `data-a="hunk-action"
+data-h data-p data-id`), `notesHtml` (a thread-look block: the author kind's label, "local
+only", an *Outdated* badge, the text in `white-space: pre-wrap`; no reply / edit / post),
+`folded`, `openKey`. Everything goes through `DiffModel.esc` — text, `title` and data
+attributes; no DOM, no HTML sink (guard in `test_page_files.py`).
+
+`diff.js`:
+
+- `S.ann` (hunk → annotation of the shown version); a hunk whose annotation changed gets its
+  blocks re-rendered (`h:<i>`, `n:<i>` block versions).
+- The hunk bar shows `headHtml` after the header and `actsHtml` before the staging buttons.
+- Notes: a block after the hunk's last line (`type: "notes"`).
+- **Collapsed**: a collapsed hunk's lines are *folded into its header bar* — `S.hidden`
+  (line → hunk) lines are not rendered (the chunk estimate and `lineTop` leave them out);
+  the bar shows the summary and *Show lines*. The user's choice is kept per `openKey` (the
+  content key, else the header) across refreshes of the same tab, reset by a fresh init.
+  The cursor keys step over folded lines; *next / previous change* skip them; the cursor, a
+  find match (always, scrolled or not) or `reveal` landing in a folded hunk open it.
+- **Nothing acts on folded lines unseen.** A line operation (stage / unstage / discard /
+  restore lines, comment) on a selection over a folded hunk opens it and stops with a status
+  ("… press again"; `revealFoldedSelection`); the next press acts. A fold that arrives with
+  annotations (`init`, `annotations`) never hides the cursor or the selection: those hunks
+  stay open (`openFoldsAtCaret`); folding by hand moves the cursor to the nearest shown line
+  and drops a selection over the fold (`caretOffFolds`). So the hunk shortcuts (the hunk at
+  the cursor) never act on a hunk the user cannot see. Pure helpers: `review.js` `foldedIn`,
+  `nearestShown` (node-tested).
+- `diffview.stats()` adds `annotated`, `hidden`, `notes` (`threads` counts review threads
+  only).
+- CSS: `.rv` (bar part), `.rv-state` (`.ok` / `.rv-no`), `.rv-b.k-<kind>` (cosmetic /
+  moved / rename in the accent colour), `.rv-folded`, `.rv-sum`, `.rv-notes`, `.rv-text`
+  — theme variables only, both themes.
+
+## The semantic diff (provider `semantic`, order 20)
+
+User side: [review-assist](../user/review-assist.md#cosmetic-changes-renames-and-moved-code).
+Per hunk an analyzer gives at most one `Verdict` (`core/semantic_diff/model.py`):
+`cosmetic` (basis `ast` or `whitespace`), `imports` (import statements reordered), `rename`
+(`rename=(X, Y)`, `places`) or `moved` (`moves`: `Move(name, outgoing, line, path, hunk,
+context_kept)`). **The rule is strict equality, never a similarity score**: a false
+*cosmetic* hides a real change, so whatever the analyzer is not sure about gets no verdict.
+
+**Python** (`core/semantic_diff/python.py`). Both sides are parsed (`ast.parse`, CR LF / CR
+as LF, BOM dropped; the parser's warnings about the analysed code are silenced by file
+name). Each side is cut into *units* — the module and every `def` / `async def` / `class`,
+named by their path of `(kind, name, occurrence)`. A unit is its *header* (decorators,
+signature, bases) and its *elements* (body statements in a normalised form: positions
+dropped, nested definitions as placeholders, docstrings dropped only with
+`docstrings_are_cosmetic`, constants with their type; `import a, b` keeps its order, the
+names of one `from m import …` are a sorted set unless a name is bound twice or there is a
+`*`). The normalised form is a flat token tuple built iteratively (no recursion limit).
+
+- *Cosmetic*: the hunk's span (first to last changed line, the context between included;
+  for a side without lines, the elements spanning the insertion point) touches, per side,
+  its innermost unit and in every enclosing unit the element holding each line. Every
+  touched unit needs a counterpart with the same path; touched headers and the runs of
+  touched elements must be equal. So a cosmetic hunk is local: a real change elsewhere in the
+  same function does not make it non-cosmetic. Never cosmetic (nor any other verdict): added
+  / deleted files, a changed shebang or encoding line, a directive comment added / removed /
+  changed (`_DIRECTIVE`: `type:`, `noqa`, `pragma`, `pylint:`, `fmt:`, `isort:`, `mypy:`,
+  `pyright:`, `ruff:`, case-insensitive), comments that cannot be tokenized, and (with
+  `comments_are_cosmetic` false) any changed comment.
+- *Imports reordered*: a hunk that is not cosmetic but is equal once runs of consecutive
+  import statements are compared as sorted sets (`Options.import_runs`, internal; only when
+  no name is bound from two places and there is no `*`; `__future__` imports never join a
+  run). Not cosmetic: modules run in import order.
+- *Rename*: candidates from identifiers only in the removed / only in the added lines; holds
+  when, with `X` → `Y` on the old side, every definition the hunk changes is equal as a whole
+  (nested definitions too) and `Y` was not used there before. When the name is not bound
+  inside that definition (a global, builtin, attribute, keyword, annotation, decorator —
+  `_uses`), it must be a name of the file (`_global_rename`): defined in the old file
+  (definition, assignment, import alias) and `Y` in the new one, no `X` left in the new
+  file, no `Y` in the old one, not a builtin; an attribute, keyword-argument,
+  class-pattern or imported name is never a rename. Touched module-level code that uses `X`
+  follows the same rule.
+- *Moved*: definitions a hunk removes / adds whole (outermost), paired by their full
+  normalised form (name included) with one added / removed whole elsewhere in the file or
+  in `DiffFacts.others` (Python files, at most 50 files / 4 M characters; across files only
+  while comments are cosmetic). The hunk is *moved* when everything else it changes is blank
+  or comment lines. `Move.context_kept` (`_context_kept`) only when the parent scope is the
+  same, the definition is a statement of that scope's body on both sides, and none of the
+  statements it moved across (found through the old neighbour's equal statement on the new
+  side; not found or ambiguous: not kept) binds or reads its name when it runs (function and
+  lambda bodies left out). Across files never kept.
+- Fallback to the whitespace rule (indentation kept): a side that does not parse, a side over
+  `MAX_AST_CHARS` (120 000 characters, a constant: `ast.parse` holds the GIL for its whole
+  run — about 0.15 ms per 1000 characters here, so about 20 ms per side), an unknown side,
+  hunks that do not match the texts (a hunks-only document of other texts).
+
+**Whitespace rule** (`core/semantic_diff/whitespace.py`): a hunk whose removed and added
+lines have equal keys in order. "Cosmetic" folds a hunk, so the rule is strict: only
+whitespace that cannot change meaning. A key (`line_key`): the leading whitespace kept for
+every language not in `registry.INDENT_FREE` (`json`, `javascript`, `css`, `cpp`, `sql`) and,
+for those, in a file where `may_hold_multiline_literal` (a backtick, `R"`, a line with an odd
+number of unescaped quotes on either side: a string may span lines, its indentation is
+data); trailing whitespace dropped (CR / LF are never part of a line) except after a final
+`\` (continuation), as the Markdown hard break (two spaces, language `markdown`) and where
+`trailing_may_be_data` (Python with triple quotes, YAML with a `|` / `>` block, shell with
+`<<`); **inner whitespace untouched** (strings, regexes, templates, `content:` and word
+separators are indistinguishable without a lexer). JSON only (`tight`, strings cannot span
+lines): outside strings a run collapses and the spaces next to `{ } [ ] , :` drop, on a line
+without `//`, `/*`, `*/` and with balanced quotes (else the line is kept as it is). Indentation
+of YAML, Makefiles, unparsable Python is kept: a re-indentation there can change structure.
+Blank lines count as lines (adding or removing one is not cosmetic). Never for added / deleted files. `WhitespaceAnalyzer` / `whitespace_verdicts` take the
+language id for the trailing-whitespace cases.
+
+**Other files** (`DiffFacts.others`): the Agent changes diff source (`ui/diffview/agent.py`)
+of a Python file reads, after the diff is shown, the checkpoint and current texts of the
+other changed Python files of the pane's listing (`AgentDiff.listed`, set by
+`AgentReview.sync_listed`; none when the list shows another range; `OTHER_FILES` 20,
+`OTHER_BYTES` 1 MB; a file whose checkpoint content is unknown is left out). `load` returns
+`Loaded.others_later`, an async callable the channel awaits in the facts job, so the diff
+never waits for these reads. Other sources leave it empty (moves within a file only).
+
+**Adding a language** (`core/semantic_diff/registry.py`): an analyzer is an object with
+`analyze(facts, options, *, cancel=None) -> tuple[Verdict, ...]` — pure, no I/O, calling
+`model.check(cancel)` between its steps, falling back to `whitespace_verdicts` itself for
+code it cannot read, reading `facts.others` if it relates files. Register it with
+`registry.register(language_id, analyzer)` (a `Disposable`; the id is a
+`core.syntax` syntax id). Add vectors under `tests/core/semantic_diff/`, **negative ones
+first** (changes that look cosmetic and are not). Nothing of this is in the plugin API; a
+language pack may contribute one later.
+
+**The provider** (`services/review/semantic.py`): `annotate` runs `analyze` in
+`asyncio.to_thread`; a cancelled run sets a flag the analysis checks, and its result is not
+cached. The cache (`CACHE_SIZE` 64 analyses, LRU, any thread) is keyed by the path, blake2b
+digests of both sides and of the other files, a digest of the hunks (lines and line
+numbers), the options and `files.associations`. Badges: `cosmetic` (tooltip: AST or
+whitespace basis) + `collapsed` "cosmetic: N lines" (N = the hunk's rows) when
+`review.collapse_cosmetic`; `imports` "imports reordered" (never folded); `rename` "looks
+like rename X → Y (N places)" (`fit` shortens the names, never the count); `moved` "moved
+to line N" / "moved from file.py:N", or "moved (scope or order changed)" when a move did not
+keep its context. No actions, no key. Settings are read on the GUI thread (`settings_of`)
+into an immutable `SemanticSettings` the provider holds; `ui/review_assist.install_semantic`
+replaces it when `review.comments_are_cosmetic`, `review.docstrings_are_cosmetic`,
+`review.collapse_cosmetic` or `files.associations` change, then calls
+`registry.changed("semantic")`.
+
+## Risk triage (provider `risk`, order 40)
+
+User side: [review-assist](../user/review-assist.md#risk-triage). Layers:
+
+| Module | What |
+|---|---|
+| `core/review/risk.py` | The rules, pure: `classify(facts, path=, verdicts=, rules=, first_party=, default_critical=, old_side=, new_side=)` -> `Risk(hunk, kind, reasons)`; `scan_python` (one side's defs, call / import / literal events with line spans, cached by the caller), `Rules` / `rules_from`, `path_matches`, `KINDS`, `TITLES`. |
+| `core/review/triage.py` | `HunkRef`, `refs_of`, `build(refs, cap)`: the groups for the pane (class order, `MAX_LISTED` 200, "N more"). |
+| `services/review/risk.py` | `RiskProvider` (`annotate`, and `risks(facts, stop)` that the pane calls too), `ContextSource` (the project's rules from `.untitled/project.json`, cached by its mtime / size, plus first-party module names, 30 s), a digest-keyed LRU of scanned sides. |
+| `ui/agent_changes/risk.py` | `triage` (coroutine: reads each listed file's two texts, 8 files at a time, `facts_of`, `RiskProvider.risks`; single-flight) and `RiskView` (mode, state added to the page's, the click). |
+
+**Classes** (a contract: ids, order, badge kinds `risk-<class>`): `api`, `dependency`,
+`sensitive`, `logic`, `test`, `cosmetic`. The first matching class wins, with these rules:
+a cosmetic verdict (the semantic provider's exact one) wins over the content rules; a test
+path's hunk is `test` unless a dependency changed (its api findings are dropped, the built-in
+sensitive findings stay in the reasons and do not raise it, except in `conftest.py`; the
+project's `sensitive_calls` always raise); a critical path lifts to at least `sensitive`.
+
+**Built-in critical paths** (a contract: the setting key and its default). `review.default_critical_paths`
+(list; `DEFAULT_CRITICAL_PATHS` in `core/review/risk.py` is the same list, a test compares it
+with `default_settings.jsonc`) goes to `classify(default_critical=)` through
+`RiskProvider.default_critical`, a snapshot `ui/review_assist.install_risk` refreshes on a
+change of the setting (None / a non-list: the built-ins, so a wrong value never switches them
+off; `[]`: none, the user's choice). Globs as the project's (`path_matches`, case ignored);
+`!pattern` excludes. A hunk with a non-comment, non-blank changed line in a match gets the
+reason ``in critical path `x` (built-in default)`` as a *sensitive* one (so a cosmetic
+verdict and the test-path rule treat it as any built-in finding, unlike a project rule). The
+key is in `MACHINE_SCOPE` (`core/settings_scope.py`): an untrusted folder's project layer
+cannot empty it; the project rules (`critical_paths` ...) still only raise and are independent
+of it. `pyproject.toml` is deliberately not listed: it has no clean "build / index / scripts"
+split that a line-based pass could tell from the rest, its dependency sections are the
+`dependency` class (`_toml_dependency_lines`) and `index-url` / `[[tool.uv.index]]` are text
+signals. Text signals (`_TEXT_ANYWHERE` in every non-prose file, `_TEXT_SHELL` / `_risky_rm`
+in scripts: shell / PowerShell / batch suffixes, `.yml` / `.yaml`, Dockerfile / Makefile names;
+`_env_secret` in `.env*`; `_NPM_LIFECYCLE` in `package.json`; `_CMAKE`; `_HTML_SENSITIVE`
+for `.html` / `.htm`, which skip every other text pattern; `CMakeLists.txt` is not prose)
+are bounded quantifiers on a line cut at `MAX_SCAN_CHARS`; `rm` and the env line are parsed
+in code, not with a regular expression. `install_requires=` and friends in Python are a
+`dep-kw` event (`scan_python`), in `setup.cfg` `_ini_dependency_lines`.
+In text mode the project's `sensitive_calls` are matched against every dotted name of a
+changed line (`_DOTTED_NAME`, `project_call_reason`), wildcards (`billing.*`) included.
+Python signals come from `ast`: `api` = a public def / class / method of a public chain whose
+header lines changed and whose signature (args, returns, decorators, bases) differs or which
+is gone; additions are not api changes; private modules and test files have none.
+`sensitive` = a call whose resolved dotted name (import aliases resolved) is in the built-in
+lists or the project's, an import of a sensitive module, a secret-named literal, SQL text.
+`dependency` = a dependency file, a dependency section of `pyproject.toml` / `Cargo.toml` /
+`package.json` (found in one forward pass over the text), or an import whose top-level
+module is not stdlib, not the project's own (`first_party`: folders and `.py` files at the
+root and in `src/`, at most 2000 entries looked at, plus the file's own path parts) and not
+declared (`parse_declared` over `pyproject.toml` and `requirements*.txt`, read by
+`ContextSource`, import names mapped to distributions for the common mismatches; with no such
+file the old rule applies: not imported before in that file). Anything unparsed (non-Python, a syntax error, a
+side over `MAX_AST_CHARS`) uses `_text_reasons` (regexes on the changed lines, prose files
+skipped). Reasons: at most `MAX_REASONS` (5) then "+N more"; each cut at 120 characters.
+
+**Project rules** (a contract): `.untitled/project.json` `"review": {"critical_paths": [],
+"sensitive_calls": [], "test_paths": []}`, lists of strings (at most 100 entries of 200
+characters and 8 wildcards; other values ignored; `settings_check` reports the types).
+Matching never uses a regular expression (`wild_match`, `_segments_match`: loops over
+characters / segments), so a pattern cannot stall a thread. They may raise, never
+lower a hunk, in an untrusted folder too (they run nothing, so they are not machine-scoped);
+`test_paths` therefore only adds a note. The rules of a file's *open project* (deepest open
+root, `ReviewService.open_root`) are used; a changed `project.json` is picked up at the
+next run of the provider (a diff tab refresh), not pushed.
+
+**The provider** asks the semantic provider for the verdicts (`SemanticProvider.verdicts_for`,
+same cache, one analysis at a time behind a lock) so a diff is analysed once; the badge is
+`Badge("risk-<class>", "risk: <text>", "<Title>: <reasons>. A heuristic: it never hides a
+hunk.")` and a cosmetic hunk gets none (the semantic badge says it). The provider never sets
+`collapsed`. A change of the semantic settings runs it again (`ui/review_assist.install_risk`).
+
+**The pane** does not use the channel (it lists files, not hunks): `RiskView.refresh` runs
+`triage` for the listing's changes — up to 200 files, 2 MB per file, 25 s, each file in
+`asyncio.to_thread`, stopped by a `threading.Event` when a newer listing replaces it — and
+calls the *same* `RiskProvider.risks` the badges come from. Nothing is added to the DIFF
+page's protocol. Page messages: `{"type": "group", "value": "file"|"risk"}` and `{"type":
+"risk", "index": n, "gen": g}` (an index into the listed hunks of list `g`; the host maps it
+to the file and line, so the page names no path, and ignores a click whose `gen` is not the
+current list's); the state gains `grouping` and, in risk mode, `risk:
+{busy, note, groups: [{kind, title, count, more, items: [{i, rel, start, end, side,
+reason}]}]}`. A click calls `AgentReview.open_diff(path, reveal_line=, reveal_side=)` like a
+tour step. The mode is the window's choice (`review.group_by_risk` / `review.group_by_file`,
+or the page's switch), else the setting `review.default_grouping`; a listing whose `signature` (checkpoint,
+each file's recorded digest and stat, the project's rules and dependency files) is the last
+one's is not analysed again, and the list on screen stays until the new one is there. Saving
+`project.json`, `pyproject.toml` or a `requirements*.txt` runs the provider again in the open
+tabs (`ui/review_assist.install_risk`).
+
+Tests: `tests/core/test_review_risk.py` (vectors per class, project rules, caps, fallbacks),
+`tests/core/test_review_triage.py`, `tests/services/review/test_risk_provider.py`,
+`tests/ui/diffview/test_risk_channel.py` (real provider through the channel, no window),
+`tests/ui/test_agent_risk.py` (the pane's `triage`, no window); GUI (CI):
+`tests/ui/test_agent_risk_scenarios_ui.py`.
+
+## The Agent changes pane
+
+The pane is a page of its own (`agent_changes.js`) listing files, not hunks. What it needs
+from the review assist it takes without a second protocol and without the DIFF tab's
+channel: the tour comes from the guide store, and "by risk" calls `RiskProvider.risks` — the
+very function the `risk` provider's badges come from — on the facts of each listed file
+(`ui/agent_changes/risk.py`, [Risk triage](#risk-triage-provider-risk-order-40)). A provider
+that wants to feed the pane the same way exposes a plain function next to `annotate`; the
+page's messages stay the pane's own. The DIFF tab of an agent change (source kind `agent`)
+gets the channel like every diff tab.
+What a *turn* is, the pane's turn chooser and its size counter are in
+[agent-changes.md](agent-changes.md#the-pane-uiagent_changespanepy-reviewpy-workpy); "by risk"
+lists the turn's own change when a turn is shown.
+
+## The agent's review guide
+
+A Claude Code terminal gets the guide through MCP, not through a file or a shim:
+
+| Piece | Where |
+|---|---|
+| Schema v1, validation, anchors, tour | `core/review/guide.py` (pure) |
+| The tool: definition + `handle(arguments, GuideContext)` | `services/review/guide_tool.py` (no HTTP: other agents register the same tool on their transport) |
+| Store (latest per terminal, one per matched turn; bounded in memory) | `services/review/guides.py`, `App.review_guides`; keyed by window scope (`ask_scope(frame)` = `Bridge.question_scope` = `GuideContext.scope`), terminal ids are per window; `for_file` (diff annotations) and a checkpoint match span windows, `for_terminal` / `drop_terminal` do not |
+| Provider `guide` (order 30) | `services/review/guide_provider.py` |
+| Second tool on the same endpoint: `answer_review_question` | [below](#ask-the-agent-about-a-hunk) |
+| MCP protocol subset | `services/claude_bridge/mcp_http.py` |
+| HTTP, auth, caps | `hook_server.HookServer` (the hook listener, path `/mcp/<terminal id>`) |
+| Launch flags | `core/claude_hooks.claude_argv` (`--mcp-config`, `permissions.allow`) |
+| Tour, commands | `ui/agent_changes/review.py` (`tour_*`), `review.next_tour_step` / `review.prev_tour_step` / `review.copy_agent_instructions` |
+
+**Schema v1 (a contract).** `summary` (required string), `order` (<= 30 items: `{path, start?,
+end?, why?}` or a path string), `notes` (<= 60: `{path, start, end?, text}`), `attention`
+(<= 10 strings), `turn` (a checkpoint id, normally omitted; only a known id files the guide
+under that turn). Texts go through `clean_text` and are cut (summary 2000, note about 3900,
+why 200, attention 300 UTF-16 units). Every path must resolve **inside the project**
+(`resolve_path`: `..`, other drives, shares, other WSL distributions are refused, mapped WSL
+paths accepted) or the whole guide is refused with short errors (`GuideError.errors`, at most
+8, input quoted at most 40 characters); nothing is kept then. The answer to the model is
+`Review guide received: N notes on M files.` or the errors (`isError`).
+
+**Anchors.** A note is shown on the first hunk whose new-side lines overlap its range. It is
+`outdated` when the digest of its lines changed since the guide arrived (taken from the file
+when the call was handled; files over 4 MB or outside the project are not read) or the hunk's
+removed + added lines differ from what the note first saw (remembered in the store).
+
+**Endpoint.** MCP over plain HTTP, JSON bodies only (no event streams). `POST`: `initialize` (the client's protocol
+version when in `PROTOCOL_VERSIONS`, else the newest; `Mcp-Session-Id` issued, not enforced),
+notifications and client responses -> 202, `ping`, `tools/list`, `tools/call`; other methods
+(`server/discover`) -> JSON-RPC -32601; bad JSON -> 400 / -32700; batches -> 400 / -32600.
+`GET` -> 405, `DELETE` -> 200. Same bearer token (`U3K_HOOK_TOKEN`), header / body / read-time
+caps and connection limit as the hooks; a request with an `Origin` header -> 403. The listener
+is bound when the hooks or the guide are on (`BridgeEndpoint.hooks_events`, `.guide`); a
+guide-only listener answers hook paths with 404. `review.agent_guide` / `review.enabled` are
+asked per request (off -> 404) and decide the flags of terminals started afterwards.
+
+The `permissions.allow` rules `mcp__untitled3000__submit_review_guide` and
+`mcp__untitled3000__answer_review_question` in the `--settings` document are **not verified
+in a real interactive session**.
+
+## Ask the agent about a hunk
+
+User side: [review-assist](../user/review-assist.md#ask-the-agent-about-a-hunk).
+
+| Piece | Where |
+|---|---|
+| Schema v1, validation, the prompt text, the notes | `core/review/ask.py` (pure) |
+| The tool: definition + `handle(arguments, AskContext)` | `services/review/ask_tool.py` (no HTTP; answers with `guide_tool.ToolResult`) |
+| Question store (per terminal, bounded, expiring; in memory) | `services/review/questions.py`, `App.review_questions` |
+| Provider `ask` (order 50): the action and the notes | `services/review/ask_provider.py` |
+| MCP: the second tool of the same endpoint | `services/claude_bridge/server.py` `Bridge._mcp` (`questions=` the store; host hook `question_answered`, optional) |
+| Prompt box + handover | `ui/bridge/actions/actions.py` `ClaudeActions.ask_review` (the existing prompt box and `send`) |
+| Command, button handler | `review.ask_agent` (`ui/commands/review_cmds.py`) and `ui/diffview/ask.py`; the provider's `on_action` posts to `ui/review_assist.ask_in_active_window` |
+
+**Lifecycle.** The action's `on_action` (loop thread) hands the hunk to the UI (`on_ask`, posted
+to the GUI thread); `review.ask_agent` ends in the same `ask_hunk`. `ClaudeActions.ask_review`
+picks the target (`with_target`: the only / the active Claude Code, no terminal -> the usual
+status hint), makes a question id (`q` + 6 hex digits), opens the prompt box prefilled with
+`prompt_text` (`Review question q3fa81c about a change in src/a.py lines 30-31. Answer it with
+the `answer_review_question` tool (question_id: q3fa81c) ... My question: `) and sends the
+typed text with `send` (the `@path#L..` reference, `claude.auto_submit`, waiting while busy,
+the replace / append choice are unchanged; a pure deletion has no reference: its lines are of the
+old version). An unchanged prefill is not sent. The `Question` (window scope, terminal,
+project, file key, side + changed lines, the hunk's content digest) is added to the store only
+when the prompt actually went out: `send(..., on_delivered=)` calls back for `sent` and
+`queued` (also after the "input is not empty" choice; Cancel and a refused delivery keep
+nothing). A queued prompt's question is tracked per terminal and removed again when the
+terminal reports the waiting prompt `dropped` (replaced), `cancelled` or `expired`, or a sent
+one `failed` (`ClaudeActions._forget_question`). If the typed text no longer contains the
+question id the prompt is sent but no question is kept (status bar: the answer cannot be
+linked). With the question added the ask provider runs again: the hunk shows the note *Asked -
+the answer will appear here; see the terminal*. The agent's call arrives on the loop (`ask_tool.handle`):
+the answer is cleaned and cut, the question is looked up **by window, terminal and project**
+(terminal ids are per window: `Question.scope`, `Bridge.question_scope`, `ask_scope(frame)`), the
+answer is stored, the host is told on the GUI thread (`question_answered` ->
+`ask_changed` -> `registry.changed("ask")`) and the note becomes `Answer: ...`. A question is
+removed when its terminal closes (`_target_removed`), when it is older than 12 hours
+(`MAX_AGE_S`) or by the bounds (30 per terminal, 16 terminals; the oldest first).
+
+**Notes and anchors.** The note sits on the first hunk whose new-side lines (old side for a
+deletion) overlap the question's lines, with the guide's rules: `outdated` when the hunk's
+removed + added lines (`hunk_digest`) differ from the digest taken when the question was asked.
+The question's own hunk always stays its anchor: an answer that names a file and lines
+(`alt_*`) shows at the question as `Answer (about file:lines): ...` and **also**, plainly, on
+the first hunk those lines touch in the diff that is open (digest taken the first time it is
+seen); lines no hunk touches, or a file without a diff, change nothing. A question no hunk
+touches any more shows nothing.
+**Caps.** The merged annotation of a hunk is capped (`MAX_NOTES` 20, `MAX_ACTIONS` 4, note
+text per diff `MAX_NOTE_TOTAL`): with many notes from other providers the ask note, or the
+button when the other providers already offer four actions, can be dropped by `combine` (the
+earlier providers win; `ask` is last, order 50). The
+provider gives nothing when `review.agent_guide` / `review.enabled` is off or the diff has no
+file on disk (`DiffFacts.worktree`).
+
+**Terminal identity is not a security boundary.** The terminal id of a call comes from the
+URL (`/mcp/<terminal id>`) and the bearer token is shared by every terminal of the endpoint,
+exactly as for the guide: scoping a question to its terminal prevents mix-ups between agents,
+not a hostile process that holds the token (it can name any terminal of the endpoint).
+
+**Tool schema v1 (a contract).** `answer_review_question(question_id: string <= 32 chars
+[A-Za-z0-9_.:-], answer: string, path?: string, start?: int >= 1, end?: int)`; `path` needs
+`start` (`end` defaults to it) and the other way round. `answer` is cleaned (`clean_text`) and
+cut at `MAX_ANSWER` (3900 UTF-16 units: the note cap minus the prefix; the model is told when
+it was shortened); `path` must resolve inside the project like the guide's (`resolve_path`,
+WSL mapping included). The description tells the model to call it only for a prompt that names
+a question id. Answers to the model: `Answer received for question <id>.`; an unknown /
+expired / foreign / already answered id -> `isError` with a short text ending in "answer in
+the terminal instead"; bad arguments -> `isError` with up to 8 errors (input quoted at most 40
+characters), nothing kept.
+
+**Tests.** `tests/core/test_review_ask.py`, `tests/services/review/test_review_ask_service.py`,
+`tests/services/claude_bridge/test_mcp_endpoint.py` (real listener: both tools listed, an
+answer reaches the store and the host), `tests/ui/diffview/test_ask_channel.py` (real provider
+through the channel, no window), `tests/ui/test_review_ask_actions.py` (which prompts keep their
+question; real `ClaudeActions` over a fake frame and terminal, no window); scenario GUI tests `tests/ui/test_review_ask_scenarios_ui.py`
+(CI).
+
+## Tests
+
+- `tests/core/semantic_diff/` — Python vectors (cosmetic, rename, moved, fallbacks, and the
+  negative vectors that must never be cosmetic), a mutation test over the editor's own
+  modules (a mutation that changes the tree is never cosmetic; a layout change is);
+  `tests/services/review/test_semantic_provider.py` — badges, folds, cache, cancellation,
+  settings, registration; `tests/ui/diffview/test_semantic_channel.py` — the real provider
+  through the channel (no window); `tests/ui/test_agent_diff_others.py` — the other files of an
+  agent change; GUI: `tests/ui/diffview/test_semantic_tab.py`.
+
+- `tests/core/test_review_annotations.py` — cleaning, tokens, facts, merge order / caps /
+  bad entries / hostile text, wire form.
+- `tests/services/review/test_review_providers.py` — registry order, ids, listeners,
+  failing / slow / wrong providers, cancellation, actions.
+- `tests/ui/diffview/test_annotations_channel.py` (no window) — the controller + channel
+  with a fake host and `tests/fake_review.FakeProvider`: init field, late message, versions,
+  cancellation on a new document and on close, `review.enabled`, `changed` / unregister,
+  `hunkAction` and its refusals.
+- `tests/ui/diffview/test_review_js.py` (node) — `review.js` with hostile text parsed back
+  with Python's HTML parser: only the page's tags / attributes, the text intact.
+- GUI (`-m gui`, CI): `tests/ui/diffview/test_review_assist_tab.py` — a real diff tab with
+  the fake provider: badges, notes, folded hunk, *Show lines* / *Collapse*, *Mark reviewed*,
+  the setting off, cancellation when the tab closes.
+
+## Reviewed state (the `reviewed` provider, order 10)
+
+| Module | What |
+|---|---|
+| `core/review/state.py` | `hunk_key`, `ReviewState` (marks, counts, `prune`, `prune_age`, `cap`, file form). Pure. |
+| `services/review/state_store.py` | `ReviewStore` (files), `ReviewService` (project lookup, states loaded once off the GUI thread, `set_reviewed`, saves on one worker thread). |
+| `services/review/reviewed.py` | `ReviewedProvider`, `set_keys` / `set_hunks` (what `on_action` and the commands call), `unreviewed_staged` (the commit warning). |
+| `ui/diffview/reviewed.py` | The `review.*` command bodies, context keys, status text; work on the channel's merged annotations. |
+| `ui/reviewed/subsystem.py` | The status field `review_state`, the context keys. |
+| `App.review_state` | The service, made on first use; a change posts `registry.changed("reviewed")`. |
+
+**Hunk key** (a contract): `sha256("u3k-review-hunk-v1\0" + part(path) + "-" + n + "\0" +
+part(removed line)... + "+" + m + "\0" + part(added line)...)`, first 32 hex digits, where
+`part(s)` = `len(utf8(s)) ":" utf8(s)` and `path` is relative to the deepest open project root
+(`/` separators, spelt as on disk) — the **git repository** containing the file, else the
+deepest open project root, else the source's own path; opening a sub-folder in another window
+changes nothing. No line numbers, no context. A
+diff's file comes from `DiffFacts.worktree` (so an agent diff, which names a file by its base
+name, still gets the same key); hunks with no changed line get no annotation.
+
+**Store file** (a contract): `<user data>/review/<id>.json`, where `<id>` is
+`core.history_policy.project_id` of that repository / root (`_noproject` without one; the
+local history's own ids are untouched):
+`{"version": 1, "hunks": {"<key>": {"t": <unix seconds, marked or last seen>, "p": "<path>"}}}`.
+Written atomically; a file that is corrupt, not version 1, nested too deep or over 16 MB is
+moved to `<id>.json.bak` and the project starts empty. A file that exists but cannot be read
+(OS error after 4 tries) makes the project read-only for the session: marks live in memory
+and are never saved over it. A save reads the file again and merges: union of marks, newer
+time wins, keys this process unmarked since its last save stay removed (tombstones);
+marks added by another process are not loaded into this one's memory. The last save at exit
+runs through the worker, waiting at most 10 s. On load marks older than 90
+days and beyond 50 000 (oldest first) are dropped; a mark seen in a shown diff is refreshed
+once a day. `ReviewState.prune(live)` exists for a caller that knows the keys of *every*
+current diff; nothing calls it, because one diff cannot tell (a hunk marked in an agent diff
+is absent from the working tree diff).
+
+**Counts.** The channel computes `(reviewed, with a state)` when it merges (one pass over the
+annotations it already holds) and tells the tab through `on_counts`; the status field and
+context keys read that — no rescan, no hashing on the GUI thread.
+
+**Commit warning.** `ui/git/bridge.py` `commit`: with `review.enabled` and
+`review.warn_on_commit`, inside the commit's coroutine (so off the GUI thread) and before the
+commit empties the index: `git diff --cached -U3` → `unreviewed_staged` (keys hashed on a
+worker thread, the project's state loaded on demand) with a 5 s limit (`REVIEW_CHECK_S`),
+then the commit; the status message says "— N unreviewed hunks". A failure is only logged. A
+file with non-ASCII changed lines is decoded with the encoding the diff tab detects for the
+staged file (`core.diffdoc.line_text`), so the keys match; over 5 MB of changed lines the check
+is skipped ("too large to check"); on a timeout the hashing thread is told to stop.
+
+**`review.mark_file` and folds.** Like the line operations, it never marks unseen hunks:
+when a provider collapsed hunks, the first call sends the page `{"op": "openFolds"}` (opens
+every folded hunk) and a status message; the second call acts (`AnnotationChannel.folds_shown`,
+reset by a new document). **Keys** (diff tab only, `diff_focus`): Ctrl+K Ctrl+M mark hunk,
+Ctrl+K Ctrl+Shift+M unmark, Ctrl+K Ctrl+J / Ctrl+K Ctrl+Shift+J next / previous unreviewed.
+
+**Editor marks** (`ui/git/review_marks.py`, `EditorReviewMarks`, one per window's `GitBridge`).
+An editor tab of a file that differs from HEAD shows a dot in the gutter and a bar on the
+minimap at the first line of each hunk not marked reviewed. Not on the keystroke path: the
+bridge calls `refresh(view, doc)` after the change gutter was painted (`_gutter_tick`), on
+save, when the repository status changed (`_on_repo_changed`), and `refresh_all(force=True)`
+runs when `registry.changed("reviewed")` fires (`App.review_providers.subscribe`, made on
+first use) or `review.enabled` / `review.editor_marks` change. The job (`run_async`, off the
+GUI thread): `git diff -U3 HEAD -- <file>` (the *file on disk*: a tab with unsaved edits,
+a large file, an untracked / ignored / unmerged file or one without a status entry shows no
+marks and runs no job) → `unreviewed_hunks` → the first changed line of each unreviewed hunk
+(`Hunk.first_change_line`). The result carries a generation number and the view's
+`change_counter`; a stale one is dropped. The key of a refresh is `(change_counter,
+base_key, HEAD oid)`: the same key is not recomputed.
+
+*Bounded work.* A window runs at most `MAX_JOBS` (4) `git diff` jobs at once (an
+`asyncio.Semaphore` inside the job); each document has one job (`GitDoc.review_job`, a new
+refresh cancels the old one); a burst is coalesced per document with
+`dispatcher.post_latest`. Each document caches `HunkCache` (the version key, the review
+project, every hunk's content key and first line): when marks change
+(`registry.changed("reviewed")`) the cache is asked which keys are unmarked
+(`unmarked_indices`: set lookups on the GUI thread) — no `git diff`, no hashing. A new diff
+runs only when the key changed. `hide()` forgets the key (so the same version shows again
+from the cache) and cancels the job; while the tab has unsaved edits it keeps the plugin
+column's width if only our dots needed it, so the text does not jump.
+
+*Known edge.* The editor diffs against HEAD, the diff tab's *working* diff compares the
+working tree with the index. A staged hunk next to an unstaged one can merge into one HEAD
+hunk whose changed lines (and so key) match neither tab's hunks: it shows as unreviewed
+until the staged part is committed or the rest is staged. Nothing handles
+this on purpose. Off (`review.editor_marks` false or
+`review.enabled` false): nothing is computed, existing marks are removed.
+
+`diff_hunk_keys` in `services/review/reviewed.py` is the **one** key computation: the commit
+warning (`unreviewed_staged`) and the editor (`unreviewed_hunks`) both call it, with the
+decoding of the diff tab (`read` gives the bytes of the diff's new side: the index for the
+staged diff, the working file for the editor). Do not hash hunks anywhere else.
+
+Look: the gutter dot is a cell of the plugin margin column with the owner
+`("untitled3000", "review")` (`ui/plugins/margins.py`: tooltip, edits move it with its line,
+styles per theme; there is no free marker number, and a margin text style in the git change
+margin would clash with that column's text), colour theme key `review_unreviewed`. The minimap
+bar is indicator 15 (`ui/editor/review_decor.py`): hidden in editors, a full box in the
+minimap (`ui/minimap.define_shared_decorations`). The column shows with `MARGIN_PLUGIN`'s
+width only while a tab has marks.
+
+**Tests.** `tests/core/test_review_state.py`, `tests/services/review/test_review_state_store.py`,
+`tests/ui/diffview/test_reviewed_channel.py` (real provider, no window); scenario GUI tests
+`tests/ui/diffview/test_reviewed_scenarios_ui.py` (CI); editor marks:
+`tests/services/review/test_editor_marks.py`, `tests/ui/test_review_marks.py` (no window),
+`tests/ui/test_editor_review_marks_ui.py` (scenario GUI tests, CI).

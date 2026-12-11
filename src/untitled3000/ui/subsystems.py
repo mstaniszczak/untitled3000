@@ -35,6 +35,7 @@ SUBSYSTEMS: tuple[str, ...] = (
     "untitled3000.ui.docker_debug.subsystem",
     "untitled3000.ui.docker_packages.subsystem",
     "untitled3000.ui.agent_changes.subsystem",  # hooks into the terminal and the bridge
+    "untitled3000.ui.reviewed.subsystem",  # the reviewed state's status field, context keys
     "untitled3000.ui.plugins.subsystem",  # plugins: context keys, status fields (API 1.1.0)
 )
 

@@ -3,7 +3,9 @@
 ``argv[0]`` of a server command is looked up in this order (first hit wins):
 
 1. the project's virtual environment: ``<root>/.venv`` then ``<root>/venv``
-   (``Scripts`` on Windows, ``bin`` elsewhere) — a project pins its own ruff/basedpyright;
+   (``Scripts`` on Windows, ``bin`` elsewhere) — a project pins its own ruff/basedpyright —
+   then ``<root>/node_modules/.bin`` (npm tools: a project pins its own ``tsc``; on Windows
+   npm writes ``tsc.cmd`` there, which ``PATHEXT`` finds);
 2. ``PATH`` (:func:`untitled3000.core.programs.which`: never the current directory);
 3. the programs **bundled** with an installed build (:mod:`untitled3000.core.bundled`):
    ``ruff`` and ``basedpyright-langserver`` (run as ``<bundle>/node <bundle>/basedpyright/
@@ -13,6 +15,11 @@
    subdirectory on Windows) — the servers installed with the editor from source;
 5. for LLVM programs (``clangd``): the LLVM install folders
    (:func:`untitled3000.core.toolchain.llvm_bin_dirs`, e.g. ``%ProgramFiles%/LLVM/bin``).
+
+**TypeScript** (``tsc --lsp --stdio``, TypeScript 7+): a ``tsc`` older than 7 has no language
+server. Before starting a ``tsc`` command the manager runs ``tsc --version`` once per resolved
+program (in the async runtime, never on the GUI thread; :func:`parse_tsc_version`,
+:func:`tsc_too_old`) and reports an old one like a missing server.
 
 A path with a directory part is used as is (relative paths are relative to the project) —
 a configured absolute command is never replaced by a bundled one.
@@ -47,6 +54,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -63,6 +71,10 @@ IS_WINDOWS = os.name == "nt"
 # capabilities.FEATURES; it can still be listed in "disabled_features"
 SWITCH_SOURCE_HEADER = "switch_source_header"
 VENV_DIRS = (".venv", "venv")
+NODE_BIN = ("node_modules", ".bin")  # where npm puts the programs of a project's packages
+TSC_MIN_MAJOR = 7  # the first TypeScript with its own language server (tsc --lsp)
+# in the message of a too old tsc: the status bar recognises it by this text
+TSC_OLD_MARK = f"needs TypeScript {TSC_MIN_MAJOR} or newer"
 
 
 @dataclass(frozen=True, eq=True)
@@ -78,8 +90,21 @@ class ServerSpec:
 
     __hash__ = None  # type: ignore[assignment]  # mappings inside: compare, never hash
 
-    def handles(self, language_id: str) -> bool:
-        return self.enabled and language_id in self.languages
+    def handles(self, language_id: str, uri: str | None = None) -> bool:
+        """The server is for a file of syntax ``language_id`` (``uri``: the file). ``languages``
+        lists syntax ids, or the ids sent on the wire (:func:`wire_language_id`) — then it
+        serves the files announced with that id: ``["typescript"]`` serves ``.ts`` only."""
+        if not self.enabled:
+            return False
+        if language_id in self.languages:
+            return True
+        return uri is not None and wire_language_id(language_id, uri) in self.languages
+
+    @property
+    def syntax_ids(self) -> frozenset[str]:
+        """The syntaxes (editor language ids) ``languages`` can match: wire ids mapped back
+        (``typescript`` → ``javascript``); for decisions made without a file."""
+        return frozenset(WIRE_SYNTAX.get(x, x) for x in self.languages) | frozenset(self.languages)
 
     def same_process(self, other: ServerSpec) -> bool:
         """Equal in everything that needs a restart to change."""
@@ -172,6 +197,9 @@ def resolve_command(
             d = _bin_dir(root / name)
             if d.is_dir():
                 candidates.append(programs.which(exe, path=str(d)))
+        node_bin = root.joinpath(*NODE_BIN)
+        if node_bin.is_dir():
+            candidates.append(programs.which(exe, path=str(node_bin)))
     candidates.append(programs.which(exe, path=search_path))
     for c in candidates:
         if c:
@@ -194,6 +222,24 @@ def resolve_command(
 
 def _is_llvm_tool(exe: str) -> bool:
     return Path(exe).stem.lower().startswith(("clangd", "clang-format"))
+
+
+# == TypeScript ================================================================================
+def is_tsc(argv: Sequence[str]) -> bool:
+    """``argv`` runs ``tsc`` (``tsc``, ``tsc.cmd``, a full path to it …) as a language server."""
+    return bool(argv) and Path(argv[0]).stem.lower() == "tsc" and "--lsp" in argv
+
+
+def parse_tsc_version(output: str) -> tuple[int, ...] | None:
+    """The version in the output of ``tsc --version`` (``Version 7.0.2``; ``6.0.3`` of
+    older ones); None when it is not there."""
+    m = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", output)
+    return tuple(int(g) for g in m.groups() if g is not None) if m else None
+
+
+def tsc_too_old(version: tuple[int, ...] | None) -> bool:
+    """A known version below :data:`TSC_MIN_MAJOR` (an unreadable one is tried anyway)."""
+    return version is not None and version[0] < TSC_MIN_MAJOR
 
 
 # == clangd =====================================================================================
@@ -280,11 +326,35 @@ def effective_command(spec: ServerSpec, root: Path) -> tuple[str, ...]:
 
 
 # == language ids on the wire ===================================================================
+# wire language id → the one syntax it is a variant of
+WIRE_SYNTAX = {
+    "typescript": "javascript",
+    "typescriptreact": "javascript",
+    "javascriptreact": "javascript",
+    "c": "cpp",
+}
+_JS_FAMILY_IDS = {
+    ".ts": "typescript",
+    ".mts": "typescript",
+    ".cts": "typescript",
+    ".tsx": "typescriptreact",
+    ".jsx": "javascriptreact",
+    ".js": "javascript",
+    ".mjs": "javascript",
+    ".cjs": "javascript",
+}
+
+
 def wire_language_id(language_id: str, uri: str) -> str:
     """The ``languageId`` sent in ``didOpen``: our syntax id, except that the one C/C++
-    syntax (``cpp``) is announced as ``c`` for ``.c`` files."""
-    if language_id == "cpp" and uri.lower().endswith(".c"):
+    syntax (``cpp``) is announced as ``c`` for ``.c`` files and the one JavaScript syntax as
+    ``typescript`` / ``typescriptreact`` / ``javascriptreact`` / ``javascript`` by extension.
+    (A server's ``languages`` are syntax ids; this only changes what is sent.)"""
+    low = uri.lower()
+    if language_id == "cpp" and low.endswith(".c"):
         return "c"
+    if language_id == "javascript":
+        return _JS_FAMILY_IDS.get(os.path.splitext(low)[1], language_id)
     return language_id
 
 

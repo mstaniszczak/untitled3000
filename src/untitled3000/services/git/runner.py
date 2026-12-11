@@ -97,6 +97,9 @@ class GitOutput:
     # ran inside this WSL distribution: absolute paths in the output are Linux paths
     # (translate them with core.wsl.host_path)
     wsl_distro: str | None = None
+    # more than ``max_output`` bytes came: ``stdout`` holds the first ones and git was
+    # stopped (``returncode`` 0 says nothing then)
+    cut: bool = False
 
     @property
     def text(self) -> str:
@@ -196,6 +199,15 @@ type TrustCallback = Callable[[str], str | None]
 type Safety = tuple[list[tuple[str, str]], dict[str, str]]
 
 
+@dataclass(slots=True, eq=False)
+class _Listing:
+    """A configuration listing under way and how many callers wait for it."""
+
+    task: asyncio.Task[list[ConfigEntry] | None]
+    waiting: int = 0
+    forgotten: bool = False  # the trust changed meanwhile: its answer is not kept
+
+
 class GitRunner:
     r"""Runs git commands for every repository of the app (one instance is enough).
 
@@ -250,10 +262,14 @@ class GitRunner:
         self.trust = trust
         # cwd key -> (time.monotonic(), entries or None) of an untrusted repository
         self._configs: dict[str, tuple[float, list[ConfigEntry] | None]] = {}
+        self._listings: dict[str, _Listing] = {}  # cwd key -> the one under way
 
     def forget_trust(self) -> None:
         """A folder was trusted or no longer is: list configurations again."""
         self._configs.clear()
+        for listing in self._listings.values():
+            listing.forgotten = True
+        self._listings.clear()  # one under way is not for the callers that come now
 
     def trusted_root(self, cwd: str | os.PathLike[str] | None) -> str | None:
         """The trusted folder of a command in ``cwd`` (no ``trust``: ``cwd`` itself);
@@ -373,6 +389,7 @@ class GitRunner:
         env: Mapping[str, str] | None = None,
         progress: ProgressCallback | None = None,
         own: bool = False,
+        max_output: int | None = None,
     ) -> GitOutput:
         """Run ``git <args>`` in ``cwd`` and return its output.
 
@@ -384,6 +401,9 @@ class GitRunner:
         awaiting task kills the process tree. With ``progress``, git's ``--progress`` output
         on stderr is parsed and reported (the caller adds ``--progress`` to ``args``);
         the returned / raised stderr then holds the non-progress lines only.
+
+        ``max_output`` (not with ``progress``): once more than that many bytes of stdout
+        came, git is stopped and the first ones are returned (``GitOutput.cut``).
 
         ``env`` reaches git inside WSL too. Path arguments should be repository-relative
         (they mean the same on both sides); ``GitOutput.wsl_distro`` tells the caller that
@@ -403,8 +423,10 @@ class GitRunner:
             safety = (untrusted_overrides(entries), untrusted_env(entries, os.environ))
             args = untrusted_args(args)
         while True:
-            out = await self._run_once(args, cwd, input, write, timeout, env, progress, safety)
-            if out.returncode in ok_codes:
+            out = await self._run_once(
+                args, cwd, input, write, timeout, env, progress, safety, max_output
+            )
+            if out.cut or out.returncode in ok_codes:
                 return out
             if delays and _LOCK_RE.search(out.stderr.decode("utf-8", "replace")):
                 await asyncio.sleep(delays.pop(0))
@@ -413,11 +435,34 @@ class GitRunner:
 
     async def config_of(self, cwd: str | os.PathLike[str]) -> list[ConfigEntry] | None:
         """The configuration entries seen in ``cwd`` (an untrusted folder), listed with the
-        fixed overrides in force; None = could not be listed. Reused for a moment."""
+        fixed overrides in force; None = could not be listed. Reused for a moment; callers
+        that ask while it is being listed share that listing (it is stopped when the last
+        of them is cancelled)."""
         key = os.path.normcase(os.fspath(cwd))
         hit = self._configs.get(key)
         if hit is not None and time.monotonic() - hit[0] < CONFIG_TTL:
             return hit[1]
+        loop = asyncio.get_running_loop()
+        cur = self._listings.get(key)
+        if cur is None or cur.task.done() or cur.task.get_loop() is not loop:
+            cur = _Listing(loop.create_task(self._list_config(cwd)))
+            self._listings[key] = cur
+        cur.waiting += 1
+        try:
+            entries = await asyncio.shield(cur.task)
+        finally:
+            cur.waiting -= 1
+            if cur.waiting == 0:
+                if self._listings.get(key) is cur:
+                    del self._listings[key]
+                if not cur.task.done():  # this caller, the last one, is being cancelled
+                    cur.task.cancel()
+                    await asyncio.wait([cur.task])  # its git is gone when this returns
+        if not cur.forgotten:
+            self._configs[key] = (time.monotonic(), entries)
+        return entries
+
+    async def _list_config(self, cwd: str | os.PathLike[str]) -> list[ConfigEntry] | None:
         safety: Safety = (untrusted_overrides(None), untrusted_env(None, os.environ))
         entries: list[ConfigEntry] | None = None
         try:
@@ -434,7 +479,6 @@ class GitRunner:
                     entries = parse_config_list(out.stdout, scope="local")
         except GitError, GitTimeout:
             log.warning("git: listing the configuration in %s failed", cwd, exc_info=True)
-        self._configs[key] = (time.monotonic(), entries)
         return entries
 
     async def _run_once(
@@ -447,6 +491,7 @@ class GitRunner:
         env: Mapping[str, str] | None,
         progress: ProgressCallback | None,
         safety: Safety | None = None,
+        max_output: int | None = None,
     ) -> GitOutput:
         cwd_s = os.fspath(cwd) if cwd is not None else os.getcwd()
         target = await self.wsl_target(cwd)
@@ -484,16 +529,22 @@ class GitRunner:
             run_cwd = cwd_s
             rec = self.log.start(argv, cwd_s, write=write, stdin_size=len(input or b""))
         t0 = time.perf_counter()
+        cut = False
         try:
             async with asyncio.timeout(timeout):
                 async with process.running(
                     argv, cwd=run_cwd, env=full_env, stdin=input is not None
                 ) as proc:
-                    if progress is None:
-                        out, err = await proc.communicate(input)
-                    else:
+                    if progress is not None:
                         out, err = await _communicate_progress(proc, input, progress)
-                    rc = proc.returncode if proc.returncode is not None else await proc.wait()
+                    elif max_output is not None:
+                        out, err, cut = await _communicate_capped(proc, input, max_output)
+                    else:
+                        out, err = await proc.communicate(input)
+                    if cut:  # leaving the block kills it
+                        rc = 0
+                    else:
+                        rc = proc.returncode if proc.returncode is not None else await proc.wait()
         except TimeoutError:
             dur = time.perf_counter() - t0
             self.log.finish(rec, "timeout", duration=dur)
@@ -505,7 +556,9 @@ class GitRunner:
             self.log.finish(rec, "failed", duration=time.perf_counter() - t0, stderr=str(e))
             if distro is not None:  # wsl.exe vanished: nothing ran
                 self._fall_back(distro, f"wsl.exe failed: {e}")
-                return await self._run_once(args, cwd, input, write, timeout, env, progress, safety)
+                return await self._run_once(
+                    args, cwd, input, write, timeout, env, progress, safety, max_output
+                )
             if not os.path.isfile(argv[0]):
                 self._exe = None
                 raise GitNotFound(argv[0]) from e
@@ -521,12 +574,46 @@ class GitRunner:
             reason = lines[0] if lines else f"wsl.exe exit code {rc:#x}"
             self.log.finish(rec, "failed", duration=dur, returncode=rc, stderr=reason)
             self._fall_back(distro, reason, retry=True)
-            return await self._run_once(args, cwd, input, write, timeout, env, progress, safety)
+            return await self._run_once(
+                args, cwd, input, write, timeout, env, progress, safety, max_output
+            )
         err_text = err.decode("utf-8", "replace")
         self.log.finish(
             rec, "ok" if rc == 0 else "failed", duration=dur, returncode=rc, stderr=err_text
         )
-        return GitOutput(shown, rc, out, err, dur, distro)
+        return GitOutput(shown, rc, out, err, dur, distro, cut)
+
+
+async def _feed(proc: process.Process, input: bytes | None) -> None:
+    """Write ``input`` to the process and close its stdin."""
+    if proc.stdin is None:
+        return
+    with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+        if input:
+            proc.stdin.write(input)
+            await proc.stdin.drain()
+        proc.stdin.close()
+
+
+async def _communicate_capped(
+    proc: process.Process, input: bytes | None, limit: int
+) -> tuple[bytes, bytes, bool]:
+    """Like ``communicate``, but at most ``limit`` bytes of stdout: ``(stdout, stderr,
+    cut)``; cut, the process may still run (the caller ends it)."""
+    assert proc.stdout is not None and proc.stderr is not None
+    feed = asyncio.ensure_future(_feed(proc, input))
+    err = asyncio.ensure_future(proc.stderr.read())
+    buf = bytearray()
+    try:
+        while chunk := await proc.stdout.read(process.CHUNK_SIZE):
+            buf += chunk
+            if len(buf) > limit:
+                return bytes(buf[:limit]), b"", True
+        await feed
+        return bytes(buf), await err, False
+    finally:
+        for side in (feed, err):  # still running only when cut or cancelled
+            side.cancel()
 
 
 async def _communicate_progress(
@@ -535,15 +622,6 @@ async def _communicate_progress(
     """Like ``communicate`` but parses stderr incrementally (``\\r`` / ``\\n`` separated)."""
     assert proc.stdout is not None and proc.stderr is not None
     stdout, stderr = proc.stdout, proc.stderr
-
-    async def feed() -> None:
-        if proc.stdin is None:
-            return
-        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
-            if input:
-                proc.stdin.write(input)
-                await proc.stdin.drain()
-            proc.stdin.close()
 
     async def read_err() -> bytes:
         messages: list[str] = []
@@ -561,7 +639,7 @@ async def _communicate_progress(
             _handle_err_line(pending, messages, progress)
         return "".join(f"{m}\n" for m in messages).encode()
 
-    _, out, err = await asyncio.gather(feed(), stdout.read(), read_err())
+    _, out, err = await asyncio.gather(_feed(proc, input), stdout.read(), read_err())
     await proc.wait()
     return out, err
 

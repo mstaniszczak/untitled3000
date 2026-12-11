@@ -17,10 +17,16 @@
 <body>
 <header id="bar">
   <label for="cp" class="muted">Since</label>
-  <select id="cp" title="The checkpoint the list starts from (newest first)"></select>
+  <select id="cp" title="Since which checkpoint to list the changes, or the changes of one turn (newest first)"></select>
   <span id="summary" class="muted"></span>
+  <span id="group" role="group" aria-label="Group the changes">
+    <button type="button" data-group="file" title="One row per file">By file</button>
+    <button type="button" data-group="risk" title="The changed hunks under their risk class: public API, dependencies, sensitive code, logic, tests, cosmetic">By risk</button>
+  </span>
+  <span id="counter" class="muted"></span>
 </header>
 <div id="notes" class="notice-bar" hidden></div>
+<div id="tour" class="notice-bar" hidden></div>
 <div id="list" tabindex="0"></div>
 <footer id="foot">
   <button type="button" data-action="accept_file" title="The selected file leaves the review; the file stays as it is">Accept file</button>

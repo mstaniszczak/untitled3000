@@ -409,6 +409,9 @@ def test_plan_revert() -> None:
     assert _reason(plan(_change(kept_nowhere), D2)) == ac.REASON_NOT_KEPT
     ranged = _change(disk(), None, target=disk(D2), target_checkpoint_id="cp2")
     assert _reason(plan(ranged, None)) == ac.REASON_RANGE
+    # a range that ends at the disk (no target) is a range all the same
+    to_disk = _change(disk(), D2, ranged=True)
+    assert _reason(plan(to_disk, D2)) == ac.REASON_RANGE
 
 
 WSL_ROOT = r"\\wsl.localhost\Ubuntu\home\me\p"

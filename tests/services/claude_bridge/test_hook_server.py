@@ -40,7 +40,7 @@ def request(
     body = json.dumps(PROMPT).encode() if body is None else body
     auth = f"Authorization: Bearer {token}\r\n" if token is not None else ""
     return (
-        f"{method} {path} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n{auth}"
+        f"{method} {path} HTTP/1.1\r\nContent-Type: application/json\r\n{auth}"
         f"Content-Length: {len(body)}\r\n{headers}\r\n"
     ).encode() + body
 
@@ -117,6 +117,45 @@ def test_refused_requests_never_reach_the_handler(data: bytes, code: int) -> Non
         assert status(await exchange(port, data)) == code
 
     assert serve(t) == []
+
+
+def test_a_client_refused_while_it_still_sends_its_body_gets_the_answer() -> None:
+    # refused on the header while most of the body is still unread (the listener stops
+    # reading past a few header sizes): a socket closed with unread bytes is reset (at once
+    # on Windows) and the client lost its 401 — a flake on CI with a small body
+    data = request(body=b"x" * 600_000, token="0" * 32)
+
+    async def t(port: int, events: list[HookEvent]) -> None:
+        r, w = await asyncio.open_connection("127.0.0.1", port)
+        w.write(data)
+        answer = await asyncio.wait_for(r.read(), 10)
+        w.close()
+        assert status(answer) == 401
+
+    assert serve(t) == []
+
+
+def test_unauthenticated_connections_do_not_hold_the_slots_of_a_real_hook() -> None:
+    # a client without the token is answered 401 and drained only briefly, and while it
+    # lingers it holds no connection slot: 3 x MAX_CONNECTIONS of them (kept open, still
+    # sending) neither fill the limit nor delay the authenticated hook
+    async def t(port: int, events: list[HookEvent]) -> None:
+        held: list[asyncio.StreamWriter] = []
+        for _ in range(3 * HS.MAX_CONNECTIONS):
+            r, w = await asyncio.open_connection("127.0.0.1", port)
+            w.write(request(body=b"x" * 1000, token="0" * 32)[:-900])  # the body unfinished
+            await w.drain()
+            assert status(await asyncio.wait_for(r.read(64), 5)) == 401
+            held.append(w)
+        began = asyncio.get_running_loop().time()
+        answer = await exchange(port, request())
+        took = asyncio.get_running_loop().time() - began
+        assert status(answer) == 200
+        assert took < HS.LINGER_S
+        for w in held:
+            w.close()
+
+    assert len(serve(t)) == 1
 
 
 def test_oversize_body_and_header_are_refused_before_reading_them() -> None:

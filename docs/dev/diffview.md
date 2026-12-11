@@ -258,6 +258,7 @@ Page -> host: `u3k.post(msg)`. Requests from the page that change something carr
 | `result` | `req`, `ok`, `error`, `cancelled`? | Answer to a request. `cancelled: true` (W3): the user said no to a question (discard) — `ok` is false and the page shows no error. |
 | `busy` | `text` / null | A long operation (stage, submit) — the page dims the affected actions. |
 | `compose` | — | (W4) Open the comment composer on the selection, else the cursor line — the page's `c` key; from `diff.comment_selection`. |
+| `annotations` | `version`, `hunks` | (0.9.0) The review assist's merged per-hunk annotations of document `version` (the `init` carries them as `annotations` when they were ready in time) — [review-assist](review-assist.md#messages). |
 
 The host sends `init` only after the bridge's `ready`; when the page loads again (`ready`
 once more) it gets the last `init` again with `keepPosition: false` (same `version`). Requests the host does
@@ -337,6 +338,7 @@ without `version` is taken as one for the shown document.
 | `status` | `text` | The answer to `nav` / a failed `reveal`, and the page's own `[` `]` `n` `p` keys ("Change 3 of 7", "No more comments", "No changes"): the status bar. |
 | `openThread` | `thread` | *Open in Review Pane* of an orphan thread: the review pane shows that thread. |
 | `action` | `req`, `id` | (W4) The `notice` button (`id: "fetch"`: fetch the change request's commits, then refresh). |
+| `hunkAction` | `req`, `hunk`, `provider`, `action` | (0.9.0, versioned) A review assist button on a hunk header → the provider that offered it ([review-assist](review-assist.md)). |
 
 ## The page (W2)
 
@@ -593,9 +595,12 @@ window's pull / merge request diff tabs (to the newest head).
 the working-tree file, `patch_text()` = `services.forge.patch.patch_text([file])`,
 `apply()` raises (read-only). `load()` — one coroutine:
 
-1. after the first load: `repo.get(number)` + `repo.files(cr)` again (the newest head; the
-   file by path or old path; gone → an error in the status bar); `fetch_first` (the
-   *Fetch* action) runs `repo.fetch_change_request(cr)` first;
+1. after the first load: `repo.recheck(cr)` and, when its base or head commit is another
+   one, `repo.files(cr)` again (the newest head; the file by path or old path; gone → an
+   error in the status bar); `fetch_first` (the *Fetch* action) runs
+   `repo.fetch_change_request(cr)` first. Then the texts (2, 3) and the review state (4)
+   are read **side by side** (`provider.together`): each is one or more git / CLI processes,
+   inside WSL about a second each;
 2. `repo.merge_base(cr)` — GitHub: `git merge-base base_sha head_sha` (`cr.base_sha` is the
    base branch tip); GitLab: `diff_refs.base_sha`; None when a commit is not local → both
    texts None → `from_hunks` falls back to **hunks only** (`data.missing`); added files get
@@ -603,10 +608,9 @@ the working-tree file, `patch_text()` = `services.forge.patch.patch_text([file])
 3. texts: old = `show(merge_base, old_path or path)`, new = `show(head_sha, path)`, decoded
    with `decode_pair`; `fd = file.diff()` (the host's hunks); no patch (too large) and not
    binary → `computed` (`from_texts`), detail says so;
-4. the review state: the file's threads (`path` or `old_path`), `pending_review` (open
-   ones), `viewed_files(cr)[path]` (None when the host fails / has none → no checkbox),
-   `commented_lines` (GitLab threads of other versions), `checked_out(cr)`, every comment
-   body rendered (`comment_html`, worker thread) → `source.data: ReviewData` (the newest)
+4. the review state: `review_state(cr)` = the file's threads (`path` or `old_path`) and the
+   pending review (open ones), `viewed_files(cr)[path]` (None when the host fails / has none
+   → no checkbox), `commented_lines` (GitLab threads of other versions), every comment body rendered (`comment_html`, worker thread) → `source.data: ReviewData` (the newest)
    and `Loaded.extra`. `ReviewController.data` is the **shown** load's `extra`: its rows,
    `file.hunks()` and head belong together (a comment during a refresh is placed — and
    checked against the head — on the diff the user sees).
@@ -645,7 +649,7 @@ annotations):
 
 | op | What |
 |---|---|
-| `comment` | `comment_range(doc, file.hunks(), startRow, endRow, outside=…)`: each row → the host's diff line (`find_diff_line` on its side; GitLab: an unchanged line outside the hunks → a context line with both numbers); none → `RangeError("not_in_diff")`, rows of two hunks → `crosses_hunks` ("Cannot comment here: …"); a suggestion on an old-side end is refused; `position_from_diff(cr, file, end, start)`; then on the loop `get(number)` — a moved head → nothing posted, an error, and a refresh with `keepPosition`; `mode: "review"` → `pending_review or start_review`; `add_comment` |
+| `comment` | `comment_range(doc, file.hunks(), startRow, endRow, outside=…)`: each row → the host's diff line (`find_diff_line` on its side; GitLab: an unchanged line outside the hunks → a context line with both numbers); none → `RangeError("not_in_diff")`, rows of two hunks → `crosses_hunks` ("Cannot comment here: …"); a suggestion on an old-side end is refused; `position_from_diff(cr, file, end, start)`; then on the loop `recheck(cr)` — a moved head → nothing posted, an error, and a refresh with `keepPosition`; `mode: "review"` → `pending_review or start_review`; `add_comment` |
 | `reply` / `resolve` / `edit` / `delete` | `reply(…, review=…)`, `set_resolved`, `edit_comment`, `delete_comment` (asks first: No → `cancelled`); own comments only |
 | `applySuggestion` | on the loop `checked_out(cr)` (HEAD = head, or the source branch containing it). **Checked out**: `suggestion_edit(cr, thread, comment, index, text=buffer)` → `LineEdit` (not exact → asked), `ReviewHost.apply_local` (opens the file, checks the buffer did not change, `ForgeBridge.apply_edit` = one undo step, `remap`). **Not checked out**: a confirmation naming the branch (`fork:branch`) and the commit message `Apply suggestion from <author>` → `repo.commit_suggestion(…)` → status `Committed the suggestion to <branch> (abc1234)` and a refresh to the new head |
 | `review` | `start` (`start_review`), `submit` (verdict in `review.verdicts`; without pending comments a text is needed except for approve; warnings in the status), `discard` (asks first) |
@@ -660,7 +664,7 @@ Commits* (missing commits), *Revoke My Approval* (GitLab, open).
 
 **Refresh.** The tab listens to `app.forge.listeners`: when the repository's forge state
 finished a load after the threads were last read (`fs.last_load > synced_at`), the threads
-are read again (`get` + `threads` + `pending_review`); a newer head than the shown one is
+are read again (`recheck` + `review_state`); a newer head than the shown one is
 mentioned once: `#12 has new commits: this diff is older (Diff: Refresh updates it)`. The
 diff itself moves to a new head on *Diff: Refresh*, *Code Review: Refresh*, opening it
 again from the pane, after *Fetch* and after committing a suggestion.

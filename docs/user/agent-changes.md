@@ -48,6 +48,9 @@ may also hold hooks back until you trust the folder (its first-run question). Wi
 are found the slower ways described under Limits. The setting applies to Claude Code
 terminals started after the change.
 
+Checkpoints of one project are taken one after another, in the order they were asked for,
+so two prompts in quick succession never end up as one turn.
+
 The newest 100 checkpoints per project are kept (`agent_changes.keep_checkpoints`); a
 turn takes two, so a Claude Code session of more than about 50 turns loses its oldest
 turns from the list (accept or revert what you reviewed before that). The
@@ -79,7 +82,9 @@ Code terminal (you take checkpoints yourself, see above) the same command shows 
 soon as the Terminal pane shows a Claude Code terminal: the list is never on screen twice.
 
 On top of the list: **Since** — the checkpoint the list starts from, newest first
-(time, why it was taken, the start of the prompt).
+(time, why it was taken, the start of the prompt). Once the agent has finished a turn the
+box is called **Show** and has a second group, **One turn** (see
+[One turn at a time](#one-turn-at-a-time)).
 
 Until you pick one, the list starts at **the first prompt of the current Claude Code
 session** (one session = one Claude Code running in a terminal, from its first prompt until
@@ -92,6 +97,38 @@ list then starts there. A new Claude Code (another terminal, or after a restart)
 new list with its first prompt; the earlier ones stay in **Since**. The checkpoints taken
 at the end of a turn are not offered in **Since** (nothing the agent did lies after one).
 
+### One turn at a time
+
+A **turn** is what the agent did for one prompt of yours, from the checkpoint taken before
+the prompt to the moment it stopped. The **One turn** group of the box lists them, newest
+first: the time, the terminal and the start of the prompt. **This turn** is the last
+complete one (it moves on by itself when the next turn ends); *Review: Show Last Turn*
+opens the list on it from the command palette.
+
+A turn shows only what changed **during** it — not your own edits before the prompt or
+after the turn ended, which a list "since" a checkpoint also holds — and its diff tabs
+(`DIFF: name (turn 14:02)`) compare the file at the start of the turn with the file at its
+end, even when it changed again later. A turn is **read-only**: Accept and Revert (files
+and hunks) are off there, because they work on "everything since a checkpoint"; pick a
+checkpoint in **Since** to use them. The agent's review guide and its tour work on a turn
+too.
+
+A turn needs both ends. A prompt whose end was never seen (Claude Code was interrupted
+and sent no stop, or a second prompt came first) and a turn that is still running are not
+listed. When another terminal took part meanwhile the entry says so — its changes can be
+in the list, because the editor cannot tell the two agents' edits apart.
+
+Next to the box the pane says **how big the turn was**: "This turn changed 120 lines in
+4 files" (lines removed + lines added; "at least" when some files could not be counted —
+very large or unreadable ones). The numbers are for the turn you have chosen, else the last
+complete one. A turn over a limit gets a quiet line in the notes and one note in the status
+bar when it ends ("the task was probably too big for one review") — a hint to give the
+agent smaller tasks, nothing is blocked:
+
+- `"review.turn_warn_lines": 1000` — lines (removed + added) over which a turn is
+  flagged; `0` = off;
+- `"review.turn_warn_files": 20` — files over which a turn is flagged; `0` = off.
+
 The list updates by itself while Claude Code works: a file appears when one of Claude
 Code's file tools has written it, and the whole list is refreshed when the turn ends. Each
 row: the file, *added* / *modified* / *deleted*, lines added / removed, and — when a revert
@@ -103,6 +140,13 @@ is not possible — why.
 - Notes at the top say when there is no checkpoint yet, when more than 1000 files changed
   (only the first 1000 are listed), when the search for changed files in a WSL or network
   project stopped early (see Limits) and when local history is off.
+
+**By file or by risk.** The *By file* / *By risk* switch above the list changes what it
+shows: *By risk* lists the changed hunks under the headings Public API, Dependencies,
+Sensitive code, Logic, Tests and Cosmetic (most important first), each with its file, lines
+and the reason; a click opens the diff at the hunk. While a turn is shown, *By risk* sorts
+what that turn changed (its end is the recorded one, not the file on disk now). See
+[Risk triage](review-assist.md#risk-triage).
 
 ## Accept or revert
 
@@ -178,7 +222,11 @@ status bar.
   Claude Code's file tools the editor looks for files modified since the newest checkpoint
   instead: when Claude Code finishes a turn, before a prompt typed into Claude Code (with
   hooks) and whenever the pane refreshes (so a file changed by a shell command shows up
-  when the turn ends, or on **Refresh**). In WSL the search runs inside the distribution (`find`);
+  when the turn ends, or on **Refresh**). The search at the end of a turn belongs to that
+  turn: a message you typed while Claude Code was working, which it sends right when the
+  turn ends, waits for it (usually a few seconds, at most 20), so each turn lists only its
+  own files; a search that is cut at that limit still gives the turn's end, and the list
+  says it may be incomplete. In WSL the search runs inside the distribution (`find`);
   elsewhere it walks the folder, at most 5 seconds and 100 000 entries — when a search
   stops early, a note says the list may be incomplete. Deleted files are not found this
   way; inside a git repository they show up once the turn ends (the turn-end checkpoint's

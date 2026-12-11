@@ -33,9 +33,11 @@ come back through the Dispatcher):
 
 A project whose tree is not watched (WSL, a share, ``files.watch.force_polling``, a failed
 native watch: no tree events) is **scanned** instead (:meth:`AgentHooks.unwatched_scan`,
-``services/agent_changes/scan.py``): before the turn-end checkpoint and when the pane lists
-the changes; the files modified since the newest checkpoint are noted under the watcher's
-rule (``should_note``, the index's ignore rule, the store's exclusions).
+``services/agent_changes/scan.py``): before the turn-end checkpoint and the prompt hook's
+checkpoint (scan and checkpoint are one unit in the project's checkpoint order:
+``work.checkpoint_after_scan``) and when the pane lists the changes; the files modified
+since the newest checkpoint are noted under the watcher's rule (``should_note``, the
+index's ignore rule, the store's exclusions).
 
 ``agent_changes.enabled`` false turns all of them off (``agent_changes.cli_hooks`` false:
 the Claude Code hooks only).
@@ -336,17 +338,13 @@ class AgentHooks:
     ) -> None:
         """Take a checkpoint on the runtime; ``then(cp or None)`` on the GUI thread.
         ``scan`` (an unwatched project): look for changed files first and note them against
-        the checkpoint that is the newest until then (:func:`work.checkpoint_after_scan`).
+        the checkpoint that is the newest until then (:func:`work.checkpoint_after_scan`:
+        scan and checkpoint are one unit in the project's checkpoint order — a checkpoint
+        asked for meanwhile, e.g. the next prompt right after ``Stop``, comes after it).
         ``session``: the agent session it belongs to (:meth:`session_of`)."""
         svc = self.app.agent_changes
 
-        def done(cp: Checkpoint | None) -> None:
-            if cp is None:  # skipped: a newer checkpoint came during the scan
-                if not self.closed:
-                    self.changed(root, False)
-                if then is not None:
-                    then(None)
-                return
+        def done(cp: Checkpoint) -> None:
             self.known[path_key(root)] = True
             if not self.closed:
                 self.watch(root)
@@ -369,7 +367,7 @@ class AgentHooks:
             )
             return
 
-        def scanned(result: tuple[Checkpoint | None, work.ScanOutcome]) -> None:
+        def scanned(result: tuple[Checkpoint, work.ScanOutcome]) -> None:
             self.scanned(result[1])
             done(result[0])
 

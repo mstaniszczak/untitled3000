@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import time
 from pathlib import Path
 
 import wx
@@ -385,6 +386,25 @@ def test_pane_layout_is_saved_per_project(u3k, tmp_path: Path) -> None:
     u3k.workspace.switch(a)
     wait_project(u3k)
     assert not u3k.panes.is_shown("files")  # A's layout came back
+
+
+def test_find_panel_first_search_waits_for_the_engine(u3k, monkeypatch) -> None:
+    """The first search imports the regex engine, which may take longer than a search as you
+    type may (a cold start): that is not the pattern being slow."""
+    from untitled3000.core import find
+
+    real = find._regex
+
+    def slow():
+        time.sleep(0.3)
+        return real()
+
+    monkeypatch.setattr(find, "_regex", slow)
+    view = u3k.new_file()
+    view.SetText("a needle here")
+    assert u3k.run_command("find.show")
+    u3k.find_panel.find_text.SetValue("needle")
+    assert pump(lambda: len(u3k.find_panel.matches) == 1)
 
 
 def test_find_panel_incremental_next_all_and_replace(u3k) -> None:

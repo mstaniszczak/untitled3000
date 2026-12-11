@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from untitled3000.core import agent_turns as at
 from untitled3000.core import history_ui
 from untitled3000.core.agent_changes import (
     MAX_FILES,
@@ -246,6 +247,10 @@ class FileRow:
     removed: int | None = None
     revertible: bool = True
     why: str = ""  # why a revert is unavailable (``PreImage.reason``)
+    #: the counts and whether the content before the change can be read are still being
+    #: looked up (``added`` / ``removed`` / ``revertible`` are not final): the row offers no
+    #: revert until they are
+    pending: bool = False
 
     def wire(self, failure: str = "") -> dict[str, Any]:
         state = failure or ("" if self.revertible else f"no revert: {self.why or 'unknown'}")
@@ -256,6 +261,7 @@ class FileRow:
             "added": self.added,
             "removed": self.removed,
             "revertible": self.revertible,
+            "pending": self.pending,
             "state": state,
             "failed": bool(failure),
         }
@@ -282,10 +288,15 @@ def before_missing(change: Change, before: bytes | None, *, read_failed: bool = 
 
 
 def row_for(
-    change: Change, root: str | None, counts: tuple[int, int] | None, missing: str = ""
+    change: Change,
+    root: str | None,
+    counts: tuple[int, int] | None,
+    missing: str = "",
+    *,
+    pending: bool = False,
 ) -> FileRow:
     """The pane's row of ``change``; ``missing``: :func:`before_missing` when known (the
-    row then offers no revert and says why)."""
+    row then offers no revert and says why); ``pending``: neither is known yet."""
     pre = change.pre_image
     return FileRow(
         change.path,
@@ -295,6 +306,7 @@ def row_for(
         counts[1] if counts else None,
         change.revertible and not missing,
         missing or pre.reason,
+        pending,
     )
 
 
@@ -322,12 +334,19 @@ def notes(
     return out
 
 
-def scan_incomplete(checkpoints: Sequence[Checkpoint], chosen: str, cut: Iterable[str]) -> bool:
+def scan_incomplete(
+    checkpoints: Sequence[Checkpoint], chosen: str, cut: Iterable[str], until: str | None = None
+) -> bool:
     """The list since checkpoint ``chosen`` may miss files: a scan of an unwatched project
     stopped early for it or for a newer one (``checkpoints`` newest first; their ranges
-    together make the list)."""
+    together make the list). ``until``: a turn's end — the ranges after it are not part of
+    the list."""
     cut_ids = set(cut)
+    started = until is None
     for cp in checkpoints:
+        if not started:
+            started = cp.id == until  # the end's own range starts after it: not counted
+            continue
         if cp.id in cut_ids:
             return True
         if cp.id == chosen:
@@ -366,6 +385,14 @@ def buffer_refusal(*, read_only: bool, planned_text: str, text_now: str) -> str 
     return None
 
 
+TURN_READ_ONLY = (
+    'Agent changes: a turn is read-only - choose "since" a checkpoint in the list to accept '
+    "or revert"
+)
+TAB_OTHER_RANGE = (
+    "Agent changes: this diff tab belongs to another range than the list shows - select the "
+    "file in the list (or choose its range again)"
+)
 LIST_OUTDATED = "the list is being refreshed for another checkpoint: try again in a moment"
 
 
@@ -504,22 +531,93 @@ class PaneModel:
     busy: str = ""  # what runs now ("" = nothing)
     selected: str | None = None  # path_key of the selected row
     failures: dict[str, str] = field(default_factory=lambda: {})  # path_key -> why
+    #: the agent's review guide for the page (``core.review.guide.tour_wire``), None: none
+    tour: dict[str, Any] | None = None
+    # -- review per turn (``core.agent_turns``) ------------------------------------------------
+    #: the complete turns of ``checkpoints``, newest first
+    turns: list[at.Turn] = field(default_factory=lambda: [])
+    #: the chosen turn: ``"last"`` (the newest complete one, follows) or a turn's start id;
+    #: None: the list is "since a checkpoint". A turn wins over ``selected_cp``.
+    selected_turn: str | None = None
+    #: what the counted turn changed (:meth:`set_turn_stats`), for the turn ``stats_for``
+    turn_stats: at.TurnStats | None = None
+    stats_for: tuple[str, str] | None = None  # (start id, end id) of the counted turn
+    warn_lines: int = 0  # review.turn_warn_lines (0 = off)
+    warn_files: int = 0  # review.turn_warn_files (0 = off)
+
+    @property
+    def turn(self) -> at.Turn | None:
+        """The chosen turn (None: none chosen, or it is gone — the list is then "since")."""
+        return at.pick(self.turns, self.selected_turn) if self.selected_turn else None
+
+    @property
+    def until(self) -> Checkpoint | None:
+        """The end of the range the list shows (a chosen turn's end; None: up to now)."""
+        turn = self.turn
+        return turn.end if turn is not None else None
+
+    @property
+    def counted_turn(self) -> at.Turn | None:
+        """The turn the counter is about: the chosen one, else the last complete one."""
+        return self.turn or at.pick(self.turns, "last")
 
     @property
     def checkpoint(self) -> Checkpoint | None:
-        """The checkpoint the list is "since" (the chosen one, else
-        :func:`default_checkpoint`)."""
+        """The checkpoint the list is "since" (a chosen turn's start, else the chosen one,
+        else :func:`default_checkpoint`)."""
+        turn = self.turn
+        if turn is not None:
+            return turn.start
         for cp in self.checkpoints:
             if cp.id == self.selected_cp:
                 return cp
         return default_checkpoint(self.checkpoints)
 
+    def choose(self, value: str) -> None:
+        """The chooser's value: a checkpoint id, or a turn (``turn:last`` / ``turn:<id>``,
+        :mod:`core.agent_turns`). A turn that is not known is ignored."""
+        if value.startswith(at.PREFIX):
+            if at.pick(self.turns, value) is None:
+                return
+            self.selected_turn = "last" if value == at.LAST else value.removeprefix(at.PREFIX)
+            self.selected_cp = None
+        else:
+            self.selected_cp, self.selected_turn = value, None
+
     def set_checkpoints(self, cps: Sequence[Checkpoint], *, follow_newest: bool = False) -> None:
         """Newest first. The choice stays while it exists; ``follow_newest``: back to the
         newest (a checkpoint was just taken)."""
         self.checkpoints = list(cps)
+        self.turns = at.pair_turns(self.checkpoints)
         if follow_newest or all(cp.id != self.selected_cp for cp in cps):
             self.selected_cp = None
+        if self.selected_turn is not None and at.pick(self.turns, self.selected_turn) is None:
+            self.selected_turn = None  # pruned (or never complete): back to the default list
+
+    def set_turn_stats(self, turn: at.Turn | None, stats: at.TurnStats | None) -> None:
+        self.stats_for = (turn.start.id, turn.end.id) if turn is not None else None
+        self.turn_stats = stats if turn is not None else None
+
+    def stats_current(self) -> bool:
+        """The counter has the numbers of the turn it is about."""
+        turn = self.counted_turn
+        return turn is not None and self.stats_for == (turn.start.id, turn.end.id)
+
+    def counter(self, *, now_ms: int | None = None) -> dict[str, str] | None:
+        """The pane's turn counter: ``{"text", "warning"}`` (None: no complete turn, or not
+        counted yet)."""
+        turn = self.counted_turn
+        if turn is None or not self.stats_current() or self.turn_stats is None:
+            return None
+        if self.selected_turn:
+            label = "This turn"
+        else:
+            when = time.strftime("%H:%M", time.localtime(turn.start.time_ms / 1000))
+            label = f"The last turn ({when})"
+        return {
+            "text": at.counter_text(self.turn_stats, label=label),
+            "warning": at.warning_text(self.turn_stats, self.warn_lines, self.warn_files),
+        }
 
     def set_rows(self, rows: Sequence[FileRow], *, truncated: bool, history_enabled: bool) -> None:
         self.rows = sorted(rows, key=lambda r: r.rel.lower())
@@ -531,18 +629,34 @@ class PaneModel:
         if self.selected is not None and self.selected not in keys:
             self.selected = None
 
+    def update_rows(self, rows: Mapping[str, FileRow]) -> bool:
+        """Replace listed rows by their path_key (counts that arrived later): the order, the
+        selection and the failures stay as they are. True: something changed."""
+        new = [rows.get(path_key(r.path), r) for r in self.rows]
+        if new == self.rows:
+            return False
+        self.rows = new
+        return True
+
     def row(self, path: str | None) -> FileRow | None:
         key = path_key(path) if path else self.selected
         return next((r for r in self.rows if path_key(r.path) == key), None)
 
     def enabled_actions(self, path: str | None = None) -> dict[str, bool]:
         row = self.row(path)
-        idle = not self.busy and self.checkpoint is not None
+        # a turn is a range between two checkpoints: read-only (an accept would change the
+        # baseline at its start, a revert would write what the file was before the turn over
+        # whatever came after it)
+        idle = not self.busy and self.checkpoint is not None and self.turn is None
         return {
             "accept_file": idle and row is not None,
-            "revert_file": idle and row is not None and row.revertible,
+            # a row whose pre-image is not looked at yet may turn out unrevertible: no revert
+            # (file or all) until every row it concerns is known
+            "revert_file": idle and row is not None and row.revertible and not row.pending,
             "accept_all": idle and bool(self.rows),
-            "revert_all": idle and any(r.revertible for r in self.rows),
+            "revert_all": idle
+            and not any(r.pending for r in self.rows)
+            and any(r.revertible for r in self.rows),
             "new_checkpoint": not self.busy and self.root is not None and self.enabled,
             "refresh": not self.busy and self.root is not None,
         }
@@ -558,10 +672,14 @@ class PaneModel:
                 s += f" · {SESSION_START}"
             return s
 
+        turn = self.turn
         return {
             "type": "state",
             "checkpoints": [{"id": c.id, "text": text(c)} for c in chooser(self.checkpoints, cp)],
             "checkpoint": cp.id if cp is not None else None,
+            "turns": self.turn_choices(now_ms=now_ms),
+            "choice": self.choice(),
+            "counter": self.counter(now_ms=now_ms),
             "rows": [r.wire(self.failures.get(path_key(r.path), "")) for r in self.rows],
             "selected": next(
                 (r.path for r in self.rows if path_key(r.path) == self.selected), None
@@ -576,19 +694,47 @@ class PaneModel:
             "busy": self.busy,
             "loaded": self.loaded,
             "enabled": self.enabled_actions(),
-            "empty": "No files changed since this checkpoint."
+            "tour": self.tour,
+            "empty": (
+                "No files changed in this turn."
+                if turn is not None
+                else "No files changed since this checkpoint."
+            )
             if cp is not None and self.loaded and not self.rows
             else "",
         }
 
+    def choice(self) -> str | None:
+        """The chooser's current value: ``turn:last`` / ``turn:<id>`` / a checkpoint id."""
+        if self.selected_turn:
+            return at.LAST if self.selected_turn == "last" else at.PREFIX + self.selected_turn
+        cp = self.checkpoint
+        return cp.id if cp is not None else None
+
+    def turn_choices(self, *, now_ms: int | None = None) -> list[dict[str, str]]:
+        """The chooser's turns: "this turn" (the last complete one, following), then the
+        turns newest first (at most :data:`core.agent_turns.MAX_TURNS`)."""
+        if not self.turns:
+            return []
+        last = self.turns[0]
+        out = [{"id": at.LAST, "text": "This turn · " + at.turn_text(last, now_ms=now_ms)}]
+        chosen = self.turn
+        shown = self.turns[: at.MAX_TURNS]
+        if chosen is not None and all(t.id != chosen.id for t in shown):
+            shown = [*shown, chosen]  # an old turn that is chosen stays in the box
+        out += [{"id": at.PREFIX + t.id, "text": at.turn_text(t, now_ms=now_ms)} for t in shown]
+        return out
+
 
 @dataclass(frozen=True, slots=True)
 class PageCommand:
-    type: str  # select | open | checkpoint | action | menu
+    type: str  # select | open | checkpoint | action | menu | tour | group | risk
     path: str | None = None
     value: str | None = None  # checkpoint id / action name
     x: int = 0
     y: int = 0
+    index: int = -1  # a tour step / a listed hunk
+    gen: int = -1  # the by-risk list a click was made on
 
 
 def parse_command(data: Any, known_paths: Mapping[str, str] | None = None) -> PageCommand | None:
@@ -604,6 +750,20 @@ def parse_command(data: Any, known_paths: Mapping[str, str] | None = None) -> Pa
         path = known_paths[path_key(path)]
     if kind in ("select", "open"):
         return PageCommand(kind, path) if path is not None or kind == "select" else None
+    if kind == "group":
+        value = data.get("value")
+        return PageCommand(kind, value=value) if value in ("file", "risk") else None
+    if kind in ("tour", "risk"):
+        i = data.get("index")
+        ok = isinstance(i, int) and not isinstance(i, bool) and 0 <= i < 1000
+        if not ok:
+            return None
+        if kind == "tour":
+            return PageCommand(kind, index=i)  # type: ignore[arg-type]
+        gen = data.get("gen")
+        if not isinstance(gen, int) or isinstance(gen, bool) or gen < 0:
+            return None
+        return PageCommand(kind, index=i, gen=gen)  # type: ignore[arg-type]
     if kind == "checkpoint":
         value = data.get("id")
         return PageCommand(kind, None, value) if isinstance(value, str) and value else None

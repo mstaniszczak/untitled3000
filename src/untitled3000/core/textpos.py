@@ -19,12 +19,10 @@ Not to be confused with ``core/positions.py`` (the LSP manager's encoding conver
 from __future__ import annotations
 
 import bisect
-import re
 from collections.abc import Mapping
 from typing import Any, NamedTuple, Protocol
 
-_EOL = re.compile(rb"\r\n|\r|\n")
-_EOL_STR = re.compile(r"\r\n|\r|\n")
+from untitled3000.core.lines import LINE_BREAK_BYTES, split_lines
 
 
 class Pos(NamedTuple):
@@ -82,7 +80,7 @@ def span_to_lsp(s: Span) -> dict[str, dict[str, int]]:
 
 def advance(pos: Pos, text: str) -> Pos:
     """Position right after ``text`` inserted at ``pos`` (UTF-8 columns)."""
-    parts = _EOL_STR.split(text)
+    parts = split_lines(text)
     if len(parts) == 1:
         return Pos(pos.line, pos.col + len(text.encode("utf-8")))
     return Pos(pos.line + len(parts) - 1, len(parts[-1].encode("utf-8")))
@@ -134,7 +132,7 @@ class LineIndex:
         self._data = data
         starts = [0]
         ends: list[int] = []
-        for m in _EOL.finditer(data):
+        for m in LINE_BREAK_BYTES.finditer(data):
             ends.append(m.start())
             starts.append(m.end())
         ends.append(len(data))

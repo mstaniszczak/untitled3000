@@ -359,6 +359,29 @@ class PublishDiagnosticsParams(TypedDict):
     diagnostics: list[Diagnostic]
 
 
+class DocumentDiagnosticParams(TypedDict):
+    textDocument: TextDocumentIdentifier
+    identifier: NotRequired[str]
+    previousResultId: NotRequired[str]
+
+
+class RelatedFullDocumentDiagnosticReport(TypedDict):
+    kind: Literal["full"]
+    resultId: NotRequired[str]
+    items: list[Diagnostic]
+
+
+class RelatedUnchangedDocumentDiagnosticReport(TypedDict):
+    kind: Literal["unchanged"]
+    resultId: str
+
+
+# ``relatedDocuments`` is never requested (``relatedDocumentSupport`` false), so never read.
+type DocumentDiagnosticReport = (
+    RelatedFullDocumentDiagnosticReport | RelatedUnchangedDocumentDiagnosticReport
+)
+
+
 # -- requests: params ---------------------------------------------------------------------------
 class TextDocumentPositionParams(TypedDict):
     textDocument: TextDocumentIdentifier
@@ -894,6 +917,10 @@ class ExecuteCommandClientCapabilities(TypedDict):
     dynamicRegistration: NotRequired[bool]
 
 
+class DiagnosticWorkspaceClientCapabilities(TypedDict):
+    refreshSupport: NotRequired[bool]
+
+
 class WorkspaceClientCapabilities(TypedDict):
     applyEdit: NotRequired[bool]
     workspaceEdit: NotRequired[WorkspaceEditClientCapabilities]
@@ -903,6 +930,7 @@ class WorkspaceClientCapabilities(TypedDict):
     executeCommand: NotRequired[ExecuteCommandClientCapabilities]
     workspaceFolders: NotRequired[bool]
     configuration: NotRequired[bool]
+    diagnostics: NotRequired[DiagnosticWorkspaceClientCapabilities]
 
 
 class ClientShowMessageActionItemOptions(TypedDict):
@@ -1060,6 +1088,11 @@ class PublishDiagnosticsClientCapabilities(TypedDict):
     dataSupport: NotRequired[bool]
 
 
+class DiagnosticClientCapabilities(TypedDict):
+    dynamicRegistration: NotRequired[bool]
+    relatedDocumentSupport: NotRequired[bool]
+
+
 class TextDocumentClientCapabilities(TypedDict):
     synchronization: NotRequired[TextDocumentSyncClientCapabilities]
     completion: NotRequired[CompletionClientCapabilities]
@@ -1076,6 +1109,7 @@ class TextDocumentClientCapabilities(TypedDict):
     rangeFormatting: NotRequired[DocumentRangeFormattingClientCapabilities]
     rename: NotRequired[RenameClientCapabilities]
     publishDiagnostics: NotRequired[PublishDiagnosticsClientCapabilities]
+    diagnostic: NotRequired[DiagnosticClientCapabilities]
 
 
 class ClientCapabilities(TypedDict):

@@ -15,7 +15,7 @@ from tests.ui.diffview import docs
 from untitled3000.core.paths import package_data_dir
 
 PAGE = package_data_dir() / "webview" / "diff"
-FILES = ("index.html", "diff.js", "model.js", "diff.css")
+FILES = ("index.html", "diff.js", "model.js", "review.js", "diff.css")
 
 
 def test_page_files_exist_with_lf_endings() -> None:
@@ -29,14 +29,14 @@ def test_page_files_exist_with_lf_endings() -> None:
 def test_html_loads_only_local_files_and_no_inline_script() -> None:
     html = (PAGE / "index.html").read_text(encoding="utf-8")
     refs = re.findall(r"""(?:src|href)\s*=\s*["']([^"']+)["']""", html)
-    assert set(refs) == {"diff.css", "model.js", "diff.js"}
+    assert set(refs) == {"diff.css", "model.js", "review.js", "diff.js"}
     for m in re.finditer(r"<script\b([^>]*)>(.*?)</script>", html, re.S | re.I):
         assert "src=" in m.group(1), "inline <script> (the CSP refuses it)"
         assert not m.group(2).strip()
     assert not re.search(r"\son[a-z]+\s*=", html), "inline event handler"
 
 
-@pytest.mark.parametrize("name", ["diff.js", "model.js", "diff.css"])
+@pytest.mark.parametrize("name", ["diff.js", "model.js", "review.js", "diff.css"])
 def test_no_network_and_no_eval(name: str) -> None:
     text = (PAGE / name).read_text(encoding="utf-8")
     code = re.sub(r"/\*.*?\*/", "", text, flags=re.S)  # comments may mention URLs
@@ -57,6 +57,40 @@ def test_inner_html_only_from_built_strings() -> None:
             "h",
         ]
     )
+
+
+def test_review_js_builds_strings_only() -> None:
+    """``review.js`` (the review assist's annotations, untrusted text) only returns escaped
+    HTML strings: it touches no DOM and has no HTML sink of its own."""
+    text = (PAGE / "review.js").read_text(encoding="utf-8")
+    code = re.sub(r"/\*.*?\*/|//[^\n]*", "", text, flags=re.S)
+    assert not re.search(r"\b(document|innerHTML|outerHTML|insertAdjacentHTML)\b", code)
+
+
+def _js_function(text: str, name: str) -> str:
+    start = text.index(f"  function {name}(")
+    end = text.find("\n  function ", start + 1)
+    return text[start : end if end > 0 else len(text)]
+
+
+@pytest.mark.parametrize("name", ["rowAction", "stageAction", "selectionComment"])
+def test_line_operations_show_folded_hunks_first(name: str) -> None:
+    """A selection over a folded hunk (review assist) never acts on lines the user cannot
+    see: the operation opens the folds and stops (``revealFoldedSelection``) before it sends
+    anything. The page itself is driven in ``test_diff_page.py`` (GUI)."""
+    body = _js_function((PAGE / "diff.js").read_text(encoding="utf-8"), name)
+    guard = body.find("if (revealFoldedSelection()) return;")
+    sends = [i for i in (body.find("request("), body.find("openNewComment(")) if i >= 0]
+    assert guard >= 0 and sends and guard < min(sends)
+
+
+def test_folds_never_hide_the_cursor_or_a_find_match() -> None:
+    text = (PAGE / "diff.js").read_text(encoding="utf-8")
+    find = _js_function(text, "findGoto")
+    assert find.index("S.hidden[m[0]] !== undefined") < find.index("lineTop(m[0])")
+    assert "openFoldsAtCaret();" in _js_function(text, "onAnnotations")
+    assert "openFoldsAtCaret();" in _js_function(text, "onInit")
+    assert "caretOffFolds();" in text[text.index('case "hunk-toggle"') :][:300]
 
 
 # -- the fixtures --------------------------------------------------------------------------

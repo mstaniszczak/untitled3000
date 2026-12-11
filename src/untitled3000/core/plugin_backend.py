@@ -17,8 +17,7 @@ from dataclasses import dataclass
 from pathlib import PurePath, PurePosixPath, PureWindowsPath
 from typing import Any
 
-from untitled3000.core.claude_target import PathMapper, PathNotMappable
-from untitled3000.core.paths import safe_parts, wsl_parts
+from untitled3000.core.paths import PathMapper, PathNotMappable, safe_parts, wsl_parts
 from untitled3000.core.plugin_manifest import NAME_RE, BackendContribution
 
 # protocol (JSON-RPC 2.0 notifications besides the plugin's own methods)

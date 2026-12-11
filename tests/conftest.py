@@ -33,7 +33,8 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers",
         "gui_focus: a gui test that needs real window activation / keyboard focus: its "
         "windows are shown normally (they may take the focus), not quietly "
-        "(U3K_TEST_QUIET_WINDOWS, tests/ui/conftest.py)",
+        "(U3K_TEST_QUIET_WINDOWS, tests/ui/conftest.py); gui_focus(platforms=(...)) limits "
+        "that to the named sys.platform values",
     )
     config.addinivalue_line(
         "markers",

@@ -84,6 +84,58 @@ def test_ensure_local_dir_writes_a_self_ignoring_gitignore(tmp_path: Path) -> No
     assert not (root / ".gitignore").exists()  # the project's own is never touched
 
 
+def test_gitignore_is_created_in_place_without_a_temp_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "proj"
+    root.mkdir()
+    opened: list[str] = []
+    real_open = os.open
+
+    def spy(path: Any, flags: int, *a: Any, **kw: Any) -> int:
+        if Path(path).parent.name == "local":
+            opened.append(Path(path).name)
+            assert flags & os.O_EXCL
+        return real_open(path, flags, *a, **kw)
+
+    monkeypatch.setattr(os, "open", spy)
+    d = ps.ensure_local_dir(root)
+    assert opened == [".gitignore"]  # the only file ever created there, never a temp file
+    assert sorted(p.name for p in d.iterdir()) == [".gitignore"]
+    assert (d / ".gitignore").read_text(encoding="utf-8") == ps.GITIGNORE_TEXT
+
+
+def test_an_empty_gitignore_left_by_a_crash_is_repaired(tmp_path: Path) -> None:
+    root = tmp_path / "proj"
+    root.mkdir()
+    d = ps.ensure_local_dir(root)
+    (d / ".gitignore").write_bytes(b"")
+    ps.ensure_local_dir(root)
+    assert (d / ".gitignore").read_text(encoding="utf-8") == ps.GITIGNORE_TEXT
+
+
+def test_concurrent_callers_leave_one_complete_gitignore(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    root = tmp_path / "proj"
+    root.mkdir()
+    with ThreadPoolExecutor(8) as pool:
+        for f in [pool.submit(ps.ensure_local_dir, root) for _ in range(16)]:
+            f.result()
+    d = ps.local_dir(root)
+    assert sorted(p.name for p in d.iterdir()) == [".gitignore"]
+    assert (d / ".gitignore").read_text(encoding="utf-8") == ps.GITIGNORE_TEXT
+
+
+def test_a_redirected_local_folder_still_refuses_the_gitignore(tmp_path: Path) -> None:
+    root = tmp_path / "proj"
+    root.mkdir()
+    local_d = normalize_path(root) / ".untitled" / "local"
+    with pytest.raises(OSError, match="link or junction"):
+        ps.ensure_local_dir(root, is_redirected=lambda p: Path(p) == local_d)
+    assert not (local_d / ".gitignore").exists()
+
+
 @pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
 def test_git_never_sees_the_local_folder(tmp_path: Path) -> None:
     root = tmp_path / "repo"

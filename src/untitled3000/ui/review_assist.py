@@ -10,6 +10,7 @@ provider here with its fixed ``order`` (the merge order of badges and notes):
 * 40 — risk triage: a badge with the risk class, the reasons in its tooltip
 * 50 — ask the agent about a hunk (the action, the question and answer notes)
 * 60 — complexity: a badge when a Python function got clearly more complex
+* 70 — coverage: marks on the changed lines no test ran, a count per hunk
 
 A provider's module is imported here, inside the function, so its cost lands on the first
 diff tab and not on the editor's start.
@@ -18,6 +19,7 @@ diff tab and not on the editor's start.
 from __future__ import annotations
 
 import itertools
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -46,6 +48,7 @@ def install_providers(app: Any, registry: ProviderRegistry) -> None:
     install_risk(app, registry)
     install_ask(app, registry)
     install_complexity(app, registry)
+    install_coverage(app, registry)
 
 
 def install_semantic(app: Any, registry: ProviderRegistry) -> None:
@@ -152,11 +155,85 @@ def install_complexity(app: Any, registry: ProviderRegistry) -> None:
     settings.subscribe(on_settings)  # as long as the application (like the registry)
 
 
+def install_coverage(app: Any, registry: ProviderRegistry) -> None:
+    """Coverage of the changed lines (order 70). ``review.coverage_file`` is read here, on the
+    GUI thread, into a snapshot the provider reads off it.
+
+    **Nothing is watched for a user without coverage data.** A ``coverage.json`` /
+    ``coverage.xml`` in a project's root is noticed through the tree events the project's index
+    already gets (not when the project's ignore rules hide the file or the watch is not native:
+    the next refresh of the diff reads it anyway). Only a report named by the setting that is
+    outside every open project gets a watch of its own — one at a time, dropped when the
+    setting changes. A run of the editor's own tests calls ``registry.changed("coverage")``
+    itself (``.untitled/local`` is hidden from the watcher)."""
+    from untitled3000.core.paths import path_key
+    from untitled3000.services.review.coverage import (
+        ORDER,
+        ROOT_REPORTS,
+        SETTINGS,
+        CoverageProvider,
+        settings_of,
+    )
+
+    settings = app.settings
+    provider = CoverageProvider(app.review_state.open_root, settings_of(settings.get))
+    registry.register(provider, order=ORDER)
+
+    def rewatch() -> None:  # GUI thread
+        named = provider.settings.file
+        wanted = Path(named) if named and Path(named).is_absolute() else None
+        if wanted is not None and app.review_state.open_root(wanted) is not None:
+            wanted = None  # inside a project: the project's own events are enough
+        key = path_key(wanted) if wanted is not None else None
+        if key == provider.watched:
+            return
+        if provider.watched is not None and provider.watched_path is not None:
+            app.watcher.unwatch_file(provider.watched_path)
+        provider.watched = key
+        provider.watched_path = wanted
+        if wanted is not None:
+            app.watcher.watch_file(wanted)
+
+    def hook(root: Path, index: Any) -> None:
+        def event(ev: Any) -> None:
+            if ev.path.name in ROOT_REPORTS and path_key(ev.path.parent) == path_key(root):
+                registry.changed(provider.id)
+
+        index.listeners.append(event)
+
+    for index in list(getattr(app, "indexes", {}).values()):
+        hook(index.root, index)
+    app.index_listeners.append(hook)  # the indexes made later
+    rewatch()
+
+    def on_settings(changed: set[str]) -> None:
+        if not any(k in (*SETTINGS, "review") for k in changed):
+            return
+        snapshot = settings_of(settings.get)
+        if snapshot != provider.settings:
+            provider.settings = snapshot
+            rewatch()
+            registry.changed(provider.id)
+
+    settings.subscribe(on_settings)
+
+
+def coverage_disk_event(app: Any, path: Path) -> None:
+    """The file watcher reported ``path`` (GUI thread): the one report outside every project
+    that :func:`install_coverage` watches makes the open diff tabs ask the provider again."""
+    from untitled3000.core.paths import path_key
+
+    registry = getattr(app, "_review_providers", None)
+    if registry is None:
+        return
+    provider = registry.get("coverage")
+    if provider is not None and path_key(path) == getattr(provider, "watched", None):
+        registry.changed("coverage")
+
+
 def is_risk_input(path: Any) -> bool:
     """``path`` is a file the risk triage reads: ``.untitled/project.json``, a
     ``pyproject.toml`` or a ``requirements*.txt``."""
-    from pathlib import Path
-
     from untitled3000.services.review.risk import _REQ_FILE  # pyright: ignore[reportPrivateUsage]
 
     p = Path(str(path))

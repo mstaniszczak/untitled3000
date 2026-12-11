@@ -248,6 +248,57 @@ lines do not count; a change inside a nested function belongs to that function).
 shown for a file that does not parse or is very large (over 120 000 characters). A badge
 never folds or hides a hunk.
 
+## Test coverage of the changed lines
+
+When your project has a **coverage report**, the diff shows which of the **changed lines no
+test ran**: a solid strip at the left edge of the line, and a badge on the hunk, such as
+**`3 of 12 changed lines not covered`**. Lines the report does not list (comments, blank
+lines, the continuation of a long statement) are not counted; a hunk whose changed lines all
+ran has no badge. A Python file that is not in the report at all gets the badge **`not in the
+coverage data`** on its first hunk: a new file that no test imports.
+
+**Making the report.** Untitled 3000 reads what coverage.py writes, nothing else:
+
+```
+python -m coverage run -m pytest
+python -m coverage json          # coverage.json  (or: python -m coverage xml  ->  coverage.xml)
+```
+
+Leave `coverage.json` or `coverage.xml` in the project folder, or name the file with the
+setting `"review.coverage_file"` (relative to the project; empty = look in the project folder
+and in `.untitled/local/coverage/`, and use the newest). The setting is a *machine* setting: a
+folder's own project settings can set it only when you trust the folder. A report made inside
+Docker works too — the paths in it (`/app/shop/cart.py`) are only compared with your file's
+path, never opened; run the tests there with the project mounted and the report written to the
+project folder:
+
+```
+docker compose run --rm app sh -c "python -m coverage run -m pytest && python -m coverage json"
+```
+
+**When the data may be old.** If you saved the file *after* the tests started, the marks turn
+dashed and the badge says **`... not covered, data older than file`**: the line numbers may no
+longer fit. Run the tests again. The start of the tests is taken from the `run.json` the editor's own
+test run writes, else from the report's own time (when it has a time zone), else from its file
+time.
+
+**When nothing is shown.** The diff must show the file as it is on disk now (not a commit, a
+staged version, an earlier turn of the agent or a tab with unsaved changes). A report in the
+project folder or in `.untitled/local/coverage/` that is a link or junction (or behind a linked
+folder) is not used; a report you name in `"review.coverage_file"` may be a link, it is your own
+choice. A report larger than 20 MB, broken, or one that cannot be told apart for this file (two
+files it lists could both be it) is ignored; so is a path in it that nothing else vouches for
+(a lone `cart.py` could be any `cart.py`). The badge `not in the coverage data` appears only
+for a Python file that is not a test and sits beside files the report does cover (in the same
+top-level folder of the project, for a file in the project folder: beside other files there).
+The time of a `coverage.json` written without a time zone is not trusted (a container may use
+another clock): the report's file time is used instead.
+
+**Updating.** A new report in the project folder updates the open diffs when the editor sees
+the file change (it does not for a file your `.gitignore` hides, or on a network share or in
+WSL: the next refresh of the diff reads it). A report you name outside every project is watched;
+a report written by the editor's own run updates them at once.
+
 ## Ask the agent about a hunk
 
 Every hunk of a diff tab has an **Ask the agent** button on its header (and the command

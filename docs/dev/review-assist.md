@@ -160,7 +160,7 @@ registry.changed(pid | None)                          # GUI thread: run pid (Non
 
 - Register in `ui/review_assist.install_providers` (once, on the first diff tab) with the
   fixed order: **10 reviewed state, 20 semantic diff, 30 the agent's review guide, 40 risk
-  triage, 50 ask the agent, 60 complexity**.
+  triage, 50 ask the agent, 60 complexity, 70 coverage**.
   Import the provider's module inside that function (the startup budget).
 - `annotate` runs on the `AsyncRuntime`'s loop thread, **never the GUI thread**, for every
   document a diff tab shows (each refresh, *Ignore whitespace*, a theme change rebuild).
@@ -436,6 +436,73 @@ largest rise is the text (+ ` (+N)`); the tooltip lists as many as fit in `MAX_T
 hunks-only document (`complete` false), a deleted file, a non-Python path (`.py`, `.pyi`,
 `.pyw`), text that does not parse or is over the semantic
 diff's `MAX_AST_CHARS`.
+
+## Coverage (provider `coverage`, order 70)
+
+User side: [review-assist](../user/review-assist.md#test-coverage-of-the-changed-lines).
+
+| Module | What |
+|---|---|
+| `core/review/coverage.py` | Pure: `parse_json` / `parse_xml` / `parse` -> `Report(files, stamp)`; `lookup(report, rel, root)` -> `("found" / "absent" / "ambiguous", FileData)`; `count`, `annotate`, `not_in_data`. |
+| `services/review/coverage.py` | `CoverageProvider`: `locate` (the report: a few `stat`s), `compute` (parse cached in `_Reports` by path + mtime + size, match, stale), `settings_of`. |
+| `ui/review_assist.install_coverage` / `coverage_disk_event` | Registers it; project reports arrive through the tree events of the project index (`app.index_listeners`, `idx.listeners`); only a named report outside every project gets one `watch_file` (dropped when the setting changes); `registry.changed("coverage")` on the setting or such an event. |
+
+**The file contract** (what a plugin or a script may write; the editor's own *Run Tests with
+Coverage* writes exactly this). Standard coverage.py output only, nothing else is read:
+
+- `coverage json` output: `meta.timestamp` (ISO time), `files.<path>.executed_lines` /
+  `missing_lines` (lists of whole numbers >= 1). Entries of another shape are skipped. A
+  `timestamp` **without a time zone** is local time of whoever made the report (a UTC container
+  writes UTC): it is not used, the file's modification time stands in.
+- Cobertura `coverage.xml` (`coverage xml`): `<coverage timestamp=ms>` (epoch, used), `<class
+  filename>` with `<line number hits>`; a line is missing when its hits add up to 0. A document
+  with a DTD is refused (no entity is ever expanded).
+- Which file, the first that exists: the setting `review.coverage_file` (**machine scope**: a
+  folder's own value counts only when it is trusted; relative = to the project; it is the user's
+  own machine-wide choice, so it **may be a link**); else the newest of
+  `<project>/.untitled/local/coverage/coverage.json`, `<project>/coverage.json` and
+  `<project>/coverage.xml`. Of these a link or junction, or a folder below the project on the
+  way that is one, is not followed (`platform.is_redirected`). Over 20 MB (`MAX_BYTES`),
+  100 000 files or 5 000 000 line entries (counted before the sets are built): not used. At
+  most one parse runs at a time (tabs asking together wait for it) and 2 reports are kept.
+- `run.json` next to **the editor's own report only** (`.untitled/local/coverage/`):
+  `{"started": <epoch seconds>}`, the moment the tests started. One beside a root-level or
+  named report is ignored.
+- After writing a report under `.untitled/local` (hidden from the file watcher), call
+  `registry.changed("coverage")` on the GUI thread. Reports in the project root are noticed
+  through the project index's tree events — which do not arrive when the project's ignore rules
+  hide the file or the watch is not native (a share, WSL); the diff then reads the new report at
+  its next refresh. Nothing is watched for a user without coverage data.
+
+**Paths** in a report are only ever compared with the diff's file, never opened, and are folded
+(`posixpath.normpath`, `\` to `/`) first. *Exact* first: the same project-relative path, or an
+absolute path that is that file under the project folder (Windows paths ignore case); several
+exact matches are no answer. Otherwise the report's paths *start elsewhere* than the project
+(Docker's `/app`, a sub-project of a monorepo) and `lookup` looks for a **mapping**: cut the
+prefix `P` off the report's paths, put `Q` in front, where `P` / `Q` are what is left of a
+candidate's path and of the diff file's path after their common tail. A mapping counts only when
+**other** report entries vouch for it: for up to 20 other entries under `P`, `Q + rest` is an
+existing file of the project (`exists(rel)`: the service stats only a clean relative path, no
+`..`, drive, `:` or leading slash). The mapping with the most vouchers wins; a tie or none is
+`ambiguous` (nothing shown, not even a badge). Exception: no other entry under `P`, then a common
+tail of two or more components is enough. The chosen mapping is kept with the parsed report
+(`Report.mappings`): a file the mapped report lacks is then `absent`.
+
+**Behaviour.** Not run for a hunks-only document, a deleted file, a file outside every open
+project or without a report (then it costs a few `stat`s: the file is not even read), or when
+`new_side_is_file(facts)` is false — asked after the stats and again after a report was parsed.
+Per hunk, among the *added* lines: those the report lists (executed or missing) are the changed
+lines; the missing ones get a mark `uncovered` (one per block of consecutive lines) and the
+hunk one badge `coverage`: "3 of 12 changed lines not covered" (counted from the full lists, not
+from the capped marks). Unlisted lines count nowhere; no uncovered line: no badge. **Stale**:
+the file's modification time is after the start of the tests (`run.json` `started` of the
+editor's own report, else the report's time stamp when it has a time zone, else its
+modification time): marks `uncovered-stale`, badge "3 of 12 not covered, data older than file".
+**"Not in the coverage data"** (first hunk) only for a Python file (`.py`, `.pyi`, `.pyw`)
+that is not a test (`is_test_path`: `test_*.py`, `*_test.py`, `conftest.py`, a folder `tests` /
+`test`) when the report covers another file below the same top-level folder of the project (for
+a file in the root: another file in the root; `covers_siblings`); the text says only what is
+known. The page needs no change (`uncovered` / `uncovered-stale` are in `MARK_KINDS`).
 
 ## Risk triage (provider `risk`, order 40)
 

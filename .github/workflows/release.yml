@@ -413,6 +413,11 @@ jobs:
             [A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9]) ;;
             *) echo "::error::APPLE_TEAM_ID is not a 10-character Team ID"; exit 1 ;;
           esac
+          # the format of the notarisation key's ids (a wrong paste otherwise fails only at the
+          # end of the build, in notarytool); never printed
+          uuid='^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$'
+          [[ "$APPLE_API_ISSUER_ID" =~ $uuid ]] || { echo "::error::APPLE_API_ISSUER_ID is not a UUID (App Store Connect -> Users and Access -> Integrations: the Issuer ID above the keys, xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx)"; exit 1; }
+          [[ "$APPLE_API_KEY_ID" =~ ^[A-Z0-9]{10}$ ]] || { echo "::error::APPLE_API_KEY_ID is not a 10-character key id (the Key ID column of the key)"; exit 1; }
       # A temporary keychain with a random password, in the search list for this job only;
       # deleted with the key files in the always() step below.
       - name: Import the Developer ID certificate and the notarisation key

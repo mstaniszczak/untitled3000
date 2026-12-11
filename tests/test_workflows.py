@@ -236,3 +236,10 @@ def test_release_keeps_the_same_webview2_check_as_the_script() -> None:
         end = release.index('Write-Host "Edge WebView2 runtime $pv"', start)
         inline = [*release[start:end].split("\n"), 'Write-Host "Edge WebView2 runtime $pv"']
         assert norm(inline) == norm(body)
+
+
+def test_the_notarisation_key_ids_are_checked_for_their_format() -> None:
+    steps = _steps(_job(_text(RELEASE), "build-macos"))
+    check = next(s for s in steps if "Check the macOS signing secrets" in s.split("\n", 1)[0])
+    assert "APPLE_API_ISSUER_ID is not a UUID" in check
+    assert "APPLE_API_KEY_ID is not a 10-character key id" in check

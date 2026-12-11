@@ -15,7 +15,9 @@
   (a build of a newer version, e.g. made with U3K_BUILD_VERSION=0.0.2) it also checks that
   the update lands in the same folder with one uninstall entry, that files of the old
   version are gone, that the older setup then refuses to downgrade, and that re-running the
-  same version (repair) works.
+  same version (repair) works. It also installs the same version again with the file
+  associations task ticked / unticked and with the Open with task alone, in every
+  combination, and checks the registry each time (nothing is ever made a default program).
 
   Refuses to run when Untitled 3000 is already installed for this user (it would be
   replaced and removed).
@@ -36,6 +38,58 @@ $UninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{$App
 $StartMenuLink = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Untitled 3000.lnk"
 $UserData = Join-Path $env:APPDATA "Untitled3000"
 $OpenWithKey = "HKCU:\Software\Classes\*\shell\Untitled3000"
+$AppsKey = "HKCU:\Software\Classes\Applications\untitled3000.exe"
+$ProgIdKey = "HKCU:\Software\Classes\Untitled3000.File"
+$CapabilitiesKey = "HKCU:\Software\Untitled3000\Capabilities"
+$RegisteredAppsKey = "HKCU:\Software\RegisteredApplications"
+$AssocProgId = "Untitled3000.File"
+# types the "associations" task offers / must never offer (core.file_associations)
+$AssocOffered = @(".py", ".md", ".json", ".txt", ".toml", ".yaml", ".cpp", ".html")
+$AssocNever = @(".pyw", ".bat", ".cmd", ".ps1", ".psm1", ".psd1", ".js")
+
+function Get-RegValue([string]$Key, [string]$Name) {
+    # $null when the key or the value is missing (-LiteralPath: no wildcards in key names)
+    if (-not (Test-Path -LiteralPath $Key)) { return $null }
+    return (Get-Item -LiteralPath $Key).GetValue($Name, $null)
+}
+
+function Test-HasValue([string]$Key, [string]$Name) {
+    return ($null -ne (Get-Item -LiteralPath $Key -ErrorAction SilentlyContinue)) -and
+        ((Get-Item -LiteralPath $Key).GetValueNames() -contains $Name)
+}
+
+function Test-Associations([bool]$On, [bool]$AppsKeyExpected, [string]$When) {
+    # $On: the "associations" task is ticked; $AppsKeyExpected: Applications\untitled3000.exe exists
+    # (either task). Never the default program: no default value under .ext, no UserChoice.
+    Write-Host "  ($When)"
+    foreach ($ext in $AssocOffered) {
+        $owp = "HKCU:\Software\Classes\$ext\OpenWithProgids"
+        Check ((Test-HasValue $owp $AssocProgId) -eq $On) "$ext OpenWithProgids $(if ($On) { 'offers' } else { 'does not offer' }) the editor"
+        Check ((Test-HasValue "$AppsKey\SupportedTypes" $ext) -eq $On) "SupportedTypes $(if ($On) { 'lists' } else { 'does not list' }) $ext"
+        Check ((Get-RegValue "$CapabilitiesKey\FileAssociations" $ext) -eq $(if ($On) { $AssocProgId } else { $null })) "Capabilities FileAssociations for $ext"
+    }
+    foreach ($ext in $AssocNever) {
+        Check (-not (Test-HasValue "HKCU:\Software\Classes\$ext\OpenWithProgids" $AssocProgId)) "$ext is never offered"
+    }
+    Check ((Test-Path -LiteralPath $ProgIdKey) -eq $On) "ProgId key $(if ($On) { 'present' } else { 'absent' })"
+    if ($On) {
+        $cmd = Get-RegValue "$ProgIdKey\shell\open\command" ""
+        Check ($cmd -like "*untitled3000.exe`" `"%1`"") "ProgId open command runs the installed exe ($cmd)"
+        Check ($null -ne (Get-RegValue "$ProgIdKey\DefaultIcon" "")) "ProgId has an icon"
+        Check ((Get-RegValue $CapabilitiesKey "ApplicationName") -eq "Untitled 3000") "Capabilities ApplicationName"
+    }
+    Check ((Get-RegValue $RegisteredAppsKey "Untitled3000") -eq $(if ($On) { "Software\Untitled3000\Capabilities" } else { $null })) "RegisteredApplications value $(if ($On) { 'present' } else { 'absent' })"
+    Check ((Test-Path -LiteralPath $AppsKey) -eq $AppsKeyExpected) "Applications\untitled3000.exe $(if ($AppsKeyExpected) { 'present' } else { 'absent' })"
+    # never the default program of a type
+    foreach ($ext in $AssocOffered + $AssocNever) {
+        $default = Get-RegValue "HKCU:\Software\Classes\$ext" ""
+        Check ($default -ne $AssocProgId) "$ext default program is not ours"
+        $choice = Get-RegValue "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\$ext\UserChoice" "ProgId"
+        Check ($choice -ne $AssocProgId) "$ext has no UserChoice of ours"
+    }
+    # shared keys stay: only our own values are ever removed
+    Check (Test-Path -LiteralPath $RegisteredAppsKey) "RegisteredApplications key itself still there"
+}
 
 function Test-UserPathHas([string]$Folder) {
     # the "u3k" task: {app}\bin on the user PATH (HKCU\Environment, read unexpanded)
@@ -204,6 +258,22 @@ try {
         Check (Test-Path -LiteralPath $OpenWithKey) "'Open with Untitled 3000' context menu entry"
     }
 
+    Write-Host "`n== file associations (task on by default, then ticked / unticked on updates)"
+    Test-Associations $true $true "after the install: task on by default"
+    $rc = Invoke-Setup $Setup @("/MERGETASKS=`"!associations`"")
+    Check ($rc -eq 0) "update with the task unticked: exit code 0 (got $rc)"
+    Test-Associations $false $false "task unticked, 'openwith' not ticked either"
+    $rc = Invoke-Setup $Setup @("/MERGETASKS=`"openwith,!associations`"")
+    Check ($rc -eq 0) "openwith alone: exit code 0 (got $rc)"
+    Test-Associations $false $true "'openwith' alone"
+    Check (Test-Path -LiteralPath $OpenWithKey) "'Open with Untitled 3000' context menu entry (openwith alone)"
+    $rc = Invoke-Setup $Setup @("/MERGETASKS=`"associations,!openwith`"")
+    Check ($rc -eq 0) "associations alone: exit code 0 (got $rc)"
+    Test-Associations $true $true "'associations' alone"
+    $rc = Invoke-Setup $Setup @("/MERGETASKS=`"associations,openwith`"")
+    Check ($rc -eq 0) "both tasks: exit code 0 (got $rc)"
+    Test-Associations $true $true "both tasks"
+
     Write-Host "`n== a running editor blocks the setup (AppMutex)"
     $saved = $env:U3K_HOME
     $env:U3K_HOME = Join-Path $Work "home-running"  # inherited by the editor started below
@@ -228,6 +298,13 @@ try {
     Check (-not (Get-Installed)) "uninstall entry removed"
     Check (-not (Test-Path $StartMenuLink)) "Start menu shortcut removed"
     Check (-not (Test-Path -LiteralPath $OpenWithKey)) "context menu entry removed"
+    Check (-not (Test-Path -LiteralPath $AppsKey)) "Applications\untitled3000.exe removed"
+    Check (-not (Test-Path -LiteralPath $ProgIdKey)) "file association ProgId removed"
+    Check (-not (Test-Path -LiteralPath "HKCU:\Software\Untitled3000")) "Capabilities key removed"
+    Check ($null -eq (Get-RegValue $RegisteredAppsKey "Untitled3000")) "RegisteredApplications value removed"
+    $leftOver = @($AssocOffered | Where-Object { Test-HasValue "HKCU:\Software\Classes\$_\OpenWithProgids" $AssocProgId })
+    Check ($leftOver.Count -eq 0) "no OpenWithProgids value left ($($leftOver -join ' '))"
+    Check (Test-Path -LiteralPath $RegisteredAppsKey) "shared RegisteredApplications key kept"
     Check (-not (Test-Path (Join-Path $Dir "untitled3000.exe"))) "program files removed"
     Check (-not (Test-Path (Join-Path $Dir "bin\u3k.cmd"))) "u3k launcher removed"
     Check (-not (Test-UserPathHas (Join-Path $Dir "bin"))) "bin folder removed from the user PATH"

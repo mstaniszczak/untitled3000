@@ -88,11 +88,26 @@ published at `https://github.com/git-for-windows/git/releases/tag/<tag>`.
 2. Options: a desktop icon, and *"Open with Untitled 3000"* in Explorer's right-click menu
    for any file (both off by default); *Add the "u3k" command to PATH* (on by default) to
    open files and folders from a terminal with `u3k .`
-   ([From a terminal](getting-started.md#from-a-terminal-u3k)).
+   ([From a terminal](getting-started.md#from-a-terminal-u3k)); and *Offer Untitled 3000 for
+   text and code files* (on by default, see below).
 3. Start it from the Start menu (*Untitled 3000*).
 
 Windows SmartScreen may still ask before the first start, until the new signing certificate
 has built a reputation: **More info → Run anyway**.
+
+**Open with and default apps**: with the task *Offer Untitled 3000 for text and code files*
+(on by default, also when you update from an older version) Windows lists the editor under
+*Open with* for about 55 text and code types (`.py`, `.md`, `.json`, `.txt`, `.toml`,
+`.cpp` ...) and in *Settings → Apps → Default apps*. Nothing is taken over: the editor does
+not become the default program of any type until you choose it. To do that run
+**Application: Set as Default Editor…** from the command palette — it opens *Default apps*
+(on Windows 11 22H2 or later directly on the page of Untitled 3000; on older systems on the
+general page) — and set the editor for the types you want, or use *Open with → Choose
+another app → Always* in Explorer. Mind that a `.py` file then opens in the editor on a
+double click instead of running. `.bat`, `.cmd`, `.ps1`, `.psm1`, `.psd1`, `.js` and `.pyw`
+are not offered at all (Windows runs them on a double click). Untick the task in the setup
+(or on an update) to remove the offer again; the uninstaller removes it too. The portable
+zip and runs from source register nothing — the command then only says so.
 
 **Updating**: run the setup of the newer version. It finds the existing installation and
 replaces it in the same folder — there is always exactly one *Untitled 3000* in

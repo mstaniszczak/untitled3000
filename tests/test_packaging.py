@@ -4,6 +4,7 @@ the ``-m`` mode of an installed build, the installer version spellings."""
 from __future__ import annotations
 
 import importlib.util
+import re
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -251,3 +252,101 @@ def test_installer_u3k_launcher_matches_the_editor() -> None:
     text = launcher.read_bytes().decode("utf-8").replace("\r\n", "\n")
     assert text == shell_command.SETUP_LAUNCHER.replace("\r\n", "\n")
     assert f'#define AppExe "{shell_command.WINDOWS_EXE}"' in ISS.read_text(encoding="utf-8")
+
+
+# --- file associations (task "associations") -------------------------------------------------
+
+
+def _iss_assoc_extensions() -> list[str]:
+    match = re.search(r'^#define AssocExts "([^"]*)"', ISS.read_text(encoding="utf-8"), re.M)
+    assert match, "untitled3000.iss has no AssocExts list"
+    return match.group(1).split(",")
+
+
+def _registry_lines() -> list[str]:
+    return _iss_sections()["registry"]
+
+
+def test_installer_extension_list_follows_syntax_and_exclusions() -> None:
+    """One list: the installer's equals ``core.file_associations`` (the extensions of
+    ``core/syntax.py`` less what Windows runs on a double click)."""
+    from untitled3000.core import file_associations as fa
+    from untitled3000.core.syntax import SYNTAXES
+
+    listed = _iss_assoc_extensions()
+    assert listed == sorted(listed) and len(set(listed)) == len(listed)
+    assert tuple(listed) == fa.associated_extensions()
+    known = {ext for s in SYNTAXES for ext in s.extensions}
+    assert set(listed) <= known  # nothing the editor has no syntax for
+    assert not set(listed) & fa.RUN_ON_DOUBLE_CLICK
+    for ext in ("bat", "cmd", "ps1", "psm1", "psd1", "pyw", "js"):
+        assert ext not in listed, ext
+    assert "py" in listed  # on purpose
+    # every excluded type is one the editor knows (a stale exclusion would hide a typo)
+    assert known >= fa.RUN_ON_DOUBLE_CLICK
+
+
+def test_associations_task_is_ticked_by_default_and_openwith_stays_unticked() -> None:
+    tasks = {
+        line.split('"')[1]: line for line in _iss_sections()["tasks"] if line.startswith("Name:")
+    }
+    assert "unchecked" not in tasks["associations"]
+    assert "unchecked" in tasks["openwith"]  # as before
+    assert "unchecked" not in tasks["shellcommand"]
+    assert "Description:" in tasks["associations"]
+
+
+def test_associations_never_set_the_default_program() -> None:
+    assert not any("UserChoice" in x for x in _registry_lines())
+    code = "\n".join(_iss_sections()["code"])
+    assert "RegWrite" not in code.split("procedure RemoveAssociations;", 1)[1].split("\nend;", 1)[0]
+    for line in _registry_lines():
+        if "Software\\Classes\\." in line:
+            # only under .ext\OpenWithProgids, as a value named after the ProgId
+            assert "\\OpenWithProgids" in line and 'ValueName: "{#ProgId}"' in line, line
+
+
+def test_associations_remove_values_one_by_one_never_shared_keys() -> None:
+    """``OpenWithProgids``, ``FileAssociations``, ``SupportedTypes`` and
+    ``RegisteredApplications`` hold other programs' values too: only ``uninsdeletevalue``."""
+    shared = ("\\OpenWithProgids", "RegisteredApplications", "\\SupportedTypes")
+    for line in _registry_lines():
+        if any(s in line for s in shared):
+            assert "uninsdeletekey" not in line, line
+            assert "uninsdeletevalue" in line, line
+    code = "\n".join(_iss_sections()["code"])
+    remove = code.split("procedure RemoveAssociations;", 1)[1].split("\nend;", 1)[0]
+    assert "RegDeleteValue(HKCU, 'Software\\Classes\\.' + " in remove  # per extension
+    assert "'Software\\RegisteredApplications', '{#RegisteredName}')" in remove
+    for call in re.findall(r"RegDeleteKeyIncludingSubkeys\(HKCU, ([^)]*)\)", remove):
+        assert "RegisteredApplications'" not in call and "\\.'" not in call, call
+        assert call.rstrip("'").endswith(("{#ProgId}", "Untitled3000", "\\SupportedTypes")), call
+
+
+def test_applications_entry_is_written_by_either_task() -> None:
+    """``Applications\\untitled3000.exe`` is shared by ``openwith`` and ``associations``."""
+    apps = [x for x in _registry_lines() if "Classes\\Applications\\{#AppExe}" in x]
+    base = [x for x in apps if "SupportedTypes" not in x]
+    assert len(base) == 2
+    for line in base:
+        assert "Tasks: openwith associations" in line, line
+    for line in apps:
+        if "SupportedTypes" in line:
+            assert line.endswith("Tasks: associations"), line
+    # ... and with neither the update removes it
+    code = "\n".join(_iss_sections()["code"])
+    assert (
+        "not WizardIsTaskSelected('associations') and not WizardIsTaskSelected('openwith')" in code
+    )
+    assert "'Software\\Classes\\Applications\\{#AppExe}')" in code
+
+
+def test_every_association_entry_belongs_to_the_task() -> None:
+    mine = ("{#ProgId}", "{#CapabilitiesKey}", "Software\\Untitled3000", "RegisteredApplications")
+    for line in _registry_lines():
+        if any(m in line for m in mine):
+            assert "Tasks: associations" in line, line
+    # the per-extension lines come from the #sub macro (section "" = before [Setup])
+    macro = "\n".join(_iss_sections().get("", []))
+    assert macro.count("Tasks: associations") == 3
+    assert "#for {Rest = AssocExts" in "\n".join(_registry_lines())

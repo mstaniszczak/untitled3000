@@ -21,8 +21,10 @@ was cancelled. A finished report replaces the old one atomically (``coverage.jso
 **Where it runs** (:class:`Target`, the seam): :class:`LocalTarget` runs the project's Python
 on this machine, :class:`WslTarget` inside the distribution of a ``\\\\wsl.localhost`` project
 (``core/wsl.wsl_command``: its wrapper makes killing ``wsl.exe`` end the Linux processes too).
-A Docker target is the next stream: it implements the same protocol; until then
-:func:`resolve_target` answers a project whose Python is in a container with a message.
+The Docker target (``services/review/coverage_docker``) implements the same protocol; it needs
+the docker CLI (async), so :func:`resolve_target` answers a project whose Python is in a
+container with :class:`DockerRequired` and the caller (the window's controller) resolves it
+with ``coverage_docker.resolve_docker_target``.
 
 The Python is the one the debugger would use (``services/dap/python.resolve_interpreter``:
 project.json ``"python"``, ``.venv`` / ``venv``, ``python`` on PATH) with its environment
@@ -70,12 +72,19 @@ PROBE = (
     "import importlib.util as u;"
     "print(' '.join(m for m in ('coverage', 'pytest') if u.find_spec(m) is None))"
 )
+#: the same for a command that is not pytest (``python manage.py test``): only coverage
+PROBE_COVERAGE = "import importlib.util as u;print('' if u.find_spec('coverage') else 'coverage')"
 
 type Emit = build.Emit
 
 
 class CoverageError(Exception):
     """The run cannot start / the report cannot be made; ``str(e)`` is for the user."""
+
+
+class DockerRequired(CoverageError):
+    """The project's Python is in a container: :func:`resolve_target` cannot make the target
+    (the docker CLI is async); ``coverage_docker.resolve_docker_target`` does."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,9 +126,57 @@ class Target(Protocol):
         """``host`` (a path on this machine) as the program sees it."""
         ...
 
+    @property
+    def needs_pytest(self) -> bool:
+        """Does the probe check that pytest can be imported (the tests are pytest's)?"""
+        ...
+
+    def tests_args(self, extra: Sequence[str]) -> list[str]:
+        """The arguments of the tests step (after the interpreter); ``extra`` = the setting
+        ``review.coverage_command``."""
+        ...
+
+    def install_hint(self, modules: Sequence[str]) -> str:
+        """How the user adds the missing ``modules`` (the editor installs nothing)."""
+        ...
+
+    def start_failed(self, rc: int) -> str | None:
+        """A message when the exit code ``rc`` of a step means the program could not be run
+        (not that it ran and failed), else None."""
+        ...
+
+    async def terminate(self) -> None:
+        """After a cancel: end what the last step started, where killing the local process
+        did not (inside a container). Never raises."""
+        ...
+
+
+class PlainTarget:
+    """Defaults of :class:`Target` for a target that runs ``python -m coverage run -m pytest``
+    and ends with the process tree that was killed."""
+
+    __slots__ = ()
+
+    @property
+    def needs_pytest(self) -> bool:
+        return True
+
+    def tests_args(self, extra: Sequence[str]) -> list[str]:
+        return ["-m", "coverage", "run", "-m", "pytest", *extra]
+
+    def install_hint(self, modules: Sequence[str]) -> str:
+        python = getattr(self, "python", "python")
+        return f"{python} -m pip install coverage pytest   (or: uv add --dev coverage pytest)"
+
+    def start_failed(self, rc: int) -> str | None:
+        return None
+
+    async def terminate(self) -> None:
+        return None
+
 
 @dataclass(frozen=True, slots=True)
-class LocalTarget:
+class LocalTarget(PlainTarget):
     """The project's Python on this machine."""
 
     python: str
@@ -140,7 +197,7 @@ class LocalTarget:
 
 
 @dataclass(frozen=True, slots=True)
-class WslTarget:
+class WslTarget(PlainTarget):
     """The project's Python inside a WSL distribution."""
 
     python: str  # the path / command inside the distribution
@@ -164,6 +221,11 @@ class WslTarget:
         )
         return argv, {**os.environ, **WSL_EXE_ENV}
 
+    def start_failed(self, rc: int) -> str | None:
+        if is_service_error(rc):
+            return f"wsl.exe could not run the command in {self.distro}"
+        return None
+
     def path(self, host: Path) -> str:
         parts = wsl_parts(host)
         if parts is None or parts[0].casefold() != self.distro.casefold():
@@ -183,10 +245,6 @@ def parse_extra_args(value: object) -> list[str]:
         "The setting review.coverage_command must be a list of strings, one per argument, "
         'for example ["-x", "tests/unit"].'
     )
-
-
-def _install_hint(python: str) -> str:
-    return f"{python} -m pip install coverage pytest   (or: uv add --dev coverage pytest)"
 
 
 def _read_python_setting(raw: Mapping[str, object]) -> object:
@@ -223,10 +281,10 @@ def resolve_target(
         compose_present=find_compose_file(root) is not None,
     )
     if where == "docker":
-        raise CoverageError(
-            "This project's Python is in a Docker container; running the tests with coverage "
-            'there is not available yet. Set "python" in .untitled/project.json (or create a '
-            ".venv) to run them on this machine."
+        raise DockerRequired(
+            "This project's Python is in a Docker container (the window starts the tests "
+            'there). Set "python" in .untitled/project.json (or create a .venv) to run them '
+            "on this machine."
         )
     if parts is not None:
         return _wsl_target(parts, configured, wsl_exe)
@@ -394,7 +452,9 @@ def _tail(text: str, limit: int = CAPTURE_LIMIT) -> str:
     return text[-limit:]
 
 
-def _tests_message(rc: int) -> str:
+def _tests_message(rc: int, *, pytest: bool = True) -> str:
+    if not pytest:
+        return f"the tests run ended with exit code {rc}"
     return {
         2: "pytest was interrupted before the tests ran (collection errors, or it was stopped)",
         3: "pytest hit an internal error",
@@ -450,9 +510,18 @@ async def run_coverage(
 
         if show:
             emit("console", f"> {_command_text(target, args)}\n")
-        rc = await build.run_build(argv, cwd=target.cwd, env=penv, emit=sink, stop=stop)
-        if rc is not None and is_service_error(rc) and isinstance(target, WslTarget):
-            raise OSError(f"wsl.exe could not run the command in {target.distro}")
+        try:
+            rc = await build.run_build(argv, cwd=target.cwd, env=penv, emit=sink, stop=stop)
+        except BaseException:
+            with contextlib.suppress(BaseException):
+                await asyncio.shield(target.terminate())
+            raise
+        if rc is None:  # cancelled: killing the local process may not end the tests
+            await target.terminate()
+            return rc, kept
+        failed = target.start_failed(rc)
+        if failed is not None:
+            raise OSError(failed)
         return rc, kept
 
     if stop.is_set():
@@ -461,7 +530,8 @@ async def run_coverage(
         # 1. can the project's Python import coverage and pytest? It prints the missing
         # names on its last line.
         try:
-            rc, text = await step(["-c", PROBE], show=False, capture=True)
+            probe = PROBE if target.needs_pytest else PROBE_COVERAGE
+            rc, text = await step(["-c", probe], show=False, capture=True)
         except OSError as e:
             return Outcome("failed", f"Cannot start {target.where}: {e}")
         if rc is None:
@@ -479,7 +549,7 @@ async def run_coverage(
                 "failed",
                 f"{' and '.join(last)} not available in {target.where}. Add "
                 f"{'it' if len(last) == 1 else 'them'} to the project's environment yourself "
-                f"(the editor installs nothing), for example:\n  {_install_hint(target.python)}",
+                f"(the editor installs nothing), for example:\n  {target.install_hint(last)}",
             )
         # 2. the tests
         await io(_clear_data, out)
@@ -489,13 +559,15 @@ async def run_coverage(
         except OSError as e:
             return Outcome("failed", f"Cannot write in the coverage folder: {e}")
         try:
-            rc, _ = await step(["-m", "coverage", "run", "-m", "pytest", *extra_args])
+            rc, _ = await step(target.tests_args(extra_args))
         except OSError as e:
             return Outcome("failed", f"Cannot start {target.where}: {e}")
         if rc is None:
             return Outcome("cancelled")
         if rc not in REPORT_CODES:
-            return Outcome("failed", f"No coverage report: {_tests_message(rc)}.")
+            return Outcome(
+                "failed", f"No coverage report: {_tests_message(rc, pytest=target.needs_pytest)}."
+            )
         tests_ok = rc == 0
         # 3. parallel mode: one data file per process
         if await io(_has_parts, out):

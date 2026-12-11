@@ -168,6 +168,18 @@
     return out;
   }
 
+  /** What the blocks of a hunk (its header, its notes) show of an annotation, as a string to
+   *  compare: without the marks on its lines. Marks alone are the same as no annotation (""):
+   *  when they arrive nothing has to be rendered again. */
+  function blockState(ann) {
+    if (!ann) return "";
+    var shown = ann.key || ann.badges.length || ann.collapsed !== null || ann.notes.length;
+    if (!shown && ann.reviewed === null && !ann.actions.length) return "";
+    return JSON.stringify(ann, function (name, value) {
+      return name === "marks" ? undefined : value;
+    });
+  }
+
   /** What remembers the user's Show / Collapse of a hunk across refreshes: the content key,
    *  else the hunk's header. */
   function openKey(ann, header) {
@@ -303,6 +315,7 @@
   var api = {
     normalize: normalize,
     openKey: openKey,
+    blockState: blockState,
     folded: folded,
     foldedIn: foldedIn,
     nearestShown: nearestShown,

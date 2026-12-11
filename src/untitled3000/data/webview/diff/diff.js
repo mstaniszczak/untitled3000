@@ -69,7 +69,7 @@
     ver: {}, // block key -> version (a change re-renders the block's chunk)
     threadVer: {}, // thread id -> JSON (to see which threads changed)
     ann: {}, // hunk index -> the review assist's annotations of the shown version (review.js)
-    annJson: {}, // hunk index -> JSON without the line marks (to see which hunks changed)
+    annJson: {}, // hunk index -> R.blockState (to see which hunks changed)
     marked: false, // some hunk has marks on its lines
     hunkOpen: {}, // R.openKey -> the user's Show (true) / Collapse (false) of a collapsed hunk
     hidden: {}, // line -> hunk index: lines of a collapsed hunk (not rendered)
@@ -430,14 +430,12 @@
     var json = {};
     Object.keys(S.ann).forEach(function (i) {
       if (S.ann[i].marks.length) S.marked = true;
-      json[i] = JSON.stringify(S.ann[i], function (key, value) {
-        return key === "marks" ? undefined : value;
-      });
+      json[i] = R.blockState(S.ann[i]);
     });
     Object.keys(json)
       .concat(Object.keys(S.annJson))
       .forEach(function (i) {
-        if (json[i] !== S.annJson[i]) {
+        if ((json[i] || "") !== (S.annJson[i] || "")) {
           bump("h:" + i);
           bump("n:" + i);
         }

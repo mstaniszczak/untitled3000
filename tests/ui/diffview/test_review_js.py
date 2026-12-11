@@ -314,6 +314,25 @@ def test_marks_are_checked_again() -> None:
     assert got["1"]["marks"] == [] and got["2"]["marks"] == []
 
 
+def test_marks_alone_change_no_block() -> None:
+    """Marks that arrive for a hunk without other annotations must not render its chunk again
+    (a text selection in it would be lost)."""
+    state = "return R.blockState(R.normalize([data], 1)[0]);"
+    marks = [mark("new", 1, 1, "uncovered")]
+    assert run("return R.blockState(undefined);") == ""
+    assert run(state, ann()) == run(state, ann(marks=marks)) == ""
+    for over in (
+        {"key": "a" * 64},
+        {"badges": [{"kind": "x", "text": "1 error"}]},
+        {"collapsed": "cosmetic"},
+        {"notes": [{"author": "agent", "text": "why"}]},
+        {"reviewed": False},
+        {"actions": [{"provider": "p", "id": "a", "label": "Do"}]},
+    ):
+        got = run(state, ann(**over))
+        assert got != "" and got == run(state, ann(**over, marks=marks)), over
+
+
 def test_the_marks_of_a_row() -> None:
     data = ann(
         marks=[

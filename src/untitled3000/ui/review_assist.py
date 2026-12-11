@@ -9,6 +9,7 @@ provider here with its fixed ``order`` (the merge order of badges and notes):
 * 30 — the agent's review guide notes
 * 40 — risk triage: a badge with the risk class, the reasons in its tooltip
 * 50 — ask the agent about a hunk (the action, the question and answer notes)
+* 60 — complexity: a badge when a Python function got clearly more complex
 
 A provider's module is imported here, inside the function, so its cost lands on the first
 diff tab and not on the editor's start.
@@ -44,6 +45,7 @@ def install_providers(app: Any, registry: ProviderRegistry) -> None:
     install_guide(app, registry)
     install_risk(app, registry)
     install_ask(app, registry)
+    install_complexity(app, registry)
 
 
 def install_semantic(app: Any, registry: ProviderRegistry) -> None:
@@ -122,6 +124,32 @@ def install_risk(app: Any, registry: ProviderRegistry) -> None:
             registry.changed(provider.id)
 
     app.bus.on(BufferSaved, saved, owner="review-risk")
+
+
+def install_complexity(app: Any, registry: ProviderRegistry) -> None:
+    """Complexity delta (order 60). Its two settings are read here, on the GUI thread, into an
+    immutable snapshot the provider reads off the GUI thread; a change replaces the snapshot
+    and runs the provider again in the open diff tabs."""
+    from untitled3000.services.review.complexity import (
+        ORDER,
+        SETTINGS,
+        ComplexityProvider,
+        settings_of,
+    )
+
+    settings = app.settings
+    provider = ComplexityProvider(settings_of(settings.get))
+    registry.register(provider, order=ORDER)
+
+    def on_settings(changed: set[str]) -> None:
+        if not any(k in (*SETTINGS, "review") for k in changed):
+            return
+        snapshot = settings_of(settings.get)
+        if snapshot != provider.settings:
+            provider.settings = snapshot
+            registry.changed(provider.id)
+
+    settings.subscribe(on_settings)  # as long as the application (like the registry)
 
 
 def is_risk_input(path: Any) -> bool:

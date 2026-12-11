@@ -8,6 +8,13 @@ minor versions may still change settings, commands and the plugin API.
 
 ## [Unreleased]
 
+### Added
+- **Review assist: complexity change.** A diff hunk gets a badge (`parse: 6 → 14`) when it
+  makes a Python function clearly more complex (cyclomatic complexity, counted from the
+  syntax tree of both sides; a heuristic, a renamed function counts as new). New settings
+  `review.complexity_min_increase` (default `3`; `0` switches the badge off) and
+  `review.complexity_warn` (default `10`: also label a new function that complex; `0` = never).
+
 ## [0.9.0] - 2026-12-11
 
 ### Added

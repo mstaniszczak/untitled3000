@@ -222,6 +222,29 @@ each class is counted ("N more"); files whose content before the change is unkno
 or very large are counted as not analysed. `"review.default_grouping": "risk"` starts the
 list that way.
 
+## Complexity
+
+When a change makes a **Python function clearly more complex**, the first hunk that touches
+it gets a badge such as **`parse: 6 → 14`**; the tooltip lists every function of that hunk
+(the badge shows the worst) and says how the number is counted.
+
+The number is the *cyclomatic complexity* of the function: 1, plus 1 for each `if` / `elif`,
+`for`, `while`, `except` handler, conditional expression (`a if c else b`), extra operand of
+`and` / `or`, `for` clause and `if` of a comprehension, and `case` of a `match`. A nested
+function counts on its own, not in the function around it; a method is `Class.method`.
+
+- A function that already existed is labelled when its complexity rose by at least
+  `"review.complexity_min_increase"` (default `3`). A fall is never shown.
+- A function that is *new* in the diff is labelled (`name: new → 12`) when its complexity is
+  at least `"review.complexity_warn"` (default `10`; `0` = never for new functions).
+- `"review.complexity_min_increase": 0` switches the whole feature off.
+
+**This is a heuristic.** Functions are matched by their name (with the class or function
+around them), so a **renamed or moved function counts as new**; several definitions of one
+name (`@overload`) are matched in order. Only Python files are looked at, and nothing is
+shown for a file that does not parse or is very large (over 120 000 characters). A badge
+never folds or hides a hunk.
+
 ## Ask the agent about a hunk
 
 Every hunk of a diff tab has an **Ask the agent** button on its header (and the command

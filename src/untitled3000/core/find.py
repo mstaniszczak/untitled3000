@@ -133,14 +133,17 @@ def find_all(
     end: int | None = None,
     limit: int | None = MAX_MATCHES,
     timeout: float = STEP_TIMEOUT,
-    deadline: float | None = None,
+    budget: float | None = None,
 ) -> list[Match]:
     """All matches in ``text``; ``start``/``end`` are *byte* offsets restricting the range.
 
-    ``limit``: stop after that many matches (``None``: all of them). ``deadline``: a
-    ``time.monotonic()`` time after which the search gives up with :class:`FindTimeout`.
+    ``limit``: stop after that many matches (``None``: all of them). ``budget``: seconds
+    after which the search gives up with :class:`FindTimeout`. They start once the query is
+    compiled: the first search also imports the ``regex`` engine (on a cold disk longer
+    than a search as you type may take), which says nothing about the pattern.
     """
     rx = query.compile()
+    deadline = time.monotonic() + budget if budget is not None else None
     ascii_text = text.isascii()
     if ascii_text:
         c_start = min(start, len(text))

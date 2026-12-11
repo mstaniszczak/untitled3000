@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import time
 from bisect import bisect_left
 from collections.abc import Callable
 from typing import TYPE_CHECKING
@@ -289,7 +288,7 @@ class FindPanel(wx.Panel):
                     start=start,
                     end=end,
                     limit=MAX_HIGHLIGHTS,
-                    deadline=time.monotonic() + INCREMENTAL_BUDGET,
+                    budget=INCREMENTAL_BUDGET,
                 )
                 self._partial = len(self.matches) >= MAX_HIGHLIGHTS
             else:

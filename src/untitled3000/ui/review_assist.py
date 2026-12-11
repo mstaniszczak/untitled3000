@@ -10,6 +10,7 @@ provider here with its fixed ``order`` (the merge order of badges and notes):
 * 40 — risk triage: a badge with the risk class, the reasons in its tooltip
 * 50 — ask the agent about a hunk (the action, the question and answer notes)
 * 60 — complexity: a badge when a Python function got clearly more complex
+* 70 — coverage: marks on the changed lines no test ran, a count per hunk
 
 A provider's module is imported here, inside the function, so its cost lands on the first
 diff tab and not on the editor's start.
@@ -18,6 +19,7 @@ diff tab and not on the editor's start.
 from __future__ import annotations
 
 import itertools
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -46,6 +48,7 @@ def install_providers(app: Any, registry: ProviderRegistry) -> None:
     install_risk(app, registry)
     install_ask(app, registry)
     install_complexity(app, registry)
+    install_coverage(app, registry)
 
 
 def install_semantic(app: Any, registry: ProviderRegistry) -> None:
@@ -152,11 +155,62 @@ def install_complexity(app: Any, registry: ProviderRegistry) -> None:
     settings.subscribe(on_settings)  # as long as the application (like the registry)
 
 
+def install_coverage(app: Any, registry: ProviderRegistry) -> None:
+    """Coverage of the changed lines (order 70). ``review.coverage_file`` is read here, on the
+    GUI thread, into a snapshot the provider reads off it. The reports in a project's root and
+    a named one inside the project are watched (``.untitled/local`` is written by the editor's
+    own run, which calls ``registry.changed("coverage")`` itself): a change runs the provider
+    again in the open diff tabs."""
+    from untitled3000.core.paths import path_key
+    from untitled3000.services.review.coverage import (
+        ORDER,
+        ROOT_REPORTS,
+        SETTINGS,
+        CoverageProvider,
+        settings_of,
+    )
+
+    settings = app.settings
+    def watch(root: Path) -> None:  # any thread
+        named = provider.settings.file
+        files = [root / n for n in ROOT_REPORTS]
+        if named:
+            files.append(root / named)  # an absolute path stays as it is
+        for f in files:
+            if (key := path_key(f)) not in provider.watched:
+                provider.watched.add(key)
+                app.watcher.watch_file(f)
+
+    provider = CoverageProvider(app.review_state.open_root, settings_of(settings.get), watch)
+    registry.register(provider, order=ORDER)
+
+    def on_settings(changed: set[str]) -> None:
+        if not any(k in (*SETTINGS, "review") for k in changed):
+            return
+        snapshot = settings_of(settings.get)
+        if snapshot != provider.settings:
+            provider.settings = snapshot
+            registry.changed(provider.id)
+
+    settings.subscribe(on_settings)
+
+
+def coverage_disk_event(app: Any, path: Path) -> None:
+    """The file watcher reported ``path`` (GUI thread): a coverage report that
+    :func:`install_coverage` watches makes the open diff tabs ask the provider again."""
+    from untitled3000.core.paths import path_key
+
+    registry = getattr(app, "_review_providers", None)
+    if registry is None:
+        return
+    provider = registry.get("coverage")
+    if provider is not None and path_key(path) in getattr(provider, "watched", ()):
+        registry.changed("coverage")
+
+
 def is_risk_input(path: Any) -> bool:
     """``path`` is a file the risk triage reads: ``.untitled/project.json``, a
     ``pyproject.toml`` or a ``requirements*.txt``."""
-    from pathlib import Path
-
     from untitled3000.services.review.risk import _REQ_FILE  # pyright: ignore[reportPrivateUsage]
 
     p = Path(str(path))

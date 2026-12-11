@@ -287,6 +287,30 @@ def open_in_file_manager(path: str | os.PathLike[str]) -> bool:
     return True
 
 
+def default_apps_registered(exe: str | os.PathLike[str]) -> bool:
+    """Windows knows ``exe`` as an app for text files (Setup's *associations* task); False
+    elsewhere and for a copy Setup did not register (portable, from source)."""
+    if not IS_WINDOWS:
+        return False
+    from untitled3000.platform import winassoc
+
+    return winassoc.is_registered(os.fspath(exe))
+
+
+def windows_build() -> int:
+    """The Windows build number (22621 = Windows 11 22H2); 0 elsewhere."""
+    return int(sys.getwindowsversion().build) if IS_WINDOWS else 0  # type: ignore[attr-defined]
+
+
+def open_default_apps_settings(uri: str) -> None:
+    """Open the ``ms-settings:`` page ``uri`` (Windows only; a no-op elsewhere)."""
+    if not IS_WINDOWS:
+        return
+    from untitled3000.platform import winassoc
+
+    winassoc.open_settings(uri)
+
+
 def pid_alive(pid: int) -> bool:
     """Whether a process with ``pid`` runs on this machine (stale lock files of a crashed
     editor). Windows: ``OpenProcess``; elsewhere ``kill(pid, 0)`` — never sends a signal.

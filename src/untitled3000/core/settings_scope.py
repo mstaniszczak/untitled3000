@@ -56,6 +56,7 @@ MACHINE_SCOPE: tuple[str, ...] = (
     "terminal.confirm_multiline_paste",  # a folder must not switch this safety question off
     "claude.config_dir",  # Claude Code's configuration (its hooks run programs)
     "review.coverage_file",  # a path the editor reads: an untrusted folder must not name one
+    "review.coverage_command",  # pytest's arguments, run in the project's Python
     "review.default_critical_paths",  # not a program: a safety net a folder must not empty
 )
 

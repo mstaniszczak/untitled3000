@@ -6,14 +6,16 @@ The rules (parsing, matching the report's paths, counting) are
 loop thread (cached by path, modification time and size) and decides whether the data still
 fits the file.
 
-**Which report**: the ``review.coverage_file`` setting (relative: to the project), else the
-newest of ``<project>/.untitled/local/coverage/coverage.json`` (written by *Review: Run Tests
-with Coverage*), ``<project>/coverage.json`` and ``<project>/coverage.xml``. A report that is a
-link or junction, or sits behind one inside the project, is not used. Without a report the cost
-is a few ``stat`` calls.
+**Which report**: the ``review.coverage_file`` setting (relative: to the project; the user's own
+machine-wide choice, so it may be a link), else the newest of
+``<project>/.untitled/local/coverage/coverage.json`` (written by *Review: Run Tests with
+Coverage*), ``<project>/coverage.json`` and ``<project>/coverage.xml``; of these a link or
+junction, or one behind a linked folder inside the project, is not used. Without a report the
+cost is a few ``stat`` calls and nothing is watched.
 
-**Stale**: the file was saved after the tests started — ``started`` of ``run.json`` next to the
-report, else the report's own time stamp, else its modification time.
+**Stale**: the file was saved after the tests started — ``started`` of ``run.json`` (only next to
+the editor's own report), else the report's time stamp when it has a time zone, else the
+report's modification time.
 """
 
 from __future__ import annotations
@@ -45,7 +47,7 @@ ORDER = 70
 FILE_SETTING = "review.coverage_file"
 SETTINGS = (FILE_SETTING,)
 #: reports kept parsed (by path)
-CACHE_SIZE = 4
+CACHE_SIZE = 2
 #: folder of the report that *Review: Run Tests with Coverage* makes, and its files
 RUN_DIR = f"{LOCAL_REL}/coverage"
 RUN_REPORT = "coverage.json"
@@ -116,11 +118,13 @@ def find_report(root: Path, setting: str = "") -> tuple[Path, os.stat_result] | 
     return best
 
 
-def started_of(report: Path, st: os.stat_result, stamp: float | None) -> float:
+def started_of(report: Path, st: os.stat_result, stamp: float | None, own: bool) -> float:
     """When the tests that made ``report`` started (epoch seconds): ``started`` of the
-    ``run.json`` next to it, else the report's own time stamp, else its modification time."""
+    ``run.json`` next to it (only for the editor's own report, ``own``), else the report's own
+    time stamp (one with a time zone; a naive one is local time of whoever made it), else its
+    modification time."""
     info = report.with_name(RUN_INFO)
-    if _regular(info) is not None:
+    if own and _regular(info) is not None:
         try:
             with open(info, "rb") as f:
                 doc = json.loads(f.read(MAX_INFO))
@@ -134,6 +138,19 @@ def started_of(report: Path, st: os.stat_result, stamp: float | None) -> float:
     return stamp if stamp is not None else st.st_mtime
 
 
+def _project_file(root: Path, sub: str) -> bool:
+    """``sub`` (from a report: untrusted) is a regular file of the project. Only a clean
+    relative path is looked at: no ``..``, no drive or ``:``, no leading slash or backslash."""
+    if not sub or sub[0] in "/\\" or ":" in sub or "\\" in sub or len(sub) > 1024:
+        return False
+    if any(part in ("", ".", "..") for part in sub.split("/")):
+        return False
+    try:
+        return stat.S_ISREG(os.lstat(root / sub).st_mode)
+    except OSError, ValueError:
+        return False
+
+
 class _Reports:
     """A small LRU of parsed reports by path; an entry holds while the modification time and
     size are the same (any thread)."""
@@ -142,6 +159,7 @@ class _Reports:
         self.size = size
         self._data: OrderedDict[str, tuple[int, int, cov.Report | None]] = OrderedDict()
         self._lock = threading.Lock()
+        self._parse = threading.Lock()  # one parse at a time: the others wait for its result
         self.parses = 0  # reports actually parsed (tests)
 
     def get(self, path: Path, st: os.stat_result) -> tuple[cov.Report | None, bool]:
@@ -153,19 +171,24 @@ class _Reports:
             if hit is not None and hit[:2] == stamp:
                 self._data.move_to_end(key)
                 return hit[2], False
-        report: cov.Report | None = None
-        if st.st_size <= cov.MAX_BYTES:
-            try:
-                with open(path, "rb") as f:
-                    report = cov.parse(f.read(cov.MAX_BYTES + 1), path.name)
-            except OSError:
-                report = None
-        self.parses += 1
-        with self._lock:
-            self._data[key] = (*stamp, report)
-            while len(self._data) > self.size:
-                self._data.popitem(last=False)
-        return report, True
+        with self._parse:
+            with self._lock:  # another thread may have parsed it while this one waited
+                hit = self._data.get(key)
+                if hit is not None and hit[:2] == stamp:
+                    return hit[2], False
+            report: cov.Report | None = None
+            if st.st_size <= cov.MAX_BYTES:
+                try:
+                    with open(path, "rb") as f:
+                        report = cov.parse(f.read(cov.MAX_BYTES + 1), path.name)
+                except OSError:
+                    report = None
+            self.parses += 1
+            with self._lock:
+                self._data[key] = (*stamp, report)
+                while len(self._data) > self.size:
+                    self._data.popitem(last=False)
+            return report, True
 
 
 class CoverageProvider:
@@ -175,17 +198,15 @@ class CoverageProvider:
         self,
         root_of: Callable[[Path | None], Path | None],
         settings: CoverageSettings | None = None,
-        on_root: Callable[[Path], None] | None = None,
     ) -> None:
         #: the project folder of a file (``ReviewService.open_root``)
         self.root_of = root_of
         #: replaced by the GUI thread (``ui/review_assist.install_coverage``)
         self.settings = settings or CoverageSettings()
-        #: told (any thread) which project a diff was for: the UI watches its reports
-        self.on_root = on_root
         self.reports = _Reports(CACHE_SIZE)
-        #: report files the UI watches (``path_key``s; GUI thread and ``on_root``)
-        self.watched: set[str] = set()
+        #: the ``path_key`` of the one report outside every project the UI watches (GUI thread)
+        self.watched: str | None = None
+        self.watched_path: Path | None = None
 
     @property
     def id(self) -> str:
@@ -213,11 +234,6 @@ class CoverageProvider:
         root = self.root_of(facts.worktree)
         if root is None or facts.worktree is None:
             return None
-        if self.on_root is not None:
-            try:
-                self.on_root(root)
-            except Exception:
-                log.debug("coverage: watching the reports of %s failed", root, exc_info=True)
         rel = rel_under(str(facts.worktree), str(root))
         if not rel:
             return None
@@ -231,16 +247,26 @@ class CoverageProvider:
         report, parsed = self.reports.get(path, st)
         if report is None:
             return [], parsed
-        status, data = cov.lookup(report, rel, str(root))
+
+        def exists(sub: str) -> bool:
+            return _project_file(root, sub)
+
+        status, data = cov.lookup(report, rel, str(root), exists)
         if status == "ambiguous":
             return [], parsed
         if data is None:
-            return (cov.not_in_data(facts.hunks) if cov.is_python(facts.path) else []), parsed
+            wanted = (
+                cov.is_python(facts.path)
+                and not cov.is_test_path(rel)
+                and cov.covers_siblings(report, rel, str(root), exists)
+            )
+            return (cov.not_in_data(facts.hunks) if wanted else []), parsed
         stale = False
         try:
             file_time = facts.worktree.stat().st_mtime if facts.worktree else None
         except OSError:
             file_time = None
         if file_time is not None:
-            stale = file_time > started_of(path, st, report.stamp)
+            own = os.path.normcase(str(path.parent)) == os.path.normcase(str(root / RUN_DIR))
+            stale = file_time > started_of(path, st, report.stamp, own)
         return cov.annotate(facts.hunks, data, stale=stale), parsed

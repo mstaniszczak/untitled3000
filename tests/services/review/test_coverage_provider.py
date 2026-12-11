@@ -212,17 +212,34 @@ def test_a_report_that_is_not_a_regular_file_is_left_alone(proj: Project) -> Non
     assert proj.run() == ()
 
 
-def test_a_file_that_is_not_in_the_report(proj: Project) -> None:
-    proj.report()
-    other = proj.root / "shop" / "new.py"
-    other.write_text(NEW, encoding="utf-8", newline="")
-    f = proj.facts("shop/new.py", worktree=other)
-    (a,) = proj.run(f)
+def make(proj: Project, rel: str) -> DiffFacts:
+    path = proj.root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(NEW, encoding="utf-8", newline="")
+    return proj.facts(rel, worktree=path)
+
+
+def test_a_file_that_is_not_in_the_report_where_the_report_looks(proj: Project) -> None:
+    proj.report()  # lists shop/cart.py and shop/__init__.py
+    (a,) = proj.run(make(proj, "shop/new.py"))
     assert a.hunk == 0 and a.badges[0].text == "not in the coverage data" and not a.marks
-    # only a Python file gets it
-    txt = proj.root / "notes.txt"
-    txt.write_text(NEW, encoding="utf-8", newline="")
-    assert proj.run(proj.facts("notes.txt", worktree=txt)) == ()
+    assert "why" not in a.badges[0].tooltip and "no test imported" not in a.badges[0].tooltip
+
+
+def test_no_badge_where_reports_normally_do_not_look_or_for_tests(proj: Project) -> None:
+    proj.report()
+    assert proj.run(make(proj, "scripts/tool.py")) == ()  # no file of the report is in scripts/
+    assert proj.run(make(proj, "manage.py")) == ()  # nor in the root
+    for rel in ("shop/test_new.py", "shop/new_test.py", "shop/conftest.py", "shop/tests/x.py"):
+        assert proj.run(make(proj, rel)) == ()
+    assert proj.run(make(proj, "shop/notes.txt")) == ()  # only a Python file
+
+
+def test_a_file_of_the_root_has_a_badge_when_the_report_lists_a_root_file(proj: Project) -> None:
+    doc = {"files": {"setup.py": {"executed_lines": [1], "missing_lines": []}}}
+    (proj.root / "coverage.json").write_text(json.dumps(doc), encoding="utf-8")
+    assert proj.run(make(proj, "manage.py"))[0].badges[0].text == "not in the coverage data"
+    assert proj.run(make(proj, "shop/new.py")) == ()
 
 
 def test_a_report_with_two_files_of_the_name_gives_no_answer(proj: Project) -> None:
@@ -242,6 +259,9 @@ def test_a_linux_report_of_a_docker_project(proj: Project) -> None:
     )
     (proj.root / "coverage.json").write_text(text, encoding="utf-8")
     f = proj.facts()
+    # nothing vouches for "/app" yet: the project has no other file the report lists
+    assert proj.run(f) == ()
+    (proj.root / "shop" / "__init__.py").write_text("", encoding="utf-8")
     assert marks_of(proj.run(f), f) == [(11, 11, "uncovered"), (16, 16, "uncovered")]
 
 
@@ -271,23 +291,42 @@ def test_a_file_saved_after_the_tests_started_is_stale(
     assert result[0].badges[0].text == "2 of 4 not covered, data older than file"
 
 
-def test_without_run_json_the_reports_own_time_stamp_then_its_modification_time(
+def test_a_naive_time_stamp_is_not_used_but_one_with_a_zone_is(
+    proj: Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.undo()
+    report = proj.report()  # meta.timestamp is naive local time: ignored
+    f = proj.facts()
+    now = time.time()
+    os.utime(proj.file, (now - 100, now - 100))
+    os.utime(report, (now, now))  # the modification time, after the file
+    assert {k for _, _, k in marks_of(proj.run(f), f)} == {"uncovered"}
+    os.utime(report, (now - 500, now - 500))
+    assert {k for _, _, k in marks_of(proj.run(f), f)} == {"uncovered-stale"}
+    # with a zone the stamp counts, whatever the modification time says
+    doc = json.loads(report.read_bytes())
+    doc["meta"]["timestamp"] = "2001-01-01T00:00:00+00:00"
+    report.write_text(json.dumps(doc), encoding="utf-8")
+    os.utime(report, (now + 500, now + 500))
+    assert {k for _, _, k in marks_of(proj.run(f), f)} == {"uncovered-stale"}
+    doc["meta"]["timestamp"] = "2150-01-01T00:00:00+00:00"
+    report.write_text(json.dumps(doc), encoding="utf-8")
+    os.utime(report, (now - 500, now - 500))
+    assert {k for _, _, k in marks_of(proj.run(f), f)} == {"uncovered"}
+
+
+def test_run_json_counts_only_next_to_the_editors_own_report(
     proj: Project, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.undo()
     report = proj.report()
-    f = proj.facts()
-    # the fixture's meta.timestamp is in 2026-12: the file made now is newer
-    assert {k for _, _, k in marks_of(proj.run(f), f)} == {"uncovered-stale"}
-    doc = json.loads(report.read_bytes())
-    doc["meta"]["timestamp"] = "nonsense"
-    report.write_text(json.dumps(doc), encoding="utf-8")
     now = time.time()
     os.utime(proj.file, (now - 100, now - 100))
-    os.utime(report, (now, now))  # no time stamp: the modification time, after the file
+    os.utime(report, (now, now))  # not stale by the report's modification time
+    # a run.json beside a report of the project root is somebody else's file
+    report.with_name("run.json").write_text(json.dumps({"started": now - 1000}), encoding="utf-8")
+    f = proj.facts()
     assert {k for _, _, k in marks_of(proj.run(f), f)} == {"uncovered"}
-    os.utime(report, (now - 500, now - 500))
-    assert {k for _, _, k in marks_of(proj.run(f), f)} == {"uncovered-stale"}
 
 
 @pytest.mark.parametrize(
@@ -324,12 +363,35 @@ def test_a_report_is_parsed_again_only_when_it_changed(proj: Project) -> None:
     assert proj.provider.reports.parses == 2
 
 
-def test_the_cache_is_bounded(proj: Project) -> None:
-    reports = svc._Reports(2)  # pyright: ignore[reportPrivateUsage]
+def test_the_cache_keeps_two_reports(proj: Project) -> None:
+    reports = svc._Reports(svc.CACHE_SIZE)  # pyright: ignore[reportPrivateUsage]
+    assert svc.CACHE_SIZE == 2
     for i in range(4):
         p = proj.report(f"r{i}.json")
         reports.get(p, p.stat())
     assert len(reports._data) == 2  # pyright: ignore[reportPrivateUsage]
+
+
+def test_several_tabs_asking_at_once_wait_for_one_parse(proj: Project) -> None:
+    import threading
+
+    path = proj.report()
+    reports = svc._Reports(2)  # pyright: ignore[reportPrivateUsage]
+    start = threading.Barrier(6)
+    got: list[tuple[Any, bool]] = []
+
+    def ask() -> None:
+        start.wait()
+        got.append(reports.get(path, path.stat()))
+
+    threads = [threading.Thread(target=ask) for _ in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(10)
+    assert reports.parses == 1 and len(got) == 6
+    assert sum(1 for _, parsed in got if parsed) == 1
+    assert len({id(r) for r, _ in got}) == 1
 
 
 def test_a_report_over_the_size_cap_is_not_read(
@@ -368,56 +430,116 @@ def test_the_setting_has_machine_scope_and_an_empty_default() -> None:
 class FakeWatcher:
     def __init__(self) -> None:
         self.files: list[Path] = []
+        self.dropped: list[Path] = []
 
     def watch_file(self, path: Path) -> None:
         self.files.append(path)
 
+    def unwatch_file(self, path: Path) -> None:
+        self.dropped.append(path)
+
 
 class FakeState:
+    def __init__(self, roots: list[Path]) -> None:
+        self.roots = roots
+
     def open_root(self, worktree: Path | None) -> Path | None:
-        return worktree.parent if worktree else None
+        for r in self.roots:
+            if worktree is not None and r in (worktree, *worktree.parents):
+                return r
+        return None
+
+
+class FakeIndex:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.listeners: list[Any] = []
 
 
 class FakeApp:
-    def __init__(self) -> None:
+    def __init__(self, roots: list[Path] | None = None) -> None:
         self.settings = Settings()
         self.settings.set_layer("default", parse_settings_object({}))
         self.watcher = FakeWatcher()
-        self.review_state = FakeState()
+        self.review_state = FakeState(roots or [])
         self._review_providers: ProviderRegistry | None = None
+        self.indexes: dict[str, FakeIndex] = {}
+        self.index_listeners: list[Any] = []
 
 
-def test_install_registers_order_70_watches_the_reports_and_reruns_on_the_setting(
-    tmp_path: Path,
-) -> None:
-    from untitled3000.core.paths import path_key
-    from untitled3000.ui.review_assist import coverage_disk_event, install_coverage
+class Ev:
+    def __init__(self, path: Path) -> None:
+        self.path = path
 
-    app = FakeApp()
+
+def installed(app: FakeApp) -> tuple[ProviderRegistry, CoverageProvider]:
+    from untitled3000.ui.review_assist import install_coverage
+
     reg = app._review_providers = ProviderRegistry()
     install_coverage(app, reg)
     provider = reg.get("coverage")
-    assert isinstance(provider, CoverageProvider) and provider.id == "coverage"
-    assert [p.id for p in reg.providers()] == ["coverage"]
+    assert isinstance(provider, CoverageProvider)
+    return reg, provider
+
+
+def test_install_registers_order_70_and_watches_nothing_without_a_setting(tmp_path: Path) -> None:
+    app = FakeApp([tmp_path / "demo"])
+    reg, provider = installed(app)
+    assert provider.id == "coverage" and [p.id for p in reg.providers()] == ["coverage"]
+    assert app.watcher.files == [] and provider.watched is None
     seen: list[str | None] = []
     reg.subscribe(seen.append)
     app.settings.set_layer("user", parse_settings_object({"editor": {"font_size": 20}}))
-    assert seen == []
+    assert seen == [] and app.watcher.files == []
     app.settings.set_layer("user", parse_settings_object({"review": {"coverage_file": "x.json"}}))
     assert seen == ["coverage"] and provider.settings.file == "x.json"
-    # a diff of a file in a project: its reports are watched, once
+    assert app.watcher.files == []  # relative: inside the project
+
+
+def test_a_project_reports_arrive_through_its_tree_events_and_nothing_is_watched(
+    tmp_path: Path,
+) -> None:
     root = tmp_path / "demo"
-    assert provider.on_root is not None
-    provider.on_root(root)
-    provider.on_root(root)
-    assert sorted(p.name for p in app.watcher.files) == ["coverage.json", "coverage.xml", "x.json"]
-    # an event of a watched report runs the provider again; another file does not
-    seen.clear()
-    coverage_disk_event(app, root / "coverage.xml")
+    app = FakeApp([root])
+    old = app.indexes["a"] = FakeIndex(root)  # a project that is open already
+    reg, _provider = installed(app)
+    new = FakeIndex(tmp_path / "other")  # one made later
+    app.index_listeners[0](new.root, new)
+    seen: list[str | None] = []
+    reg.subscribe(seen.append)
+    old.listeners[0](Ev(root / "coverage.xml"))
     assert seen == ["coverage"]
-    coverage_disk_event(app, root / "other.json")
-    coverage_disk_event(app, root / "x.py")
-    assert seen == ["coverage"] and path_key(root / "x.json") in provider.watched
+    old.listeners[0](Ev(root / "coverage.json"))
+    old.listeners[0](Ev(root / "src" / "coverage.json"))  # not the project's root
+    old.listeners[0](Ev(root / "other.json"))
+    assert seen == ["coverage", "coverage"]
+    new.listeners[0](Ev(new.root / "coverage.json"))
+    assert seen == ["coverage"] * 3
+    assert app.watcher.files == []
+
+
+def test_a_report_outside_every_project_is_watched_one_at_a_time(tmp_path: Path) -> None:
+    from untitled3000.ui.review_assist import coverage_disk_event
+
+    app = FakeApp([tmp_path / "demo"])
+    reg, provider = installed(app)
+    seen: list[str | None] = []
+    reg.subscribe(seen.append)
+    one, two = tmp_path / "elsewhere" / "a.json", tmp_path / "elsewhere" / "b.json"
+    app.settings.set_layer("user", parse_settings_object({"review": {"coverage_file": str(one)}}))
+    assert app.watcher.files == [one] and app.watcher.dropped == []
+    coverage_disk_event(app, one)
+    coverage_disk_event(app, two)
+    assert seen == ["coverage", "coverage"]  # the setting's change, then the event
+    app.settings.set_layer("user", parse_settings_object({"review": {"coverage_file": str(two)}}))
+    assert app.watcher.files == [one, two] and app.watcher.dropped == [one]
+    inside = tmp_path / "demo" / "out" / "c.json"  # inside a project: no watch of its own
+    app.settings.set_layer(
+        "user", parse_settings_object({"review": {"coverage_file": str(inside)}})
+    )
+    assert app.watcher.dropped == [one, two] and provider.watched is None
+    app.settings.set_layer("user", parse_settings_object({}))
+    assert app.watcher.files == [one, two]
 
 
 def test_a_disk_event_before_the_first_diff_tab_does_nothing(tmp_path: Path) -> None:

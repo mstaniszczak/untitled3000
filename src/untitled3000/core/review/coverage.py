@@ -30,8 +30,9 @@ from __future__ import annotations
 
 import json
 import math
+import posixpath
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal, NoReturn
@@ -48,7 +49,7 @@ from untitled3000.core.review.annotations import (
 )
 
 #: bytes of a report that are read; a bigger file is not a report we use
-MAX_BYTES = 50_000_000
+MAX_BYTES = 20_000_000
 #: files / line entries a report may hold (more: not used)
 MAX_FILES = 100_000
 MAX_ENTRIES = 5_000_000
@@ -82,6 +83,11 @@ class Report:
     files: Mapping[str, FileData]
     stamp: float | None = None
     names: Mapping[str, tuple[str, ...]] = field(init=False, compare=False, repr=False)
+    #: project folder -> the mapping :func:`lookup` found (cut ``P`` from the report's paths,
+    #: put ``Q`` in front), as component tuples; filled while the report is used
+    mappings: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = field(
+        default_factory=dict, init=False, compare=False, repr=False
+    )
 
     def __post_init__(self) -> None:
         index: dict[str, list[str]] = {}
@@ -92,15 +98,11 @@ class Report:
 
 # -- reading -------------------------------------------------------------------------------------
 def normal_path(path: str) -> str:
-    """A report's path with ``/``, no leading ``./`` and no ``/./`` or ``//`` inside (UNC
-    ``//host`` kept)."""
+    """A report's path with ``/``, ``.`` and ``..`` folded (``posixpath.normpath``: a leading
+    ``..`` stays, UNC ``//host`` kept); ``""`` for an empty one."""
     p = path.replace("\\", "/")
-    lead = "//" if p.startswith("//") and not p.startswith("///") else ""
-    parts = [s for s in p.split("/") if s not in ("", ".")]
-    out = "/".join(parts)
-    if lead:
-        return lead + out
-    return ("/" + out) if p.startswith("/") else out
+    out = posixpath.normpath(p) if p else ""
+    return "" if out == "." else out
 
 
 def _lines(value: object) -> frozenset[int] | None:
@@ -119,8 +121,14 @@ def _iso_time(value: object) -> float | None:
     if not isinstance(value, str):
         return None
     try:
-        return sane(datetime.fromisoformat(value.strip()).timestamp())
-    except ValueError, OverflowError, OSError:
+        when = datetime.fromisoformat(value.strip())
+    except ValueError:
+        return None
+    if when.tzinfo is None:  # naive local time of the machine that made it: not comparable
+        return None
+    try:
+        return sane(when.timestamp())
+    except OverflowError, OSError:
         return None
 
 
@@ -151,13 +159,15 @@ def parse_json(data: bytes | str) -> Report | None:
     for name, entry in files.items():  # pyright: ignore[reportUnknownVariableType]
         if not isinstance(name, str) or not isinstance(entry, dict):
             continue
+        raw = (entry.get("executed_lines", []), entry.get("missing_lines", []))  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+        # count before building the sets: a hostile file must not make a gigabyte of them
+        entries += sum(len(v) for v in raw if isinstance(v, list))  # pyright: ignore[reportUnknownArgumentType, reportUnknownVariableType]
+        if entries > MAX_ENTRIES:
+            return None
         executed = _lines(entry.get("executed_lines", []))  # pyright: ignore[reportUnknownMemberType]
         missing = _lines(entry.get("missing_lines", []))  # pyright: ignore[reportUnknownMemberType]
         if executed is None or missing is None:
             continue
-        entries += len(executed) + len(missing)
-        if entries > MAX_ENTRIES:
-            return None
         key = normal_path(name)
         if key:
             old = out.get(key)
@@ -244,38 +254,167 @@ def _is_absolute(path: str) -> bool:
     return path.startswith("/") or _DRIVE.match(path) is not None
 
 
-def lookup(report: Report, rel: str, root: str) -> tuple[Status, FileData | None]:
+def _parts(path: str, folded: bool) -> tuple[str, ...]:
+    out = tuple(s for s in path.split("/") if s)
+    return tuple(s.casefold() for s in out) if folded else out
+
+
+#: other report entries looked at when a mapping has to be vouched for
+VOUCHERS = 20
+#: ``exists(rel)``: a regular file of the project at that clean relative path (the caller
+#: refuses anything with ``..``, a drive, ``:`` or a leading slash)
+type Exists = Callable[[str], bool]
+
+
+def _mapped(
+    report: Report,
+    rparts: tuple[str, ...],
+    mapping: tuple[tuple[str, ...], tuple[str, ...]],
+    folded: bool,
+) -> tuple[Status, FileData | None]:
+    p, q = mapping
+    if rparts[: len(q)] != q:
+        return "absent", None  # not below Q: the mapping says nothing (caller goes on)
+    want = p + rparts[len(q) :]
+    for path in report.names.get(rparts[-1].casefold(), ()):
+        if _parts(path, folded) == want:
+            return "found", report.files[path]
+    return "absent", None
+
+
+def lookup(
+    report: Report, rel: str, root: str, exists: Exists | None = None
+) -> tuple[Status, FileData | None]:
     """The data of the file ``rel`` (relative to the project folder ``root``, ``/``): "found"
-    with it, "absent" (the report has no such file) or "ambiguous" (several do: no answer)."""
+    with it, "absent" (the report knows no file of that name) or "ambiguous" (no answer: do not
+    guess, show nothing).
+
+    *Exact*: the report's path is ``rel`` or an absolute path that is that file under ``root``
+    (Windows paths ignore case). Otherwise the report's paths *start elsewhere* than the
+    project — Docker's ``/app``, a sub-project of a monorepo — and a candidate with the same
+    file name gives a **mapping**: its report prefix ``P`` is cut and ``Q``, the diff file's
+    own prefix, put in front. A mapping counts only when **other** report entries vouch for it:
+    among up to :data:`VOUCHERS` other entries under ``P``, ``Q + the rest`` is an existing file
+    (``exists``). The mapping with the most vouchers wins; a tie or none is "ambiguous". The one
+    exception: no other entry under ``P`` at all, then a common tail of two or more components
+    is enough. A mapping once chosen is kept with the report (it also tells that a file the
+    mapped report lacks is "absent")."""
     folded = is_windows_path(root)
     rel = normal_path(rel)
     key = rel.casefold() if folded else rel
     name = rel.rsplit("/", 1)[-1].casefold()
-    exact: list[str] = []
-    suffix: list[str] = []
-    for path in report.names.get(name, ()):
+    cands = report.names.get(name, ())
+    exact = []
+    for path in cands:
         if _is_absolute(path):
             inside = rel_under(path, root)
-            if inside is not None:
-                if (inside.casefold() if folded else inside) == key:
-                    exact.append(path)
-                continue  # another file of this project
-            tail = "/" + key
-            hay = path.casefold() if folded else path
-            if hay.endswith(tail):
-                suffix.append(path)
-        else:
-            hay = path.casefold() if folded else path
-            if hay == key:
+            if inside is not None and (inside.casefold() if folded else inside) == key:
                 exact.append(path)
-            elif key.endswith("/" + hay) or hay.endswith("/" + key):
-                suffix.append(path)
-    for found in (exact, suffix):
-        if len(found) == 1:
-            return "found", report.files[found[0]]
-        if found:
-            return "ambiguous", None
-    return "absent", None
+        elif (path.casefold() if folded else path) == key:
+            exact.append(path)
+    if len(exact) == 1:
+        return "found", report.files[exact[0]]
+    if exact:
+        return "ambiguous", None
+    rparts = _parts(rel, folded)
+    known = report.mappings.get(root)
+    if known is not None and rparts[: len(known[1])] == known[1]:
+        return _mapped(report, rparts, known, folded)
+    if not cands:
+        return "absent", None
+    if exists is None:
+        return "ambiguous", None
+    best: list[tuple[str, tuple[tuple[str, ...], tuple[str, ...]]]] = []
+    top = -1
+    for path in cands:
+        if _is_absolute(path) and rel_under(path, root) is not None:
+            continue  # a file of this project, and not this one
+        cparts = _parts(path, folded)
+        k = 0
+        while k < min(len(cparts), len(rparts)) and cparts[-1 - k] == rparts[-1 - k]:
+            k += 1
+        p, q = cparts[: len(cparts) - k], rparts[: len(rparts) - k]
+        if not p and not q:
+            continue
+        prefix = "/".join(p) + "/" if p else ""
+        others = 0
+        vouched = 0
+        for other in report.files:
+            if other == path:
+                continue
+            o = "/".join(_parts(other, folded))
+            if p and not o.startswith(prefix):
+                continue
+            others += 1
+            rest = o[len(prefix) :]
+            if exists("/".join((*q, rest)) if q else rest):
+                vouched += 1
+            if others >= VOUCHERS:
+                break
+        if vouched == 0 and not (others == 0 and k >= 2):
+            continue
+        if vouched > top:
+            best, top = [], vouched
+        if vouched == top:
+            best.append((path, (p, q)))
+    if len(best) != 1:
+        return "ambiguous", None
+    path, mapping = best[0]
+    if top > 0:
+        report.mappings[root] = mapping
+    return "found", report.files[path]
+
+
+def is_test_path(rel: str) -> bool:
+    """A test file by its path: ``test_*.py``, ``*_test.py``, ``conftest.py`` or anything under
+    a folder named ``tests`` / ``test`` — files no report is expected to list."""
+    parts = rel.casefold().split("/")
+    base = parts[-1]
+    return (
+        any(d in ("tests", "test") for d in parts[:-1])
+        or base == "conftest.py"
+        or (base.startswith("test_") and base.endswith(".py"))
+        or base.endswith("_test.py")
+    )
+
+
+def covers_siblings(report: Report, rel: str, root: str, exists: Exists) -> bool:
+    """The report covers another file below the same top-level folder of the project as ``rel``
+    (for a file in the project root: another file in the root) — so a file it lacks is a real
+    gap, not a place the report never looks at."""
+    folded = is_windows_path(root)
+    rparts = _parts(normal_path(rel), folded)
+    if not rparts:
+        return False
+    top = rparts[0] if len(rparts) > 1 else None
+    mapping = report.mappings.get(root)
+    checked = 0
+    for path in report.files:
+        mine: tuple[str, ...] | None = None
+        if _is_absolute(path):
+            inside = rel_under(path, root)
+            mine = _parts(inside, folded) if inside else None
+        elif not path.startswith(".."):
+            mine = _parts(path, folded)
+        if mine is None and mapping is not None:
+            parts = _parts(path, folded)
+            if parts[: len(mapping[0])] == mapping[0]:
+                mine = mapping[1] + parts[len(mapping[0]) :]
+        if (
+            mine is not None
+            and mine != rparts
+            and ((len(mine) == 1) if top is None else (len(mine) > 1 and mine[0] == top))
+        ):
+            return True
+        if mine is None and top is not None and checked < VOUCHERS:
+            # a Docker or sub-project path: does its tail from the folder's name exist?
+            parts = _parts(path, folded)
+            if top in parts[:-1]:
+                checked += 1
+                tail = parts[parts.index(top) :]
+                if tail != rparts and exists("/".join(tail)):
+                    return True
+    return False
 
 
 # -- counting ------------------------------------------------------------------------------------
@@ -351,10 +490,7 @@ def not_in_data(hunks: Sequence[HunkFacts]) -> list[HunkAnnotation]:
     imports is the case that matters most)."""
     if not hunks:
         return []
-    tip = (
-        "The coverage data has no entry for this file: no test imported it, or the data "
-        "comes from before the file existed. Its changed lines are not marked."
-    )
+    tip = "The coverage data has no entry for this file, so its changed lines are not marked."
     return [
         HunkAnnotation(hunks[0].index, badges=(Badge(BADGE_KIND, "not in the coverage data", tip),))
     ]

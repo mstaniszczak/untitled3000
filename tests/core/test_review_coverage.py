@@ -32,7 +32,7 @@ def report(files: dict[str, tuple[list[int], list[int]]], **kw: object) -> cov.R
 @pytest.mark.parametrize("name", ["coverage.json", "coverage.xml"])
 def test_the_real_reports_say_the_same(name: str) -> None:
     r = cov.parse((FIXTURES / name).read_bytes(), name)
-    assert r is not None and r.stamp is not None
+    assert r is not None
     assert sorted(r.files) == ["shop/__init__.py", "shop/cart.py"]  # "\" became "/"
     data = r.files[CART]
     assert data.executed == {4, 6, 7, 8, 10, 12, 15}
@@ -42,8 +42,16 @@ def test_the_real_reports_say_the_same(name: str) -> None:
 def test_the_xml_time_stamp_is_milliseconds() -> None:
     r = cov.parse_xml(XML)
     assert r is not None and r.stamp == pytest.approx(1797001156.008)
+
+
+def test_a_json_time_stamp_needs_a_time_zone() -> None:
+    # coverage.py writes naive local time: it says nothing about when, here
     j = cov.parse_json(JSON)
-    assert j is not None and j.stamp is not None and abs(j.stamp - 1797001156) < 5 * 3600 * 24
+    assert j is not None and j.stamp is None
+    aware = json.dumps({"meta": {"timestamp": "2026-01-01T00:00:00+00:00"}, "files": {}})
+    r = cov.parse_json(aware)
+    assert r is not None and r.stamp == 1767225600
+    assert cov.parse_json(aware.replace("+00:00", "Z")) is not None
 
 
 def test_lines_of_a_class_that_repeats_add_up() -> None:
@@ -92,6 +100,16 @@ def test_json_entries_that_are_wrong_are_skipped_not_fatal() -> None:
     }
     r = cov.parse_json(json.dumps(doc))
     assert r is not None and list(r.files) == ["a.py"] and r.stamp is None
+
+
+def test_entries_are_counted_before_the_sets_are_built(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cov, "MAX_ENTRIES", 5)
+    doc = {"files": {"a.py": {"executed_lines": list(range(1, 10_000)), "missing_lines": []}}}
+    built: list[int] = []
+    real = cov._lines  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(cov, "_lines", lambda v: built.append(1) or real(v))
+    assert cov.parse_json(json.dumps(doc)) is None
+    assert built == []
 
 
 def test_json_too_big_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -153,81 +171,213 @@ def test_a_time_stamp_far_in_the_future_is_not_used() -> None:
 
 # -- matching ------------------------------------------------------------------------------------
 LINES = ([1], [2])
+WIN = "C:/work/demo"
+POSIX = "/work/demo"
+
+
+def project(*files: str):
+    """``exists`` of a project holding ``files``; it also records what it was asked."""
+    asked: list[str] = []
+
+    def exists(rel: str) -> bool:
+        asked.append(rel)
+        return rel in files
+
+    exists.asked = asked  # pyright: ignore[reportFunctionMemberAccess]
+    return exists
+
+
+def find(r: cov.Report, rel: str = CART, root: str = POSIX, *files: str):
+    return cov.lookup(r, rel, root, project(*files))
 
 
 @pytest.mark.parametrize(
     ("path", "root"),
     [
-        ("shop/cart.py", "C:/work/demo"),
-        ("shop\\cart.py", "C:/work/demo"),
-        ("./shop/cart.py", "/work/demo"),
+        ("shop/cart.py", WIN),
+        ("shop\\cart.py", WIN),
+        ("./shop/cart.py", POSIX),
+        ("shop/../shop/./cart.py", POSIX),
         ("C:\\work\\demo\\shop\\cart.py", "C:\\work\\demo"),
         ("c:/WORK/demo/shop/cart.py", "C:\\work\\demo"),  # Windows: case does not matter
-        ("/work/demo/shop/cart.py", "/work/demo"),
-        ("/app/shop/cart.py", "C:\\work\\demo"),  # tests ran in Docker: the tail is the file
-        ("/home/me/demo/shop/cart.py", "\\\\wsl.localhost\\Ubuntu\\home\\me\\demo"),
-        (
-            "//wsl.localhost/Ubuntu/home/me/demo/shop/cart.py",
-            "\\\\wsl.localhost\\Ubuntu\\home\\me\\demo",
-        ),
-        ("demo/shop/cart.py", "/work/demo"),  # relative to the parent folder
+        ("/work/demo/shop/cart.py", POSIX),
     ],
 )
-def test_the_ways_a_report_names_a_file(path: str, root: str) -> None:
-    r = report({path: LINES})
-    status, data = cov.lookup(r, CART, root)
+def test_the_exact_ways_a_report_names_a_file(path: str, root: str) -> None:
+    status, data = find(report({path: LINES}), CART, root)
     assert status == "found" and data is not None and data.missing == {2}
 
 
 @pytest.mark.parametrize(
     ("path", "root"),
     [
-        ("shop/other.py", "/work/demo"),
-        ("shop/CART.py", "/work/demo"),  # POSIX: case matters
-        ("Shop/cart.py", "/work/demo"),
-        ("/work/demo/sub/shop/cart.py", "/work/demo"),  # a different file of this project
-        ("/work/demo/cart.py", "/work/demo"),
-        ("hop/cart.py", "/work/demo"),  # not at a "/"
-        ("xshop/cart.py", "/work/demo"),
+        ("/app/shop/cart.py", "C:\\work\\demo"),  # tests ran in Docker
+        ("/home/me/demo/shop/cart.py", "\\\\wsl.localhost\\Ubuntu\\home\\me\\demo"),
+        ("demo/shop/cart.py", POSIX),  # relative to the parent folder
+        ("/app/shop/cart.py", POSIX),
+    ],
+)
+def test_a_lone_entry_with_a_tail_of_two_components_is_the_file(path: str, root: str) -> None:
+    status, data = find(report({path: LINES}), CART, root)
+    assert status == "found" and data is not None and data.missing == {2}
+
+
+@pytest.mark.parametrize(
+    ("path", "root"),
+    [
+        ("shop/other.py", POSIX),
+        ("shop/CART.py", POSIX),  # POSIX: case matters
+        ("Shop/cart.py", POSIX),
+        ("/work/demo/sub/shop/cart.py", POSIX),  # inside the project: another file
+        ("/work/demo/cart.py", POSIX),
     ],
 )
 def test_names_that_are_not_the_file(path: str, root: str) -> None:
-    assert cov.lookup(report({path: LINES}), CART, root) == ("absent", None)
+    assert find(report({path: LINES}), CART, root)[0] in ("absent", "ambiguous")
+    assert find(report({path: LINES}), CART, root)[1] is None
 
 
-def test_several_matches_give_no_answer() -> None:
-    root = "/work/demo"
-    two_exact = report({"/a/shop/cart.py": LINES, "/b/shop/cart.py": LINES})
-    assert cov.lookup(two_exact, CART, root) == ("ambiguous", None)  # two suffix matches
-    # "cart.py" and "src/shop/cart.py" both end the diff file's name
-    mixed = report({"cart.py": LINES, "src/shop/cart.py": LINES})
-    assert cov.lookup(mixed, CART, root) == ("ambiguous", None)
-    assert cov.lookup(report({"pkg/cart.py": LINES}), "x/pkg/cart.py", root)[0] == "found"
+def test_a_name_in_the_middle_of_another_is_not_a_tail() -> None:
+    for path in ("hop/cart.py", "xshop/cart.py"):
+        assert find(report({path: LINES}))[1] is None
 
 
-def test_the_exact_match_beats_a_suffix_match() -> None:
+def test_a_lone_one_component_tail_is_no_answer() -> None:
+    # "cart.py" could be any cart.py: a guess
+    assert find(report({"cart.py": LINES}))[1] is None
+    assert find(report({"/app/cart.py": LINES}), "shop/cart.py")[1] is None
+
+
+def test_docker_paths_are_vouched_for_by_other_entries() -> None:
+    r = report({"/app/shop/cart.py": LINES, "/app/shop/models.py": LINES, "/app/main.py": LINES})
+    ok = project("shop/models.py", "main.py")
+    status, data = cov.lookup(r, "shop/cart.py", POSIX, ok)
+    assert status == "found" and data is not None
+    assert r.mappings[POSIX] == (("app",), ())
+    # the mapping is kept: another file of it is found without asking again, a file the
+    # mapped report lacks is "absent" (not "ambiguous")
+    quiet = project()
+    assert cov.lookup(r, "main.py", POSIX, quiet)[0] == "found"
+    assert cov.lookup(r, "shop/new.py", POSIX, quiet)[0] == "absent"
+    assert quiet.asked == []  # type: ignore[attr-defined]
+
+
+def test_a_monorepo_report_relative_to_a_sub_project() -> None:
+    r = report({"app/x.py": LINES, "app/y.py": ([], [3]), "lib/z.py": LINES})
+    exists = project("backend/app/y.py", "backend/lib/z.py")
+    status, data = cov.lookup(r, "backend/app/x.py", POSIX, exists)
+    assert status == "found" and data is not None and data.missing == {2}
+    assert r.mappings[POSIX] == ((), ("backend",))
+
+
+def test_a_file_of_the_same_name_elsewhere_is_not_this_file() -> None:
+    # the report knows utils.py and src/a/utils.py; the diff file is other/pkg/utils.py
+    r = report({"utils.py": LINES, "src/a/utils.py": ([], [5])})
+    assert find(r, "other/pkg/utils.py", POSIX, "other/pkg/x.py")[1] is None
+    # even when the project holds the other files, nothing maps other/pkg/ onto them
+    assert find(r, "other/pkg/utils.py", POSIX, "src/a/utils.py", "utils.py")[1] is None
+
+
+def test_the_same_names_in_models_and_shop_models() -> None:
+    r = report({"/app/models.py": LINES, "/app/shop/models.py": ([], [7])})
+    exists = project("models.py", "shop/models.py")
+    status, data = cov.lookup(r, "models.py", POSIX, exists)
+    assert status == "found" and data is not None and data.missing == {2}
+    status, data = cov.lookup(cov.Report(r.files), "shop/models.py", POSIX, exists)
+    assert status == "found" and data is not None and data.missing == {7}
+
+
+def test_several_equally_good_mappings_give_no_answer() -> None:
+    r = report({"/a/shop/cart.py": LINES, "/b/shop/cart.py": LINES})
+    assert find(r)[0] == "ambiguous"
+    two = report(
+        {
+            "/a/shop/cart.py": LINES,
+            "/a/shop/m.py": LINES,
+            "/b/shop/cart.py": LINES,
+            "/b/shop/m.py": LINES,
+        }
+    )
+    assert find(two, CART, POSIX, "shop/m.py")[0] == "ambiguous"
+
+
+def test_the_mapping_with_the_most_vouchers_wins() -> None:
+    r = report(
+        {
+            "/a/shop/cart.py": ([], [1]),
+            "/a/shop/m.py": LINES,
+            "/b/shop/cart.py": ([], [2]),
+            "/b/shop/m.py": LINES,
+            "/b/shop/n.py": LINES,
+        }
+    )
+    status, data = find(r, CART, POSIX, "shop/m.py", "shop/n.py")
+    assert status == "found" and data is not None and data.missing == {2}
+
+
+def test_a_lone_init_file() -> None:
+    # nothing but __init__.py files: a tail of one component names no package
+    r = report({"shop/__init__.py": LINES, "other/__init__.py": LINES})
+    assert find(r, "pkg/__init__.py")[0] == "ambiguous"
+    assert find(r, "shop/__init__.py")[0] == "found"  # exact
+    # a lone entry whose tail is two components: pkg/__init__.py
+    assert find(report({"/app/pkg/__init__.py": LINES}), "pkg/__init__.py")[0] == "found"
+
+
+def test_the_exact_match_beats_the_rest() -> None:
     r = report({"shop/cart.py": LINES, "other/shop/cart.py": ([], [9])})
-    status, data = cov.lookup(r, CART, "/work/demo")
+    status, data = find(r)
     assert status == "found" and data is not None and data.missing == {2}
 
 
 def test_case_variants_on_windows_are_ambiguous() -> None:
     r = report({"shop/cart.py": LINES, "SHOP/cart.py": LINES})
-    assert cov.lookup(r, CART, "C:/work/demo")[0] == "ambiguous"
-    assert cov.lookup(r, CART, "/work/demo")[0] == "found"
+    assert find(r, CART, WIN)[0] == "ambiguous"
+    assert find(r, CART, POSIX)[0] == "found"
 
 
-def test_an_absolute_path_in_another_project_folder_is_never_this_file() -> None:
-    r = report({"/work/demo/other/shop/cart.py": LINES})
-    assert cov.lookup(r, CART, "/work/demo")[0] == "absent"  # inside the project: another file
-    # a path outside the project that merely ends the same is read as a Docker path
-    assert cov.lookup(report({"/app/shop/cart.py": LINES}), CART, "/work/demo")[0] == "found"
-
-
-def test_a_name_with_odd_characters_is_only_compared() -> None:
+def test_exists_is_asked_about_clean_relative_paths_only() -> None:
     r = report({"../../etc/passwd": LINES, "a\x00b.py": LINES, "con:*?.py": LINES})
-    assert cov.lookup(r, "etc/passwd", "/work/demo")[0] == "found"  # compared, never opened
-    assert cov.lookup(r, CART, "/work/demo")[0] == "absent"
+    assert find(r, "etc/passwd")[0] == "found"  # a tail of two components, compared only
+    assert find(r, CART)[1] is None
+
+
+def test_the_paths_are_folded_before_matching() -> None:
+    assert cov.normal_path("a/./b/../c\\d.py") == "a/c/d.py"
+    assert cov.normal_path("./x.py") == "x.py"
+    assert cov.normal_path("") == ""
+    assert cov.normal_path("/../x") == "/x"
+
+
+@pytest.mark.parametrize(
+    ("rel", "test"),
+    [
+        ("tests/test_a.py", True),
+        ("src/pkg/test_a.py", True),
+        ("src/a_test.py", True),
+        ("conftest.py", True),
+        ("src/Tests/helper.py", True),
+        ("test/x.py", True),
+        ("src/pkg/a.py", False),
+        ("src/contest.py", False),
+        ("src/testing/a.py", False),
+    ],
+)
+def test_test_files(rel: str, test: bool) -> None:
+    assert cov.is_test_path(rel) is test
+
+
+def test_a_file_is_a_gap_only_when_the_report_looks_at_its_folder() -> None:
+    r = report({"shop/cart.py": LINES, "setup.py": LINES, "docs/conf.py": LINES})
+    never = project()
+    assert cov.covers_siblings(r, "shop/new.py", POSIX, never)
+    assert not cov.covers_siblings(r, "scripts/tool.py", POSIX, never)
+    assert cov.covers_siblings(r, "manage.py", POSIX, never)  # another file in the root
+    assert not cov.covers_siblings(report({"shop/cart.py": LINES}), "manage.py", POSIX, never)
+    # a Docker report: its tail from the folder's name exists in the project
+    docker = report({"/app/shop/cart.py": LINES})
+    assert cov.covers_siblings(docker, "shop/new.py", POSIX, project("shop/cart.py"))
+    assert not cov.covers_siblings(docker, "scripts/new.py", POSIX, project("shop/cart.py"))
 
 
 # -- counting ------------------------------------------------------------------------------------

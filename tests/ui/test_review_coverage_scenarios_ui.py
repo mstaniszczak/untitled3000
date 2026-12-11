@@ -1,7 +1,7 @@
 """Coverage marks in a real window (``gui``; written for CI, not run locally): a fake Claude
 Code session changes a Python file, the project has a ``coverage.json`` that lists some of the
 new lines as not run, and the Agent changes diff tab shows a strip on those lines and
-``2 of 3 changed lines not covered`` on the hunk. Saving the file after the tests started makes
+``2 of 4 changed lines not covered`` on the hunk. Saving the file after the tests started makes
 the data stale; a report that is replaced updates the open tab; the setting
 ``review.coverage_file`` points elsewhere."""
 
@@ -18,7 +18,8 @@ from untitled3000.core.settings import parse_settings_object
 
 pytestmark = [pytest.mark.gui, pytest.mark.needs_webview]
 
-# lines 2, 3 and 4 are new; the report lists 2 and 3 as not run, 4 as run, 1 as run
+# all four lines are new (the old file had two other lines); the report lists 1 and 4 as run,
+# 2 and 3 as not run: 2 of 4
 CHANGED = "def util(a):\n    x = a + 1\n    y = x * 2\n    return y\n"
 BARS = "document.querySelectorAll('.lm-bar.k-uncovered').length"
 STALE_BARS = "document.querySelectorAll('.lm-bar.k-uncovered-stale').length"
@@ -30,7 +31,7 @@ def report(sc: Scenario, where: str = "") -> None:  # noqa: F811
     """A report listing util.py's new lines 2 and 3 as not run, in the project folder or in
     ``where`` (relative)."""
     doc = {
-        "meta": {"timestamp": "2026-01-01T00:00:00"},
+        "meta": {"timestamp": "2026-01-01T00:00:00+00:00"},
         "files": {"util.py": {"executed_lines": [1, 4], "missing_lines": [2, 3]}},
     }
     target = sc.proj / where / "coverage.json"
@@ -50,7 +51,7 @@ def test_uncovered_changed_lines_are_marked_and_counted(sc: Scenario) -> None:  
     (sc.proj / here / "run.json").write_text(json.dumps(info), encoding="utf-8")
     diff = sc.open_diff("util.py")
     diff.dom.until(f"!!{BADGE}", lambda v: v is True)
-    assert diff.dom.probe(f"{BADGE}.textContent") == "2 of 3 changed lines not covered"
+    assert diff.dom.probe(f"{BADGE}.textContent") == "2 of 4 changed lines not covered"
     # lines 2 and 3: a strip on each of the two rows
     diff.dom.until(BARS, lambda n: n == 2)
     assert diff.dom.probe(STALE_BARS) == 0

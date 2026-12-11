@@ -323,12 +323,15 @@ the project's folder.
 
 - **Which Python.** The project's own, the one the debugger would use: `"python"` in
   `.untitled/project.json`, else the project's `.venv` / `venv`, else `python` on `PATH`. Never
-  the Python that ships with the editor, and never the editor's own. A project inside WSL runs
+  the Python that ships with the editor, and never the editor's own (also not when `python` on
+  `PATH` happens to be the editor's environment). A project inside WSL runs
   in its distribution. A project whose Python lives only in a Docker container gets a message
   (not available yet).
 - **Nothing is installed.** If coverage or pytest is missing in that Python, the Debug Console and
   the status bar say so and show how to add them (`<python> -m pip install coverage pytest`, or
   `uv add --dev coverage pytest`); you do it, in your own environment.
+- **It runs what is saved on disk.** Unsaved changes in open tabs are not part of the run: save
+  first.
 - **Output** streams into the Debug Console; the status bar shows the start, the result and a
   *Coverage: running* field (click it to cancel). The run refuses to start while a debug session
   runs (the console belongs to it), when one runs already in this project, and in a folder that is
@@ -337,7 +340,8 @@ the project's folder.
   could not start, was interrupted (for example by collection errors), collected nothing, or the
   run was cancelled. It goes to `.untitled/local/coverage/` (`coverage.json`, the data file
   `.coverage` and `run.json` with the moment the tests started); a new report replaces the old
-  one in one step, and a failed or cancelled run leaves the old one. A project that configures
+  one (the report first, then `run.json`: if that second step fails the marks may look older than
+  they are, and the console says so), and a failed or cancelled run leaves the old one. A project that configures
   coverage's parallel mode is combined first.
 - **Cancel** (*Review: Cancel Coverage Run*, or the status field) kills the whole process tree.
   So does closing the window or switching the window to another project (in WSL as well).

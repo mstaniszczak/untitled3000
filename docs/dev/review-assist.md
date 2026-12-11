@@ -827,8 +827,18 @@ output; `run.json` = `{"started": <epoch seconds>}` taken just before the tests 
 `.coverage` = the data file (`COVERAGE_FILE`). After a report the controller calls
 `registry.changed("coverage")` when the review providers' registry exists.
 
+**File work** (`_clear_data`, `_write_started`, `_publish` ...) runs in `asyncio.to_thread`, never on
+the shared loop (a `\\wsl.localhost` folder is slow); `.new` files are unlinked before they are
+written. The probe prints the missing module names on its **last line**; any other failure shows
+the probe's own output (the only captured output, its tail, 8000 characters). The controller joins
+the output of a run in `Output` (one posted callback per flush, 2 MB cap) and, once the window is
+closing, touches nothing (a crash is still logged; the diff tabs are still told of a report).
+`COVERAGE_FILE` wins over `[run] data_file` in the project's config (checked with coverage.py 7.18,
+with and without `parallel`).
+
 **The Python** is `services/dap/python.resolve_interpreter` with the project.json value and
-`debuggee_env`; the `bundled` and `editor` results are refused. `backend_transport` (as for plugin
+`debuggee_env`; the `bundled` and `editor` results are refused, and so is a `path` result that is the editor's own
+interpreter or lies in its virtual environment (`uv run` puts that first on `PATH`). `backend_transport` (as for plugin
 backends) decides between this machine, WSL and Docker. **WSL**: the Python is looked up through the
 `\\wsl.localhost` share (`.venv` / `venv` / project.json); the command is
 `core/wsl.wsl_command`, whose wrapper turns the kill of `wsl.exe` into SIGTERM / SIGKILL of the

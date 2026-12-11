@@ -60,6 +60,18 @@ class Scenario:
     def run(self) -> None:
         assert self.frame.run_command("review.run_coverage")
 
+    def assert_child_dead(self) -> None:
+        """The child process of the fake run (a heartbeat file) stopped with the tree."""
+        beat = self.target.tmp / "beat.txt"
+        assert beat.exists(), "the child process never started"
+        size = beat.stat().st_size
+        pump(lambda: False, 0.5)
+        assert beat.stat().st_size == size
+
+    def wait_hanging(self) -> None:
+        beat = self.target.tmp / "beat.txt"
+        assert pump(lambda: "hanging" in self.console and beat.exists(), TIMEOUT), self.console
+
     def wait_idle(self) -> None:
         assert pump(lambda: not self.ctl.running(), TIMEOUT), self.console
 
@@ -102,10 +114,11 @@ def test_cancel_stops_the_run_and_keeps_the_old_report(
     sc.out.mkdir(parents=True)
     (sc.out / "coverage.json").write_text('{"old": 1}', encoding="utf-8")
     sc.run()
-    assert pump(lambda: "hanging" in sc.console, TIMEOUT), sc.console
+    sc.wait_hanging()
     assert sc.frame.run_command("review.cancel_coverage")
     sc.wait_idle()
     assert "Cancelled" in sc.console
+    sc.assert_child_dead()
     assert json.loads((sc.out / "coverage.json").read_text(encoding="utf-8")) == {"old": 1}
     assert sc.field() == "" and "coverage" not in sc.changed
     assert not sc.errors
@@ -148,14 +161,12 @@ def test_switching_the_project_away_ends_the_run(
 def test_a_run_ends_with_its_window(u3k: Any, tmp_path: Path, mp: pytest.MonkeyPatch) -> None:
     sc = Scenario(u3k, tmp_path, mp, FAKE_HANG="run")
     sc.run()
-    assert pump(lambda: "hanging" in sc.console, TIMEOUT)
     beat = sc.target.tmp / "beat.txt"
+    assert pump(lambda: "hanging" in sc.console and beat.exists(), TIMEOUT)
     ctl = sc.ctl
     u3k.Close(force=True)
     assert not ctl.running()
-    size = beat.stat().st_size
-    pump(lambda: False, 0.5)
-    assert beat.stat().st_size == size  # the child process died with the tree
+    sc.assert_child_dead()
 
 
 def test_not_while_a_debug_session_runs(u3k: Any, tmp_path: Path, mp: pytest.MonkeyPatch) -> None:

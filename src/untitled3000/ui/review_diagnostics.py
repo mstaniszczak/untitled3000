@@ -151,6 +151,8 @@ class DiagnosticsSource:
         record = self.records.get(checkpoint) if checkpoint else None
         if record is not None:
             before = record.before(key, frozenset(d.server for d in diags))
+            if before is not None:
+                before = tuple(_dedupe(before))
         snap = Snapshot(tuple(_dedupe(diags)), stamp, checked, wanted, text, before)
         if watch:
             self.watched[key] = (path, dataclasses.replace(snap, text=None, before=None))
@@ -275,13 +277,16 @@ class DiagnosticsSource:
     def record(self, checkpoint: str, root: Path, session: str = "", origin: str = "") -> None:
         """An agent checkpoint was taken: keep the project's diagnostics of this moment, with
         who had checked which file's text. A file open in a tab counts for the servers that
-        had answered for its current text, a closed one for those with diagnostics."""
+        had answered for its current text, a closed one for those with diagnostics.
+
+        It runs before the agent gets its prompt, so it only keeps references (a server may
+        report tens of thousands of problems): duplicates go when a file is looked at."""
         proj = self.app.lsp.project_of(root)
         files: dict[str, tuple[Diagnostic, ...]] = {}
         checked: dict[str, frozenset[str]] = {}
 
         def keep(key: str, diags: tuple[Diagnostic, ...], servers: frozenset[str]) -> None:
-            files[key] = tuple(_dedupe((*files.get(key, ()), *diags)))
+            files[key] = files[key] + diags if key in files else diags
             checked[key] = checked.get(key, frozenset()) | servers
 
         if proj is not None:

@@ -376,8 +376,8 @@ the project's folder.
   `.untitled/project.json`, else the project's `.venv` / `venv`, else `python` on `PATH`. Never
   the Python that ships with the editor, and never the editor's own (also not when `python` on
   `PATH` happens to be the editor's environment). A project inside WSL runs
-  in its distribution. A project whose Python lives only in a Docker container gets a message
-  (not available yet).
+  in its distribution. A project whose Python lives in a Docker container runs there: see
+  *Tests in a Docker project* below.
 - **Nothing is installed.** If coverage or pytest is missing in that Python, the Debug Console and
   the status bar say so and show how to add them (`<python> -m pip install coverage pytest`, or
   `uv add --dev coverage pytest`); you do it, in your own environment.
@@ -396,6 +396,21 @@ the project's folder.
   coverage's parallel mode is combined first.
 - **Cancel** (*Review: Cancel Coverage Run*, or the status field) kills the whole process tree.
   So does closing the window or switching the window to another project (in WSL as well).
+- **Tests in a Docker project.** When the project's Python is in a container (the rule of the
+  Python choice above: no `"python"` in project.json and no `.venv`, but a compose file or
+  `"docker": {"service"}`), the tests run in the container. The service and the way are those of
+  *Docker: Run Tests in Container*: the project's `"docker": {"service"}` (else the only or first
+  running service), and `docker.run_mode` (`auto`: `docker exec` into the running container, else
+  a new container that is removed afterwards - without its dependencies: start those yourself in
+  the Docker pane). The command is the project's `"docker": {"test_command"}` (else the setting
+  `docker.test_command`) and must be `pytest ...`, `python -m pytest ...` or `python <script> ...`
+  (`python manage.py test`); it runs as `python -m coverage run ...`. `make`, `tox`, `uv run` or a
+  shell line cannot be run under coverage: the message says so. `review.coverage_command` is added
+  to a pytest command only. The project must be bind-mounted (`volumes: - .:/app`, not read-only):
+  the report is written to `.untitled/local/coverage/` through the mount, with file names relative
+  to the project. Coverage and pytest must be in the image (nothing is installed, built or started
+  for you). Cancel ends the tests *inside* the container (a new container is removed), also when
+  you close the window. Docker inside a WSL distribution works too.
 - **`review.coverage_command`** - extra arguments for pytest, a list with one string per argument
   (`["-x", "tests/unit"]`), `[]` by default. A list rather than a command line: nothing is split
   or quoted, so it means the same on Windows, Linux and inside WSL. A machine setting: a project's

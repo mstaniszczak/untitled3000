@@ -24,7 +24,10 @@ minor versions may still change settings, commands and the plugin API.
   in `.untitled/local/coverage/` for the diff tabs. Only in a trusted folder, one run per project,
   not during a debug session. *Review: Cancel Coverage Run* (`review.cancel_coverage`, or click
   the status field) kills the process tree. New machine-scope setting `review.coverage_command`
-  (extra pytest arguments, a list of strings, default `[]`).
+  (extra pytest arguments, a list of strings, default `[]`). In a Docker project the tests run
+  in the container (the service and mode of *Docker: Run Tests in Container*; the project's
+  `test_command` as `python -m coverage run ...`; the project must be bind-mounted), and a cancel
+  ends them inside the container.
 - **Review assist: complexity change.** A diff hunk gets a badge (`parse: 6 → 14`) when it
   makes a Python function clearly more complex (cyclomatic complexity, counted from the
   syntax tree of both sides; a heuristic, a renamed function counts as new). New settings

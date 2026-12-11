@@ -103,10 +103,12 @@ def test_launcher_runs_the_command_and_passes_its_exit_code(tmp_path: Path) -> N
 @posix
 def test_killer_ends_the_whole_group_and_nothing_else(tmp_path: Path) -> None:
     pid, beat = tmp_path / "run.pid", tmp_path / "beat.txt"
+    grandchild = (
+        f"import time\nwhile True:\n    open({str(beat)!r}, 'a').write('x')\n    time.sleep(0.05)\n"
+    )
     child = (
         "import subprocess, sys, time\n"
-        "subprocess.Popen([sys.executable, '-c', 'import time\\nwhile True:\\n"
-        f' open({str(beat)!r}, "a").write("x"); time.sleep(0.05)\'])\n'
+        f"subprocess.Popen([sys.executable, '-c', {grandchild!r}])\n"
         "time.sleep(60)\n"
     )
     bystander = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])

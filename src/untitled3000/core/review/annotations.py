@@ -12,7 +12,9 @@ them to the page (:meth:`MergedHunk.wire`), which shows them on the hunks of the
   kind (``agent``) and never postable to a forge; ``outdated`` when the hunk changed since;
 * **reviewed**: ``None`` (no state), ``True`` / ``False`` — an indicator on the header;
 * **actions**: buttons on the header (id + label); a click goes back to the provider that
-  offered it (``hunkAction``).
+  offered it (``hunkAction``);
+* **marks** on single lines (:class:`LineMark`): a range of lines of one side of the hunk, a
+  kind that gives its look in the gutter (``uncovered``, ``diag-error`` …) and a tooltip.
 
 **Hunk identity.** An annotation names its hunk by ``hunk`` = the index into
 ``DiffDocument.hunks`` of the document the facts were made from (``HunkFacts.index``); the
@@ -30,7 +32,7 @@ actions per hunk; the page puts texts into the DOM escaped, never as HTML.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -51,6 +53,21 @@ MAX_NOTE = 4000
 MAX_STATUS = 200
 #: characters of note text in one diff (all hunks together); notes past it are dropped
 MAX_NOTE_TOTAL = 200_000
+#: line marks of **one provider** (:func:`clean`; per provider, so one with many marks never
+#: pushes out another's): in one hunk / in one diff / UTF-16 units of tooltips in one diff
+#: (past it a mark stays, without its tooltip)
+MAX_MARKS = 500
+MAX_MARK_TOTAL = 2000
+MAX_MARK_TEXT = 100_000
+#: line marks of all providers together (:func:`combine`, review.js): in one hunk / in one
+#: diff — room for four providers at their caps
+MAX_HUNK_MARKS = 4 * MAX_MARKS
+MAX_DIFF_MARKS = 4 * MAX_MARK_TOTAL
+#: the sides of a diff a mark is on
+MARK_SIDES = ("old", "new")
+#: line mark kinds the page has a look for (review.js ``MARKS``); any other token looks like
+#: ``diag-info``
+MARK_KINDS = ("uncovered", "uncovered-stale", "diag-error", "diag-warning", "diag-info")
 #: note author kinds the page shows (a label each in review.js); a note of any other author
 #: is dropped
 AUTHORS = ("agent",)
@@ -158,6 +175,21 @@ class HunkAction:
 
 
 @dataclass(frozen=True, slots=True)
+class LineMark:
+    """A mark in the gutter of the lines ``first`` .. ``last`` (1-based, both included, like
+    :class:`HunkFacts`' numbers) of one ``side`` (:data:`MARK_SIDES`) of the hunk. ``kind``
+    (a token, see :data:`MARK_KINDS`) gives the look, ``tooltip`` says what it is (empty: the
+    page's own words for the kind). Lines outside the hunk are cut off; a mark with no line
+    inside it is dropped."""
+
+    side: str
+    first: int
+    last: int
+    kind: str
+    tooltip: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class HunkAnnotation:
     """One provider's annotations of one hunk (see the module docstring)."""
 
@@ -168,6 +200,7 @@ class HunkAnnotation:
     notes: tuple[Note, ...] = ()
     reviewed: bool | None = None
     actions: tuple[HunkAction, ...] = ()
+    marks: tuple[LineMark, ...] = ()
 
 
 # -- what a provider gets ------------------------------------------------------------------------
@@ -301,6 +334,7 @@ class MergedHunk:
     notes: tuple[Note, ...] = ()
     reviewed: bool | None = None
     actions: tuple[tuple[str, HunkAction], ...] = ()
+    marks: tuple[LineMark, ...] = ()
 
     def offers(self, provider: str, action: str) -> bool:
         """``provider`` offered ``action`` on this hunk (a page message must name one)."""
@@ -321,6 +355,16 @@ class MergedHunk:
                 {"provider": p, "id": a.id, "label": a.label, "tooltip": a.tooltip}
                 for p, a in self.actions
             ],
+            "marks": [
+                {
+                    "side": k.side,
+                    "first": k.first,
+                    "last": k.last,
+                    "kind": k.kind,
+                    "tooltip": k.tooltip,
+                }
+                for k in self.marks
+            ],
         }
 
 
@@ -332,6 +376,7 @@ class _Acc:
     notes: list[Note] = field(default_factory=list)
     reviewed: bool | None = None
     actions: list[tuple[str, HunkAction]] = field(default_factory=list)
+    marks: list[LineMark] = field(default_factory=list)
 
 
 def imitates_reviewed(text: str) -> bool:
@@ -362,7 +407,56 @@ def _seq(value: object) -> tuple[Any, ...]:
     return tuple(value) if isinstance(value, (tuple, list)) else ()
 
 
-def _clean_one(pid: str, a: object, hunk_count: int) -> MergedHunk | None:
+def _line(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _mark(m: object, hunk: HunkFacts) -> LineMark | None:
+    """``m`` checked, its lines cut to those of ``hunk`` (None: wrong, or none left)."""
+    if not isinstance(m, LineMark) or m.side not in MARK_SIDES:
+        return None
+    if not _line(m.first) or not _line(m.last) or m.first > m.last:
+        return None
+    lines = hunk.old_lines if m.side == "old" else hunk.new_lines
+    if lines is None:
+        return None
+    first, last = max(m.first, lines[0]), min(m.last, lines[1])
+    if first > last:
+        return None
+    kind = m.kind if is_token(m.kind) else "diag-info"
+    return LineMark(m.side, first, last, kind, clean_text(m.tooltip, MAX_TOOLTIP))
+
+
+@dataclass(slots=True)
+class _MarkQuota:
+    """What is left of one provider's caps on line marks."""
+
+    total: int = MAX_MARK_TOTAL
+    text: int = MAX_MARK_TEXT
+    hunks: dict[int, int] = field(default_factory=dict)  # hunk -> marks it has
+
+    def take(self, hunk: HunkFacts, marks: Iterable[object]) -> tuple[LineMark, ...]:
+        out: list[LineMark] = []
+        room = min(self.total, MAX_MARKS - self.hunks.get(hunk.index, 0))
+        for m in marks:
+            if len(out) >= room:
+                break
+            k = _mark(m, hunk)
+            if k is None:
+                continue
+            size = utf16_len(k.tooltip)
+            if size > self.text:
+                k, size = LineMark(k.side, k.first, k.last, k.kind), 0
+            self.text -= size
+            out.append(k)
+        self.total -= len(out)
+        self.hunks[hunk.index] = self.hunks.get(hunk.index, 0) + len(out)
+        return tuple(out)
+
+
+def _clean_one(
+    pid: str, a: object, hunk_count: int, hunks: Sequence[HunkFacts], quota: _MarkQuota
+) -> MergedHunk | None:
     if not isinstance(a, HunkAnnotation):
         return None
     h = a.hunk
@@ -387,17 +481,25 @@ def _clean_one(pid: str, a: object, hunk_count: int) -> MergedHunk | None:
         notes=tuple(notes),
         reviewed=a.reviewed if isinstance(a.reviewed, bool) else None,
         actions=tuple(actions),
+        marks=quota.take(hunks[h], _seq(a.marks)) if h < len(hunks) else (),
     )
 
 
 def clean(
-    pid: str, annotations: Iterable[HunkAnnotation], hunk_count: int
+    pid: str,
+    annotations: Iterable[HunkAnnotation],
+    hunk_count: int,
+    hunks: Sequence[HunkFacts] = (),
 ) -> tuple[MergedHunk, ...]:
     """One provider's (``pid``) annotations validated, cleaned and capped, one entry per
     hunk — the costly part of :func:`merge` (it runs off the GUI thread). Annotations of a
     hunk outside ``0 .. hunk_count - 1``, of a wrong type or with invalid ids are dropped;
-    texts go through :func:`clean_text`."""
-    return combine([[m for a in annotations if (m := _clean_one(pid, a, hunk_count))]])
+    texts go through :func:`clean_text`. ``hunks`` (``DiffFacts.hunks``) bounds the line marks:
+    without the facts of its hunk a mark cannot be placed and is dropped."""
+    quota = _MarkQuota()
+    return combine(
+        [[m for a in annotations if (m := _clean_one(pid, a, hunk_count, hunks, quota))]]
+    )
 
 
 def combine(parts: Iterable[Iterable[MergedHunk]]) -> tuple[MergedHunk, ...]:
@@ -408,6 +510,8 @@ def combine(parts: Iterable[Iterable[MergedHunk]]) -> tuple[MergedHunk, ...]:
       per hunk (:data:`MAX_BADGES`, :data:`MAX_NOTES`, :data:`MAX_ACTIONS`); one provider's
       action id counts once per hunk; note text over :data:`MAX_NOTE_TOTAL` in the whole
       diff is dropped;
+    * line marks: all of them, in provider order (:func:`clean` capped each provider's;
+      :data:`MAX_HUNK_MARKS` / :data:`MAX_DIFF_MARKS` bound the whole);
     * ``collapsed``: the first provider that collapses the hunk gives the summary; not
       collapsed unless a provider says so;
     * ``reviewed`` and ``key``: the first provider that gives one.
@@ -415,7 +519,7 @@ def combine(parts: Iterable[Iterable[MergedHunk]]) -> tuple[MergedHunk, ...]:
     Hunks left with nothing to show are not in the result. Cheap (no text is cleaned here):
     the diff tab runs it on the GUI thread whenever one provider's annotations arrive."""
     acc: dict[int, _Acc] = {}
-    note_chars = 0
+    note_chars = mark_count = 0
     for part in parts:
         for a in part:
             m = acc.setdefault(a.hunk, _Acc())
@@ -435,10 +539,14 @@ def combine(parts: Iterable[Iterable[MergedHunk]]) -> tuple[MergedHunk, ...]:
                     q == p and y.id == x.id for q, y in m.actions
                 ):
                     m.actions.append((p, x))
+            room = min(MAX_HUNK_MARKS - len(m.marks), MAX_DIFF_MARKS - mark_count)
+            marks = a.marks[: max(room, 0)]
+            m.marks.extend(marks)
+            mark_count += len(marks)
     out: list[MergedHunk] = []
     for h in sorted(acc):
         m = acc[h]
-        shown = m.badges or m.notes or m.actions
+        shown = m.badges or m.notes or m.actions or m.marks
         if not shown and m.collapsed is None and m.reviewed is None:
             continue
         out.append(
@@ -450,17 +558,20 @@ def combine(parts: Iterable[Iterable[MergedHunk]]) -> tuple[MergedHunk, ...]:
                 notes=tuple(m.notes),
                 reviewed=m.reviewed,
                 actions=tuple(m.actions),
+                marks=tuple(m.marks),
             )
         )
     return tuple(out)
 
 
 def merge(
-    results: Iterable[tuple[str, Iterable[HunkAnnotation]]], hunk_count: int
+    results: Iterable[tuple[str, Iterable[HunkAnnotation]]],
+    hunk_count: int,
+    hunks: Sequence[HunkFacts] = (),
 ) -> tuple[MergedHunk, ...]:
     """The annotations of several providers, given in provider order as ``(provider id,
-    annotations)``: :func:`clean` of each, then :func:`combine`."""
-    return combine(clean(pid, anns, hunk_count) for pid, anns in results)
+    annotations)``: :func:`clean` of each (``hunks``: see there), then :func:`combine`."""
+    return combine(clean(pid, anns, hunk_count, hunks) for pid, anns in results)
 
 
 def wire(merged: Iterable[MergedHunk]) -> list[dict[str, Any]]:

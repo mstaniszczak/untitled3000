@@ -20,7 +20,7 @@ User guide: [review-assist](../user/review-assist.md). The diff view itself:
 
 | Module | Thread | What |
 |---|---|---|
-| `core/review/annotations.py` | any | The model: `HunkAnnotation` (+ `Badge`, `Note`, `HunkAction`), the facts a provider gets (`DiffFacts`, `HunkFacts`, `facts_of`), cleaning / caps (`clean_text`, `clean`), the merge (`combine`, `merge`), the wire form (`MergedHunk.wire`, `wire`). Pure, no wx. |
+| `core/review/annotations.py` | any | The model: `HunkAnnotation` (+ `Badge`, `Note`, `HunkAction`, `LineMark`), the facts a provider gets (`DiffFacts`, `HunkFacts`, `facts_of`), cleaning / caps (`clean_text`, `clean`), the merge (`combine`, `merge`), the wire form (`MergedHunk.wire`, `wire`). Pure, no wx. |
 | `services/review/providers.py` | GUI (registry) / loop (runs) | `AnnotationProvider` / `ActionProvider` protocols, `ProviderRegistry`, `run_provider` / `run_action` (timeouts, a failing provider isolated, cancellation passed through). No wx. |
 | `ui/diffview/annotations.py` | GUI | `AnnotationChannel`: one per diff tab, hangs on its `DiffController`: starts a run per document, merges, sends; routes `hunkAction`. No wx (tests drive it with a fake page / host). |
 | `ui/review_assist.py` | GUI | `install_providers(app, registry)`: where the built-in providers register. |
@@ -41,6 +41,7 @@ class HunkAnnotation:
     notes: tuple[Note, ...] = ()       # Note(text, author="agent", outdated=False)
     reviewed: bool | None = None       # None = no state
     actions: tuple[HunkAction, ...] = ()  # HunkAction(id, label, tooltip="")
+    marks: tuple[LineMark, ...] = ()   # LineMark(side, first, last, kind, tooltip="")
 ```
 
 - `Badge.kind`, `HunkAction.id`, `Note.author` and provider ids are **tokens**
@@ -64,6 +65,28 @@ class HunkAnnotation:
   4000, an action's status / error text 200 (`MAX_STATUS`); per hunk 6 badges, 20 notes,
   4 actions; note text in one diff 200 000 characters (more is dropped). The page escapes
   every text again — it never becomes HTML.
+- **Badges** are one per provider and hunk (put details into the tooltip): the semantic diff,
+  the risk triage, complexity, coverage and diagnostics make five of the six.
+
+**Line marks.** `LineMark(side, first, last, kind, tooltip="")` marks the lines `first` ..
+`last` (1-based, both included, numbered like `HunkFacts`) of the `old` or `new` side of the
+annotation's hunk. Use one range for a block of lines, not a mark per line.
+
+- `kind` is a token. The page has a look for `MARK_KINDS` (a contract): `uncovered`,
+  `uncovered-stale`, `diag-error`, `diag-warning`, `diag-info`; any other token looks like
+  `diag-info`, an invalid one becomes `diag-info`. An empty tooltip gets the page's own words
+  for the kind ("Not covered by tests", "Error" …).
+- **Bounds**: a mark belongs to the lines of its hunk (context lines inside it included). What
+  goes past `old_lines` / `new_lines` is cut off; a mark wholly outside — also one on a side
+  the hunk has no lines of — is dropped, and so is one with a wrong side, a range that is not
+  two whole numbers or `first` > `last`. `clean` / `merge` need the hunks' facts for that: `clean(pid, anns,
+  len(facts.hunks), facts.hunks)`; without them every mark is dropped (tests of a provider!).
+- **Caps** are *per provider*, so one with many marks never takes another's place: 500 in a
+  hunk (`MAX_MARKS`), 2000 in a diff (`MAX_MARK_TOTAL`), 100 000 UTF-16 units of tooltips in a
+  diff (`MAX_MARK_TEXT`: past it a mark stays, without its tooltip). All providers together:
+  2000 / 8000 (`MAX_HUNK_MARKS`, `MAX_DIFF_MARKS`). What is over is dropped silently, the
+  provider's last ones first; a line without a mark then says nothing, so a provider for which
+  that matters (coverage) gives its counts in the badge.
 
 **Facts** (what a provider gets, made off the GUI thread for each new document):
 
@@ -106,6 +129,7 @@ providers in registry order:
 
 - badges, notes, actions: concatenated in provider order (and each provider's own order),
   capped per hunk; one provider's action id counts once per hunk;
+- marks: all of them, in the same order (the page shows several on one line together);
 - `collapsed`: the first provider that collapses the hunk gives the summary (an empty
   summary becomes "collapsed"); **never collapsed unless a provider says so**;
 - `reviewed`, `key`: the first provider that gives one;
@@ -182,7 +206,8 @@ Each item of `annotations` / `hunks`:
   "collapsed": "cosmetic: 12 lines" | null,
   "notes": [{"author": "agent", "text": "Why: …", "outdated": false}],
   "reviewed": true | false | null,
-  "actions": [{"provider": "reviewed", "id": "mark", "label": "Mark reviewed", "tooltip": "…"}]
+  "actions": [{"provider": "reviewed", "id": "mark", "label": "Mark reviewed", "tooltip": "…"}],
+  "marks": [{"side": "new", "first": 10, "last": 14, "kind": "uncovered", "tooltip": "…"}]
 }
 ```
 
@@ -578,7 +603,7 @@ question; real `ClaudeActions` over a fake frame and terminal, no window); scena
   agent change; GUI: `tests/ui/diffview/test_semantic_tab.py`.
 
 - `tests/core/test_review_annotations.py` — cleaning, tokens, facts, merge order / caps /
-  bad entries / hostile text, wire form.
+  bad entries / hostile text, line marks (bounds, caps, several providers), wire form.
 - `tests/services/review/test_review_providers.py` — registry order, ids, listeners,
   failing / slow / wrong providers, cancellation, actions.
 - `tests/ui/diffview/test_annotations_channel.py` (no window) — the controller + channel

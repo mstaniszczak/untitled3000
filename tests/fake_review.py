@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import threading
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 
 from untitled3000.core.review.annotations import (
     Badge,
@@ -63,16 +64,7 @@ class FakeProvider:
             raise RuntimeError("the fake provider fails")
         anns = list(self.make(facts))
         return [
-            HunkAnnotation(
-                a.hunk,
-                a.key,
-                a.badges,
-                a.collapsed,
-                a.notes,
-                (a.hunk in self.reviewed) if a.reviewed is not None else None,
-                a.actions,
-            )
-            for a in anns
+            a if a.reviewed is None else replace(a, reviewed=a.hunk in self.reviewed) for a in anns
         ]
 
     async def on_action(

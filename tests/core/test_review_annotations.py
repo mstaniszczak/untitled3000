@@ -12,6 +12,8 @@ from untitled3000.core.review.annotations import (
     Badge,
     HunkAction,
     HunkAnnotation,
+    HunkFacts,
+    LineMark,
     MergedHunk,
     Note,
     clean,
@@ -270,6 +272,7 @@ def test_wire_form() -> None:
         notes=(Note("n", "agent", True),),
         reviewed=False,
         actions=(("reviewed", HunkAction("mark", "Mark reviewed", "t")),),
+        marks=(LineMark("new", 4, 6, "uncovered", "not run"),),
     )
     assert ra.wire([m]) == [
         {
@@ -282,5 +285,133 @@ def test_wire_form() -> None:
             "actions": [
                 {"provider": "reviewed", "id": "mark", "label": "Mark reviewed", "tooltip": "t"}
             ],
+            "marks": [
+                {"side": "new", "first": 4, "last": 6, "kind": "uncovered", "tooltip": "not run"}
+            ],
         }
     ]
+
+
+def test_five_badges_of_today_fit() -> None:
+    """One badge each of the semantic diff, the risk triage, complexity, coverage and
+    diagnostics: none is dropped."""
+    parts = [(f"p{i}", [HunkAnnotation(0, badges=(Badge("k", f"b{i}"),))]) for i in range(5)]
+    assert [b.text for b in merge(parts, 1)[0].badges] == ["b0", "b1", "b2", "b3", "b4"]
+
+
+# -- line marks --------------------------------------------------------------------------------
+def hunk_facts(
+    index: int = 0,
+    old: tuple[int, int] | None = (10, 20),
+    new: tuple[int, int] | None = (30, 45),
+) -> HunkFacts:
+    return HunkFacts(index, "@@", 0, 0, old, new, (), (), (), ())
+
+
+def marks_of(*marks: object, hunk: HunkFacts | None = None) -> tuple[LineMark, ...]:
+    ann = HunkAnnotation(0, marks=marks)  # pyright: ignore[reportArgumentType]
+    merged = merge([("p", [ann])], 1, [hunk or hunk_facts()])
+    return merged[0].marks if merged else ()
+
+
+def test_marks_stay_inside_their_hunk() -> None:
+    inside = LineMark("new", 30, 45, "uncovered", "t")
+    assert marks_of(inside) == (inside,)
+    # a block that goes past the hunk: the part in it
+    assert marks_of(LineMark("new", 1, 32, "uncovered")) == (LineMark("new", 30, 32, "uncovered"),)
+    assert marks_of(LineMark("old", 18, 99, "k")) == (LineMark("old", 18, 20, "k"),)
+    # wholly outside, of a side without lines
+    assert marks_of(LineMark("new", 1, 29, "k"), LineMark("new", 46, 50, "k")) == ()
+    assert marks_of(LineMark("new", 12, 12, "k")) == ()  # only a line of the old side
+    assert marks_of(LineMark("old", 12, 12, "k"), hunk=hunk_facts(old=None)) == ()
+
+
+def test_marks_that_are_wrong_are_dropped() -> None:
+    good = LineMark("new", 31, 31, "diag-error", "boom")
+    bad = [
+        LineMark("both", 31, 31, "k"),
+        LineMark("new", 33, 31, "k"),
+        LineMark("new", True, 31, "k"),  # pyright: ignore[reportArgumentType]
+        LineMark("new", 31, 31.0, "k"),  # pyright: ignore[reportArgumentType]
+        LineMark("new", 31, None, "k"),  # pyright: ignore[reportArgumentType]
+        "mark",
+        None,
+    ]
+    assert marks_of(*bad, good) == (good,)
+    # not a token: the look of an information, like an unknown kind on the page
+    assert marks_of(LineMark("new", 31, 31, "Bad kind!"))[0].kind == "diag-info"
+    assert marks_of(LineMark("new", 31, 31, "some-kind"))[0].kind == "some-kind"
+
+
+def test_mark_tooltips_are_untrusted_text() -> None:
+    tip = "<b>x</b>\u202e\x07\nnext" + "y" * 500
+    got = marks_of(LineMark("new", 31, 31, "k", tip))[0].tooltip
+    assert got.startswith("<b>x</b> nexty") and ra.utf16_len(got) == ra.MAX_TOOLTIP
+
+
+def test_marks_without_the_facts_of_their_hunk_are_dropped() -> None:
+    ann = HunkAnnotation(1, marks=(LineMark("new", 31, 31, "k"),))
+    assert merge([("p", [ann])], 2) == ()
+    assert merge([("p", [ann])], 2, [hunk_facts()]) == ()
+
+
+def test_the_marks_of_every_provider_on_a_line_survive() -> None:
+    a = LineMark("new", 31, 40, "uncovered", "not covered")
+    b = LineMark("new", 35, 35, "diag-error", "undefined name")
+    c = LineMark("new", 35, 35, "diag-warning", "unused")
+    merged = merge(
+        [("cov", [HunkAnnotation(0, marks=(a,))]), ("diag", [HunkAnnotation(0, marks=(b, c))])],
+        1,
+        [hunk_facts()],
+    )
+    assert merged == (MergedHunk(0, marks=(a, b, c)),)  # provider order, nothing else shown
+
+
+def test_mark_caps_are_per_provider() -> None:
+    def many(hunk: int, n: int) -> HunkAnnotation:
+        return HunkAnnotation(hunk, marks=(LineMark("new", 30, 30, "k"),) * n)
+
+    hunks = [hunk_facts(i) for i in range(6)]
+    # one hunk, in two annotations
+    m = merge([("p", [many(0, 400), many(0, 400)])], 6, hunks)
+    assert len(m[0].marks) == ra.MAX_MARKS
+    # one diff
+    m = merge([("p", [many(i, ra.MAX_MARKS) for i in range(6)])], 6, hunks)
+    assert sum(len(x.marks) for x in m) == ra.MAX_MARK_TOTAL
+    assert [x.hunk for x in m] == [0, 1, 2, 3]
+    # a provider at its caps takes nothing from the next one
+    late = HunkAnnotation(0, marks=(LineMark("new", 31, 31, "diag-error"),))
+    m = merge([("p", [many(i, ra.MAX_MARKS) for i in range(6)]), ("q", [late])], 6, hunks)
+    assert m[0].marks[-1].kind == "diag-error"
+    # all providers together
+    full = [many(i, ra.MAX_MARKS) for i in range(4)]
+    m = merge([(f"p{i}", full) for i in range(6)], 6, hunks)
+    assert [len(x.marks) for x in m] == [ra.MAX_HUNK_MARKS] * 4
+    assert sum(len(x.marks) for x in m) == ra.MAX_DIFF_MARKS
+
+
+def test_mark_tooltips_past_the_text_cap_go_the_mark_stays() -> None:
+    tip = "x" * ra.MAX_TOOLTIP
+    hunks = [hunk_facts(i) for i in range(2)]
+    anns = [HunkAnnotation(i, marks=(LineMark("new", 30, 30, "k", tip),) * 400) for i in range(2)]
+    marks = [k for m in merge([("p", anns)], 2, hunks) for k in m.marks]
+    assert len(marks) == 800
+    with_text = [k for k in marks if k.tooltip]
+    assert len(with_text) == ra.MAX_MARK_TEXT // ra.MAX_TOOLTIP
+    assert marks[: len(with_text)] == with_text
+
+
+def test_marks_in_a_document_that_ignores_whitespace() -> None:
+    """Only-whitespace changes are context there, with their own numbers on each side."""
+    old = "a\nb\nc\nd\n"
+    new = "x\na\n  b\nc\nD\n"
+    doc = from_texts(old, new, ignore_whitespace=True)
+    facts = facts_of(
+        doc, path="a", kind="working", worktree=None, old_text=old, new_text=new,
+        ignore_whitespace=True,
+    )  # fmt: skip
+    (h,) = facts.hunks
+    assert h.old_lines == (1, 4) and h.new_lines == (1, 5)
+    ann = HunkAnnotation(0, marks=(LineMark("new", 3, 9, "uncovered"), LineMark("old", 4, 4, "k")))
+    (m,) = merge([("p", [ann])], 1, facts.hunks)
+    assert [(k.side, k.first, k.last) for k in m.marks] == [("new", 3, 5), ("old", 4, 4)]

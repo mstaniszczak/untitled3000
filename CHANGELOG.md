@@ -8,6 +8,8 @@ minor versions may still change settings, commands and the plugin API.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-11
+
 ### Added
 - **Review assist: the groundwork.** Diff tabs can now show labels, a collapsed state,
   notes and a reviewed state on each hunk, worked out in the background while the tab is

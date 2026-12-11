@@ -282,7 +282,7 @@ Choose either:
 - `…-win-x64-setup.exe` — per-user installation, no administrator privileges required.
 - `…-win-x64-portable.zip` — extract and run.
 
-The installer is currently unsigned. Windows SmartScreen may display a warning. After verifying that you downloaded the official release, select **More info → Run anyway** if you wish to proceed.
+The editor and its installer are code-signed (publisher *Open Source Developer Marcin Staniszczak*). The certificate is new, so Windows SmartScreen may still display a warning: after verifying that you downloaded the official release, select **More info → Run anyway** if you wish to proceed.
 
 ### Linux
 

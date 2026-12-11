@@ -28,11 +28,11 @@ and has these files (`<version>` e.g. `0.2.0`):
 | `untitled3000-<version>-macos-arm64.dmg` | macOS on Apple silicon |
 | `SHA256SUMS.txt` | the SHA-256 checksums of the files above |
 
-The packages are built from the tagged source by GitHub Actions. They are **not signed**
-with a paid code-signing certificate, which is why Windows SmartScreen asks before the first
-start and macOS needs one Terminal command (see below). To check a download, compare its
-checksum with `SHA256SUMS.txt` (Windows: `Get-FileHash <file>`, Linux: `sha256sum <file>`,
-macOS: `shasum -a 256 <file>`). Every file also carries a signed **build provenance**
+The packages are built from the tagged source by GitHub Actions. The Windows ones are
+**code-signed** (publisher *Open Source Developer Marcin Staniszczak*); the macOS app is not
+signed with an Apple certificate, so it needs one Terminal command (see below). To check a
+download, compare its checksum with `SHA256SUMS.txt` (Windows: `Get-FileHash <file>`,
+Linux: `sha256sum <file>`, macOS: `shasum -a 256 <file>`). Every file also carries a signed **build provenance**
 attestation (from the next release on): with the [GitHub CLI](https://cli.github.com/),
 `gh attestation verify <file> --repo mstaniszczak/untitled3000` confirms that the file was
 built by this repository's release workflow.
@@ -91,8 +91,8 @@ published at `https://github.com/git-for-windows/git/releases/tag/<tag>`.
    ([From a terminal](getting-started.md#from-a-terminal-u3k)).
 3. Start it from the Start menu (*Untitled 3000*).
 
-Windows SmartScreen may warn that the publisher is unknown (the installer is not signed):
-**More info → Run anyway**.
+Windows SmartScreen may still ask before the first start, until the new signing certificate
+has built a reputation: **More info → Run anyway**.
 
 **Updating**: run the setup of the newer version. It finds the existing installation and
 replaces it in the same folder — there is always exactly one *Untitled 3000* in

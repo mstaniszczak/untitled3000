@@ -489,7 +489,7 @@ warns).
    ```
 4. **Check** (also run on its own any time): tag = version, a dated, non-empty section;
    prints the release notes — the section, then a fixed *Installing* footer (first start of
-   the unsigned packages per OS: SmartScreen, `chmod +x`, the macOS quarantine steps; a link
+   the packages per OS: SmartScreen, `chmod +x`, the macOS quarantine steps; a link
    to `docs/user/install.md` at the tag). The footer is `INSTALL_FOOTER` in
    `tools/release_check.py` (keep it in line with the install guide; tested in
    `tests/test_release_check.py`):

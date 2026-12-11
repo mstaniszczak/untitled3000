@@ -13,7 +13,7 @@ Checks that
 with ``--require-on REF`` also that the tag's commit is on ``REF`` (``git merge-base
 --is-ancestor <tag> REF``: the release workflow refuses a tag pushed on a commit that is not
 on ``main``); and prints that section followed by the fixed *Installing* footer
-(:data:`INSTALL_FOOTER`: the first start of the unsigned packages, per OS) — the GitHub
+(:data:`INSTALL_FOOTER`: how to start the packages the first time, per OS) — the GitHub
 Release notes
 (``gh release create vX.Y.Z --notes-file <file> …``). ``--stamp`` first renames
 ``## [Unreleased]`` to ``## [X.Y.Z] - <today>`` and adds a fresh, empty ``Unreleased``
@@ -48,14 +48,15 @@ _DATED = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 #: a PEP 440 development release of a release core: ``0.2.0.dev0``
 _DEV = re.compile(r"^(?P<base>\d+\.\d+\.\d+)\.dev\d+$")
 
-#: The end of every release's notes: how to start the unsigned packages the first time.
+#: The end of every release's notes: how to start the packages the first time.
 #: Keep it in line with docs/user/install.md (``{tag}``: the release's tag).
 INSTALL_FOOTER = """\
 ### Installing
 
-The packages are not signed with a paid certificate, so the first start needs one extra step:
+The first start may need one extra step:
 
-- **Windows** (`…-win-x64-setup.exe` or `…-win-x64-portable.zip`): if SmartScreen says \
+- **Windows** (`…-win-x64-setup.exe` or `…-win-x64-portable.zip`): the editor and its setup \
+are code-signed, but the certificate is new; if SmartScreen says \
 "Windows protected your PC", choose **More info → Run anyway**.
 - **Linux** (`…-linux-x86_64.AppImage`): make it executable, \
 `chmod +x untitled3000-*-linux-x86_64.AppImage`, then run it.

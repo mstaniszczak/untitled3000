@@ -346,6 +346,9 @@ class AgentHooks:
 
         def done(cp: Checkpoint) -> None:
             self.known[path_key(root)] = True
+            from untitled3000.ui import review_assist
+
+            review_assist.checkpoint_taken(self.app, cp.id, root)  # before the agent works
             if not self.closed:
                 self.watch(root)
                 self.changed(root, True)

@@ -9,6 +9,13 @@ minor versions may still change settings, commands and the plugin API.
 ## [Unreleased]
 
 ### Added
+- **Review assist: diagnostics on the changed lines.** A diff tab marks the errors, warnings and
+  information the editor already has (language servers, settings problems, plugins) on the added
+  lines they cover, with the message, source and code in the tooltip, and a label per hunk
+  (`2 errors, 1 warning`). In an agent diff "checkpoint <-> current text" only the *new* ones are
+  counted (`2 new errors`; ones the file already had at the checkpoint stay marked). Only when the
+  diff shows the file as it is now; a file nobody checked gets a quiet label on its first hunk;
+  never starts a language server. New setting `review.diagnostics` (default `true`).
 - **Review assist: complexity change.** A diff hunk gets a badge (`parse: 6 → 14`) when it
   makes a Python function clearly more complex (cyclomatic complexity, counted from the
   syntax tree of both sides; a heuristic, a renamed function counts as new). New settings

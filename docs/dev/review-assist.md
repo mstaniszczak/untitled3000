@@ -160,7 +160,7 @@ registry.changed(pid | None)                          # GUI thread: run pid (Non
 
 - Register in `ui/review_assist.install_providers` (once, on the first diff tab) with the
   fixed order: **10 reviewed state, 20 semantic diff, 30 the agent's review guide, 40 risk
-  triage, 50 ask the agent, 60 complexity**.
+  triage, 50 ask the agent, 60 complexity, 80 diagnostics**.
   Import the provider's module inside that function (the startup budget).
 - `annotate` runs on the `AsyncRuntime`'s loop thread, **never the GUI thread**, for every
   document a diff tab shows (each refresh, *Ignore whitespace*, a theme change rebuild).
@@ -436,6 +436,48 @@ largest rise is the text (+ ` (+N)`); the tooltip lists as many as fit in `MAX_T
 hunks-only document (`complete` false), a deleted file, a non-Python path (`.py`, `.pyi`,
 `.pyw`), text that does not parse or is over the semantic
 diff's `MAX_AST_CHARS`.
+
+## Diagnostics (provider `diagnostics`, order 80)
+
+Marks `diag-error` / `diag-warning` / `diag-info` on the **added** lines a diagnostic covers
+(hints are not shown) and a badge per hunk (`2 errors, 1 warning`), setting `review.diagnostics`.
+
+| Module | Thread | What |
+|---|---|---|
+| `core/review/diagnostics.py` | any | `Finding` (a diagnostic as shown, 1-based lines), `findings_of`, `classify` (new / before, duplicates counted over the whole file), `hunk_annotations`, `annotations_for`, `Snapshot`, `Record` / `Records`. Pure. |
+| `services/review/diagnostics.py` | loop | `DiagnosticsProvider(take, enabled)`: gets a `Snapshot`, checks the new side, computes in a thread. |
+| `ui/review_diagnostics.py` | GUI | `DiagnosticsSource`: reads the stores, `take` (loop -> GUI hand-off), the debounce, the checkpoint records. |
+
+**Threading.** The stores (`proj.store` in `ui/lsp/hub.py`, the extra stores of each window's
+`LspBridge`) belong to the GUI thread. `take(path, checkpoint)` posts `snapshot` through the
+dispatcher and awaits a future settled with `call_soon_threadsafe` (timeout 10 s, then no
+answer); the provider never touches a store. A `Snapshot` holds references to immutable
+`Diagnostic` tuples, the open tab's change counter and, only for a provider run, its buffer text
+(not over 10 MB). Nothing here opens a file in a language server.
+
+**Line numbers.** Open in a tab: `new_side_is_text(facts, buffer)`; otherwise
+`new_side_is_file`; False = nothing. A file open in a tab that has no server is not promised a
+"checked" state.
+
+**Not checked.** No diagnostics, the file is not open with a server and the editor has an
+enabled server for its language (`hub.handles`): a quiet badge on hunk 0 only.
+
+**Keystroke budget.** Every edit of a file with diagnostics shifts its squiggles and emits a
+store change; `LspBridge` passes the keys to `DiagnosticsSource.stores_changed`, which is a
+set lookup and arms a 0.5 s debounce only for a file a diff tab asked about (`watched`, at most
+128). When it fires the snapshots of the watched files are made again (without text) and
+compared (`Snapshot` equality: diagnostics, tab stamp, checked, wanted); the provider runs again
+(`registry.changed("diagnostics")`) only when one differs. Opening / closing a tab of a file
+calls it too.
+
+**New or before (agent diffs).** `DiffFacts.checkpoint` (the checkpoint id; only for "checkpoint
+<-> current text", `AgentDiff.checkpoint_id`). When a checkpoint is taken
+(`AgentHooks.new_checkpoint` -> `review_assist.checkpoint_taken`) the project's stores are kept as
+a `Record` (references, <= 5000 files; 8 per project, 32 in all; memory only). Files with
+diagnostics, and open files while the project's servers were ready and idle, count as *checked*
+then. A finding is *before* when the file had the same `(source, code, message)` then (counted
+per occurrence); otherwise *new*. No record, or file not checked then: no claim (plain counts).
+With a claim the badge counts the new ones only; older ones keep their marks.
 
 ## Risk triage (provider `risk`, order 40)
 

@@ -248,6 +248,22 @@ lines do not count; a change inside a nested function belongs to that function).
 shown for a file that does not parse or is very large (over 120 000 characters). A badge
 never folds or hides a hunk.
 
+## Diagnostics on the changed lines
+
+A diff tab marks the errors (red), warnings and information the editor already knows - from the
+language servers, the settings problems and plugins - on the **added lines** they cover; the
+tooltip has the message, the source and the code. A label on the hunk counts them (`2 errors,
+1 warning`).
+
+- In an **agent change** (checkpoint against the current text) only the *new* problems are
+  counted (`2 new errors`): one the file already had at the checkpoint (same source, code and
+  message) is "was there before" - still marked, not counted. If the editor has no record of the
+  checkpoint, or the file was not checked then, nothing is claimed and all are counted.
+- Shown only when the diff displays the file as it is now (not for an old commit or a past turn).
+- A file nobody has checked gets a quiet label `diagnostics: not checked` on its first hunk;
+  open the file in a tab to get its problems. The editor never starts a language server for this.
+- `"review.diagnostics": false` switches it off.
+
 ## Ask the agent about a hunk
 
 Every hunk of a diff tab has an **Ask the agent** button on its header (and the command

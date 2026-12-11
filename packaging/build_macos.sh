@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build Untitled 3000 for macOS: "Untitled 3000.app" in a .dmg (unsigned, ad-hoc code signature).
+# Build Untitled 3000 for macOS: "Untitled 3000.app" in a .dmg (ad-hoc code signature, or a
+# Developer ID signature + notarisation with U3K_SIGN_IDENTITY).
 #
 #   bash packaging/build_macos.sh 2>&1 | tee build/macos-build.log
 #
@@ -19,12 +20,21 @@
 # -> the dmg mounted read-only: signature of the app inside verified, its files compared
 # with the manifest of the signed app -> dist/untitled3000-<version>-macos-<arch>.dmg
 #
+# With a Developer ID identity every Mach-O file is signed one by one (hardened runtime,
+# secure timestamp, the entitlements of packaging/macos/), the app last and without --deep;
+# the dmg is signed, notarised (notarytool), stapled, and spctl must accept the app and the dmg.
+#
 # Environment:
 #   U3K_SKIP_SELFTEST=1   do not start the built app
 #   U3K_STARTUP_LIMIT_MS  the built app's first idle (--bench-startup) must come within this
 #                         (default 4500: three times the 1.5 s budget, a cold CI start)
 #   U3K_NO_TOOLS=1        leave the bundled tools out (quick test build)
-#   U3K_SIGN_IDENTITY     a "Developer ID Application: ..." identity instead of ad-hoc ("-")
+#   U3K_SIGN_IDENTITY     a "Developer ID Application: ..." identity instead of ad-hoc ("-");
+#                         needs the three U3K_NOTARY_* variables (the build stops at once without)
+#   U3K_NOTARY_KEY        path of the App Store Connect API key (.p8) for notarytool
+#   U3K_NOTARY_KEY_ID     its key id
+#   U3K_NOTARY_ISSUER     the issuer id of the team's API keys
+#   U3K_NOTARY_TIMEOUT    how long to wait for Apple's verdict (default 30m)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -46,6 +56,22 @@ export PATH="$PATH:$HOME/.local/bin:$HOME/.cargo/bin"  # uv's installer puts it 
 command -v uv >/dev/null || die "uv not found: curl -LsSf https://astral.sh/uv/install.sh | sh"
 command -v hdiutil >/dev/null || die "hdiutil not found"
 echo "arch $ARCH, uv $(uv --version)"
+SIGN_ID="${U3K_SIGN_IDENTITY:--}"
+REAL_SIGN=0
+if [ "$SIGN_ID" != "-" ]; then
+    # Fail before the long build, not after it: everything the signature and Apple need.
+    REAL_SIGN=1
+    case "$SIGN_ID" in "Developer ID Application: "*) ;; *) die "U3K_SIGN_IDENTITY is not a \"Developer ID Application: ...\" identity" ;; esac
+    security find-identity -v -p codesigning | grep -qF "\"$SIGN_ID\"" \
+        || die "the identity \"$SIGN_ID\" is not in the keychain search list"
+    [ -n "${U3K_NOTARY_KEY:-}" ] && [ -f "$U3K_NOTARY_KEY" ] \
+        || die "signing needs notarisation: U3K_NOTARY_KEY must name the API key (.p8) file"
+    [ -n "${U3K_NOTARY_KEY_ID:-}" ] || die "signing needs notarisation: U3K_NOTARY_KEY_ID is not set"
+    [ -n "${U3K_NOTARY_ISSUER:-}" ] || die "signing needs notarisation: U3K_NOTARY_ISSUER is not set"
+    xcrun notarytool --version >/dev/null 2>&1 || die "xcrun notarytool not found (Xcode 13 or newer)"
+    xcrun --find stapler >/dev/null 2>&1 || die "xcrun stapler not found"
+    echo "signing identity: $SIGN_ID (hardened runtime, timestamp, notarisation)"
+fi
 
 step "uv sync"
 uv sync --locked  # the editor's Python: .python-version
@@ -71,7 +97,6 @@ NOWRITE=(
     NODE_COMPILE_CACHE="$RUNTMP/node-compile-cache"
     RUFF_CACHE_DIR="$RUNTMP/ruff-cache"
 )
-SIGN_ID="${U3K_SIGN_IDENTITY:--}"
 MACHO_LIST="$BUILD/macho-files"  # the bundled tools' Mach-O files, NUL-separated
 MANIFEST_RUNS="$BUILD/manifest-before-runs.json"
 MANIFEST_SIGNED="$BUILD/manifest-signed.json"
@@ -105,22 +130,79 @@ if [ "${U3K_NO_TOOLS:-}" != 1 ]; then
     echo "app ${BEFORE} MB -> $(du -sm "$APP" | cut -f1) MB with the tools"
 fi
 
+ENT_DIR="$ROOT/packaging/macos"
+
+# The entitlements file of a Mach-O executable of the bundle (none for the rest: dylibs,
+# extension modules, ruff / rg / uv). Why each one is there: the comments in the files and
+# docs/dev/packaging.md, "Code signing (macOS)".
+entitlements_for() {
+    case "$1" in
+        "$APP/Contents/MacOS/untitled3000") echo "$ENT_DIR/entitlements.plist" ;;
+        "$TOOLS/node/node") echo "$ENT_DIR/entitlements-node.plist" ;;
+        "$TOOLS/python/bin/python3"*) echo "$ENT_DIR/entitlements-python.plist" ;;
+    esac
+}
+
+# A Developer ID signature, inside out: every Mach-O file of the app (PyInstaller's
+# Frameworks, the bundled tools) one by one, then nested bundles (a .framework, deepest
+# first), the app last. Hardened runtime always; $1 = the timestamp option: the signature
+# for the runs from the bundle uses --timestamp=none (hundreds of calls to Apple's timestamp
+# server twice would only slow the build down), the final one a secure --timestamp. No
+# --deep: Apple advises against it for the signature that is shipped.
+sign_app_identity() {
+    local stamp="$1" signed=0 f ent d
+    local -a args
+    while IFS= read -r -d '' f; do
+        case "$(file -b "$f")" in *Mach-O*) ;; *) continue ;; esac
+        args=(--force --sign "$SIGN_ID" --options runtime "$stamp")
+        ent="$(entitlements_for "$f")"
+        [ -z "$ent" ] || args+=(--entitlements "$ent")
+        codesign "${args[@]}" "$f"
+        signed=$((signed + 1))
+    done < <(find "$APP" -type f -print0)
+    echo "signed $signed Mach-O files in $APP"
+    [ "$signed" -gt 0 ] || die "no Mach-O files found in the app"
+    while IFS= read -r -d '' d; do
+        codesign --force --sign "$SIGN_ID" --options runtime "$stamp" "$d"
+    done < <(find "$APP/Contents" -type d \( -name '*.framework' -o -name '*.bundle' -o -name '*.app' \) -print0 \
+        | sort -z -r)
+    codesign --force --sign "$SIGN_ID" --options runtime "$stamp" \
+        --entitlements "$ENT_DIR/entitlements.plist" "$APP"
+    codesign --verify --deep --strict --verbose=2 "$APP" || die "invalid signature: $APP"
+    codesign --verify --strict --verbose=1 "$APP/Contents/MacOS/untitled3000" \
+        || die "bad signature: the main executable"
+    if [ -d "$TOOLS" ]; then
+        local exe
+        for exe in node/node ruff/ruff rg/rg uv/uv python/bin/python3; do
+            codesign --verify --strict --verbose=1 "$TOOLS/$exe" || die "bad signature: $exe"
+        done
+    fi
+}
+
 # The signature (ad-hoc, or U3K_SIGN_IDENTITY) of the bundled tools' Mach-O files one by
 # one, then of the whole app; verified: the build stops on an invalid signature.
 sign_app() {
+    if [ "$REAL_SIGN" = 1 ]; then
+        sign_app_identity "$1"
+        return
+    fi
+    sign_app_adhoc
+}
+
+sign_app_adhoc() {
     if [ -d "$TOOLS" ]; then
         # The bundled programs (node, ruff, rg, uv, the Python interpreter and every .so / .dylib
         # of it) are loose Mach-O files in Contents/Resources: `codesign --deep` does not look
         # there, so each one is signed by itself first (the app's seal then covers them).
         local signed=0 f
         while IFS= read -r -d '' f; do
-            codesign --force --sign "$SIGN_ID" "$f"
+            codesign --force --sign - "$f"
             signed=$((signed + 1))
         done < "$MACHO_LIST"
         echo "signed $signed Mach-O files in $TOOLS"
         [ "$signed" -gt 0 ] || die "no Mach-O files found in the bundled tools"
     fi
-    codesign --force --deep --sign "$SIGN_ID" "$APP"
+    codesign --force --deep --sign - "$APP"
     codesign --verify --deep --strict --verbose=2 "$APP" || die "invalid signature: $APP"
     if [ -d "$TOOLS" ]; then
         local exe
@@ -142,7 +224,8 @@ if [ -d "$TOOLS" ]; then
         esac
     done < <(find "$TOOLS" -type f -print0)
 fi
-sign_app
+[ "$REAL_SIGN" != 1 ] || xattr -cr "$APP"  # extended attributes make codesign refuse ("detritus")
+sign_app --timestamp=none
 "$PY" packaging/bundle_manifest.py write "$APP" "$MANIFEST_RUNS"
 
 if [ -d "$TOOLS" ]; then
@@ -190,8 +273,16 @@ step "Bundle unchanged by the runs"
     || die "the runs changed files of the bundle (see above)"
 
 step "Final code signature (${U3K_SIGN_IDENTITY:-ad-hoc}): the last change to the bundle"
-sign_app
+sign_app --timestamp
 codesign --display --verbose=2 "$APP" 2>&1
+if [ "$REAL_SIGN" = 1 ]; then
+    SIGNED_INFO="$(codesign --display --verbose=4 "$APP" 2>&1)"
+    grep -Eq 'flags=0x[0-9a-f]+\(.*runtime' <<< "$SIGNED_INFO" || die "the app lacks the hardened runtime flag"
+    grep -q '^Timestamp=' <<< "$SIGNED_INFO" || die "the app's signature has no secure timestamp"
+    grep -q '^TeamIdentifier=' <<< "$SIGNED_INFO" || die "the app's signature has no team identifier"
+    echo "entitlements of the main executable:"
+    codesign --display --entitlements - --xml "$APP" 2>&1 || true
+fi
 "$PY" packaging/bundle_manifest.py write "$APP" "$MANIFEST_SIGNED"
 
 step "DMG"
@@ -214,6 +305,32 @@ for attempt in 1 2 3 4 5; do
 done
 hdiutil verify "$DMG"
 
+if [ "$REAL_SIGN" = 1 ]; then
+    step "DMG: signature, notarisation, staple"
+    codesign --force --sign "$SIGN_ID" --timestamp "$DMG"
+    codesign --verify --verbose=2 "$DMG" || die "invalid signature: $DMG"
+    NOTARY=(xcrun notarytool)
+    NOTARY_AUTH=(--key "$U3K_NOTARY_KEY" --key-id "$U3K_NOTARY_KEY_ID" --issuer "$U3K_NOTARY_ISSUER")
+    SUBMIT_JSON="$RUNTMP/notary-submit.json"
+    # --wait returns when Apple has a verdict (or the timeout is over); a rejection may or
+    # may not set the exit status, so the verdict is read from the JSON, never from `$?`.
+    "${NOTARY[@]}" submit "$DMG" "${NOTARY_AUTH[@]}" --wait --timeout "${U3K_NOTARY_TIMEOUT:-30m}" \
+        --output-format json > "$SUBMIT_JSON" || echo "notarytool submit exited with status $?"
+    cat "$SUBMIT_JSON"
+    NOTARY_ID="$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1])).get("id", ""))' "$SUBMIT_JSON" 2>/dev/null || true)"
+    NOTARY_STATUS="$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1])).get("status", ""))' "$SUBMIT_JSON" 2>/dev/null || true)"
+    if [ "$NOTARY_STATUS" != "Accepted" ]; then
+        if [ -n "$NOTARY_ID" ]; then
+            echo "notarisation log of $NOTARY_ID:"
+            "${NOTARY[@]}" log "$NOTARY_ID" "${NOTARY_AUTH[@]}" || true
+        fi
+        die "notarisation of the dmg failed (status: ${NOTARY_STATUS:-none}; submission ${NOTARY_ID:-unknown}): see the log above"
+    fi
+    xcrun stapler staple "$DMG" || die "stapler staple failed"
+    xcrun stapler validate "$DMG" || die "stapler validate failed"
+    hdiutil verify "$DMG"
+fi
+
 step "DMG check: the app inside it, mounted read-only"
 # What a user gets: a valid signature, and byte for byte the bundle signed above (no file
 # added, removed or changed on the way into the image).
@@ -232,15 +349,31 @@ DMG_APP="$MNT/Untitled 3000.app"
 codesign --verify --deep --strict --verbose=2 "$DMG_APP" || die "invalid signature inside $DMG"
 "$PY" packaging/bundle_manifest.py compare "$DMG_APP" "$MANIFEST_SIGNED" \
     || die "the app inside $DMG differs from the signed one"
-# Information only: Gatekeeper rejects an ad-hoc signed, not notarised app, which is why
-# users clear the download's quarantine flag (docs/user/install.md, "macOS").
-echo "spctl assessment (information only; an ad-hoc signature is expected to be rejected):"
-spctl --assess --type execute -vv "$DMG_APP" 2>&1 || true
+if [ "$REAL_SIGN" = 1 ]; then
+    # Gatekeeper's own verdict, as on a user's Mac: a Developer ID app inside a notarised dmg
+    echo "spctl assessment of the app:"
+    spctl --assess --type execute -vv "$DMG_APP" || die "spctl rejects the app inside $DMG"
+else
+    # Information only: Gatekeeper rejects an ad-hoc signed, not notarised app, which is why
+    # users clear the download's quarantine flag (docs/user/install.md, "macOS").
+    echo "spctl assessment (information only; an ad-hoc signature is expected to be rejected):"
+    spctl --assess --type execute -vv "$DMG_APP" 2>&1 || true
+fi
 hdiutil detach "$MNT" || hdiutil detach "$MNT" -force
 rmdir "$MNT" 2>/dev/null || true
 MNT=""
 
+if [ "$REAL_SIGN" = 1 ]; then
+    echo "spctl assessment of the dmg:"
+    spctl --assess --type open --context context:primary-signature -vv "$DMG" \
+        || die "spctl rejects $DMG"
+fi
+
 step "Done"
 ls -lh "$DMG"
-echo "Install: open the .dmg, drag \"Untitled 3000\" onto Applications (replaces an older copy), then"
-echo "  xattr -dr com.apple.quarantine \"/Applications/Untitled 3000.app\""
+if [ "$REAL_SIGN" = 1 ]; then
+    echo "Signed with a Developer ID, notarised and stapled: open the .dmg, drag \"Untitled 3000\" onto Applications."
+else
+    echo "Install: open the .dmg, drag \"Untitled 3000\" onto Applications (replaces an older copy), then"
+    echo "  xattr -dr com.apple.quarantine \"/Applications/Untitled 3000.app\""
+fi

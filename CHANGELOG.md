@@ -52,6 +52,13 @@ minor versions may still change settings, commands and the plugin API.
   the page of this editor - and says why when the copy is not registered (portable zip, run
   from source) or the system is not Windows.
 
+### Changed
+- **The macOS package is signed and notarised.** The `.dmg` of a release is signed with an
+  Apple Developer ID certificate (hardened runtime, secure timestamp), notarised by Apple and
+  stapled, so a downloaded copy opens like any other app: the `xattr -dr
+  com.apple.quarantine` step is no longer needed (it stays documented for 0.9.0 and older
+  packages).
+
 ### Fixed
 - **`git add -A` while the editor makes `.untitled/local`** could fail with "unable to stat":
   the folder's `.gitignore` was written through a temporary file. It is now created in place,

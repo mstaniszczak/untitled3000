@@ -129,6 +129,8 @@ def test_release_notes_end_with_the_installing_footer(rc: ModuleType) -> None:
     assert "**Windows**" in footer and "More info → Run anyway" in footer
     assert "**Linux**" in footer and "chmod +x" in footer
     assert "**macOS**" in footer and "Apple silicon only" in footer
+    assert "notarised" in footer and "Developer ID" in footer  # a normal drag to Applications
+    assert "up to 0.9.0" in footer  # the one sentence for the older, ad-hoc signed packages
     assert 'xattr -dr com.apple.quarantine "/Applications/Untitled 3000.app"' in footer
     assert "Privacy & Security → Open Anyway" in footer
     assert "right-click" not in footer.lower() and "control-click" not in footer.lower()

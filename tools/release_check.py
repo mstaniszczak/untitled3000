@@ -61,12 +61,11 @@ are code-signed, but the certificate is new; if SmartScreen says \
 - **Linux** (`…-linux-x86_64.AppImage`): make it executable, \
 `chmod +x untitled3000-*-linux-x86_64.AppImage`, then run it.
 - **macOS** (`…-macos-arm64.dmg`, Apple silicon only; Intel Macs are not supported): the app \
-is ad-hoc signed, not notarised, so macOS refuses to open a downloaded copy (it may call it \
-"damaged") until the download's quarantine flag is removed:
-  1. Open the dmg and drag **Untitled 3000** to **Applications**.
-  2. Remove the quarantine flag (Terminal, one line):
-     `xattr -dr com.apple.quarantine "/Applications/Untitled 3000.app"`
-  3. If macOS still blocks it: **System Settings → Privacy & Security → Open Anyway**.
+is signed with a Developer ID and notarised by Apple. Open the dmg and drag **Untitled 3000** \
+to **Applications**; it opens like any other app. Packages up to 0.9.0 were only ad-hoc \
+signed: for those, remove the quarantine flag first \
+(`xattr -dr com.apple.quarantine "/Applications/Untitled 3000.app"`), and if macOS still \
+blocks the app: **System Settings → Privacy & Security → Open Anyway**.
 
 Checksums: `SHA256SUMS.txt`. Details, updating and uninstalling: \
 [Installing and updating](https://github.com/mstaniszczak/untitled3000/blob/{tag}/docs/user/install.md).

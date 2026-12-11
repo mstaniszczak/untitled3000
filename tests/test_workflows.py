@@ -98,22 +98,90 @@ def _job(text: str, name: str) -> str:
     return text[start : start + 2 + nxt.start()] if nxt else text[start:]
 
 
+WINDOWS_SECRETS = {"CERTUM_USERNAME", "SIGN_MAILBOX_TOKEN"}
+MACOS_SECRETS = {
+    "MACOS_CERT_P12",
+    "MACOS_CERT_PASSWORD",
+    "APPLE_API_KEY_P8",
+    "APPLE_API_KEY_ID",
+    "APPLE_API_ISSUER_ID",
+}
+
+
+def _steps(job: str) -> list[str]:
+    return job.split("\n      - ")
+
+
 def test_signing_secrets_only_in_the_signing_job() -> None:
     # The only secrets: the code-signing ones (docs/dev/packaging.md, "Code signing"), read
-    # only by the job that runs in the protected environment "code-signing" and runs none of
-    # the build's dependencies; every step that sees them runs only when signing.
+    # only by the jobs that run in the protected environment "code-signing" and run none of
+    # the build's dependencies (Windows) / only the signing steps (macOS); every step that
+    # sees them runs only when signing.
     text = _text(RELEASE)
-    job = _job(text, "package-windows")
-    assert set(re.findall(r"secrets\.(\w+)", text)) == {"CERTUM_USERNAME", "SIGN_MAILBOX_TOKEN"}
-    assert text.count("secrets.") == job.count("secrets.")
-    env = re.search(r"^    environment: (.*)$", job, re.MULTILINE)
-    assert env is not None
-    assert "'code-signing'" in env.group(1)
-    for step in job.split("\n      - "):
+    windows = _job(text, "package-windows")
+    macos = _job(text, "build-macos")
+    assert set(re.findall(r"secrets\.(\w+)", text)) == WINDOWS_SECRETS | MACOS_SECRETS
+    assert set(re.findall(r"secrets\.(\w+)", windows)) == WINDOWS_SECRETS
+    assert set(re.findall(r"secrets\.(\w+)", macos)) == MACOS_SECRETS
+    assert text.count("secrets.") == windows.count("secrets.") + macos.count("secrets.")
+    for job in (windows, macos):
+        env = re.search(r"^    environment: (.*)$", job, re.MULTILINE)
+        assert env is not None
+        assert "'code-signing'" in env.group(1)
+    for step in _steps(windows):
         if "secrets." in step:
             assert "if: env.SIGN == '1'" in step, step
+    for step in _steps(macos):
+        if "secrets." in step:
+            assert "if: env.SIGN_MACOS == '1'" in step, step
+            assert "run: bash packaging/build_macos.sh" not in step
     # the build job (pip packages, PyInstaller hooks, downloads) never sees a signing session
     assert "simplysign" not in _job(text, "build-windows").lower()
+    assert "SIGN_MACOS" not in windows and "sign_macos" not in windows
+    assert "inputs.sign " not in macos and "env.SIGN ==" not in macos  # independent switches
+
+
+def test_the_macos_job_signs_a_tag_build_and_an_opted_in_dry_run() -> None:
+    text = _text(RELEASE)
+    job = _job(text, "build-macos")
+    when = "(github.event_name == 'push' || (inputs.sign_macos && inputs.ref == ''))"
+    assert f"environment: ${{{{ {when} && 'code-signing' || '' }}}}" in job
+    assert f"SIGN_MACOS: ${{{{ {when} && '1' || '' }}}}" in job
+    # the new input: a boolean, off by default, and refused together with `ref`
+    inputs = text[text.index("  workflow_dispatch:") : text.index("\npermissions:")]
+    m = re.search(r"      sign_macos:\n((?:        .*\n)+)", inputs)
+    assert m is not None and "default: false" in m.group(1) and "type: boolean" in m.group(1)
+    assert "if: inputs.sign_macos && inputs.ref != ''" in job
+    assert "sign_macos=true with ref=" in job
+
+
+def test_the_macos_secrets_are_checked_before_the_build_and_cleaned_up_always() -> None:
+    job = _job(_text(RELEASE), "build-macos")
+    steps = _steps(job)
+    names = [s.split("\n", 1)[0] for s in steps]
+    check = next(i for i, n in enumerate(names) if "Check the macOS signing secrets" in n)
+    imp = next(i for i, n in enumerate(names) if "Import the Developer ID certificate" in n)
+    build = next(i for i, n in enumerate(names) if n.startswith("name: Build"))
+    clean = next(i for i, n in enumerate(names) if "Remove the temporary keychain" in n)
+    assert check < imp < build < clean
+    for name in (*MACOS_SECRETS, "APPLE_TEAM_ID"):  # a missing one is named in the failure
+        assert name in steps[check]
+    assert "if: always() && env.SIGN_MACOS == '1'" in steps[clean]
+    assert "security delete-keychain" in steps[clean]
+    assert "u3k-cert.p12" in steps[clean] and "u3k-AuthKey.p8" in steps[clean]
+    # a temporary keychain, a random password, files readable by the runner only
+    imp_step = steps[imp]
+    assert "umask 077" in imp_step and "openssl rand" in imp_step
+    assert "security create-keychain" in imp_step and "set-key-partition-list" in imp_step
+    assert (
+        "-T /usr/bin/codesign" in imp_step
+        and "security find-identity -v -p codesigning" in imp_step
+    )
+    for var in ("U3K_SIGN_IDENTITY", "U3K_NOTARY_KEY", "U3K_NOTARY_KEY_ID", "U3K_NOTARY_ISSUER"):
+        assert var in imp_step
+    assert "vars.APPLE_TEAM_ID" in imp_step
+    assert "::add-mask::" in imp_step
+    assert 'echo "$MACOS_CERT' not in job and 'echo "$APPLE_API' not in job  # never printed
 
 
 def test_every_action_is_pinned_to_one_commit() -> None:

@@ -434,10 +434,9 @@ modules), no `codesign --verify` error, `SELFTEST bundled ok` and
 wrote it and point its cache elsewhere), and `manifest: … matches manifest-signed.json` for
 the app inside the dmg. Gatekeeper: an app copied from elsewhere keeps the quarantine flag
 on everything inside — the `xattr -dr com.apple.quarantine "/Applications/Untitled 3000.app"`
-below covers the tools too. A Developer ID signature (`U3K_SIGN_IDENTITY`) + notarisation would additionally need
-the hardened runtime and entitlements for Node.js (JIT: `com.apple.security.cs.allow-jit`,
-`allow-unsigned-executable-memory`) and the Python (`disable-library-validation` for
-extension modules in user venvs) — not done yet.
+below covers the tools too (that is for an ad-hoc build; a Developer ID signed and notarised
+one needs no such step). With `U3K_SIGN_IDENTITY` the script signs differently and
+notarises: see [Code signing (macOS)](#code-signing-macos).
 
 Then click-test the installed app (start it, open a folder, edit and save a file, check
 Help → About and the bundled tools).
@@ -451,15 +450,17 @@ Terminal. If Gatekeeper blocks a copy downloaded from elsewhere:
 Not verified yet (no Mac was available while writing the scripts): the PyInstaller run,
 the WKWebView preview, `MacOpenFiles` (files from Finder), Cmd key handling, the app menu.
 
-**Release workflow**: the `macos-latest` runner (Apple silicon) runs the script unchanged,
+**Release workflow**: the `macos-latest` runner (Apple silicon) runs the script,
 self-tests included, with `UV_PYTHON_PREFERENCE=only-managed` (python-build-standalone,
-built for macOS 11+, never a Python built for the runner's newer macOS). The `.dmg` it
-publishes is ad-hoc signed and **not notarised** (no Developer ID): Gatekeeper refuses a
-downloaded (quarantined) copy, so users run
-`xattr -dr com.apple.quarantine "/Applications/Untitled 3000.app"` once, and if macOS still
-blocks it, *System Settings → Privacy & Security → Open Anyway*
-([install guide](../user/install.md#macos); the release notes' *Installing* footer says the
-same). Control-click → *Open* no longer opens a not notarised app since macOS 15 (Sequoia).
+built for macOS 11+, never a Python built for the runner's newer macOS). The `.dmg` of a
+tag build (and of a dry run with `-f sign_macos=true`) is signed with a Developer ID,
+notarised and stapled ([Code signing (macOS)](#code-signing-macos)); any other dry run is
+ad-hoc signed and **not notarised**: Gatekeeper refuses a downloaded (quarantined) copy, so
+one runs `xattr -dr com.apple.quarantine "/Applications/Untitled 3000.app"` once, and if
+macOS still blocks it, *System Settings → Privacy & Security → Open Anyway*
+([install guide](../user/install.md#macos); the release notes' *Installing* footer names
+this for packages up to 0.9.0). Control-click → *Open* no longer opens a not notarised app
+since macOS 15 (Sequoia).
 `hdiutil create` is retried a few times (it sometimes fails with "Resource busy" on CI
 machines).
 
@@ -568,7 +569,7 @@ repository; never "larger runners"). Jobs:
 | `build-windows` | `windows-latest` | checks the Edge WebView2 runtime (installs it if missing), `build_windows.ps1 -AppOnly` (PyInstaller, bundled tools, self-test of the exe) → the app folder as the artifact `app-windows` |
 | `package-windows` | `windows-latest` | in the environment `code-signing` when signing (tag builds; dry runs with `-f sign=true`), else in none: Inno Setup from the runner image (if missing: a pinned version from Chocolatey, the package checked against `INNO_SETUP_NUPKG_SHA256` before it is installed; `U3K_ISCC`), WebView2; when signing, SimplySign Desktop is installed and logged in with the maintainer's code (below); `build_windows.ps1 -FromApp … [-SignThumbprint …]` (signs `untitled3000.exe`, portable zip, Inno Setup installer signed with its uninstaller), the session is closed, `check_signatures.ps1`, `selftest_windows.ps1` on the portable zip, `smoke_windows.ps1` on the installer → `setup.exe` + `portable.zip` |
 | `build-linux` | `ubuntu-22.04` | apt packages, `build_linux.sh` under `xvfb-run` (see [Linux](#linux-appimage-built-on-ubuntu-2204)) → `.AppImage` + `.zsync` |
-| `build-macos` | `macos-latest` (arm64) | `build_macos.sh` (self-tests, then the final ad-hoc signature; the dmg mounted read-only and the app in it verified) → `.dmg` |
+| `build-macos` | `macos-latest` (arm64) | in the environment `code-signing` when signing (tag builds; dry runs with `-f sign_macos=true`), else in none: the signing secrets are checked, a temporary keychain gets the certificate, `build_macos.sh` (self-tests on the signed bundle, the final signature, the dmg signed + notarised + stapled, mounted read-only and the app in it verified, `spctl` must accept both; without signing: ad-hoc signature), the keychain and key files are removed (always) → `.dmg` |
 | `release` | `ubuntu-latest` | tag pushes only, after all three builds: `release_check.py <tag> --notes-file …`, downloads the packages, writes `SHA256SUMS.txt`, attests the build provenance of every file listed in it (`actions/attest-build-provenance`, below), `gh release create <tag> --verify-tag [--prerelease] --title "Untitled 3000 X.Y.Z" --notes-file …` with the five packages + checksums; a re-run of an already published tag uploads only the missing assets and **fails** when a published asset differs from the rebuilt one (never `--clobber`: people may have downloaded and checked it) |
 
 Details: `permissions: contents: read` for everything, `contents: write` only for the
@@ -595,6 +596,7 @@ run's artifacts (download them from the run page or with `gh run download`):
 gh workflow run release.yml                     # the default branch
 gh workflow run release.yml -f ref=my-branch    # a branch, tag or commit
 gh workflow run release.yml -f sign=true        # signed Windows packages, like a tag build
+gh workflow run release.yml -f sign_macos=true  # signed + notarised macOS package (no SimplySign)
 gh run watch
 ```
 
@@ -604,12 +606,110 @@ workflow file comes from the branch the run starts from, the code from `ref`: a 
 than the split Windows jobs (0.9.0) has no `-AppOnly` / `-FromApp` — start such a run on
 that ref instead (`gh workflow run release.yml --ref v0.8.1`).
 
-**Signatures**: the Windows packages are code-signed (below). macOS Gatekeeper refuses a
-downloaded copy of the ad-hoc signed, not notarised app (users remove the quarantine flag
-with `xattr -dr com.apple.quarantine`, then, if needed, *System Settings → Privacy &
-Security → Open Anyway*); the AppImage has no signature. Users can compare the files with `SHA256SUMS.txt` of the release. The
+**Signatures**: the Windows packages are code-signed and the macOS package is signed with a
+Developer ID, notarised and stapled (below); the AppImage has no signature. Users can compare the files with `SHA256SUMS.txt` of the release. The
 [install guide](../user/install.md) explains all of this to users, and so does the
 *Installing* footer of every release's notes.
+
+### Code signing (macOS)
+
+The macOS `.dmg` of a tag build is signed with the maintainer's *Developer ID Application*
+certificate (hardened runtime, secure timestamp), **notarised** by Apple and **stapled**, so a
+downloaded copy opens without the `xattr` step. A dry run signs only with
+`gh workflow run release.yml --ref <branch> -f sign_macos=true` (never with `-f ref=…`: the
+environment's branch / tag policy judges the ref the run starts on, as for the Windows
+`sign`); `sign` (Windows) and `sign_macos` are independent, so a macOS-only run never starts
+SimplySign. Without either, the build is ad-hoc signed exactly as before.
+
+**What runs where** (`build-macos`, environment `code-signing`, so the maintainer approves
+the run; no one-time code is needed):
+
+1. *Check the macOS signing secrets*: a missing secret or variable fails the job here, naming
+   it, before anything is built (a tag build never ships half signed).
+2. *Import the Developer ID certificate*: a temporary keychain with a random password in
+   `$RUNNER_TEMP`, the `.p12` imported (`security import -T /usr/bin/codesign`,
+   `set-key-partition-list`), put first in the user's keychain search list. The identity must
+   be exactly one `Developer ID Application: … (<APPLE_TEAM_ID>)`; it goes to the build as
+   `U3K_SIGN_IDENTITY`, together with `U3K_NOTARY_KEY` (the `.p8` written with umask 077),
+   `U3K_NOTARY_KEY_ID` and `U3K_NOTARY_ISSUER`. Only these two steps read the secrets; the
+   build step sees none directly.
+3. `build_macos.sh` with an identity (it stops at once when notarisation input is missing):
+   - every Mach-O file of the app (PyInstaller's `Contents/Frameworks`, the bundled tools'
+     node, ruff, rg, uv, the Python and its extension modules) is signed on its own,
+     inside out, with `--options runtime`, then nested `.framework` / `.bundle` folders, the
+     app last. **No `--deep`** for what is signed (Apple advises against it); `--deep` stays
+     only in the verification and in the ad-hoc path;
+   - the signature **for the runs** (tools check, `--bench-startup`, both `--self-test`s)
+     uses `--timestamp=none`: the hardened-runtime problems (a missing entitlement, library
+     validation) show up in those runs on the *signed* bundle, and hundreds of timestamp
+     requests are made only once, for the **final** signature (`--timestamp`), which is the
+     last change to the bundle. The build checks the app's `flags` for `runtime`, the
+     `Timestamp` and the `TeamIdentifier`;
+   - the dmg is signed (`codesign --timestamp`), submitted with `xcrun notarytool submit
+     --wait --timeout 30m` (the verdict is read from the JSON; anything but `Accepted`
+     prints `notarytool log` and fails), `stapler staple` + `stapler validate`; then the
+     dmg is mounted read-only like for ad-hoc builds and `spctl --assess` is a **failing**
+     check: the app (`--type execute`) and the dmg (`--type open --context
+     context:primary-signature`).
+4. *Remove the temporary keychain and the key files* — `always()`, also after a failure.
+
+**Entitlements** (`packaging/macos/`; the hardened runtime forbids by default what these
+allow, and each file keeps only what its program needs; they apply to executables, a dylib
+or extension module is signed without):
+
+| file | program | keys and why |
+|---|---|---|
+| `entitlements.plist` | the app's main executable (PyInstaller bootloader + embedded Python) | `allow-unsigned-executable-memory`: ctypes / libffi closures and callbacks, wxPython |
+| `entitlements-python.plist` | `tools/python` (the standalone Python for plugin and project environments) | `allow-unsigned-executable-memory` (ctypes); `disable-library-validation`: wheels installed into user environments carry extension modules signed by others or not at all |
+| `entitlements-node.plist` | `tools/node` (runs basedpyright) | `allow-jit` and `allow-unsigned-executable-memory`: V8 compiles to machine code |
+
+The main executable has no `disable-library-validation`: everything it loads is in the
+bundle and signed with the same identity. If a signed dry run crashes at startup with a
+library-validation or `EXC_BAD_ACCESS` / `CODESIGNING` report, an entitlement is missing:
+read the crash report, add exactly that key to the right file (with the reason, here and in
+the file) and test the file again with `tests/test_workflows.py`. These files were written
+without a Mac to try them on: the first signed dry run is their test.
+
+**One-time setup** (the maintainer, in this order):
+
+1. Apple Developer Program account; in *Certificates, IDs & Profiles* create a **Developer
+   ID Application** certificate (a CSR from Keychain Access), download it, and export the
+   certificate **with its private key** from Keychain Access as a `.p12` with a password.
+2. In App Store Connect → *Users and Access → Integrations → App Store Connect API* create a
+   key (access *Developer* is enough for notarisation) and download the `.p8` (only once);
+   note its key id and the issuer id shown above the keys.
+3. On GitHub, repository *Settings → Environments → `code-signing`* (the one the Windows
+   signing uses; the tag pattern `v*` and the required reviewer are already there):
+
+   | what | name | value |
+   |---|---|---|
+   | secret | `MACOS_CERT_P12` | `base64 -i cert.p12` (one line) |
+   | secret | `MACOS_CERT_PASSWORD` | the `.p12`'s password |
+   | secret | `APPLE_API_KEY_P8` | `base64 -i AuthKey_XXXX.p8` |
+   | secret | `APPLE_API_KEY_ID` | the key id |
+   | secret | `APPLE_API_ISSUER_ID` | the issuer id (a UUID) |
+   | variable | `APPLE_TEAM_ID` | the 10-character Team ID (repository *Variables* works too) |
+
+   Then delete the `.p12` / `.p8` copies that are not in a password manager.
+4. Test: a branch added to the environment's policy, `gh workflow run release.yml --ref
+   <branch> -f sign_macos=true`, approve, and look at the `build-macos` log; remove the
+   branch from the policy afterwards.
+
+**Renewing the certificate** (a Developer ID Application certificate lasts five years):
+create the new certificate, export a new `.p12`, replace `MACOS_CERT_P12` and
+`MACOS_CERT_PASSWORD`. Packages signed before stay valid (timestamped, notarised). The API
+key does not expire by itself; replace `APPLE_API_KEY_P8`, `APPLE_API_KEY_ID` and
+`APPLE_API_ISSUER_ID` if it is revoked. The Team ID never changes. Never put any of these
+values, the Team ID or the account holder's name in the repository.
+
+**A notarisation failure** shows in the log of *Build* as `notarisation of the dmg failed
+(status: Invalid; submission <id>)`, preceded by the JSON that `notarytool submit` printed
+and `notarytool log` of that submission: a list of `issues` with the path of each file
+(typically *"The binary is not signed with a valid Developer ID certificate"*, *"The
+signature does not include a secure timestamp"*, *"The executable does not have the hardened
+runtime enabled"* or *"The signature of the binary is invalid"*). `Rejected` / a timeout of
+30 minutes with `In Progress` fails the job too; re-run it (*Re-run failed jobs*). A job
+that fails before the build names a missing secret.
 
 ### Code signing (Windows)
 
@@ -760,7 +860,8 @@ broken file, and say so in the release notes.)
 - *Linux: preview says WebKitGTK is missing* — install `libwebkit2gtk-4.1-0`.
 - *Linux: `GLIBC_2.xx not found`* — the AppImage was built on a newer system than the one
   running it; build on Ubuntu 22.04.
-- *macOS: "is damaged and can't be opened"* — quarantine on an ad-hoc signed app:
+- *macOS: "is damaged and can't be opened"* — quarantine on an ad-hoc signed app (a package
+  up to 0.9.0 or a dry run without `sign_macos`):
   `xattr -dr com.apple.quarantine "/Applications/Untitled 3000.app"`. If it persists
   without the flag, check the signature: `codesign --verify --deep --strict --verbose=2
   "/Applications/Untitled 3000.app"` — *"a sealed resource is missing or invalid"* /

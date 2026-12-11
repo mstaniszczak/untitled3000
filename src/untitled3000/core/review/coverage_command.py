@@ -56,7 +56,10 @@ def coverage_args(command: Sequence[str], extra: Sequence[str] = ()) -> Coverage
     head_name = head.rsplit("/", 1)[-1]
     run = ("-m", "coverage", "run")
     if head_name in _PYTEST:
-        return CoverageCommand("python", (*run, "-m", "pytest", *rest, *extra), True)
+        # ``/opt/venv/bin/pytest``: the Python next to it (``pip install --user`` puts none there)
+        folder = head[: -len(head_name)]
+        python = "python" if folder.endswith("/.local/bin/") else folder + "python"
+        return CoverageCommand(python, (*run, "-m", "pytest", *rest, *extra), True)
     m = _PYTHON.match(head)
     if m is None:
         raise UnsupportedCommand(
@@ -115,19 +118,29 @@ finally:
 sys.exit(rc if rc >= 0 else 128 - rc)
 """
 
-#: ends the process group the launcher wrote; argv: <pid file>
+#: ends the process group the launcher wrote; argv: <pid file>. No file yet: it leaves the stop
+#: mark and looks again (the launcher writes its file, then looks for the mark: one sees the other)
 _KILLER = """\
 import os, signal, sys
 p = sys.argv[1]
-try:
-    with open(p) as f:
-        group = int(f.read())
-except (OSError, ValueError):
-    open(p + ".stop", "w").close()
-    sys.exit(0)
-if group > 1 and group == os.getpgid(group):
+def group():
     try:
-        os.killpg(group, signal.SIGKILL)
+        with open(p) as f:
+            return int(f.read())
+    except (OSError, ValueError):
+        return 0
+g = group()
+if not g:
+    open(p + ".stop", "w").close()
+    g = group()
+if g > 1:
+    try:
+        if g == os.getpgid(g):
+            os.killpg(g, signal.SIGKILL)
+    except OSError:
+        pass
+    try:
+        os.remove(p)
     except OSError:
         pass
 """

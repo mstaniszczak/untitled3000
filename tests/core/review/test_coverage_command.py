@@ -21,7 +21,14 @@ RUN = ("-m", "coverage", "run")
         (["pytest"], "python", (*RUN, "-m", "pytest"), True),
         (["pytest", "-q", "tests"], "python", (*RUN, "-m", "pytest", "-q", "tests"), True),
         (["py.test"], "python", (*RUN, "-m", "pytest"), True),
-        (["/usr/local/bin/pytest", "-x"], "python", (*RUN, "-m", "pytest", "-x"), True),
+        (
+            ["/opt/venv/bin/pytest", "-x"],
+            "/opt/venv/bin/python",
+            (*RUN, "-m", "pytest", "-x"),
+            True,
+        ),
+        ([".venv/bin/pytest"], ".venv/bin/python", (*RUN, "-m", "pytest"), True),
+        (["/root/.local/bin/pytest"], "python", (*RUN, "-m", "pytest"), True),
         (["python", "-m", "pytest", "-q"], "python", (*RUN, "-m", "pytest", "-q"), True),
         (["python3", "-m", "pytest"], "python3", (*RUN, "-m", "pytest"), True),
         (["python3.12", "-m", "pytest"], "python3.12", (*RUN, "-m", "pytest"), True),
@@ -111,6 +118,7 @@ def test_killer_ends_the_whole_group_and_nothing_else(tmp_path: Path) -> None:
         assert pid.exists() and beat.exists()
         subprocess.run(cc.kill_args(sys.executable, str(pid)), check=True, timeout=30)
         assert proc.wait(timeout=30) != 0
+        assert not pid.exists()  # nothing is left in the container's /tmp
         size = beat.stat().st_size
         time.sleep(0.5)
         assert beat.stat().st_size == size  # the grandchild is gone too

@@ -45,7 +45,7 @@
 ; default program (no value under .ext itself, no UserChoice). The list is core.file_associations
 ; .associated_extensions(): the extensions of core/syntax.py without what Windows runs on a
 ; double click; tests\test_packaging.py keeps the two equal. Never edit it by hand without that.
-#define AssocExts "bash,c,cc,cfg,cjs,code-workspace,conf,containerfile,cpp,csproj,css,cxx,diff,dockerfile,editorconfig,h,hh,hpp,htm,html,hxx,ini,ino,j2,jinja,json,jsonc,jsx,less,log,mak,markdown,md,mdown,mjs,mk,patch,properties,py,pyi,scss,sh,sql,sublime-keymap,sublime-settings,svg,toml,ts,tsx,txt,xhtml,xml,xsd,xsl,yaml,yml,zsh"
+#define AssocExts "bash,c,cc,cfg,cjs,code-workspace,conf,containerfile,cpp,csproj,css,cxx,diff,dockerfile,editorconfig,h,hh,hpp,htm,html,hxx,ini,ino,j2,jinja,js,json,jsonc,jsx,less,log,mak,markdown,md,mdown,mjs,mk,patch,properties,py,pyi,scss,sh,sql,sublime-keymap,sublime-settings,svg,toml,ts,tsx,txt,xhtml,xml,xsd,xsl,yaml,yml,zsh"
 #define ProgId "Untitled3000.File"
 ; the name in HKCU\Software\RegisteredApplications (Windows' Default apps page takes it as
 ; registeredAppUser=) and the key it points to
@@ -147,8 +147,8 @@ Root: HKA; Subkey: "Software\Classes\*\shell\Untitled3000"; ValueType: string; V
 Root: HKA; Subkey: "Software\Classes\*\shell\Untitled3000"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\{#AppExe}"",0"; Tasks: openwith
 Root: HKA; Subkey: "Software\Classes\*\shell\Untitled3000\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" ""%1"""; Tasks: openwith
 ; Applications\untitled3000.exe is shared by the tasks "openwith" and "associations": either one
-; writes it, the uninstaller deletes the key, and CurStepChanged removes it when neither is
-; ticked (SupportedTypes below belongs to "associations" alone).
+; writes it, the uninstaller deletes the key, and RemoveApplicationsEntry removes it when
+; neither is ticked (SupportedTypes below belongs to "associations" alone).
 Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "{#AppName}"; Flags: uninsdeletekey; Tasks: openwith associations
 Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" ""%1"""; Tasks: openwith associations
 
@@ -377,8 +377,8 @@ end;
   (Setup only ever adds). Exactly our own values and keys: the extensions' OpenWithProgids
   values one by one and our RegisteredApplications value, never those shared keys; the
   ProgId and Capabilities keys are ours alone. Nothing here touches the default program of
-  a type (no value under .ext, no UserChoice). Also used when neither task needs
-  Applications\untitled3000.exe. Uninstalling needs none of this: [Registry] flags do it. }
+  a type (no value under .ext, no UserChoice). Uninstalling needs none of this: [Registry]
+  flags do it. }
 procedure RemoveAssociations;
 var
   Rest: String;
@@ -394,6 +394,19 @@ begin
   Log('Removed the file associations');
 end;
 
+{ Neither "openwith" nor "associations" is ticked: remove Applications\untitled3000.exe, but
+  only one that an earlier Setup wrote (it alone sets FriendlyAppName). Windows makes the same
+  key when the user picks the editor with "Choose another app": deleting that one would break
+  the user's own choice of default program. }
+procedure RemoveApplicationsEntry;
+var
+  Name: String;
+begin
+  if RegQueryStringValue(HKCU, 'Software\Classes\Applications\{#AppExe}', 'FriendlyAppName', Name)
+     and (Name = '{#AppName}') then
+    RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\Applications\{#AppExe}');
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
@@ -405,7 +418,7 @@ begin
     if not WizardIsTaskSelected('associations') then
       RemoveAssociations();
     if not WizardIsTaskSelected('associations') and not WizardIsTaskSelected('openwith') then
-      RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\Applications\{#AppExe}');
+      RemoveApplicationsEntry();
   end;
 end;
 

@@ -23,12 +23,11 @@ REGISTERED_NAME = "Untitled3000"
 #: where the ``Capabilities`` key lives (``HKCU``), what ``RegisteredApplications`` points to
 CAPABILITIES_KEY = r"Software\Untitled3000\Capabilities"
 
-#: Types of ``core/syntax.py`` that are left out because Windows runs them on a double click
-#: (batch files, PowerShell scripts, Windows Script Host's ``.js``): offering the editor for
-#: them would invite a click that runs something, and the user would then not be able to tell
-#: "open" from "run". ``.pyw`` is a Python script without a console: also run, not opened.
-#: ``.py`` stays on purpose: the user may make the editor its default.
-RUN_ON_DOUBLE_CLICK = frozenset({"bat", "cmd", "ps1", "psm1", "psd1", "js", "pyw"})
+#: Types of ``core/syntax.py`` that are left out: the scripts of Windows itself (batch files,
+#: PowerShell) and ``.pyw`` (a Python program without a console). They are meant to run on a
+#: double click; making an editor their default program would break that for every one of
+#: them. ``.py`` and ``.js`` stay on purpose: the user may make the editor their default.
+RUN_ON_DOUBLE_CLICK = frozenset({"bat", "cmd", "ps1", "psm1", "psd1", "pyw"})
 
 
 def associated_extensions() -> tuple[str, ...]:

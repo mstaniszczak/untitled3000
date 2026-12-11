@@ -279,9 +279,9 @@ def test_installer_extension_list_follows_syntax_and_exclusions() -> None:
     known = {ext for s in SYNTAXES for ext in s.extensions}
     assert set(listed) <= known  # nothing the editor has no syntax for
     assert not set(listed) & fa.RUN_ON_DOUBLE_CLICK
-    for ext in ("bat", "cmd", "ps1", "psm1", "psd1", "pyw", "js"):
+    for ext in ("bat", "cmd", "ps1", "psm1", "psd1", "pyw"):
         assert ext not in listed, ext
-    assert "py" in listed  # on purpose
+    assert "py" in listed and "js" in listed  # on purpose
     # every excluded type is one the editor knows (a stale exclusion would hide a typo)
     assert known >= fa.RUN_ON_DOUBLE_CLICK
 
@@ -300,8 +300,15 @@ def test_associations_never_set_the_default_program() -> None:
     assert not any("UserChoice" in x for x in _registry_lines())
     code = "\n".join(_iss_sections()["code"])
     assert "RegWrite" not in code.split("procedure RemoveAssociations;", 1)[1].split("\nend;", 1)[0]
-    for line in _registry_lines():
-        if "Software\\Classes\\." in line:
+    # the per-extension lines come from the #sub macro (section "" = before [Setup])
+    per_ext = [
+        line
+        for line in (*_registry_lines(), *_iss_sections().get("", []))
+        if "Software\\Classes\\." in line
+    ]
+    assert per_ext
+    for line in per_ext:
+        if line.startswith("Root:"):
             # only under .ext\OpenWithProgids, as a value named after the ProgId
             assert "\\OpenWithProgids" in line and 'ValueName: "{#ProgId}"' in line, line
 
@@ -338,7 +345,11 @@ def test_applications_entry_is_written_by_either_task() -> None:
     assert (
         "not WizardIsTaskSelected('associations') and not WizardIsTaskSelected('openwith')" in code
     )
-    assert "'Software\\Classes\\Applications\\{#AppExe}')" in code
+    # ... but only a key Setup wrote, never the one Windows makes for the user's own choice
+    entry = code.split("procedure RemoveApplicationsEntry;", 1)[1].split("\nend;", 1)[0]
+    assert "'FriendlyAppName', Name)" in entry and "(Name = '{#AppName}')" in entry
+    assert code.count("'Software\\Classes\\Applications\\{#AppExe}')") == 1
+    assert "'Software\\Classes\\Applications\\{#AppExe}')" in entry
 
 
 def test_every_association_entry_belongs_to_the_task() -> None:

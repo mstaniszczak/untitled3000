@@ -201,7 +201,8 @@ value under `.ext` itself and no `UserChoice` (a test checks that). Written: the
 `Applications\untitled3000.exe\SupportedTypes`. `Applications\untitled3000.exe` itself
 (`FriendlyAppName`, `shell\open\command`) is shared with the `openwith` task: both entries
 carry `Tasks: openwith associations`, so either task, both, or — with neither —
-`CurStepChanged` deleting the key gives the right result (the `*\shell\Untitled3000` entry of
+`RemoveApplicationsEntry` deleting the key gives the right result; it deletes only a key
+Setup wrote (`FriendlyAppName`), never the one Windows makes for *Choose another app* (the `*\shell\Untitled3000` entry of
 `openwith` is not cleaned when that task is unticked on an update: unchanged behaviour).
 Shared keys (`OpenWithProgids`, `RegisteredApplications`, `SupportedTypes`) are only ever
 touched value by value (`uninsdeletevalue`; `RemoveAssociations` in `[Code]` for an update
@@ -209,7 +210,7 @@ that unticks the task, which Setup would not undo by itself). The extensions are
 `#define AssocExts` list; ISPP's `#for` expands it into the `[Registry]` lines and `[Code]`
 walks the same string. `core/file_associations.associated_extensions()` derives the list
 from `core/syntax.py` minus `RUN_ON_DOUBLE_CLICK` (`.bat .cmd .ps1 .psm1 .psd1` — Windows
-runs them — plus `.js` (Windows Script Host) and `.pyw`; `.py` stays on purpose) and
+runs them — and `.pyw`; `.py` and `.js` stay on purpose) and
 `tests/test_packaging.py` keeps the two equal: a new syntax extension needs the `.iss` list
 updated (the test says so). Leftovers after removing the task or uninstalling: empty `.ext`
 keys (the values are gone). An extension dropped from the list in a later release stays

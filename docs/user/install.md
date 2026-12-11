@@ -103,8 +103,8 @@ not become the default program of any type until you choose it. To do that run
 **Application: Set as Default Editor…** from the command palette — it opens *Default apps*
 (on Windows 11 22H2 or later directly on the page of Untitled 3000; on older systems on the
 general page) — and set the editor for the types you want, or use *Open with → Choose
-another app → Always* in Explorer. Mind that a `.py` file then opens in the editor on a
-double click instead of running. `.bat`, `.cmd`, `.ps1`, `.psm1`, `.psd1`, `.js` and `.pyw`
+another app → Always* in Explorer. Mind that a `.py` or `.js` file then opens in the editor
+on a double click instead of running. `.bat`, `.cmd`, `.ps1`, `.psm1`, `.psd1` and `.pyw`
 are not offered at all (Windows runs them on a double click). Untick the task in the setup
 (or on an update) to remove the offer again; the uninstaller removes it too. The portable
 zip and runs from source register nothing — the command then only says so.

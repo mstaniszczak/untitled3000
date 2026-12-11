@@ -13,7 +13,7 @@ def test_extensions_are_syntax_types_without_the_ones_windows_runs() -> None:
     assert all(e == e.lower() and not e.startswith(".") for e in exts)
     for offered in ("py", "pyi", "md", "json", "toml", "txt", "cpp", "html"):
         assert offered in exts, offered
-    for never in ("bat", "cmd", "ps1", "psm1", "psd1", "pyw", "js"):
+    for never in ("bat", "cmd", "ps1", "psm1", "psd1", "pyw"):
         assert never not in exts, never
 
 

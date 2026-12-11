@@ -14,7 +14,7 @@ minor versions may still change settings, commands and the plugin API.
   when updating), adds the editor to Explorer's *Open with* list and to *Settings -> Apps ->
   Default apps* for about 55 types (`.py`, `.md`, `.json`, `.txt`, `.toml`, `.cpp` ...). It
   never makes the editor the default program of anything, and leaves out what Windows runs on
-  a double click (`.bat`, `.cmd`, `.ps1`, `.psm1`, `.psd1`, `.js`, `.pyw`). Per user, no
+  a double click (`.bat`, `.cmd`, `.ps1`, `.psm1`, `.psd1`, `.pyw`). Per user, no
   administrator rights; unticking the task on an update, or uninstalling, removes exactly
   what it wrote. New command `app.set_default_editor` (*Application: Set as Default
   Editor...*) opens the Windows page for choosing default apps - on Windows 11 22H2 or later

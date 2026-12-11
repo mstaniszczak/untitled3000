@@ -45,7 +45,7 @@ $RegisteredAppsKey = "HKCU:\Software\RegisteredApplications"
 $AssocProgId = "Untitled3000.File"
 # types the "associations" task offers / must never offer (core.file_associations)
 $AssocOffered = @(".py", ".md", ".json", ".txt", ".toml", ".yaml", ".cpp", ".html")
-$AssocNever = @(".pyw", ".bat", ".cmd", ".ps1", ".psm1", ".psd1", ".js")
+$AssocNever = @(".pyw", ".bat", ".cmd", ".ps1", ".psm1", ".psd1")
 
 function Get-RegValue([string]$Key, [string]$Name) {
     # $null when the key or the value is missing (-LiteralPath: no wildcards in key names)

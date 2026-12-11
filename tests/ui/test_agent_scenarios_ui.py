@@ -12,6 +12,7 @@ is a fake.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -255,6 +256,16 @@ class Scenario:
         monkeypatch.setattr(idx, "listeners", [])  # no tree events reach the review
         time.sleep(0.2)  # past the slack of the local clock: later writes are "after"
 
+    @contextlib.contextmanager
+    def list_held(self, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+        """The list stays as it is: the refreshes of the turn are over, and a file event (or
+        a late hook) starts no other. What the user does still refreshes it."""
+        rv = self.rv
+        assert pump(lambda: rv._timer is None and not rv._listing.running, 20)
+        with monkeypatch.context() as m:
+            m.setattr(rv, "request_refresh", lambda *_a, **_kw: None)
+            yield
+
     def wait_said(self, text: str) -> None:
         """The status bar showed a message containing ``text``."""
         assert pump(lambda: any(text in m for m in self.messages), 20), self.messages
@@ -483,7 +494,9 @@ def test_revert_all_reverts_writes_and_deletes_after_one_question(sc: Scenario) 
     assert view.get_text() == UTIL and view.dirty
 
 
-def test_revert_all_of_a_file_changed_behind_the_list_says_so_then_works(sc: Scenario) -> None:
+def test_revert_all_of_a_file_changed_behind_the_list_says_so_then_works(
+    sc: Scenario, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The file changed after the list was made and nothing told the editor: the revert is
     refused with the reason in the status bar and in the row; the list is made again by
     itself, and the next revert works."""
@@ -493,9 +506,10 @@ def test_revert_all_of_a_file_changed_behind_the_list_says_so_then_works(sc: Sce
     c.stop()
     sc.show_list()
     sc.wait_listed({"app.py": "modified"})
-    (sc.proj / "app.py").write_text(TWO, encoding="utf-8", newline="")  # nobody is told
-    sc.press("revert_all")
-    sc.wait_said("app.py not reverted: the file changed since the list was made")
+    with sc.list_held(monkeypatch):  # nobody is told
+        (sc.proj / "app.py").write_text(TWO, encoding="utf-8", newline="")
+        sc.press("revert_all")
+        sc.wait_said("app.py not reverted: the file changed since the list was made")
     assert sc.disk("app.py") == TWO
     sc.show_list().until(ROWS, lambda rows: rows and rows[0]["counts"] == "+2 -2")
     sc.press("revert_all")

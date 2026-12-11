@@ -14,8 +14,9 @@ minor versions may still change settings, commands and the plugin API.
   covered`), from a standard coverage.py report: `coverage json` or Cobertura `coverage.xml`
   (the project folder, `.untitled/local/coverage/`, or the new setting `review.coverage_file`,
   machine scope). Data older than the file (saved after the tests started) is shown dashed and
-  says so; a Python file missing from the report gets `not in the coverage data`. Nothing is
-  shown for a diff that is not the file on disk, and nothing is read through a link.
+  says so; a Python file (not a test) missing from a report that covers its neighbours gets
+  `not in the coverage data`. Nothing is shown for a diff that is not the file on disk; the project's own
+  reports are never read through a link.
 - **Review assist: complexity change.** A diff hunk gets a badge (`parse: 6 → 14`) when it
   makes a Python function clearly more complex (cyclomatic complexity, counted from the
   syntax tree of both sides; a heuristic, a renamed function counts as new). New settings

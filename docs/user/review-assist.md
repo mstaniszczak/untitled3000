@@ -278,15 +278,26 @@ docker compose run --rm app sh -c "python -m coverage run -m pytest && python -m
 
 **When the data may be old.** If you saved the file *after* the tests started, the marks turn
 dashed and the badge says **`... not covered, data older than file`**: the line numbers may no
-longer fit. Run the tests again. The start of the tests is taken from `run.json` next to the
-report when there is one, else from the report's own time, else from its file time.
+longer fit. Run the tests again. The start of the tests is taken from the `run.json` the editor's own
+test run writes, else from the report's own time (when it has a time zone), else from its file
+time.
 
 **When nothing is shown.** The diff must show the file as it is on disk now (not a commit, a
-staged version, an earlier turn of the agent or a tab with unsaved changes); a report that is a
-link or junction is not used; a report that is larger than 50 MB, broken, or lists two files
-that could both be this one is ignored. Changes to a report in the project folder update the
-open diffs by themselves; a report named by the setting outside the project is read again the
-next time the diff refreshes.
+staged version, an earlier turn of the agent or a tab with unsaved changes). A report in the
+project folder or in `.untitled/local/coverage/` that is a link or junction (or behind a linked
+folder) is not used; a report you name in `"review.coverage_file"` may be a link, it is your own
+choice. A report larger than 20 MB, broken, or one that cannot be told apart for this file (two
+files it lists could both be it) is ignored; so is a path in it that nothing else vouches for
+(a lone `cart.py` could be any `cart.py`). The badge `not in the coverage data` appears only
+for a Python file that is not a test and sits beside files the report does cover (in the same
+top-level folder of the project, for a file in the project folder: beside other files there).
+The time of a `coverage.json` written without a time zone is not trusted (a container may use
+another clock): the report's file time is used instead.
+
+**Updating.** A new report in the project folder updates the open diffs when the editor sees
+the file change (it does not for a file your `.gitignore` hides, or on a network share or in
+WSL: the next refresh of the diff reads it). A report you name outside every project is watched;
+a report written by the editor's own run updates them at once.
 
 ## Ask the agent about a hunk
 

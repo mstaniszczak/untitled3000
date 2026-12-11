@@ -383,3 +383,11 @@ def test_the_turn_warning_limits_are_whole_numbers_from_zero(schema: Schema) -> 
     for bad in ("-1", "2.5", "1e999", "1e12"):
         msgs = messages(f'{{"review": {{"turn_warn_files": {bad}}}}}', schema)
         assert len(msgs) == 1 and "whole number" in msgs[0], (bad, msgs)
+
+
+def test_the_complexity_limits_are_whole_numbers_from_zero(schema: Schema) -> None:
+    for key in ("complexity_min_increase", "complexity_warn"):
+        assert messages(f'{{"review": {{"{key}": 3}}}}', schema) == []
+        for bad in ("-1", "2.5", "1e12"):
+            msgs = messages(f'{{"review": {{"{key}": {bad}}}}}', schema)
+            assert len(msgs) == 1 and "whole number" in msgs[0], (key, bad, msgs)

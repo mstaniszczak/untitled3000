@@ -160,7 +160,7 @@ registry.changed(pid | None)                          # GUI thread: run pid (Non
 
 - Register in `ui/review_assist.install_providers` (once, on the first diff tab) with the
   fixed order: **10 reviewed state, 20 semantic diff, 30 the agent's review guide, 40 risk
-  triage, 50 ask the agent**.
+  triage, 50 ask the agent, 60 complexity**.
   Import the provider's module inside that function (the startup budget).
 - `annotate` runs on the `AsyncRuntime`'s loop thread, **never the GUI thread**, for every
   document a diff tab shows (each refresh, *Ignore whitespace*, a theme change rebuild).
@@ -395,6 +395,47 @@ into an immutable `SemanticSettings` the provider holds; `ui/review_assist.insta
 replaces it when `review.comments_are_cosmetic`, `review.docstrings_are_cosmetic`,
 `review.collapse_cosmetic` or `files.associations` change, then calls
 `registry.changed("semantic")`.
+
+## Complexity (provider `complexity`, order 60)
+
+User side: [review-assist](../user/review-assist.md#complexity).
+
+| Module | What |
+|---|---|
+| `core/review/complexity.py` | Pure: `functions_of(text, cancel=)` -> `FunctionInfo(name, complexity, first, last)` per function (None: does not parse / over `MAX_AST_CHARS`); `changes(old, new, min_increase=, warn=)` -> `Change`; `first_hunks`, `hunk_annotations`. |
+| `services/review/complexity.py` | `ComplexityProvider` (`annotate` -> `asyncio.to_thread(compute)`), `ComplexitySettings` / `settings_of`, `_Sides` (LRU of measured sides by blake2b digest of the text). |
+| `ui/review_assist.install_complexity` | Registers it; the snapshot of `review.complexity_min_increase` / `review.complexity_warn` is taken on the GUI thread and replaced on a change, then `registry.changed("complexity")`. |
+
+**The counting rule** (the module docstring is the reference): a function starts at 1; `if`
+(an `elif` is an `if` in the `else`), `while`, `for` / `async for`, each `except` handler,
+`a if c else b`, each extra operand of `and` / `or`, each comprehension `for` clause and its
+`if`s, each `match` `case` add 1. A nested function or class's method is counted on its own
+and adds nothing to its parent; its decorators and default values belong to the parent; a
+lambda belongs to its function. The walk is iterative (a deep tree cannot hit the recursion
+limit) and checks `cancel` every 2000 nodes.
+
+**Pairing.** By path: `Class.method`, `outer.inner`. A path that occurs equally often on both
+sides is paired in source order (getter / setter, overloads); with a different count it is
+skipped (which definition was added or removed is a guess), except a path only on the new
+side: one definition is new, several give the most complex one as new. The user never sees a
+`#N`. No rename detection: a renamed
+function is a new one (the limit is then `review.complexity_warn`). `changes`: `min_increase`
+0 gives nothing; a paired function counts when `new - old >= min_increase`; an unpaired one
+when `new >= warn` (`warn` 0: never). A fall is never reported.
+
+**Placement.** The badge (`kind` `complexity`, text `name: old → new` / `name: new → N`, a
+function named like the reviewed indicator gets `complexity: …` instead; a name is cut to 24
+characters) sits on the first hunk (lowest index) that **really changed a line** of the
+function: `HunkFacts.added_at` on the new side, `removed_at` on the old one (a paired
+function), never the context rows `new_lines` / `old_lines` include. A changed line belongs
+to the *innermost* function whose span (decorators to `end_lineno`) holds it, so a change in
+a nested function does not touch the outer one; a function no hunk owns that way falls back
+to the first hunk with a changed line anywhere in its span. Several functions in a hunk: the
+largest rise is the text (+ ` (+N)`); the tooltip lists as many as fit in `MAX_TOOLTIP`
+(names cut to 40) then "+N more", its closing sentence always stays. Not run for a
+hunks-only document (`complete` false), a deleted file, a non-Python path (`.py`, `.pyi`,
+`.pyw`), text that does not parse or is over the semantic
+diff's `MAX_AST_CHARS`.
 
 ## Risk triage (provider `risk`, order 40)
 

@@ -20,6 +20,10 @@ helper, run by the maintainer on his own machine with his own ``gh`` login:
    in at most twice, so the Certum account is never locked);
 6. deletes ``SIGN_CODE`` at the end, whatever happened.
 
+A transient GitHub failure (5xx, network) is retried with a bounded backoff: a read is simply
+repeated; after a failed approval the helper first looks whether it went through; a code is
+re-sent only while it is young, otherwise a new one is asked for. A 4xx stops at once.
+
 The code is valid about 30 s and only once: type it when the phone shows at least 20 s
 left. Nothing else is stored; the TOTP seed never leaves the phone.
 """
@@ -52,8 +56,33 @@ LOGIN_SECONDS = 75
 MAX_CODES = 6
 
 
+# transient failures (GitHub 5xx, network) are retried after these pauses (seconds)
+BACKOFF = (2.0, 5.0, 10.0, 20.0)
+# a code older than this is never sent again: it is valid about 30 s, the runner ignores one
+# older than 15 s by GitHub's clock; ask for a new one instead
+CODE_MAX_AGE = 20.0
+_TRANSIENT = re.compile(
+    r"HTTP 5\d\d|bad gateway|service unavailable|gateway time-?out|timed? ?out"
+    r"|connection (?:reset|refused|closed)|error connecting|no such host|dial tcp|\bEOF\b"
+    r"|temporary failure|network is unreachable|TLS handshake",
+    re.IGNORECASE,
+)
+
+
 class GhError(RuntimeError):
-    """A ``gh`` command failed."""
+    """A ``gh`` command failed. ``transient``: a GitHub 5xx or a network failure (worth a
+    retry); a 4xx or anything unrecognised is final."""
+
+    def __init__(self, message: str, *, transient: bool = False) -> None:
+        super().__init__(message)
+        self.transient = transient
+
+
+def is_transient(stderr: str) -> bool:
+    """Does ``gh``'s error text look like a 5xx or a network failure (and not a 4xx)?"""
+    if re.search(r"HTTP 4\d\d", stderr):
+        return False
+    return bool(_TRANSIENT.search(stderr))
 
 
 Gh = Callable[[Sequence[str]], str]
@@ -65,7 +94,10 @@ def run_gh(args: Sequence[str]) -> str:
         ["gh", *args], capture_output=True, text=True, encoding="utf-8", check=False
     )
     if done.returncode != 0:
-        raise GhError(f"gh {' '.join(args[:3])} …: {done.stderr.strip() or done.returncode}")
+        raise GhError(
+            f"gh {' '.join(args[:3])} …: {done.stderr.strip() or done.returncode}",
+            transient=is_transient(done.stderr),
+        )
     return done.stdout
 
 
@@ -150,13 +182,28 @@ class Helper:
         self.clock = clock
         self.declined = False
 
+    def call(self, args: Sequence[str]) -> str:
+        """``gh`` with *args*; a transient failure is repeated after :data:`BACKOFF` pauses
+        (for reads and idempotent writes only), a final one raises at once."""
+        for pause in (*BACKOFF, None):
+            try:
+                return self.gh(args)
+            except GhError as exc:
+                if not exc.transient or pause is None:
+                    raise
+                self.say(f"GitHub hiccup ({exc}); retrying in {pause:g} s…")
+                self.sleep(pause)
+        raise AssertionError("unreachable")
+
     def find_run(self, run_id: int | None, wait_s: float) -> int:
         if run_id is not None:
             return run_id
         deadline = self.clock() + wait_s
         told = False
         while True:
-            runs = api(self.gh, f"repos/{self.repo}/actions/workflows/{WORKFLOW}/runs?per_page=10")
+            runs = api(
+                self.call, f"repos/{self.repo}/actions/workflows/{WORKFLOW}/runs?per_page=10"
+            )
             run = pick_run(runs.get("workflow_runs", []) if runs else [])
             if run is not None:
                 self.describe(run)
@@ -173,16 +220,18 @@ class Helper:
         for line in run_summary(run):
             self.say(line)
         actor = (run.get("triggering_actor") or run.get("actor") or {}).get("login", "")
-        me = str(api(self.gh, "user").get("login", ""))
+        me = str(api(self.call, "user").get("login", ""))
         if actor and me and actor != me:
             self.say(f"WARNING: this run was started by {actor}, not by you ({me}).")
 
     def step(self, run_id: int) -> Step | None:
-        jobs = api(self.gh, f"repos/{self.repo}/actions/runs/{run_id}/jobs?per_page=50")
+        jobs = api(self.call, f"repos/{self.repo}/actions/runs/{run_id}/jobs?per_page=50")
         return signing_step(jobs.get("jobs", []) if jobs else [])
 
     def approve_if_pending(self, run_id: int) -> None:
-        pending = api(self.gh, f"repos/{self.repo}/actions/runs/{run_id}/pending_deployments") or []
+        pending = (
+            api(self.call, f"repos/{self.repo}/actions/runs/{run_id}/pending_deployments") or []
+        )
         item = pending_signing(pending)
         if item is None:
             return
@@ -200,17 +249,33 @@ class Helper:
             self.declined = True
             self.say("Not approved here: approve it on the run's page, the helper keeps waiting.")
             return
-        api(
-            self.gh,
-            f"repos/{self.repo}/actions/runs/{run_id}/pending_deployments",
-            "-F",
-            f"environment_ids[]={item['environment']['id']}",
-            "-f",
-            "state=approved",
-            "-f",
-            "comment=Signing approved (tools/sign_code.py)",
-            method="POST",
-        )
+        self.approve(run_id, item)
+
+    def approve(self, run_id: int, item: dict[str, Any]) -> None:
+        """POST the approval. A write is never blindly repeated: after a transient failure
+        look at the pending deployments first (a 502 may come after GitHub took it)."""
+        path = f"repos/{self.repo}/actions/runs/{run_id}/pending_deployments"
+        for pause in (*BACKOFF, None):
+            try:
+                api(
+                    self.gh,
+                    path,
+                    "-F",
+                    f"environment_ids[]={item['environment']['id']}",
+                    "-f",
+                    "state=approved",
+                    "-f",
+                    "comment=Signing approved (tools/sign_code.py)",
+                    method="POST",
+                )
+                break
+            except GhError as exc:
+                if not exc.transient or pause is None:
+                    raise
+                self.say(f"GitHub hiccup ({exc}); checking whether the approval went through…")
+                self.sleep(pause)
+                if pending_signing(api(self.call, path) or []) is None:
+                    break  # no longer pending: it went through
         self.say("Approved.")
 
     def wait_for_login_step(self, run_id: int) -> bool:
@@ -233,7 +298,24 @@ class Helper:
                 last = shown
             self.sleep(5)
 
-    def send(self, run_id: int, sequence: int, code: str) -> None:
+    def send(self, run_id: int, sequence: int, code: str, typed_at: float) -> bool:
+        """Write ``SIGN_CODE``, repeating it after a transient failure while the code is
+        young (:data:`CODE_MAX_AGE`). ``False``: it got too old, ask for a new one."""
+        for pause in (*BACKOFF, None):
+            try:
+                self.put(run_id, sequence, code)
+                return True
+            except GhError as exc:
+                if not exc.transient or pause is None:
+                    raise
+                if self.clock() + pause - typed_at > CODE_MAX_AGE:
+                    self.say(f"GitHub hiccup ({exc}); the code is too old to send now.")
+                    return False
+                self.say(f"GitHub hiccup ({exc}); retrying in {pause:g} s…")
+                self.sleep(pause)
+        return False
+
+    def put(self, run_id: int, sequence: int, code: str) -> None:
         self.gh(
             [
                 "variable",
@@ -251,11 +333,11 @@ class Helper:
     def delete(self) -> None:
         # not there is fine (never sent, or already gone)
         with contextlib.suppress(GhError):
-            self.gh(["variable", "delete", VARIABLE, "--env", ENVIRONMENT, "--repo", self.repo])
+            self.call(["variable", "delete", VARIABLE, "--env", ENVIRONMENT, "--repo", self.repo])
 
     def run(self, run_id: int | None, wait_s: float) -> int:
         if run_id is not None:
-            self.describe(api(self.gh, f"repos/{self.repo}/actions/runs/{run_id}"))
+            self.describe(api(self.call, f"repos/{self.repo}/actions/runs/{run_id}"))
         run_id = self.find_run(run_id, wait_s)
         try:
             if not self.wait_for_login_step(run_id):
@@ -277,7 +359,9 @@ class Helper:
                     code = valid_code(typed)
                     if code is None:
                         self.say("A code is 6-8 digits.")
-                self.send(run_id, sequence, code)
+                if not self.send(run_id, sequence, code, self.clock()):
+                    self.say("The code was not sent: send a fresh one.")
+                    continue
                 self.say("Code sent; waiting for the login…")
                 deadline = self.clock() + LOGIN_SECONDS
                 while self.clock() < deadline:

@@ -265,3 +265,128 @@ def test_a_run_started_by_someone_else_is_flagged(sc: ModuleType) -> None:
     h.run(RUN, 0)
     assert any("WARNING" in s and "stranger" in s for s in said)
     assert any("event push" in s and "v1.0.0" in s for s in said)
+
+
+# --- transient GitHub failures ------------------------------------------------------------------
+
+
+class Flaky:
+    """Wraps a FakeGh: the first calls whose args contain ``marker`` raise ``error``."""
+
+    def __init__(
+        self, inner: FakeGh, sc: ModuleType, marker: str, times: int, *, kind: str = "5xx"
+    ):
+        self.inner = inner
+        self.marker = marker
+        self.times = times
+        self.error = sc.GhError(
+            "gh api …: gh: Bad Gateway (HTTP 502)"
+            if kind == "5xx"
+            else "gh api …: gh: Not Found (HTTP 404)",
+            transient=sc.is_transient("Bad Gateway (HTTP 502)" if kind == "5xx" else "HTTP 404"),
+        )
+        self.failed = 0
+        self.after_effect: Any = None  # runs when a call fails (the server took it anyway)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.inner, name)
+
+    def __call__(self, args: Sequence[str]) -> str:
+        if any(self.marker in a for a in args) and self.failed < self.times:
+            self.failed += 1
+            if self.after_effect:
+                self.after_effect()
+            raise self.error
+        return self.inner(args)
+
+
+def test_error_text_classification(sc: ModuleType) -> None:
+    assert sc.is_transient("gh: Bad Gateway (HTTP 502)")
+    assert sc.is_transient("Post https://api.github.com: dial tcp: no such host")
+    assert sc.is_transient("error connecting to api.github.com")
+    assert not sc.is_transient("gh: Not Found (HTTP 404)")
+    assert not sc.is_transient("gh: Forbidden (HTTP 403) timed out token")
+    assert not sc.is_transient("something else")
+
+
+def test_a_read_is_repeated_after_a_5xx(sc: ModuleType) -> None:
+    gh = FakeGh(
+        jobs=[[job([(LOGIN, "in_progress", None)])], [job([(LOGIN, "completed", "success")])]]
+    )
+    flaky = Flaky(gh, sc, "/jobs?", 2)
+    h, said = helper(sc, flaky, ["123456"])  # type: ignore[arg-type]
+    assert h.run(RUN, 0) == 0
+    assert flaky.failed == 2
+    assert sum("hiccup" in s for s in said) >= 2
+
+
+def test_a_4xx_is_final_at_once(sc: ModuleType) -> None:
+    gh = FakeGh(jobs=[[job([(LOGIN, "completed", "success")])]])
+    flaky = Flaky(gh, sc, "/jobs?", 5, kind="4xx")
+    h, _ = helper(sc, flaky, [])  # type: ignore[arg-type]
+    with pytest.raises(sc.GhError):
+        h.run(RUN, 0)
+    assert flaky.failed == 1
+    assert gh.deleted()
+
+
+def test_retries_are_bounded(sc: ModuleType) -> None:
+    gh = FakeGh(jobs=[[job([(LOGIN, "completed", "success")])]])
+    flaky = Flaky(gh, sc, "/jobs?", 1000)
+    h, _ = helper(sc, flaky, [])  # type: ignore[arg-type]
+    with pytest.raises(sc.GhError):
+        h.run(RUN, 0)
+    assert flaky.failed == len(sc.BACKOFF) + 1
+    assert gh.deleted()
+
+
+PENDING = [{"environment": {"id": 77, "name": "code-signing"}, "current_user_can_approve": True}]
+
+
+def test_a_502_on_an_approval_that_went_through_is_not_repeated(sc: ModuleType) -> None:
+    gh = FakeGh(
+        jobs=[[job([(LOGIN, "in_progress", None)])], [job([(LOGIN, "completed", "success")])]],
+        pending=[PENDING],
+    )
+    flaky = Flaky(gh, sc, "state=approved", 1)
+    flaky.after_effect = lambda: gh.pending.__setitem__(slice(None), [[]])  # taken anyway
+    h, said = helper(sc, flaky, ["y", "123456"])  # type: ignore[arg-type]
+    assert h.run(RUN, 0) == 0
+    assert flaky.failed == 1
+    assert not [c for c in gh.calls if "state=approved" in c]  # never sent a second time
+    assert any("Approved" in s for s in said)
+
+
+def test_a_502_on_an_approval_that_did_not_happen_is_posted_again(sc: ModuleType) -> None:
+    gh = FakeGh(
+        jobs=[[job([(LOGIN, "in_progress", None)])], [job([(LOGIN, "completed", "success")])]],
+        pending=[PENDING, PENDING, PENDING, []],
+    )
+    flaky = Flaky(gh, sc, "state=approved", 1)
+    h, _ = helper(sc, flaky, ["y", "123456"])  # type: ignore[arg-type]
+    assert h.run(RUN, 0) == 0
+    assert len([c for c in gh.calls if "state=approved" in c]) == 1  # the retry (1st was refused)
+    assert flaky.failed == 1
+
+
+def test_writing_the_code_is_repeated_while_it_is_young(sc: ModuleType) -> None:
+    gh = FakeGh(
+        jobs=[[job([(LOGIN, "in_progress", None)])], [job([(LOGIN, "completed", "success")])]]
+    )
+    flaky = Flaky(gh, sc, "set", 1)
+    h, _ = helper(sc, flaky, ["123456"])  # type: ignore[arg-type]
+    assert h.run(RUN, 0) == 0
+    assert gh.sent() == ["4242.1:123456"]
+    assert gh.deleted()
+
+
+def test_an_expired_code_is_never_sent_a_new_one_is_asked(sc: ModuleType) -> None:
+    gh = FakeGh(
+        jobs=[[job([(LOGIN, "in_progress", None)])], [job([(LOGIN, "completed", "success")])]]
+    )
+    flaky = Flaky(gh, sc, "set", 4)  # pauses 2 + 5 + 10 s, then 20 s more would pass the age limit
+    h, said = helper(sc, flaky, ["111111", "222222"])  # type: ignore[arg-type]
+    assert h.run(RUN, 0) == 0
+    assert gh.sent() == ["4242.2:222222"]  # the old code never went out after it expired
+    assert any("too old" in s for s in said)
+    assert gh.deleted()

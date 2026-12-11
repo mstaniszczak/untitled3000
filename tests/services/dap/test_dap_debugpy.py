@@ -178,12 +178,12 @@ def test_logpoint_condition_hit_count_in_the_project_venv_without_debugpy(
     m.continue_().result(TIMEOUT)
     recorder.wait(SessionStateEvent, lambda e: e.state == "terminated", timeout=TIMEOUT)
     # debugpy sends logpoint messages as "stdout" ("\r\n" on Windows), interleaved with the
-    # program's own writes ("suma", " 15\n" are two writes of one print)
+    # program's own writes (one print is several writes: a message may land between them)
     logged = _output(recorder, sid, "console") + _output(recorder, sid)
     for i, total in enumerate((0, 0, 1, 3, 6, 10)):
         assert f"i={i} total={total}" in logged
     out = _output(recorder, sid)
-    assert "suma" in out and " 15\n" in out
+    assert "suma" in out and "15" in out
 
 
 RAISES = """\

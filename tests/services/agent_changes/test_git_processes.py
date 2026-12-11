@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import sys
 import threading
 from collections.abc import Callable, Iterator
 from dataclasses import replace
@@ -293,6 +294,7 @@ ODD: dict[str, bytes] = {
 }
 if not IS_WINDOWS:
     ODD |= {"new\nline.txt": b"n\n", "cr\r": b"c\n", "\ttab": b"t\n", "UPPER.txt": b"u\n"}
+if sys.platform == "linux":  # elsewhere the same file as UPPER.txt
     ODD |= {"upper.txt": b"another file\n"}
 
 

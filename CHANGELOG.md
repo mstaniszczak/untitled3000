@@ -14,6 +14,17 @@ minor versions may still change settings, commands and the plugin API.
   syntax tree of both sides; a heuristic, a renamed function counts as new). New settings
   `review.complexity_min_increase` (default `3`; `0` switches the badge off) and
   `review.complexity_warn` (default `10`: also label a new function that complex; `0` = never).
+- **Windows: Untitled 3000 is offered for text and code files.** A new Setup task, *Offer
+  Untitled 3000 for text and code files (Open with, Default apps)*, ticked by default (also
+  when updating), adds the editor to Explorer's *Open with* list and to *Settings -> Apps ->
+  Default apps* for about 55 types (`.py`, `.md`, `.json`, `.txt`, `.toml`, `.cpp` ...). It
+  never makes the editor the default program of anything, and leaves out what Windows runs on
+  a double click (`.bat`, `.cmd`, `.ps1`, `.psm1`, `.psd1`, `.pyw`). Per user, no
+  administrator rights; unticking the task on an update, or uninstalling, removes exactly
+  what it wrote. New command `app.set_default_editor` (*Application: Set as Default
+  Editor...*) opens the Windows page for choosing default apps - on Windows 11 22H2 or later
+  the page of this editor - and says why when the copy is not registered (portable zip, run
+  from source) or the system is not Windows.
 
 ## [0.9.0] - 2026-12-11
 

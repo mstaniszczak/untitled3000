@@ -187,6 +187,43 @@ scopes would be two installations), Start-menu entry, optional desktop icon, opt
 an editor runs (`platform.announce_running()` holds the mutex); `[Code]` compares the
 installed `DisplayVersion` (semver, pre-releases before releases) and refuses downgrades.
 `tests/test_packaging.py` checks that the script deletes nothing outside `{app}`.
+
+**File associations** (task `associations`, *Offer Untitled 3000 for text and code files*,
+checked by default; per user, HKCU, no elevation). Setup remembers ticked **and** unticked
+tasks (`Inno Setup: Selected / Deselected Tasks` in the uninstall key), so an update from a
+version without the task finds it unknown and uses its default: ticked; a user who later
+unticks it keeps it unticked. It offers the editor, never makes it the default program: no
+value under `.ext` itself and no `UserChoice` (a test checks that). Written: the ProgId
+`Untitled3000.File` (name, icon, open command), `Software\Classes\.ext\OpenWithProgids`
+(value `Untitled3000.File`) per extension, `Software\Untitled3000\Capabilities`
+(`ApplicationName`, `ApplicationDescription`, `FileAssociations` `.ext` → ProgId), the value
+`Untitled3000` in `Software\RegisteredApplications`, and
+`Applications\untitled3000.exe\SupportedTypes`. `Applications\untitled3000.exe` itself
+(`FriendlyAppName`, `shell\open\command`) is shared with the `openwith` task: both entries
+carry `Tasks: openwith associations`, so either task, both, or — with neither —
+`RemoveApplicationsEntry` deleting the key gives the right result; it deletes only a key
+Setup wrote (`FriendlyAppName`), never the one Windows makes for *Choose another app* (the `*\shell\Untitled3000` entry of
+`openwith` is not cleaned when that task is unticked on an update: unchanged behaviour).
+Shared keys (`OpenWithProgids`, `RegisteredApplications`, `SupportedTypes`) are only ever
+touched value by value (`uninsdeletevalue`; `RemoveAssociations` in `[Code]` for an update
+that unticks the task, which Setup would not undo by itself). The extensions are one
+`#define AssocExts` list; ISPP's `#for` expands it into the `[Registry]` lines and `[Code]`
+walks the same string. `core/file_associations.associated_extensions()` derives the list
+from `core/syntax.py` minus `RUN_ON_DOUBLE_CLICK` (`.bat .cmd .ps1 .psm1 .psd1` — Windows
+runs them — and `.pyw`; `.py` and `.js` stay on purpose) and
+`tests/test_packaging.py` keeps the two equal: a new syntax extension needs the `.iss` list
+updated (the test says so). Leftovers after removing the task or uninstalling: empty `.ext`
+keys (the values are gone). An extension dropped from the list in a later release stays
+registered until the uninstaller runs (its value is in the uninstall log).
+
+In the editor, **Application: Set as Default Editor…** (`app.set_default_editor`) opens
+`ms-settings:defaultapps?registeredAppUser=Untitled3000` (the value name under
+`RegisteredApplications`; documented by Microsoft for Windows 11 21H2 / 22H2 with the
+2023-04 update or later — we use build ≥ 22621) and the plain `ms-settings:defaultapps`
+elsewhere. The decision is `core/file_associations.default_apps_action`; the registry check
+(`RegisteredApplications` names us and the ProgId's open command is this exe — a portable
+copy next to an installed one does not count) and `os.startfile` are in
+`platform/winassoc.py`. Not Windows or not registered: a message, nothing opens.
 `RedirectionGuard=no`: Inno Setup 6.7+ turns Windows' RedirectionGuard on for Setup by
 default, and a Setup that did not elevate (ours never does) passes it on to every program it
 starts — the editor from *Launch Untitled 3000* included. No process can turn it off again,
@@ -245,7 +282,12 @@ ruff `(bundled)`, the git gutter with `git: bundled`) → `bin\u3k.cmd` and `bin
 `-UpgradeSetup`) update without `/DIR` lands in the same folder, stale files gone, one
 entry → the older setup is refused → same-version repair with the *Open with* task → a
 running editor blocks the setup → silent uninstall: entry, shortcut, context menu, files,
-`u3k.cmd` and its `PATH` entry gone, `%APPDATA%\Untitled3000` untouched. A test build of a newer version:
+`u3k.cmd` and its `PATH` entry gone, the file associations gone (ProgId, Capabilities,
+`RegisteredApplications` value, every `OpenWithProgids` value; the shared keys stay),
+`%APPDATA%\Untitled3000` untouched. After the first install the same version is installed over
+itself with `/MERGETASKS="!associations"`, `"openwith,!associations"`, `"associations,!openwith"`
+and both, and the registry is checked each time (offered or not, never a default program,
+`Applications\untitled3000.exe` present exactly when either task is ticked). A test build of a newer version:
 `$env:U3K_BUILD_VERSION="0.0.2"; .\packaging\build_windows.ps1 -SkipSelfTest`.
 
 Silent install by hand: `setup.exe /VERYSILENT /CURRENTUSER [/DIR="…"] [/MERGETASKS="openwith,desktopicon"] [/LOG="…"]`

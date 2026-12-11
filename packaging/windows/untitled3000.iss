@@ -40,6 +40,26 @@
 ; Where Windows keeps this installation's uninstall entry (per user: under HKCU).
 #define UninstallRegKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\{" + AppGuid + "}_is1"
 
+; File associations (task "associations", per user, HKCU): the editor is OFFERED in Explorer's
+; "Open with" list and in Settings > Default apps for these extensions; it is never made the
+; default program (no value under .ext itself, no UserChoice). The list is core.file_associations
+; .associated_extensions(): the extensions of core/syntax.py without what Windows runs on a
+; double click; tests\test_packaging.py keeps the two equal. Never edit it by hand without that.
+#define AssocExts "bash,c,cc,cfg,cjs,code-workspace,conf,containerfile,cpp,csproj,css,cxx,diff,dockerfile,editorconfig,h,hh,hpp,htm,html,hxx,ini,ino,j2,jinja,js,json,jsonc,jsx,less,log,mak,markdown,md,mdown,mjs,mk,patch,properties,py,pyi,scss,sh,sql,sublime-keymap,sublime-settings,svg,toml,ts,tsx,txt,xhtml,xml,xsd,xsl,yaml,yml,zsh"
+#define ProgId "Untitled3000.File"
+; the name in HKCU\Software\RegisteredApplications (Windows' Default apps page takes it as
+; registeredAppUser=) and the key it points to
+#define RegisteredName "Untitled3000"
+#define CapabilitiesKey "Software\Untitled3000\Capabilities"
+
+; One [Registry] block per extension (called from [Registry]; Rest and Ext are loop variables).
+#define Rest ""
+#sub AssocOpenWithProgids
+  #define Ext Copy(Rest, 1, Pos(",", Rest) - 1)
+Root: HKA; Subkey: "Software\Classes\.{#Ext}\OpenWithProgids"; ValueType: string; ValueName: "{#ProgId}"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associations
+Root: HKA; Subkey: "{#CapabilitiesKey}\FileAssociations"; ValueType: string; ValueName: ".{#Ext}"; ValueData: "{#ProgId}"; Tasks: associations
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}\SupportedTypes"; ValueType: string; ValueName: ".{#Ext}"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associations
+#endsub
 [Setup]
 AppId={{{#AppGuid}}
 AppName={#AppName}
@@ -96,6 +116,11 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 Name: "openwith"; Description: "Add ""Open with {#AppName}"" to the context menu of files"; GroupDescription: "Explorer integration:"; Flags: unchecked
+; Open with / Default apps for text and code files (see AssocExts); checked by default, also
+; when updating an installation that did not have the task yet (Setup remembers ticked AND
+; unticked tasks, a task it has never seen gets its default). Unticked on an update:
+; RemoveAssociations in [Code].
+Name: "associations"; Description: "Offer {#AppName} for text and code files (Open with, Default apps)"; GroupDescription: "Explorer integration:"
 ; "u3k ." / "u3k file.py" in any terminal: {app}\bin\u3k.cmd and {app}\bin on the user PATH
 ; (CurStepChanged / CurUninstallStepChanged in [Code]). Checked by default.
 Name: "shellcommand"; Description: "Add the ""u3k"" command to PATH (open files and folders from a terminal)"; GroupDescription: "Command line:"
@@ -121,8 +146,23 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 Root: HKA; Subkey: "Software\Classes\*\shell\Untitled3000"; ValueType: string; ValueName: ""; ValueData: "Open with {#AppName}"; Flags: uninsdeletekey; Tasks: openwith
 Root: HKA; Subkey: "Software\Classes\*\shell\Untitled3000"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\{#AppExe}"",0"; Tasks: openwith
 Root: HKA; Subkey: "Software\Classes\*\shell\Untitled3000\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" ""%1"""; Tasks: openwith
-Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "{#AppName}"; Flags: uninsdeletekey; Tasks: openwith
-Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" ""%1"""; Tasks: openwith
+; Applications\untitled3000.exe is shared by the tasks "openwith" and "associations": either one
+; writes it, the uninstaller deletes the key, and RemoveApplicationsEntry removes it when
+; neither is ticked (SupportedTypes below belongs to "associations" alone).
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "{#AppName}"; Flags: uninsdeletekey; Tasks: openwith associations
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" ""%1"""; Tasks: openwith associations
+
+; Task "associations": one ProgId, the extensions' OpenWithProgids, Capabilities +
+; RegisteredApplications (what Settings > Default apps lists), SupportedTypes.
+Root: HKA; Subkey: "Software\Classes\{#ProgId}"; ValueType: string; ValueName: ""; ValueData: "{#AppName} file"; Flags: uninsdeletekey; Tasks: associations
+Root: HKA; Subkey: "Software\Classes\{#ProgId}"; ValueType: string; ValueName: "FriendlyTypeName"; ValueData: "{#AppName} file"; Tasks: associations
+Root: HKA; Subkey: "Software\Classes\{#ProgId}\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"",0"; Tasks: associations
+Root: HKA; Subkey: "Software\Classes\{#ProgId}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" ""%1"""; Tasks: associations
+Root: HKA; Subkey: "Software\Untitled3000"; Flags: uninsdeletekey; Tasks: associations
+Root: HKA; Subkey: "{#CapabilitiesKey}"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#AppName}"; Tasks: associations
+Root: HKA; Subkey: "{#CapabilitiesKey}"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Text and code editor"; Tasks: associations
+Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#RegisteredName}"; ValueData: "{#CapabilitiesKey}"; Flags: uninsdeletevalue; Tasks: associations
+#for {Rest = AssocExts + ","; Rest != ""; Rest = Copy(Rest, Pos(",", Rest) + 1)} AssocOpenWithProgids
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
@@ -333,6 +373,40 @@ begin
   Log('Removed from the user PATH: ' + Folder);
 end;
 
+{ The "associations" task unticked on an update: remove what an earlier Setup wrote for it
+  (Setup only ever adds). Exactly our own values and keys: the extensions' OpenWithProgids
+  values one by one and our RegisteredApplications value, never those shared keys; the
+  ProgId and Capabilities keys are ours alone. Nothing here touches the default program of
+  a type (no value under .ext, no UserChoice). Uninstalling needs none of this: [Registry]
+  flags do it. }
+procedure RemoveAssociations;
+var
+  Rest: String;
+begin
+  Rest := '{#AssocExts},';
+  while Rest <> '' do
+    RegDeleteValue(HKCU, 'Software\Classes\.' + NextPart(Rest, ',') + '\OpenWithProgids',
+      '{#ProgId}');
+  RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\{#ProgId}');
+  RegDeleteValue(HKCU, 'Software\RegisteredApplications', '{#RegisteredName}');
+  RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Untitled3000');
+  RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\Applications\{#AppExe}\SupportedTypes');
+  Log('Removed the file associations');
+end;
+
+{ Neither "openwith" nor "associations" is ticked: remove Applications\untitled3000.exe, but
+  only one that an earlier Setup wrote (it alone sets FriendlyAppName). Windows makes the same
+  key when the user picks the editor with "Choose another app": deleting that one would break
+  the user's own choice of default program. }
+procedure RemoveApplicationsEntry;
+var
+  Name: String;
+begin
+  if RegQueryStringValue(HKCU, 'Software\Classes\Applications\{#AppExe}', 'FriendlyAppName', Name)
+     and (Name = '{#AppName}') then
+    RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\Applications\{#AppExe}');
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
@@ -341,6 +415,10 @@ begin
       AddToUserPath(ShellCommandDir())
     else
       RemoveFromUserPath(ShellCommandDir());
+    if not WizardIsTaskSelected('associations') then
+      RemoveAssociations();
+    if not WizardIsTaskSelected('associations') and not WizardIsTaskSelected('openwith') then
+      RemoveApplicationsEntry();
   end;
 end;
 

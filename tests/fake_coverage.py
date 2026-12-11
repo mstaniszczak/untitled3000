@@ -3,7 +3,8 @@ json`` (run as ``python fake_coverage.py <the arguments after the interpreter>``
 of ``services/review/coverage_run.py`` never run a real suite. Behaviour comes from the
 environment: ``FAKE_PROBE_OUT`` (stdout of the import probe), ``FAKE_PROBE_RC``,
 ``FAKE_RUN_RC`` (pytest's exit code), ``FAKE_PARALLEL`` (write ``.coverage.<n>`` files),
-``FAKE_COMBINE_RC``, ``FAKE_JSON_RC``, ``FAKE_JSON_NOFILE``, ``FAKE_HANG`` (``probe`` / ``run``
+``FAKE_COMBINE_RC``, ``FAKE_JSON_RC``, ``FAKE_JSON_NOFILE``, ``FAKE_FILES`` (JSON: the report's
+``files``), ``FAKE_HANG`` (``probe`` / ``run``
 / ``combine`` / ``json``: block, with a child process that appends to ``FAKE_BEAT``),
 ``FAKE_BAD_BYTES`` (the run prints bytes that are not UTF-8). Every call is logged to
 ``FAKE_LOG`` (one JSON list of arguments per line)."""
@@ -105,8 +106,9 @@ def main(args: list[str]) -> int:
         assert "--fail-under=0" in args and "-i" in args
         out = Path(args[args.index("-o") + 1])
         if not env.get("FAKE_JSON_NOFILE"):
+            files = json.loads(env.get("FAKE_FILES", "{}"))
             out.write_text(
-                json.dumps({"files": {}, "data": data.read_text(encoding="utf-8")}),
+                json.dumps({"files": files, "data": data.read_text(encoding="utf-8")}),
                 encoding="utf-8",
             )
         return int(env.get("FAKE_JSON_RC", "0"))

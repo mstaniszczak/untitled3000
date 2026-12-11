@@ -248,6 +248,46 @@ lines do not count; a change inside a nested function belongs to that function).
 shown for a file that does not parse or is very large (over 120 000 characters). A badge
 never folds or hides a hunk.
 
+## Test coverage of the changed lines
+
+When your project has a **coverage report**, the diff shows which of the **changed lines no
+test ran**: a solid strip at the left edge of the line, and a badge on the hunk, such as
+**`3 of 12 changed lines not covered`**. Lines the report does not list (comments, blank
+lines, the continuation of a long statement) are not counted; a hunk whose changed lines all
+ran has no badge. A Python file that is not in the report at all gets the badge **`not in the
+coverage data`** on its first hunk: a new file that no test imports.
+
+**Making the report.** Untitled 3000 reads what coverage.py writes, nothing else:
+
+```
+python -m coverage run -m pytest
+python -m coverage json          # coverage.json  (or: python -m coverage xml  ->  coverage.xml)
+```
+
+Leave `coverage.json` or `coverage.xml` in the project folder, or name the file with the
+setting `"review.coverage_file"` (relative to the project; empty = look in the project folder
+and in `.untitled/local/coverage/`, and use the newest). The setting is a *machine* setting: a
+folder's own project settings can set it only when you trust the folder. A report made inside
+Docker works too — the paths in it (`/app/shop/cart.py`) are only compared with your file's
+path, never opened; run the tests there with the project mounted and the report written to the
+project folder:
+
+```
+docker compose run --rm app sh -c "python -m coverage run -m pytest && python -m coverage json"
+```
+
+**When the data may be old.** If you saved the file *after* the tests started, the marks turn
+dashed and the badge says **`... not covered, data older than file`**: the line numbers may no
+longer fit. Run the tests again. The start of the tests is taken from `run.json` next to the
+report when there is one, else from the report's own time, else from its file time.
+
+**When nothing is shown.** The diff must show the file as it is on disk now (not a commit, a
+staged version, an earlier turn of the agent or a tab with unsaved changes); a report that is a
+link or junction is not used; a report that is larger than 50 MB, broken, or lists two files
+that could both be this one is ignored. Changes to a report in the project folder update the
+open diffs by themselves; a report named by the setting outside the project is read again the
+next time the diff refreshes.
+
 ## Ask the agent about a hunk
 
 Every hunk of a diff tab has an **Ask the agent** button on its header (and the command

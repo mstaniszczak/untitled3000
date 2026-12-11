@@ -29,8 +29,8 @@ and has these files (`<version>` e.g. `0.2.0`):
 | `SHA256SUMS.txt` | the SHA-256 checksums of the files above |
 
 The packages are built from the tagged source by GitHub Actions. The Windows ones are
-**code-signed** (publisher *Open Source Developer Marcin Staniszczak*); the macOS app is not
-signed with an Apple certificate, so it needs one Terminal command (see below). To check a
+**code-signed** (publisher *Open Source Developer Marcin Staniszczak*); the macOS app is
+signed with an Apple Developer ID and notarised (from 0.9.1; see below). To check a
 download, compare its checksum with `SHA256SUMS.txt` (Windows: `Get-FileHash <file>`,
 Linux: `sha256sum <file>`, macOS: `shasum -a 256 <file>`). Every file also carries a signed **build provenance**
 attestation (from the next release on): with the [GitHub CLI](https://cli.github.com/),
@@ -167,26 +167,25 @@ only**; Intel Macs are not supported.
 ### Installing on macOS
 
 1. Open the `.dmg` and drag **Untitled 3000** onto **Applications**.
-2. Remove the download's quarantine flag — in Terminal, one line:
+2. Start *Untitled 3000*. macOS may say it was downloaded from the internet: choose **Open**.
 
-   ```
-   xattr -dr com.apple.quarantine "/Applications/Untitled 3000.app"
-   ```
-
-3. Start *Untitled 3000*. If macOS still blocks it: *System Settings → Privacy & Security*
-   → **Open Anyway** next to the message about Untitled 3000, and confirm.
-
-Why: the app is **ad-hoc signed, not notarised** (there is no paid Apple Developer ID
-behind it). A browser marks every download with a quarantine flag, and Gatekeeper refuses
-to open a quarantined app that Apple has not notarised — it says *"Untitled 3000 is damaged
-and can't be opened"* or that it *cannot verify the developer*. The app is not damaged;
-removing the flag (step 2) tells macOS you trust this copy. Compare the `.dmg` with
+The app is **signed with a Developer ID and notarised by Apple** (from 0.9.1), so Gatekeeper
+accepts a downloaded copy without any Terminal command. Compare the `.dmg` with
 `SHA256SUMS.txt` first if you want to be sure it is the published one (see
 [Downloads](#downloads)).
 
+**Older packages** (0.9.0 and before) were only ad-hoc signed, not notarised: macOS refused
+to open a downloaded copy (*"Untitled 3000 is damaged and can't be opened"*). For such a
+package remove the download's quarantine flag once, in Terminal:
+
+```
+xattr -dr com.apple.quarantine "/Applications/Untitled 3000.app"
+```
+
+and if macOS still blocks it: *System Settings → Privacy & Security* → **Open Anyway**.
+
 **Updating**: drag the newer **Untitled 3000** onto Applications and choose **Replace** —
-the app's name and bundle identifier never change, so there is one copy. A new download is
-quarantined again: repeat step 2.
+the app's name and bundle identifier never change, so there is one copy.
 
 **Uninstalling**: move *Untitled 3000* from Applications to the Bin.
 

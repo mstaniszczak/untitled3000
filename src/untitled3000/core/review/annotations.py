@@ -245,7 +245,9 @@ class DiffFacts:
     unknown); ``complete``: False when the document shows only the hunks (gaps);
     ``ignore_whitespace``: the hunks were computed ignoring whitespace; ``others``: the
     other files of the same diff with both sides, when the source has them at hand (a
-    multi-file change; empty: unknown) — e.g. for code moved from one file to another."""
+    multi-file change; empty: unknown) — e.g. for code moved from one file to another;
+    ``encoding``: the codec both texts were decoded with (bytes to compare with them:
+    ``services.review.current``)."""
 
     path: str
     kind: str
@@ -256,6 +258,7 @@ class DiffFacts:
     complete: bool = True
     ignore_whitespace: bool = False
     others: tuple[FileTexts, ...] = ()
+    encoding: str = "utf-8"
 
     def hunk(self, index: int) -> HunkFacts | None:
         return self.hunks[index] if 0 <= index < len(self.hunks) else None
@@ -271,6 +274,7 @@ def facts_of(
     new_text: str | None,
     ignore_whitespace: bool = False,
     others: tuple[FileTexts, ...] = (),
+    encoding: str = "utf-8",
 ) -> DiffFacts:
     """The :class:`DiffFacts` of ``doc`` (cost: the rows of its hunks)."""
     hunks: list[HunkFacts] = []
@@ -318,6 +322,7 @@ def facts_of(
         complete=doc.complete,
         ignore_whitespace=ignore_whitespace,
         others=others,
+        encoding=encoding,
     )
 
 

@@ -479,3 +479,18 @@ def test_line_marks_reach_the_page_inside_their_hunks(runtime: AsyncRuntime) -> 
     h.pump(lambda: bool(h.ops("annotations")))
     (only,) = h.last_annotations()["hunks"]
     assert [m["kind"] for m in only["marks"]] == ["uncovered-stale"]
+
+
+def test_the_facts_carry_the_diffs_encoding(
+    runtime: AsyncRuntime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    p = FakeProvider()
+    h = Harness(runtime, p)
+
+    async def load(*, encoding: str | None, fallback: str) -> sources.Loaded:
+        return sources.Loaded(OLD, NEW, None, "cp1250", computed=True, file={"path": "x"})
+
+    monkeypatch.setattr(h.source, "load", load)
+    h.ctl.refresh(keep=False)
+    h.init()
+    assert p.calls[0].encoding == "cp1250"

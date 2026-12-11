@@ -149,6 +149,7 @@ class AnnotationChannel:
             "new_text": loaded.new_text,
             "ignore_whitespace": self.ctl.ignore_whitespace,
             "others": loaded.others,
+            "encoding": loaded.encoding,
         }
 
         later = loaded.others_later

@@ -87,6 +87,8 @@ annotation's hunk. Use one range for a block of lines, not a mark per line.
   2000 / 8000 (`MAX_HUNK_MARKS`, `MAX_DIFF_MARKS`). What is over is dropped silently, the
   provider's last ones first; a line without a mark then says nothing, so a provider for which
   that matters (coverage) gives its counts in the badge.
+- Marks speak about line *numbers*: a provider whose data is about the file as it is now first
+  asks [whether the diff shows that](#is-the-new-side-the-current-file).
 
 **Facts** (what a provider gets, made off the GUI thread for each new document):
 
@@ -102,6 +104,7 @@ class DiffFacts:
     complete: bool = True      # False: hunks only (gaps)
     ignore_whitespace: bool = False
     others: tuple[FileTexts, ...] = ()  # other files of the same diff (path, old_text, new_text), when the source has them
+    encoding: str = "utf-8"    # the codec both texts were decoded with
 
 @dataclass(frozen=True, slots=True)
 class HunkFacts:
@@ -180,6 +183,23 @@ registry.changed(pid | None)                          # GUI thread: run pid (Non
   cursor of the active diff tab (`DiffController.cursor` → `core.diffview.hunk_at_row`) and
   calls the same service function as `on_action`.
 - `review.enabled` false: no run at all (the tab rebuilds when the setting changes).
+
+### Is the new side the current file?
+
+Coverage data and diagnostics are about the lines of the file as it is *now*; a commit, an old
+turn, staged content or a pull request may show another text, where their numbers would lie.
+`services/review/current.py` (no wx) answers; a provider says nothing on False:
+
+| Function | True only when the diff's new side is … |
+|---|---|
+| `await new_side_is_file(facts)` | … the text of `facts.worktree` on disk now (read in a thread, decoded strictly with `facts.encoding`). An agent or history diff of a tab with unsaved changes shows the buffer: False. |
+| `new_side_is_text(facts, text)` | … `text`: an open tab's buffer, which the *caller* took on the GUI thread (a provider runs on the loop and must not touch a view). In a provider run it through `asyncio.to_thread`. |
+
+Line endings and a byte order mark do not count. False for a deleted or empty new side, no
+file, over 10 MB (`MAX_SIZE`), a document of hunks only (`complete` false), hunks whose added
+lines are not where the new text has them (the file changed while the diff was loaded), bytes
+the encoding cannot decode, and any read error. The answer holds for the moment of the call:
+ask it again after reading slow data (a coverage file), before returning marks.
 
 ## Messages
 
@@ -625,6 +645,9 @@ question; real `ClaudeActions` over a fake frame and terminal, no window); scena
   with a fake host and `tests/fake_review.FakeProvider`: init field, late message, versions,
   cancellation on a new document and on close, `review.enabled`, `changed` / unregister,
   `hunkAction` and its refusals.
+- `tests/services/review/test_current.py`, `tests/ui/diffview/test_current_sources.py` — "is
+  the new side the current file?": texts, encodings, limits; the real git / agent / history
+  sources.
 - `tests/ui/diffview/test_review_js.py` (node) — `review.js` with hostile text parsed back
   with Python's HTML parser: only the page's tags / attributes, the text intact; line marks:
   the checks, the marks of a row, several on one line.

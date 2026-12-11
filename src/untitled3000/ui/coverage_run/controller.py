@@ -83,6 +83,7 @@ class Run:
     output: Output = field(default_factory=Output)
     cancelling: bool = False
     over: bool = False  # ended, or its window is closing: nothing may touch the window
+    docker: Any = None  # the Docker settings (DockerSettings), read when the run starts
 
 
 _ACTIVE: dict[str, Run] = {}  # path_key(root) → the run (GUI thread only)
@@ -148,6 +149,7 @@ class CoverageController:
             frame.show_error(str(e))
             return
         run = Run(root, key, frame)
+        run.docker = self._docker()
         _ACTIVE[key] = run
         panes = frame.debug.panes
         panes.console.begin(f"Tests with coverage: {root.name}")
@@ -169,12 +171,56 @@ class CoverageController:
             if run.output.add(category, text):
                 dispatcher.post(lambda: self._flush(run))
 
-        target = await loop.run_in_executor(None, service.resolve_target, run.root)
-        if run.stop.is_set():  # cancelled while looking: nothing was started
+        target = await self._resolve(run, args, loop)
+        if target is None or run.stop.is_set():  # cancelled while looking: nothing was started
             return service.Outcome("cancelled")
         out = await loop.run_in_executor(None, service.prepare, run.root)
         emit("console", f"{target.where}\n")
         return await service.run_coverage(target, out, args, emit=emit, stop=run.stop)
+
+    async def _resolve(
+        self, run: Run, args: list[str], loop: asyncio.AbstractEventLoop
+    ) -> service.Target | None:
+        """The target of the run; for a project whose Python is in a container the docker CLI
+        is asked (it may hang: a cancel ends the wait). None when cancelled meanwhile."""
+        try:
+            return await loop.run_in_executor(None, service.resolve_target, run.root)
+        except service.DockerRequired:
+            pass
+        from untitled3000.services.review import coverage_docker
+
+        task = asyncio.ensure_future(
+            coverage_docker.resolve_docker_target(run.root, args, run.docker or self._docker())
+        )
+        stopper = asyncio.ensure_future(run.stop.wait())
+        try:
+            await asyncio.wait({task, stopper}, return_when=asyncio.FIRST_COMPLETED)
+            if not task.done():
+                return None
+            return task.result()
+        finally:
+            stopper.cancel()
+            if not task.done():
+                task.cancel()
+
+    def _docker(self) -> Any:
+        """The Docker settings, read on the GUI thread (``docker.*`` as *Docker: Run Tests*
+        sees them; a test's fake docker command wins)."""
+        from untitled3000.services.review.coverage_docker import DockerSettings
+
+        app = self.frame.app
+        ext = self.frame.ext
+        override = ext.get("docker").docker_command if ext.has("docker") else None
+
+        def text(key: str, default: str) -> str:
+            return str(app.settings.get(f"docker.{key}", default) or default)
+
+        return DockerSettings(
+            docker=override,
+            docker_path=text("docker_path", ""),
+            run_mode=text("run_mode", "auto"),
+            test_command=text("test_command", "pytest"),
+        )
 
     def _flush(self, run: Run) -> None:
         items = run.output.take()

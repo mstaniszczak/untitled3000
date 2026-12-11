@@ -260,6 +260,10 @@ class DockerCli:
             return None
         return {**os.environ, **self.env}
 
+    def process_env(self) -> dict[str, str] | None:
+        """The environment of a process that runs :meth:`argv` (``None`` = inherit)."""
+        return self._env()
+
     # -- running ---------------------------------------------------------------------------
     async def run(
         self,

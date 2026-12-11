@@ -940,7 +940,8 @@ The producing side of the coverage marks; the provider that reads the files is s
 
 | Module | What |
 |---|---|
-| `services/review/coverage_run.py` | The steps (`run_coverage`), `resolve_target`, `prepare`, `parse_extra_args`; the seam `Target` with `LocalTarget` and `WslTarget`. wx-free. |
+| `services/review/coverage_run.py` | The steps (`run_coverage`), `resolve_target`, `prepare`, `parse_extra_args`; the seam `Target` with `LocalTarget` and `WslTarget` (`PlainTarget` = the defaults). wx-free. |
+| `services/review/coverage_docker.py`, `core/review/coverage_command.py` | The Docker target (`resolve_docker_target`, `DockerTarget`) and the pure part: the test command -> `coverage run ...`, the launcher / killer programs. |
 | `ui/coverage_run/controller.py` | The window side: checks before a start, Debug Console output through the `Dispatcher`, the status field, cancel / close. |
 | `ui/coverage_run/commands.py`, `subsystem.py` | `review.run_coverage`, `review.cancel_coverage`; the status field `coverage_run` (click = cancel); workspace hook (switching away ends the run), `on_close`. |
 
@@ -972,9 +973,37 @@ interpreter or lies in its virtual environment (`uv run` puts that first on `PAT
 backends) decides between this machine, WSL and Docker. **WSL**: the Python is looked up through the
 `\\wsl.localhost` share (`.venv` / `venv` / project.json); the command is
 `core/wsl.wsl_command`, whose wrapper turns the kill of `wsl.exe` into SIGTERM / SIGKILL of the
-program's process group inside the distribution, so cancel needs nothing of its own. **Docker (next
-stream)**: add a `Target` that builds a `docker exec` argv and maps paths; `resolve_target` then
-returns it instead of raising for the `"docker"` case.
+program's process group inside the distribution, so cancel needs nothing of its own.
+
+**Docker** (`services/review/coverage_docker.py`). `resolve_target` raises `DockerRequired` (a
+`CoverageError`) when `backend_transport` says `"docker"` (the rule is unchanged); the controller
+(`_resolve`) then awaits `resolve_docker_target(root, extra, DockerSettings)` instead - the docker CLI is
+async - racing it with `stop` (an engine that does not answer ends with the cancel; `DockerCli`
+timeouts give the message). It picks the service and the mode with the functions of *Docker: Run
+Tests* (`default_service`, `choose_mode`, the `ContainerMapper`, `compose_command`) and the command
+from project.json `test_command` / `docker.test_command` (`coverage_command.coverage_args`: pytest,
+`python -m pytest`, `python <script>`, `python -m <module>`; extra arguments for pytest only; a
+shell line or any other program is an `UnsupportedCommand` with the list of what works). The
+working folder is `to_container(root)`, `COVERAGE_FILE` and the report path are mapped the same
+way, so `coverage json` (run there) names files relative to the project: `lookup` of stream D
+matches them exactly (tested). No mount for the project or the report folder, or a read-only one,
+is a message; `compose run` gets `--no-deps` (nothing is started that the user did not start).
+
+Extra `Target` members: `needs_pytest` (the probe), `tests_args`, `install_hint`, `start_failed`
+(docker's 125-127 = could not run), `terminate()`. **Cancel**: `run_build` kills the local
+`docker` client; `step` then awaits `target.terminate()`. Mode `exec` (by the container's id, not
+`compose exec`, so the kill reaches the very container): every step is
+`python -c <LAUNCHER> /tmp/u3k-cov-<token>-<n>.pid python <args>`; the launcher (base64, one line:
+no quoting through `docker` / `wsl.exe`) makes a session, writes its process group id to the file
+and runs the command; the second `docker exec` runs the KILLER, which `killpg`s that group only
+(or leaves `<file>.stop` when the launcher is not up yet, which makes it exit). Mode `run`: the
+container is named `u3k-cov-<token>-<n>`, `docker rm -f <name>` ends it. Nothing is killed by a program
+name or a pattern. The window close waits `CLOSE_WAIT` (2 s) for the run; a slower kill goes on in
+the loop. **Tests**: `tests/services/review/test_coverage_docker.py` (fake docker, with the new
+`matches` / `files` of `tests/fake_docker.py`), `tests/core/review/test_coverage_command.py` (the
+launcher / killer for real on POSIX), `tests/services/review/test_coverage_docker_real.py`
+(`U3K_TEST_DOCKER=1`: one-off and running container, cancel ends the process), controller cases in
+`tests/ui/test_coverage_controller.py`.
 
 **Setting** `review.coverage_command`: a list of strings (exact argv, no shell, no quoting that
 differs between Windows, POSIX and WSL); machine scope (`core/settings_scope.py`), it chooses

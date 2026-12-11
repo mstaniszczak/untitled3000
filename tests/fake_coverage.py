@@ -19,11 +19,13 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from untitled3000.services.review.coverage_run import PlainTarget
+
 FAKE = Path(__file__).resolve()
 
 
 @dataclass
-class FakeTarget:
+class FakeTarget(PlainTarget):
     """A ``coverage_run.Target`` that runs the fake script instead of ``<python> <args>``."""
 
     tmp: Path

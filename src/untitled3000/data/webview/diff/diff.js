@@ -69,7 +69,8 @@
     ver: {}, // block key -> version (a change re-renders the block's chunk)
     threadVer: {}, // thread id -> JSON (to see which threads changed)
     ann: {}, // hunk index -> the review assist's annotations of the shown version (review.js)
-    annJson: {}, // hunk index -> JSON (to see which hunks changed)
+    annJson: {}, // hunk index -> JSON without the line marks (to see which hunks changed)
+    marked: false, // some hunk has marks on its lines
     hunkOpen: {}, // R.openKey -> the user's Show (true) / Collapse (false) of a collapsed hunk
     hidden: {}, // line -> hunk index: lines of a collapsed hunk (not rendered)
     threadById: {},
@@ -422,12 +423,16 @@
 
   // -- review assist: per-hunk annotations (review.js) -----------------------------------------------
   /** The annotations of the shown version; a hunk whose annotations changed gets its blocks
-   *  (hunk bar, notes) re-rendered. */
+   *  (hunk bar, notes) re-rendered. The marks on its lines are no block: see marksIn. */
   function setAnnotations(list) {
     S.ann = R.normalize(list, S.hunks.length);
+    S.marked = false;
     var json = {};
     Object.keys(S.ann).forEach(function (i) {
-      json[i] = JSON.stringify(S.ann[i]);
+      if (S.ann[i].marks.length) S.marked = true;
+      json[i] = JSON.stringify(S.ann[i], function (key, value) {
+        return key === "marks" ? undefined : value;
+      });
     });
     Object.keys(json)
       .concat(Object.keys(S.annJson))
@@ -443,9 +448,68 @@
 
   function onAnnotations(msg) {
     if (msg.version !== S.version || !S.L) return; // for another document
+    var marked = S.marked;
     setAnnotations(msg.hunks);
     refreshBlocks();
+    if (marked || S.marked) {
+      // the chunks that stayed: in place, so a text selection in them survives
+      Object.keys(S.rendered).forEach(function (k) {
+        marksIn(S.rendered[k]);
+      });
+    }
     openFoldsAtCaret();
+  }
+
+  /** The review assist's marks on the rendered lines of a chunk: a letter in the comment
+   *  gutter, a strip at the +/- column, the texts as the tooltip of the gutter cells. Nothing
+   *  in the flow of the line (no text shifts) and nothing in the code (copy, find). */
+  function marksIn(el) {
+    var lines = el.querySelectorAll(".ln");
+    for (var i = 0; i < lines.length; i++) {
+      var l = +lines[i].getAttribute("data-l");
+      if (S.L.mode === "split") {
+        var sides = lines[i].querySelectorAll(".side");
+        for (var j = 0; j < sides.length; j++) {
+          var old = sides[j].getAttribute("data-side") === "old";
+          var row = S.rows[S.L.rowOf(l, old ? "old" : "new")];
+          markLine(sides[j], row, row && old ? row[OLD] : null, row && !old ? row[NEW] : null);
+        }
+      } else {
+        var r = S.rows[l];
+        markLine(lines[i], r, r[OLD], r[NEW]);
+      }
+    }
+  }
+
+  /** The marks of one line (unified) / one side of it (split): `o` / `n` its line numbers. */
+  function markLine(el, row, o, n) {
+    var gp = el.querySelector(".gp");
+    var mk = el.querySelector(".mk");
+    if (!gp || !mk) return; // a gap, the empty side of a pair
+    var ann = row && row[HUNK] != null ? S.ann[row[HUNK]] : null;
+    var look = R.markLook(R.lineMarks(ann, o, n));
+    var i;
+    var had = el.querySelectorAll(".lm");
+    if (!look && !had.length) return;
+    for (i = 0; i < had.length; i++) had[i].parentNode.removeChild(had[i]);
+    gp.classList.toggle("lm-on", !!(look && look.sign));
+    var cells = el.querySelectorAll(".g, .mk");
+    for (i = 0; i < cells.length; i++) {
+      if (look) cells[i].title = look.title;
+      else cells[i].removeAttribute("title");
+    }
+    if (!look) return;
+    if (look.bar) addMark(mk, "bar", look.bar, look.title);
+    if (look.sign) addMark(gp, "sign", look.sign, look.title);
+  }
+
+  function addMark(cell, lane, kind, title) {
+    var m = document.createElement("span");
+    m.className = "lm lm-" + lane + " k-" + kind;
+    m.title = title;
+    m.setAttribute("role", "img");
+    m.setAttribute("aria-label", title);
+    cell.appendChild(m);
   }
 
   function hunkOpen(i) {
@@ -785,6 +849,7 @@
     S.rendered[ci] = el;
     fillComposers(el);
     decorateIn(el);
+    if (S.marked) marksIn(el);
     highlightIn(el);
     if (ro) ro.observe(el);
   }
@@ -2982,6 +3047,7 @@
         notes: vbox.querySelectorAll(".rv-note").length,
         annotated: Object.keys(S.ann).length,
         hidden: Object.keys(S.hidden).length,
+        marks: vbox.querySelectorAll(".lm").length,
         rowHeight: S.H,
         total: S.heights ? S.heights.total() : 0,
         scrollTop: scroller.scrollTop,

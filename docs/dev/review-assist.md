@@ -227,7 +227,8 @@ Reviewed" / "Not reviewed" —, badges, the folded summary), `actsHtml` (*Show l
 *Collapse* for a collapsed hunk, then the providers' action buttons, `data-a="hunk-action"
 data-h data-p data-id`), `notesHtml` (a thread-look block: the author kind's label, "local
 only", an *Outdated* badge, the text in `white-space: pre-wrap`; no reply / edit / post),
-`folded`, `openKey`. Everything goes through `DiffModel.esc` — text, `title` and data
+`folded`, `openKey`, `lineMarks` (the marks of a row) and `markLook` (how they are shown).
+Everything goes through `DiffModel.esc` — text, `title` and data
 attributes; no DOM, no HTML sink (guard in `test_page_files.py`).
 
 `diff.js`:
@@ -236,6 +237,19 @@ attributes; no DOM, no HTML sink (guard in `test_page_files.py`).
   blocks re-rendered (`h:<i>`, `n:<i>` block versions).
 - The hunk bar shows `headHtml` after the header and `actsHtml` before the staging buttons.
 - Notes: a block after the hunk's last line (`type: "notes"`).
+- **Line marks** (`marksIn`): put into the gutter cells of the rendered lines, out of the
+  flow (no text shifts, the code cell is untouched: copy and find never see them). Two lanes:
+  a **strip** at the left edge of the +/- column (`uncovered` solid, `uncovered-stale`
+  dashed) and a **letter** on a chip in the comment gutter (`diag-error` E, `diag-warning` W,
+  `diag-info` i — told apart without colour; the hovered line's `+` button gets narrower to
+  leave it room). *Several marks on one line*: each lane shows its most severe kind, and the
+  tooltip — on the line numbers, the +/- column, the strip and the letter — lists every
+  mark: letters before strips, the most severe first, equal texts once, after 12 lines "… and
+  N more". Unified: a row shows the marks of its old and its new number; split: each side
+  shows its own. Only rows of the hunk itself carry marks (not the context around it, not
+  lines loaded into a gap); a folded hunk's marks come with its lines. They are no block: a
+  message that changes only marks redraws them in place, without re-rendering a chunk (a text
+  selection survives).
 - **Collapsed**: a collapsed hunk's lines are *folded into its header bar* — `S.hidden`
   (line → hunk) lines are not rendered (the chunk estimate and `lineTop` leave them out);
   the bar shows the summary and *Show lines*. The user's choice is kept per `openKey` (the
@@ -250,11 +264,12 @@ attributes; no DOM, no HTML sink (guard in `test_page_files.py`).
   and drops a selection over the fold (`caretOffFolds`). So the hunk shortcuts (the hunk at
   the cursor) never act on a hunk the user cannot see. Pure helpers: `review.js` `foldedIn`,
   `nearestShown` (node-tested).
-- `diffview.stats()` adds `annotated`, `hidden`, `notes` (`threads` counts review threads
+- `diffview.stats()` adds `annotated`, `hidden`, `marks` (strips and letters in the DOM), `notes` (`threads` counts review threads
   only).
 - CSS: `.rv` (bar part), `.rv-state` (`.ok` / `.rv-no`), `.rv-b.k-<kind>` (cosmetic /
-  moved / rename in the accent colour), `.rv-folded`, `.rv-sum`, `.rv-notes`, `.rv-text`
-  — theme variables only, both themes.
+  moved / rename in the accent colour), `.rv-folded`, `.rv-sum`, `.rv-notes`, `.rv-text`;
+  `.lm` (`.lm-bar` / `.lm-sign`, `.k-<mark kind>`: `--dv-warning`, `--dv-muted`, `--dv-error`,
+  `--dv-accent`) — theme variables only, both themes.
 
 ## The semantic diff (provider `semantic`, order 20)
 
@@ -611,10 +626,13 @@ question; real `ClaudeActions` over a fake frame and terminal, no window); scena
   cancellation on a new document and on close, `review.enabled`, `changed` / unregister,
   `hunkAction` and its refusals.
 - `tests/ui/diffview/test_review_js.py` (node) — `review.js` with hostile text parsed back
-  with Python's HTML parser: only the page's tags / attributes, the text intact.
+  with Python's HTML parser: only the page's tags / attributes, the text intact; line marks:
+  the checks, the marks of a row, several on one line.
 - GUI (`-m gui`, CI): `tests/ui/diffview/test_review_assist_tab.py` — a real diff tab with
   the fake provider: badges, notes, folded hunk, *Show lines* / *Collapse*, *Mark reviewed*,
-  the setting off, cancellation when the tab closes.
+  the setting off, cancellation when the tab closes, line marks of two providers;
+  `tests/ui/diffview/test_diff_page.py` — the rendered line marks (both layouts, folded
+  hunks, scrolling, copying, a message with only marks).
 
 ## Reviewed state (the `reviewed` provider, order 10)
 

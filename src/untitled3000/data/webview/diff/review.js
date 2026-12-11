@@ -1,6 +1,7 @@
 /*
  * Untitled 3000 — the review assist's part of the diff page: per-hunk annotations (badges,
- * a collapsed state, notes, the reviewed state, actions) as HTML strings, no DOM. Contract:
+ * a collapsed state, notes, the reviewed state, actions) as HTML strings, no DOM; the marks
+ * on single lines as plain values diff.js shows. Contract:
  * docs/dev/review-assist.md ("Messages", "The page"). Plain JS, no build step; loaded after
  * model.js and before diff.js (window.DiffReview), and by the node tests (module.exports).
  *
@@ -24,6 +25,21 @@
   var MAX_BADGES = 6;
   var MAX_NOTES = 20;
   var MAX_ACTIONS = 4;
+  var MAX_HUNK_MARKS = 2000;
+  var MAX_DIFF_MARKS = 8000;
+  var MAX_LINE = 1e9;
+  // tooltip lines of one line's marks (the rest: "… and N more")
+  var MAX_MARK_LINES = 12;
+  // the line mark kinds: where each is drawn ("bar": a strip next to the code, "sign": a
+  // letter in the gutter — one of each fits on a line, the highest `rank` is drawn), and what
+  // it says without a tooltip. An unknown kind is a "diag-info".
+  var MARKS = {
+    "diag-error": { lane: "sign", rank: 3, label: "Error" },
+    "diag-warning": { lane: "sign", rank: 2, label: "Warning" },
+    "diag-info": { lane: "sign", rank: 1, label: "Information" },
+    uncovered: { lane: "bar", rank: 2, label: "Not covered by tests" },
+    "uncovered-stale": { lane: "bar", rank: 1, label: "Not covered by tests (old coverage data)" },
+  };
   // note author kinds the page shows (a note of any other author is dropped)
   var AUTHORS = { agent: "Agent" };
   // removed from every text, as the host does (core/review/annotations.py REMOVED; tab and
@@ -86,6 +102,23 @@
     return Array.isArray(v) ? v.slice(0, max) : [];
   }
 
+  function lineNo(v) {
+    return typeof v === "number" && v === Math.floor(v) && v >= 1 && v <= MAX_LINE;
+  }
+
+  /** At most `max` of a hunk's line marks, checked. Their lines need no check against the
+   *  hunk: only its own rows ask for them (`lineMarks`). */
+  function normalizeMarks(v, max) {
+    var out = [];
+    list(v, MAX_HUNK_MARKS).forEach(function (m) {
+      if (out.length >= max || !m || (m.side !== "old" && m.side !== "new")) return;
+      if (!lineNo(m.first) || !lineNo(m.last) || m.first > m.last) return;
+      var kind = typeof m.kind === "string" && Object.prototype.hasOwnProperty.call(MARKS, m.kind) ? m.kind : "diag-info";
+      out.push({ side: m.side, first: m.first, last: m.last, kind: kind, tooltip: str(m.tooltip, MAX_TOOLTIP) });
+    });
+    return out;
+  }
+
   /** One hunk's annotations from the host's wire form, checked; null: not usable. */
   function normalizeOne(a, nHunks) {
     if (!a || typeof a !== "object") return null;
@@ -99,6 +132,7 @@
       notes: [],
       reviewed: a.reviewed === true ? true : a.reviewed === false ? false : null,
       actions: [],
+      marks: [],
     };
     list(a.badges, MAX_BADGES).forEach(function (b) {
       var text = b && str(b.text, MAX_SHORT);
@@ -122,9 +156,14 @@
    *  not have, and malformed ones, are dropped (the last one of a hunk wins). */
   function normalize(hunks, nHunks) {
     var out = {};
+    var room = MAX_DIFF_MARKS;
     (Array.isArray(hunks) ? hunks : []).forEach(function (a) {
       var n = normalizeOne(a, nHunks);
-      if (n) out[n.hunk] = n;
+      if (!n) return;
+      if (out[n.hunk]) room += out[n.hunk].marks.length;
+      n.marks = normalizeMarks(a.marks, room);
+      room -= n.marks.length;
+      out[n.hunk] = n;
     });
     return out;
   }
@@ -165,6 +204,41 @@
       for (var l = line; l >= 0 && l < n; l += step) if (hidden[l] === undefined) return l;
     }
     return -1;
+  }
+
+  /** The marks of a hunk's annotations on one of its rows: old line number `o`, new line
+   *  number `n` (null: the row — or the side of it that is shown — has none). */
+  function lineMarks(ann, o, n) {
+    if (!ann) return [];
+    return ann.marks.filter(function (m) {
+      var at = m.side === "old" ? o : n;
+      return at != null && at >= m.first && at <= m.last;
+    });
+  }
+
+  /** How the marks of one line are shown, null without marks: `bar` / `sign` — the kind drawn
+   *  in that lane ("": none; the highest rank) — and `title`, the tooltip with every mark: a
+   *  line each, signs before bars, the highest rank first, equal texts once. */
+  function markLook(marks) {
+    if (!marks.length) return null;
+    var sorted = marks
+      .map(function (m, i) {
+        return { kind: m.kind, text: m.tooltip || MARKS[m.kind].label, look: MARKS[m.kind], i: i };
+      })
+      .sort(function (a, b) {
+        if (a.look.lane !== b.look.lane) return a.look.lane === "sign" ? -1 : 1;
+        return b.look.rank - a.look.rank || a.i - b.i;
+      });
+    var out = { bar: "", sign: "", title: "" };
+    var texts = [];
+    sorted.forEach(function (m) {
+      if (!out[m.look.lane]) out[m.look.lane] = m.kind;
+      if (texts.indexOf(m.text) < 0) texts.push(m.text);
+    });
+    var more = texts.length - MAX_MARK_LINES;
+    if (more > 0) texts = texts.slice(0, MAX_MARK_LINES).concat("… and " + more + " more");
+    out.title = texts.join("\n");
+    return out;
   }
 
   function attr(name, value) {
@@ -235,6 +309,9 @@
     headHtml: headHtml,
     actsHtml: actsHtml,
     notesHtml: notesHtml,
+    lineMarks: lineMarks,
+    markLook: markLook,
+    MARKS: MARKS,
     AUTHORS: AUTHORS,
   };
   if (typeof module === "object" && module.exports) module.exports = api;

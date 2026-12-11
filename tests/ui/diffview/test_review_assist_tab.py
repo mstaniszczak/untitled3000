@@ -22,6 +22,7 @@ from tests.ui.diffview.test_diff_tab import (  # noqa: F401 (_git_isolation: an 
     loaded,
 )
 from tests.ui.test_git_ui import TEXT, open_doc, write
+from untitled3000.core.review.annotations import DiffFacts, HunkAnnotation, LineMark
 
 pytestmark = pytest.mark.needs_webview
 
@@ -106,3 +107,53 @@ def test_closing_the_tab_cancels_a_slow_provider(u3k: Any, repo: Path) -> None:
     finally:
         gate.set()
         handle.dispose()
+
+
+def test_line_marks_of_two_providers_and_a_later_answer(
+    u3k: Any, repo: Path, provider: FakeProvider
+) -> None:
+    """Marks of two providers on one line, a later answer that changes only marks, and
+    *Ignore whitespace* (a new document: the marks of its own hunks)."""
+    kind = "uncovered"
+
+    def covered(facts: DiffFacts) -> list[HunkAnnotation]:
+        return [
+            HunkAnnotation(h.index, marks=tuple(LineMark("new", n, n, kind) for n in h.added_at))
+            for h in facts.hunks
+        ]
+
+    def problems(facts: DiffFacts) -> list[HunkAnnotation]:
+        return [
+            HunkAnnotation(
+                h.index, marks=(LineMark("new", h.added_at[0], 99, "diag-error", "boom"),)
+            )
+            for h in facts.hunks[:1]
+        ]
+
+    provider.make = covered
+    other = u3k.app.review_providers.register(FakeProvider("problems", problems), order=6)
+    try:
+        write(
+            repo / "a.txt",
+            TEXT.replace("line 2\n", "line two\n").replace("line 17\n", "  line 17\n"),
+        )
+        u3k.focus_view(open_doc(u3k, repo / "a.txt"))
+        u3k.run_command("git.diff_file")
+        tab = diff_tab(u3k)
+        probe = Probe(tab)
+        loaded(probe)
+        bars = "document.querySelectorAll('.lm-bar.k-%s').length"
+        probe.until(bars % "uncovered", lambda n: n == 2)
+        line = "document.querySelector('.ln.add .lm-bar').closest('.ln').querySelector('%s').title"
+        assert probe.value(line % ".lm-sign") == "boom\nNot covered by tests"
+        # only the marks change
+        kind = "uncovered-stale"
+        u3k.app.review_providers.changed("fake")
+        probe.until(bars % "uncovered-stale", lambda n: n == 2)
+        assert probe.value(bars % "uncovered") == 0
+        # without the change of line 17, which is only whitespace
+        u3k.run_command("diff.toggle_ignore_whitespace")
+        probe.until(bars % "uncovered-stale", lambda n: n == 1)
+        assert probe.value(line % ".lm-sign").startswith("boom\n")
+    finally:
+        other.dispose()

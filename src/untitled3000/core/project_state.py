@@ -183,13 +183,14 @@ def _ensure_gitignore(gi: Path) -> None:
     temp file ever exists in the folder, so a ``git add -A`` running at that moment cannot
     meet a file that vanishes. An empty file (a crash between create and write, or another
     editor's create in progress) is filled in place with the same text; any other existing
-    file is left as it is. Concurrent callers write identical bytes."""
+    file is left as it is, and so is a link (a repository can ship one: nothing is written
+    through it). Concurrent callers write identical bytes."""
     data = GITIGNORE_TEXT.encode("utf-8")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
     try:
         fd = os.open(gi, flags, 0o666)
     except FileExistsError:
-        if gi.stat().st_size == 0:
+        if not platform.is_redirected(gi) and gi.stat().st_size == 0:
             gi.write_bytes(data)
         return
     with os.fdopen(fd, "wb") as f:

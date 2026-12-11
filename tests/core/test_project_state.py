@@ -114,6 +114,19 @@ def test_an_empty_gitignore_left_by_a_crash_is_repaired(tmp_path: Path) -> None:
     assert (d / ".gitignore").read_text(encoding="utf-8") == ps.GITIGNORE_TEXT
 
 
+def test_a_linked_gitignore_is_never_written_through(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "proj"
+    d = ps.local_dir(root)
+    d.mkdir(parents=True)
+    (d / ".gitignore").write_bytes(b"")
+    # stands in for a link to an empty file elsewhere (making one needs a privilege on Windows)
+    monkeypatch.setattr(ps.platform, "is_redirected", lambda p: Path(p).name == ".gitignore")
+    ps.ensure_local_dir(root)
+    assert (d / ".gitignore").read_bytes() == b""
+
+
 def test_concurrent_callers_leave_one_complete_gitignore(tmp_path: Path) -> None:
     from concurrent.futures import ThreadPoolExecutor
 

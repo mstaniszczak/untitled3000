@@ -15,8 +15,8 @@ minor versions may still change settings, commands and the plugin API.
   (the project folder, `.untitled/local/coverage/`, or the new setting `review.coverage_file`,
   machine scope). Data older than the file (saved after the tests started) is shown dashed and
   says so; a Python file (not a test) missing from a report that covers its neighbours gets
-  `not in the coverage data`. Nothing is shown for a diff that is not the file on disk; the project's own
-  reports are never read through a link.
+  `not in the coverage data`. Nothing is shown for a diff that is not the file on disk; the
+  project's own reports are never read through a link.
 - **Run the tests with coverage.** *Review: Run Tests with Coverage* (`review.run_coverage`) runs
   `python -m coverage run -m pytest` and `coverage json` in the project's own Python (never the
   editor's or the bundled one; inside WSL for a WSL project; nothing is ever installed - a missing
@@ -51,6 +51,11 @@ minor versions may still change settings, commands and the plugin API.
   Editor...*) opens the Windows page for choosing default apps - on Windows 11 22H2 or later
   the page of this editor - and says why when the copy is not registered (portable zip, run
   from source) or the system is not Windows.
+
+### Fixed
+- **`git add -A` while the editor makes `.untitled/local`** could fail with "unable to stat":
+  the folder's `.gitignore` was written through a temporary file. It is now created in place,
+  and one that is a link is left alone instead of being written through.
 
 ## [0.9.0] - 2026-12-11
 

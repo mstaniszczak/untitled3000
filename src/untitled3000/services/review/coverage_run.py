@@ -40,6 +40,7 @@ import json
 import logging
 import os
 import shlex
+import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -61,6 +62,8 @@ DATA_FILE = ".coverage"
 #: pytest's exit codes after which a report is made: 0 = all passed, 1 = some tests failed
 REPORT_CODES = (0, 1)
 #: environment of the tests (the programs inside WSL get it through ``wsl_command``)
+#: how much of a captured step output (the probe) is kept: its tail
+CAPTURE_LIMIT = 8000
 RUN_ENV = {"PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
 #: prints the names of the modules the project's Python cannot import
 PROBE = (
@@ -78,7 +81,8 @@ class CoverageError(Exception):
 @dataclass(frozen=True, slots=True)
 class Outcome:
     """How a run ended. ``kind``: ``"report"`` (made; ``tests_ok`` False = some tests failed),
-    ``"cancelled"``, ``"failed"`` (no report; ``message`` says why)."""
+    ``"cancelled"``, ``"failed"`` (no report; ``message`` says why). ``message`` of a report:
+    a warning (``run.json`` could not be updated)."""
 
     kind: Literal["report", "cancelled", "failed"]
     message: str = ""
@@ -232,13 +236,32 @@ def resolve_target(
         )
     except LaunchError as e:
         raise CoverageError(str(e)) from e
-    if interp.source in ("bundled", "editor"):
+    if interp.source in ("bundled", "editor") or (
+        interp.source == "path" and _is_editors_own(interp.path)
+    ):
         raise CoverageError(
             "No Python found for this project: the tests need the project's own Python with "
             'coverage and pytest (set "python" in .untitled/project.json, create a .venv, or '
             "put python on PATH). The editor's own Python is never used for this."
         )
     return _local_target(interp, root, base_env)
+
+
+def _is_editors_own(exe: str) -> bool:
+    """Is ``exe`` the editor's own interpreter, or inside the editor's own virtual
+    environment? ``python`` on the editor's ``PATH`` can be (``uv run untitled3000`` puts its
+    venv first); a project must never get that one by accident."""
+    try:
+        if os.path.samefile(exe, sys.executable):
+            return True
+    except OSError:
+        pass
+    if sys.prefix == sys.base_prefix:
+        return False
+    own = os.path.normcase(os.path.realpath(sys.prefix))
+    return os.path.normcase(os.path.realpath(exe)).startswith(own + os.sep) or (
+        os.path.normcase(os.path.realpath(os.path.dirname(exe))).startswith(own + os.sep)
+    )
 
 
 def _local_target(interp: Interpreter, root: Path, base_env: Mapping[str, str] | None) -> Target:
@@ -300,16 +323,42 @@ def prepare(root: Path) -> Path:
         raise CoverageError(f"Cannot create the coverage folder: {e}") from e
 
 
-def _data_files(out: Path) -> list[Path]:
+def _clear_data(out: Path) -> None:
+    """Remove the data files of an earlier run (the old report stays). Blocking."""
     try:
-        return sorted(p for p in out.iterdir() if p.name.startswith(DATA_FILE))
+        parts = [p for p in out.iterdir() if p.name.startswith(DATA_FILE)]
     except OSError:
-        return []
+        return
+    for p in parts:
+        with contextlib.suppress(OSError):
+            p.unlink()
+
+
+def _has_parts(out: Path) -> bool:
+    """Did a parallel run leave ``.coverage.<...>`` files? Blocking."""
+    try:
+        return any(p.name.startswith(DATA_FILE + ".") for p in out.iterdir())
+    except OSError:
+        return False
+
+
+def _fresh(path: Path) -> None:
+    """Make room for a file we write: whatever is there (a link included) is removed first,
+    so a link planted at the name is never written through. Blocking."""
+    with contextlib.suppress(FileNotFoundError):
+        path.unlink()
+
+
+def _write_started(path: Path, started: float) -> None:
+    _fresh(path)
+    with path.open("x", encoding="utf-8", newline="\n") as f:
+        f.write(json.dumps({"started": started}) + "\n")
 
 
 def _replace(src: Path, dst: Path) -> None:
     """``os.replace`` with a short retry: on Windows a reader holding ``dst`` open (the
-    provider, an antivirus scan) makes it fail with ``PermissionError`` for a moment."""
+    provider, an antivirus scan) makes it fail with ``PermissionError`` for a moment.
+    Blocking (up to about a second): run it in a thread."""
     for attempt in range(10):
         try:
             os.replace(src, dst)
@@ -318,6 +367,31 @@ def _replace(src: Path, dst: Path) -> None:
             if attempt == 9:
                 raise
             time.sleep(0.1)
+
+
+def _publish(new_report: Path, new_run: Path, report: Path, run_file: Path) -> str:
+    """Put the report in place, the report first and ``started`` last (a reader that sees the
+    new report with the old ``started`` only errs towards "stale"). Returns "" or a warning
+    when only ``run.json`` could not be replaced; ``OSError`` when the report could not."""
+    _replace(new_report, report)
+    try:
+        _replace(new_run, run_file)
+    except OSError as e:
+        return (
+            f"The new coverage report is in place but run.json could not be updated ({e}): "
+            "the marks may look older than they are."
+        )
+    return ""
+
+
+def _cleanup(*paths: Path) -> None:
+    for p in paths:
+        with contextlib.suppress(OSError):
+            p.unlink()
+
+
+def _tail(text: str, limit: int = CAPTURE_LIMIT) -> str:
+    return text[-limit:]
 
 
 def _tests_message(rc: int) -> str:
@@ -355,15 +429,23 @@ async def run_coverage(
     data = out / DATA_FILE
     env = {**RUN_ENV, "COVERAGE_FILE": target.path(data)}
 
-    async def step(args: Sequence[str], *, show: bool = True) -> tuple[int | None, str]:
-        """``(exit code | None when stopped, text of stdout)``; raises ``OSError``."""
+    async def io[T](fn: Callable[..., T], *a: object) -> T:
+        """File work in a thread: the shared loop never waits for a disk (a WSL share)."""
+        return await asyncio.to_thread(fn, *a)
+
+    async def step(
+        args: Sequence[str], *, show: bool = True, capture: bool = False
+    ) -> tuple[int | None, str]:
+        """``(exit code | None when stopped, the tail of the output when capture)``; the
+        output goes to ``emit`` when ``show``; raises ``OSError``."""
         argv, penv = target.launch(args, env)
-        captured: list[str] = []
+        kept = ""
 
         def sink(category: str, text: str) -> None:
-            if category == "stdout":
-                captured.append(text)
-            if show or category == "stderr":
+            nonlocal kept
+            if capture:
+                kept = _tail(kept + text)
+            if show:
                 emit(category, text)
 
         if show:
@@ -371,31 +453,41 @@ async def run_coverage(
         rc = await build.run_build(argv, cwd=target.cwd, env=penv, emit=sink, stop=stop)
         if rc is not None and is_service_error(rc) and isinstance(target, WslTarget):
             raise OSError(f"wsl.exe could not run the command in {target.distro}")
-        return rc, "".join(captured)
+        return rc, kept
 
+    if stop.is_set():
+        return Outcome("cancelled")
     try:
-        # 1. can the project's Python import coverage and pytest?
+        # 1. can the project's Python import coverage and pytest? It prints the missing
+        # names on its last line.
         try:
-            rc, text = await step(["-c", PROBE], show=False)
+            rc, text = await step(["-c", PROBE], show=False, capture=True)
         except OSError as e:
             return Outcome("failed", f"Cannot start {target.where}: {e}")
         if rc is None:
             return Outcome("cancelled")
-        missing = text.split()
-        if rc != 0 or missing:
-            what = " and ".join(missing) if rc == 0 else "coverage and pytest"
+        lines = text.splitlines()
+        last = lines[-1].split() if lines else None
+        if rc != 0 or last is None or not set(last) <= {"coverage", "pytest"}:
             return Outcome(
                 "failed",
-                f"{what} not available in {target.where}. Add them to the project's "
-                f"environment yourself (the editor installs nothing), for example:\n"
-                f"  {_install_hint(target.python)}",
+                f"{target.where} did not run the check for coverage and pytest "
+                f"(exit code {rc}):\n{text.strip() or '(no output)'}",
+            )
+        if last:
+            return Outcome(
+                "failed",
+                f"{' and '.join(last)} not available in {target.where}. Add "
+                f"{'it' if len(last) == 1 else 'them'} to the project's environment yourself "
+                f"(the editor installs nothing), for example:\n  {_install_hint(target.python)}",
             )
         # 2. the tests
-        for p in _data_files(out):
-            with contextlib.suppress(OSError):
-                p.unlink()
+        await io(_clear_data, out)
         started = clock()
-        new_run.write_text(json.dumps({"started": started}) + "\n", encoding="utf-8")
+        try:
+            await io(_write_started, new_run, started)
+        except OSError as e:
+            return Outcome("failed", f"Cannot write in the coverage folder: {e}")
         try:
             rc, _ = await step(["-m", "coverage", "run", "-m", "pytest", *extra_args])
         except OSError as e:
@@ -406,7 +498,7 @@ async def run_coverage(
             return Outcome("failed", f"No coverage report: {_tests_message(rc)}.")
         tests_ok = rc == 0
         # 3. parallel mode: one data file per process
-        if any(p.name != DATA_FILE for p in _data_files(out)):
+        if await io(_has_parts, out):
             rc, _ = await step(["-m", "coverage", "combine"])
             if rc is None:
                 return Outcome("cancelled")
@@ -414,20 +506,22 @@ async def run_coverage(
                 return Outcome("failed", "No coverage report: coverage combine failed.")
         # 4. the report (--fail-under=0: a [report] fail_under must not fail this step;
         # -i: a source file that vanished since the run must not either)
+        await io(_fresh, new_report)
         args = ["-m", "coverage", "json", "-i", "--fail-under=0", "-o", target.path(new_report)]
         rc, _ = await step(args)
         if rc is None:
             return Outcome("cancelled")
-        if rc != 0 or not new_report.is_file():
+        if rc != 0 or not await io(new_report.is_file):
             return Outcome("failed", "No coverage report: coverage json failed (no data?).")
-        # 5. put the report in place: the report first, ``started`` last
+        # 5. put the report in place (not after a cancel that came while we were busy)
+        if stop.is_set():
+            return Outcome("cancelled")
         try:
-            _replace(new_report, report)
-            _replace(new_run, run_file)
+            warning = await io(_publish, new_report, new_run, report, run_file)
         except OSError as e:
             return Outcome("failed", f"Cannot store the coverage report: {e}")
-        return Outcome("report", tests_ok=tests_ok)
+        return Outcome("report", warning, tests_ok=tests_ok)
     finally:
-        for p in (new_report, new_run):
-            with contextlib.suppress(OSError):
-                p.unlink()
+        # a thread that finishes after a cancel is fine: it only removes our own temp files
+        with contextlib.suppress(BaseException):
+            await asyncio.shield(asyncio.to_thread(_cleanup, new_report, new_run))

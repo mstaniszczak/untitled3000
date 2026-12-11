@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sys
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -103,8 +104,18 @@ def test_missing_modules_say_how_to_add_them_and_install_nothing(tmp_path: Path)
 
 
 def test_probe_that_fails_is_reported(tmp_path: Path) -> None:
-    out = Run(tmp_path, FAKE_PROBE_RC="1").go()
-    assert out.kind == "failed" and "not available" in out.message
+    out = Run(tmp_path, FAKE_PROBE_RC="1", FAKE_PROBE_OUT="Traceback: boom").go()
+    assert out.kind == "failed" and "did not run the check" in out.message
+    assert "Traceback: boom" in out.message and "not available" not in out.message
+
+
+def test_the_last_line_of_the_probe_decides(tmp_path: Path) -> None:
+    r = Run(tmp_path, FAKE_PROBE_OUT="site noise\ncoverage pytest")
+    out = r.go()
+    assert out.kind == "failed" and out.message.startswith("coverage and pytest not available")
+    (tmp_path / "second").mkdir()
+    out = Run(tmp_path / "second", FAKE_PROBE_OUT="coverage here\nsome other text").go()
+    assert out.kind == "failed" and "did not run the check" in out.message  # not the answer
 
 
 def test_parallel_data_files_are_combined(tmp_path: Path) -> None:
@@ -309,3 +320,110 @@ def test_extra_arguments_are_a_list_of_strings() -> None:
     for bad in ("-x tests", ["-x", 1], {"a": 1}, 5):
         with pytest.raises(cr.CoverageError, match="list of strings"):
             cr.parse_extra_args(bad)
+
+
+# -- the loop is never blocked by file work -----------------------------------------------------
+def test_slow_file_work_does_not_block_the_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = cr._replace  # pyright: ignore[reportPrivateUsage]
+
+    def slow(src: Path, dst: Path) -> None:
+        time.sleep(0.8)
+        real(src, dst)
+
+    monkeypatch.setattr(cr, "_replace", slow)
+    r = Run(tmp_path)
+    gaps: list[float] = []
+
+    async def main() -> cr.Outcome:
+        async def ticker() -> None:
+            last = time.monotonic()
+            while True:
+                await asyncio.sleep(0.02)
+                now = time.monotonic()
+                gaps.append(now - last)
+                last = now
+
+        t = asyncio.create_task(ticker())
+        try:
+            return await cr.run_coverage(
+                r.target, r.out, [], emit=lambda c, x: None, stop=asyncio.Event()
+            )
+        finally:
+            t.cancel()
+
+    assert asyncio.run(main()).kind == "report"
+    assert max(gaps) < 0.5  # the 0.8 s of the replace happened in a thread
+
+
+def test_cancel_works_while_the_file_work_is_slow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def slow(_out: Path) -> None:
+        time.sleep(1.0)
+
+    monkeypatch.setattr(cr, "_clear_data", slow)
+    r = Run(tmp_path)
+    r.target.mode["FAKE_HANG"] = "run"
+    out = r.go(stop_after=0.3)
+    assert out == cr.Outcome("cancelled") and r.report() is None
+
+
+# -- the editor's own Python is never the project's ---------------------------------------------
+def test_the_editors_own_python_on_path_is_refused(tmp_path: Path) -> None:
+    editor_bin = str(Path(sys.executable).parent)
+    with pytest.raises(cr.CoverageError, match="own Python is never used"):
+        cr.resolve_target(tmp_path, search_path=editor_bin, base_env={})
+
+
+def test_is_editors_own(tmp_path: Path) -> None:
+    assert cr._is_editors_own(sys.executable)  # pyright: ignore[reportPrivateUsage]
+    assert not cr._is_editors_own(str(_venv(tmp_path)))  # pyright: ignore[reportPrivateUsage]
+
+
+# -- the report and run.json --------------------------------------------------------------------
+def test_run_json_failing_still_reports_with_a_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = cr._replace  # pyright: ignore[reportPrivateUsage]
+    calls: list[str] = []
+
+    def flaky(src: Path, dst: Path) -> None:
+        calls.append(dst.name)
+        if dst.name == cr.RUN_FILE:
+            raise PermissionError("locked")
+        real(src, dst)
+
+    monkeypatch.setattr(cr, "_replace", flaky)
+    r = Run(tmp_path)
+    (r.out / cr.RUN_FILE).write_text('{"started": 1}', encoding="utf-8")
+    out = r.go()
+    assert out.kind == "report" and "run.json could not be updated" in out.message
+    assert calls == [cr.REPORT, cr.RUN_FILE] and r.report() is not None
+    assert json.loads((r.out / cr.RUN_FILE).read_text(encoding="utf-8")) == {"started": 1}
+
+
+def test_a_failing_report_replace_is_a_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(src: Path, dst: Path) -> None:
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(cr, "_replace", broken)
+    out = Run(tmp_path).go()
+    assert out.kind == "failed" and "Cannot store" in out.message
+
+
+def test_a_link_at_the_temporary_name_is_never_written_through(tmp_path: Path) -> None:
+    victim = tmp_path / "victim.txt"
+    victim.write_text("precious", encoding="utf-8")
+    new = tmp_path / "run.json.new"
+    os.link(victim, new)  # a second name for the same file
+    cr._write_started(new, 5.0)  # pyright: ignore[reportPrivateUsage]
+    assert victim.read_text(encoding="utf-8") == "precious"
+    assert json.loads(new.read_text(encoding="utf-8")) == {"started": 5.0}
+
+
+def test_the_captured_output_is_capped() -> None:
+    assert len(cr._tail("x" * 100_000)) == cr.CAPTURE_LIMIT  # pyright: ignore[reportPrivateUsage]

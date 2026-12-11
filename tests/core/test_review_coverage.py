@@ -278,6 +278,36 @@ def test_a_file_of_the_same_name_elsewhere_is_not_this_file() -> None:
     assert find(r, "other/pkg/utils.py", POSIX, "src/a/utils.py", "utils.py")[1] is None
 
 
+@pytest.mark.parametrize("prefix", ["", "/app/", "/work/demo/"])
+def test_a_new_package_like_an_old_one_is_not_that_package(prefix: str) -> None:
+    # app1 is in the report, app2 is new: the same file names in both folders
+    r = report({f"{prefix}app1/models.py": LINES, f"{prefix}app1/views.py": LINES})
+    files = [f"app{n}/{f}.py" for n in (1, 2) for f in ("models", "views")]
+    assert find(r, "app2/models.py", POSIX, *files)[1] is None
+    # ... below a folder the container mounts as /app, too
+    nested = [f"backend/{f}" for f in files]
+    assert find(r, "backend/app2/models.py", POSIX, *nested)[1] is None
+
+
+def test_a_package_in_the_root_is_not_its_subfolder() -> None:
+    r = report({"models.py": LINES, "views.py": LINES})
+    files = ("models.py", "views.py", "sub/models.py", "sub/views.py")
+    assert find(r, "sub/models.py", POSIX, *files)[1] is None
+
+
+def test_a_folder_mounted_as_the_container_root() -> None:
+    r = report({"/app/shop/models.py": LINES, "/app/shop/views.py": LINES})
+    files = ("backend/shop/models.py", "backend/shop/views.py")
+    assert find(r, "backend/shop/models.py", POSIX, *files)[0] == "found"
+
+
+def test_very_many_files_of_one_name_give_no_answer() -> None:
+    r = report({f"/app/p{i}/__init__.py": LINES for i in range(cov.MAX_CANDIDATES + 1)})
+    exists = project("p1/__init__.py")
+    assert cov.lookup(r, "new/__init__.py", POSIX, exists)[0] == "ambiguous"
+    assert exists.asked == []  # type: ignore[attr-defined]
+
+
 def test_the_same_names_in_models_and_shop_models() -> None:
     r = report({"/app/models.py": LINES, "/app/shop/models.py": ([], [7])})
     exists = project("models.py", "shop/models.py")

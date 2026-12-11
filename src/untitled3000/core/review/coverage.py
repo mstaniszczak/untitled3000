@@ -261,6 +261,8 @@ def _parts(path: str, folded: bool) -> tuple[str, ...]:
 
 #: other report entries looked at when a mapping has to be vouched for
 VOUCHERS = 20
+#: entries of one file name that may give a mapping; more (``__init__.py``): no answer
+MAX_CANDIDATES = 50
 #: ``exists(rel)``: a regular file of the project at that clean relative path (the caller
 #: refuses anything with ``..``, a drive, ``:`` or a leading slash)
 type Exists = Callable[[str], bool]
@@ -298,7 +300,11 @@ def lookup(
     (``exists``). The mapping with the most vouchers wins; a tie or none is "ambiguous". The one
     exception: no other entry under ``P`` at all, then a common tail of two or more components
     is enough. A mapping once chosen is kept with the report (it also tells that a file the
-    mapped report lacks is "absent")."""
+    mapped report lacks is "absent").
+
+    A candidate that is **another file of the project** gives no mapping: ``app1/models.py``
+    of the report says nothing about a new ``app2/models.py``, whatever else the two folders
+    have in common."""
     folded = is_windows_path(root)
     rel = normal_path(rel)
     key = rel.casefold() if folded else rel
@@ -324,6 +330,9 @@ def lookup(
         return "absent", None
     if exists is None:
         return "ambiguous", None
+    if len(cands) > MAX_CANDIDATES:
+        return "ambiguous", None
+    entries = [(other, "/".join(_parts(other, folded))) for other in report.files]
     best: list[tuple[str, tuple[tuple[str, ...], tuple[str, ...]]]] = []
     top = -1
     for path in cands:
@@ -336,13 +345,20 @@ def lookup(
         p, q = cparts[: len(cparts) - k], rparts[: len(rparts) - k]
         if not p and not q:
             continue
+        if not _is_absolute(path) and exists(path):
+            continue  # relative to the project, and another file of it
+        if any(
+            exists("/".join((*q[:i], *cparts[j:])))
+            for i in range(len(q) + 1)
+            for j in range(len(p))  # a longer tail than the one in common with rel
+        ):
+            continue
         prefix = "/".join(p) + "/" if p else ""
         others = 0
         vouched = 0
-        for other in report.files:
+        for other, o in entries:
             if other == path:
                 continue
-            o = "/".join(_parts(other, folded))
             if p and not o.startswith(prefix):
                 continue
             others += 1

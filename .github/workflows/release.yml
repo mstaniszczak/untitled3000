@@ -401,6 +401,10 @@ jobs:
           APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
           APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
         run: |
+          # a paste may bring a newline or spaces along: the ids never contain any
+          APPLE_API_KEY_ID="$(printf '%s' "$APPLE_API_KEY_ID" | tr -d '[:space:]')"
+          APPLE_API_ISSUER_ID="$(printf '%s' "$APPLE_API_ISSUER_ID" | tr -d '[:space:]')"
+          APPLE_TEAM_ID="$(printf '%s' "$APPLE_TEAM_ID" | tr -d '[:space:]')"
           missing=()
           for name in MACOS_CERT_P12 MACOS_CERT_PASSWORD APPLE_API_KEY_P8 APPLE_API_KEY_ID APPLE_API_ISSUER_ID APPLE_TEAM_ID; do
             [ -n "${!name}" ] || missing+=("$name")
@@ -416,8 +420,8 @@ jobs:
           # the format of the notarisation key's ids (a wrong paste otherwise fails only at the
           # end of the build, in notarytool); never printed
           uuid='^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$'
-          [[ "$APPLE_API_ISSUER_ID" =~ $uuid ]] || { echo "::error::APPLE_API_ISSUER_ID is not a UUID (App Store Connect -> Users and Access -> Integrations: the Issuer ID above the keys, xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx)"; exit 1; }
-          [[ "$APPLE_API_KEY_ID" =~ ^[A-Z0-9]{10}$ ]] || { echo "::error::APPLE_API_KEY_ID is not a 10-character key id (the Key ID column of the key)"; exit 1; }
+          [[ "$APPLE_API_ISSUER_ID" =~ $uuid ]] || { echo "::error::APPLE_API_ISSUER_ID is not a UUID (it has ${#APPLE_API_ISSUER_ID} characters, a UUID 36; App Store Connect -> Users and Access -> Integrations: the Issuer ID above the keys, xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx)"; exit 1; }
+          [[ "$APPLE_API_KEY_ID" =~ ^[A-Z0-9]{10}$ ]] || { echo "::error::APPLE_API_KEY_ID is not a 10-character key id of capital letters and digits (it has ${#APPLE_API_KEY_ID} characters; the Key ID column of the key)"; exit 1; }
       # A temporary keychain with a random password, in the search list for this job only;
       # deleted with the key files in the always() step below.
       - name: Import the Developer ID certificate and the notarisation key
@@ -432,6 +436,10 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
+          # a paste may bring a newline or spaces along: the ids never contain any
+          APPLE_API_KEY_ID="$(printf '%s' "$APPLE_API_KEY_ID" | tr -d '[:space:]')"
+          APPLE_API_ISSUER_ID="$(printf '%s' "$APPLE_API_ISSUER_ID" | tr -d '[:space:]')"
+          APPLE_TEAM_ID="$(printf '%s' "$APPLE_TEAM_ID" | tr -d '[:space:]')"
           keychain="$RUNNER_TEMP/u3k-signing.keychain-db"
           keychain_password="$(openssl rand -base64 32)"
           echo "::add-mask::$keychain_password"

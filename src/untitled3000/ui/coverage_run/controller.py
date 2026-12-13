@@ -30,6 +30,7 @@ log = logging.getLogger(__name__)
 
 STATUS_FIELD = "coverage_run"
 SETTING = "review.coverage_command"
+TEST_COMMAND_SETTING = "review.coverage_test_command"
 CLOSE_WAIT = 2.0  # s the closing window waits for the process tree to be killed
 PENDING_LIMIT = 2_000_000  # characters of output waiting for the GUI thread (older: dropped)
 
@@ -84,6 +85,7 @@ class Run:
     cancelling: bool = False
     over: bool = False  # ended, or its window is closing: nothing may touch the window
     docker: Any = None  # the Docker settings (DockerSettings), read when the run starts
+    test_command: Any = "pytest"  # review.coverage_test_command, read when the run starts
 
 
 _ACTIVE: dict[str, Run] = {}  # path_key(root) → the run (GUI thread only)
@@ -149,6 +151,7 @@ class CoverageController:
             frame.show_error(str(e))
             return
         run = Run(root, key, frame)
+        run.test_command = app.settings.get(TEST_COMMAND_SETTING, "pytest")
         run.docker = self._docker()
         _ACTIVE[key] = run
         panes = frame.debug.panes
@@ -174,6 +177,7 @@ class CoverageController:
         target = await self._resolve(run, args, loop)
         if target is None or run.stop.is_set():  # cancelled while looking: nothing was started
             return service.Outcome("cancelled")
+        target = service.with_test_command(target, run.test_command)  # CoverageError: refused
         out = await loop.run_in_executor(None, service.prepare, run.root)
         emit("console", f"{target.where}\n")
         return await service.run_coverage(target, out, args, emit=emit, stop=run.stop)

@@ -947,10 +947,11 @@ The producing side of the coverage marks; the provider that reads the files is s
 
 **Steps** (all through `services/dap/build.run_build`, so the output streams and `stop` kills the
 process tree): probe that coverage and pytest import in the project's Python (never installs) ->
-`coverage run -m pytest <review.coverage_command>` -> `coverage combine` when `.coverage.*` files
+`coverage run -m pytest <review.coverage_command>` (or the command of `review.coverage_test_command`, see below) -> `coverage combine` when `.coverage.*` files
 exist -> `coverage json -i --fail-under=0 -o coverage.json.new` (a `fail_under` in the project's
-config must not fail the step; `-i` tolerates a vanished source file). A report is made for pytest
-exit codes 0 and 1 only. `coverage.json` is replaced first, `run.json` last: a reader that sees
+config must not fail the step; `-i` tolerates a vanished source file). A report is made for exit
+codes 0 and 1 only (`REPORT_CODES`: one rule for every target and test command; for a command that
+is not pytest a failing run is 1 as well, and `_tests_message(pytest=False)` words the rest). `coverage.json` is replaced first, `run.json` last: a reader that sees
 the new report with the old `started` only errs towards "stale".
 
 **Contract with the reader** (`.untitled/local/coverage/`): `coverage.json` = `coverage json`
@@ -1008,6 +1009,18 @@ launcher / killer for real on POSIX), `tests/services/review/test_coverage_docke
 **Setting** `review.coverage_command`: a list of strings (exact argv, no shell, no quoting that
 differs between Windows, POSIX and WSL); machine scope (`core/settings_scope.py`), it chooses
 arguments of a program the folder's tests run.
+
+**Setting** `review.coverage_test_command`: a string (default `"pytest"`), machine scope. It is
+the Docker `test_command` for this machine and WSL: `coverage_run.parse_test_command` splits it
+with `docker_pane.parse_command` and turns it into a `CoverageCommand` with
+`coverage_command.coverage_args` (an unsupported one is a `CoverageError` with the "Possible: ..."
+text). The controller reads the setting on the GUI thread when the run starts and, after
+`resolve_target` answered, `coverage_run.with_test_command(target, value)` gives a `LocalTarget` /
+`WslTarget` its `command` (any other target, i.e. Docker, is returned as it is, so a bad value never
+blocks a Docker run). The target always runs *its own* Python: `CoverageCommand.python` is
+ignored and only `command.args` (after the interpreter) is used; `tests_args(extra)` appends the
+`review.coverage_command` arguments for a pytest command only; `needs_pytest` is False for any
+other command, which makes the probe check coverage alone (`PROBE_COVERAGE`).
 
 **Tests.** `tests/services/review/test_coverage_run.py` with the fake `tests/fake_coverage.py`
 (exit codes, cancel in every step with a child process, a hung process, output that is not UTF-8,

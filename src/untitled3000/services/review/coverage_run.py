@@ -10,10 +10,12 @@ this writes, in ``<project>/.untitled/local/coverage/`` (``core/project_state.py
   files ``.coverage.<…>`` that ``coverage combine`` merges.
 
 **Steps** (:func:`run_coverage`): a probe that coverage and pytest can be imported by the
-project's Python (never installed: the message says how to add them), ``<python> -m coverage
-run -m pytest <extra arguments>``, ``coverage combine`` when parallel data files exist,
-``coverage json``. The report is made when pytest ends with 0 (passed) or 1 (tests failed);
-not when pytest could not start / was interrupted / collected nothing (2 to 5), nor when the run
+project's Python (never installed: the message says how to add them; only coverage when the
+test command is not pytest), ``<python> -m coverage run -m pytest <extra arguments>`` (or the
+setting ``review.coverage_test_command``, e.g. ``python manage.py test``, see
+:func:`with_test_command`), ``coverage combine`` when parallel data files exist, ``coverage
+json``. The report is made when the tests end with 0 (passed) or 1 (tests failed); not when
+they could not start / were interrupted / collected nothing (pytest: 2 to 5), nor when the run
 was cancelled. A finished report replaces the old one atomically (``coverage.json`` first,
 ``run.json`` last: a reader that sees the new report with the old ``started`` only errs towards
 "stale"); a failed or cancelled run leaves the old one.
@@ -45,12 +47,14 @@ import shlex
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal, Protocol
 
 from untitled3000.core import project_state
+from untitled3000.core.docker_pane import parse_command
 from untitled3000.core.paths import wsl_parts
+from untitled3000.core.review import coverage_command as cc
 from untitled3000.core.wsl import WSL_EXE_ENV, is_service_error, wsl_command
 from untitled3000.services.dap import build
 from untitled3000.services.dap.python import Interpreter, debuggee_env, resolve_interpreter
@@ -61,7 +65,9 @@ SUBDIR = "coverage"
 REPORT = "coverage.json"
 RUN_FILE = "run.json"
 DATA_FILE = ".coverage"
-#: pytest's exit codes after which a report is made: 0 = all passed, 1 = some tests failed
+#: the exit codes of the tests after which a report is made: 0 = all passed, 1 = some tests
+#: failed (pytest, Django's ``manage.py test`` and unittest all end with 1 then); the same rule
+#: for every target and every test command
 REPORT_CODES = (0, 1)
 #: how much of a captured step output (the probe) is kept: its tail
 CAPTURE_LIMIT = 8000
@@ -182,10 +188,18 @@ class LocalTarget(PlainTarget):
     python: str
     cwd: str | None
     base_env: Mapping[str, str]  # the process environment with the Python's venv applied
+    command: cc.CoverageCommand | None = None  # review.coverage_test_command (None = pytest)
 
     @property
     def where(self) -> str:
         return self.python
+
+    @property
+    def needs_pytest(self) -> bool:
+        return _needs_pytest(self.command)
+
+    def tests_args(self, extra: Sequence[str]) -> list[str]:
+        return _tests_args(self.command, extra)
 
     def launch(
         self, args: Sequence[str], env: Mapping[str, str]
@@ -204,10 +218,18 @@ class WslTarget(PlainTarget):
     distro: str
     linux_root: str
     wsl_exe: str
+    command: cc.CoverageCommand | None = None  # review.coverage_test_command (None = pytest)
 
     @property
     def cwd(self) -> None:
         return None
+
+    @property
+    def needs_pytest(self) -> bool:
+        return _needs_pytest(self.command)
+
+    def tests_args(self, extra: Sequence[str]) -> list[str]:
+        return _tests_args(self.command, extra)
 
     @property
     def where(self) -> str:
@@ -231,6 +253,43 @@ class WslTarget(PlainTarget):
         if parts is None or parts[0].casefold() != self.distro.casefold():
             raise CoverageError(f"{host} is not inside WSL {self.distro}")
         return parts[1]
+
+
+def _needs_pytest(command: cc.CoverageCommand | None) -> bool:
+    return command is None or command.pytest
+
+
+def _tests_args(command: cc.CoverageCommand | None, extra: Sequence[str]) -> list[str]:
+    """The tests step of a local / WSL target: the interpreter is the target's own (so only the
+    arguments after it are taken from ``command``); ``extra`` goes to pytest only."""
+    if command is None:
+        return ["-m", "coverage", "run", "-m", "pytest", *extra]
+    return [*command.args, *(extra if command.pytest else ())]
+
+
+def parse_test_command(value: object) -> cc.CoverageCommand:
+    """The setting ``review.coverage_test_command`` (``pytest``, ``python manage.py test``,
+    ``python -m unittest``...) as the coverage command, by the rules of the Docker test
+    command (POSIX quoting). The ``python`` in it is only a word: it means the project's
+    Python the run resolved. :class:`CoverageError` says what is possible."""
+    if not isinstance(value, str):
+        raise CoverageError(
+            'The setting review.coverage_test_command must be a string, for example "pytest" '
+            'or "python manage.py test".'
+        )
+    try:
+        return cc.coverage_args(parse_command(value))
+    except (cc.UnsupportedCommand, ValueError) as e:
+        raise CoverageError(f"review.coverage_test_command ({value}): {e}") from e
+
+
+def with_test_command(target: Target, value: object) -> Target:
+    """``target`` running the test command ``value`` (the setting): for this machine and WSL;
+    a Docker target keeps its own ``test_command``. :class:`CoverageError` for a command that
+    cannot run under coverage (before anything starts)."""
+    if isinstance(target, LocalTarget | WslTarget):
+        return replace(target, command=parse_test_command(value))
+    return target
 
 
 def parse_extra_args(value: object) -> list[str]:

@@ -375,3 +375,41 @@ def test_cancel_ends_the_wait_for_docker(setup: Any, monkeypatch: pytest.MonkeyP
     s.frame.pump(lambda: not s.ctl.running(), timeout=10)
     assert ended.wait(5)  # the pending docker call was cancelled, not left behind
     assert "cancelled" in " ".join(s.frame.messages).lower()
+
+
+# -- the test command of this machine / WSL (review.coverage_test_command) -------------------------
+def test_the_test_command_setting_is_given_to_the_target(
+    setup: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s = setup()
+    s.frame.settings["review.coverage_test_command"] = "python manage.py test"
+    seen: list[Any] = []
+
+    def apply(target: Any, value: Any) -> Any:
+        seen.append(value)
+        return target
+
+    monkeypatch.setattr(service, "with_test_command", apply)
+    s.ctl.start()
+    s.frame.settings["review.coverage_test_command"] = "changed while running"  # read at the start
+    s.frame.pump(lambda: not s.ctl.running())
+    assert seen == ["python manage.py test"] and not s.frame.errors
+
+
+def test_the_default_test_command_is_pytest(setup: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    s = setup()
+    seen: list[Any] = []
+    monkeypatch.setattr(service, "with_test_command", lambda t, v: (seen.append(v), t)[1])
+    s.ctl.start()
+    s.frame.pump(lambda: not s.ctl.running())
+    assert seen == ["pytest"]
+
+
+def test_a_refused_test_command_starts_nothing(setup: Any) -> None:
+    s = setup()
+    s.target = service.LocalTarget("python", None, {})  # not the fake: the command is judged
+    s.frame.settings["review.coverage_test_command"] = "make test"
+    s.ctl.start()
+    s.frame.pump(lambda: not s.ctl.running())
+    assert any("review.coverage_test_command" in e and "Possible:" in e for e in s.frame.errors)
+    assert not s.frame.registry_calls and "collected" not in s.frame.console.text()

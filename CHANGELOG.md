@@ -27,7 +27,11 @@ minor versions may still change settings, commands and the plugin API.
   (extra pytest arguments, a list of strings, default `[]`). In a Docker project the tests run
   in the container (the service and mode of *Docker: Run Tests in Container*; the project's
   `test_command` as `python -m coverage run ...`; the project must be bind-mounted), and a cancel
-  ends them inside the container.
+  ends them inside the container. New machine-scope setting `review.coverage_test_command`
+  (default `"pytest"`) for the tests run on this machine and in WSL: `python manage.py test`,
+  `python -m unittest` and the other forms of the Docker test command work too (the project's own
+  Python always runs them; only coverage must be installed when it is not pytest); anything else
+  is refused with the list of what works.
 - **Review assist: diagnostics on the changed lines.** A diff tab marks the errors, warnings and
   information the editor already has (language servers, settings problems, plugins) on the added
   lines they cover, with the message, source and code in the tooltip, and a label per hunk

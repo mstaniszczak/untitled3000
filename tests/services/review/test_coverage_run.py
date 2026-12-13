@@ -10,12 +10,14 @@ import json
 import os
 import sys
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 from tests.fake_coverage import FakeTarget
 
+from untitled3000.core.review import coverage_command as cc
 from untitled3000.services.dap.python import Interpreter
 from untitled3000.services.review import coverage_run as cr
 
@@ -321,6 +323,127 @@ def test_extra_arguments_are_a_list_of_strings() -> None:
     for bad in ("-x tests", ["-x", 1], {"a": 1}, 5):
         with pytest.raises(cr.CoverageError, match="list of strings"):
             cr.parse_extra_args(bad)
+
+
+# -- the test command of this machine and WSL (review.coverage_test_command) --------------------
+def local(command: str | None = None) -> cr.LocalTarget:
+    t = cr.LocalTarget("C:/demo/.venv/Scripts/python.exe", "C:/demo", {})
+    return t if command is None else cast(cr.LocalTarget, cr.with_test_command(t, command))
+
+
+def wsl(command: str | None = None) -> cr.WslTarget:
+    t = cr.WslTarget("/home/me/p/.venv/bin/python", "Ubuntu", "/home/me/p", "wsl.exe")
+    return t if command is None else cast(cr.WslTarget, cr.with_test_command(t, command))
+
+
+@pytest.mark.parametrize("make", [local, wsl])
+def test_the_default_command_is_pytest(make: Callable[..., Any]) -> None:
+    for t in (make(), make("pytest")):
+        assert t.needs_pytest
+        assert t.tests_args(["-x"]) == ["-m", "coverage", "run", "-m", "pytest", "-x"]
+
+
+@pytest.mark.parametrize("make", [local, wsl])
+@pytest.mark.parametrize(
+    ("text", "args", "pytest_"),
+    [
+        ("pytest -q tests", ["-m", "coverage", "run", "-m", "pytest", "-q", "tests"], True),
+        ("python -m pytest -q", ["-m", "coverage", "run", "-m", "pytest", "-q"], True),
+        # whichever interpreter or pytest the command names, the project's Python runs it
+        ("/usr/bin/python3 -m pytest", ["-m", "coverage", "run", "-m", "pytest"], True),
+        ("/opt/other/bin/pytest -q", ["-m", "coverage", "run", "-m", "pytest", "-q"], True),
+        ("python manage.py test", ["-m", "coverage", "run", "manage.py", "test"], False),
+        (
+            "python3 manage.py test -v 2",
+            ["-m", "coverage", "run", "manage.py", "test", "-v", "2"],
+            False,
+        ),
+        ("python -m unittest -v", ["-m", "coverage", "run", "-m", "unittest", "-v"], False),
+        (
+            'python manage.py test "my app"',
+            ["-m", "coverage", "run", "manage.py", "test", "my app"],
+            False,
+        ),
+    ],
+)
+def test_the_test_command_is_run_by_the_projects_python(
+    make: Callable[..., Any], text: str, args: list[str], pytest_: bool
+) -> None:
+    t = make(text)
+    assert t.needs_pytest is pytest_
+    # the extra arguments (review.coverage_command) belong to pytest only
+    assert t.tests_args(["-x"]) == ([*args, "-x"] if pytest_ else args)
+    argv, _env = t.launch(t.tests_args([]), {})
+    assert (
+        t.python in argv and "/usr/bin/python3" not in argv and "/opt/other/bin/pytest" not in argv
+    )
+
+
+@pytest.mark.parametrize("make", [local, wsl])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "make test",
+        "tox",
+        "uv run pytest",
+        "pytest && echo done",
+        "python",
+        "python -m coverage run x",
+        "python -m",
+        "python -u manage.py test",
+        "'unbalanced",
+    ],
+)
+def test_a_refused_command_says_what_is_possible(make: Callable[..., Any], text: str) -> None:
+    with pytest.raises(cr.CoverageError, match=r"review\.coverage_test_command") as e:
+        make(text)
+    assert text == "" or "Possible:" in str(e.value) or "cannot parse" in str(e.value)
+
+
+def test_the_test_command_must_be_a_string() -> None:
+    for bad in (None, 5, ["pytest"]):
+        with pytest.raises(cr.CoverageError, match="must be a string"):
+            cr.with_test_command(local(), bad)
+
+
+def test_another_target_keeps_its_own_command() -> None:
+    fake = FakeTarget(Path("."), {})
+    assert cr.with_test_command(fake, "make test") is fake  # not ours to judge (Docker)
+
+
+def test_a_run_of_a_test_command_that_is_not_pytest(tmp_path: Path) -> None:
+    r = Run(tmp_path)
+    r.target.command = cc.coverage_args(["python", "manage.py", "test"])
+    out = r.go(["-x"])
+    assert out == cr.Outcome("report", tests_ok=True)
+    calls = r.target.calls()
+    assert calls[0] == ["-c", cr.PROBE_COVERAGE]  # only coverage is needed
+    assert calls[1] == ["-m", "coverage", "run", "manage.py", "test"]
+    assert calls[2][:3] == ["-m", "coverage", "json"]
+    assert r.report() is not None
+
+
+def test_failing_tests_of_another_command_still_give_a_report(tmp_path: Path) -> None:
+    r = Run(tmp_path, FAKE_RUN_RC="1")
+    r.target.command = cc.coverage_args(["python", "-m", "unittest"])
+    assert r.go() == cr.Outcome("report", tests_ok=False)
+    assert r.report() is not None
+
+
+def test_a_crashed_run_of_another_command_makes_no_report(tmp_path: Path) -> None:
+    r = Run(tmp_path, FAKE_RUN_RC="2")
+    r.target.command = cc.coverage_args(["python", "manage.py", "test"])
+    out = r.go()
+    assert out.kind == "failed" and "exit code 2" in out.message
+    assert r.report() is None
+
+
+def test_coverage_missing_is_named_without_pytest(tmp_path: Path) -> None:
+    r = Run(tmp_path, FAKE_PROBE_OUT="coverage")
+    r.target.command = cc.coverage_args(["python", "manage.py", "test"])
+    out = r.go()
+    assert out.kind == "failed" and out.message.startswith("coverage not available")
 
 
 # -- the loop is never blocked by file work -----------------------------------------------------

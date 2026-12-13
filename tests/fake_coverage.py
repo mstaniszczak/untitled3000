@@ -1,7 +1,8 @@
-"""A stand-in for ``python -m coverage run -m pytest`` / ``coverage combine`` / ``coverage
-json`` (run as ``python fake_coverage.py <the arguments after the interpreter>``): the tests
-of ``services/review/coverage_run.py`` never run a real suite. Behaviour comes from the
-environment: ``FAKE_PROBE_OUT`` (stdout of the import probe), ``FAKE_PROBE_RC``,
+"""A stand-in for ``python -m coverage run -m pytest`` (or ``... run manage.py test``) /
+``coverage combine`` / ``coverage json`` (run as ``python fake_coverage.py <the arguments after
+the interpreter>``): the tests of ``services/review/coverage_run.py`` never run a real suite.
+Behaviour comes from the environment: ``FAKE_PROBE_OUT`` (stdout of the import probe),
+``FAKE_PROBE_RC``,
 ``FAKE_RUN_RC`` (pytest's exit code), ``FAKE_PARALLEL`` (write ``.coverage.<n>`` files),
 ``FAKE_COMBINE_RC``, ``FAKE_JSON_RC``, ``FAKE_JSON_NOFILE``, ``FAKE_FILES`` (JSON: the report's
 ``files``), ``FAKE_HANG`` (``probe`` / ``run``
@@ -20,7 +21,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from untitled3000.services.review.coverage_run import PlainTarget
+from untitled3000.core.review import coverage_command as cc
+from untitled3000.services.review.coverage_run import PlainTarget, _needs_pytest, _tests_args  # pyright: ignore[reportPrivateUsage]
 
 FAKE = Path(__file__).resolve()
 
@@ -34,6 +36,14 @@ class FakeTarget(PlainTarget):
     python: str = "py"
     where: str = "the fake python"
     cwd: str | None = None
+    command: cc.CoverageCommand | None = None  # review.coverage_test_command, as a local target
+
+    @property
+    def needs_pytest(self) -> bool:
+        return _needs_pytest(self.command)
+
+    def tests_args(self, extra: Sequence[str]) -> list[str]:
+        return _tests_args(self.command, extra)
 
     def launch(
         self, args: Sequence[str], env: Mapping[str, str]
@@ -80,7 +90,7 @@ def main(args: list[str]) -> int:
         hang("probe")
         print(env.get("FAKE_PROBE_OUT", ""))
         return int(env.get("FAKE_PROBE_RC", "0"))
-    if args[:4] == ["-m", "coverage", "run", "-m"]:
+    if args[:3] == ["-m", "coverage", "run"]:
         print("collected 3 items", flush=True)
         if env.get("FAKE_BAD_BYTES"):
             sys.stdout.flush()

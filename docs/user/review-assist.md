@@ -408,9 +408,10 @@ the project's folder.
   *Coverage: running* field (click it to cancel). The run refuses to start while a debug session
   runs (the console belongs to it), when one runs already in this project, and in a folder that is
   not trusted (the editor asks, as it does for debugging). It never starts by itself.
-- **The report** is made when pytest ran the tests, also when some of them fail; not when pytest
-  could not start, was interrupted (for example by collection errors), collected nothing, or the
-  run was cancelled. It goes to `.untitled/local/coverage/` (`coverage.json`, the data file
+- **The report** is made when the tests ran, also when some of them fail (exit code 0 or 1); not
+  when pytest could not start, was interrupted (for example by collection errors), collected
+  nothing, or the run was cancelled, nor when another test command ends with a code other than 0
+  or 1. It goes to `.untitled/local/coverage/` (`coverage.json`, the data file
   `.coverage` and `run.json` with the moment the tests started); a new report replaces the old
   one (the report first, then `run.json`: if that second step fails the marks may look older than
   they are, and the console says so), and a failed or cancelled run leaves the old one. A project that configures
@@ -437,3 +438,19 @@ the project's folder.
   (`["-x", "tests/unit"]`), `[]` by default. A list rather than a command line: nothing is split
   or quoted, so it means the same on Windows, Linux and inside WSL. A machine setting: a project's
   own `project.json` can set it only in a trusted folder.
+- **`review.coverage_test_command`** - what runs the tests on this machine and in WSL, `"pytest"`
+  by default. The same forms as the Docker test command (POSIX quoting): `pytest ...`,
+  `python -m pytest ...`, `python <script> ...` or `python -m <module> ...`. For a Django project
+  that is not pytest:
+
+  ```jsonc
+  "review.coverage_test_command": "python manage.py test"
+  ```
+
+  (with pytest-django, the default `pytest` works too). `python` in it always means the project's
+  own Python the run chose (never another interpreter, whatever path the command names), and
+  only the arguments after it are used. `review.coverage_command` is added to a pytest command
+  only. When the tests are not pytest only coverage must be installed, and the report is made on
+  the same rule (exit code 0 or 1). `make`, `tox`, `uv run` or a shell line are refused with the
+  list of what works, before anything starts. A machine setting like the one above. A Docker
+  project keeps using its own `test_command`.

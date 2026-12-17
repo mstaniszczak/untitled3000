@@ -84,6 +84,12 @@ class PluginLoader:
         if not m.data_only and entry_file(rec.path, m) is None:
             problems.append(f"entry module {m.entry_module!r} not found")
         problems += host.languages.check(rec)  # what needs wx (API 1.8.0)
+        lacking = host.missing_packs(m.requires_packs)
+        if lacking:
+            problems.append(
+                f"needs the language pack{'s' if len(lacking) > 1 else ''} "
+                f"{', '.join(lacking)}: install and enable it, then enable this one"
+            )
         for w in m.warnings:
             host.log.write(rec.name, "warning", f"plugin.json: {w}")
         if problems:

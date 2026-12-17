@@ -317,3 +317,34 @@ def test_a_data_only_plugin_is_told_what_cannot_work_without_code() -> None:
     assert '"contributes.panes" needs code' in text and '"web" needs code' in text
     assert '"toy.run" would be a command of this plugin' in text
     assert "edit.undo" not in text  # an editor command works without code
+
+
+def test_pack_dependencies_are_parsed() -> None:
+    m = parse_manifest(good(requires_packs=["cpp"], recommends_packs=["css", "php"]))
+    assert m.requires_packs == ("cpp",)
+    assert m.recommends_packs == ("css", "php")
+    assert not any("requires_packs" in w for w in m.warnings)
+    assert parse_manifest(good()).requires_packs == ()
+
+
+def test_a_pack_in_both_lists_is_required_only() -> None:
+    m = parse_manifest(good(requires_packs=["cpp"], recommends_packs=["cpp", "css"]))
+    assert m.requires_packs == ("cpp",)
+    assert m.recommends_packs == ("css",)
+    assert any("both" in w or "requires_packs and recommends_packs" in w for w in m.warnings)
+
+
+@pytest.mark.parametrize(
+    "key, value, text",
+    [
+        ("requires_packs", "cpp", "must be a list"),
+        ("requires_packs", ["Bad Name"], "not a plugin name"),
+        ("recommends_packs", [3], "not a plugin name"),
+        ("requires_packs", ["demo"], "cannot need itself"),
+        ("recommends_packs", ["cpp", "cpp"], "listed twice"),
+    ],
+)
+def test_bad_pack_dependencies(key: str, value: Any, text: str) -> None:
+    with pytest.raises(ManifestError) as e:
+        parse_manifest(good(**{key: value}))
+    assert any(text in p for p in e.value.problems)

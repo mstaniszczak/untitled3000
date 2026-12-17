@@ -122,7 +122,8 @@ class PackOffers:
         page = getattr(view, "page", None)
         if page is None:
             return
-        self.offered.add(offer.target)
+        if page.IsShown():  # a background tab's bar does not use up the session's offer
+            self.offered.add(offer.target)
         frame = page.frame
         pack = offer.pack
         actions: list[tuple[str, Callable[[], object]]] = [

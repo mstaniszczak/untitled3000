@@ -200,6 +200,15 @@ def test_a_pack_matched_by_shebang_only() -> None:
     assert other.shown is None
 
 
+def test_a_background_tab_does_not_use_up_the_offer(fx: Fx) -> None:
+    bg, bg_page = fx.view("a.toy", visible=False)
+    fx.offers.consider(bg)
+    assert bg_page.shown is not None and fx.offers.offered == set()
+    v, page = fx.view("b.toy")
+    fx.offers.consider(v)
+    assert page.shown is not None and fx.offers.offered == {"ext:toy"}
+
+
 def test_find_for_offers_even_with_a_syntax_and_after_never(fx: Fx) -> None:
     v, page = fx.view("x.toy", "python")
     fx.offers.offered.add("ext:toy")

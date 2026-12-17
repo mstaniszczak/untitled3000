@@ -467,8 +467,13 @@ class EditorView(stc.StyledTextCtrl):
     def set_syntax(self, syntax: str, *, chosen: bool = True) -> None:
         """Change the syntax; ``chosen``: picked on purpose (View: Set Syntax, a tab the
         editor or a plugin opens with a syntax) — never re-detected; False: detection."""
+        changed = syntax != self.buffer.syntax
         self.buffer.syntax = syntax
         self.buffer.syntax_chosen = chosen
+        if changed:  # a "language pack available" bar is out of date
+            hide = getattr(getattr(self, "page", None), "hide_pack_offer", None)
+            if hide is not None:
+                hide()
         self._reconfigure()
 
     # -- content ----------------------------------------------------------------------------

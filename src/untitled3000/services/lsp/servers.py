@@ -58,10 +58,10 @@ import re
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
-from untitled3000.core import bundled, cpp, programs, toolchain
+from untitled3000.core import bundled, cpp, programs, syntax, toolchain
 from untitled3000.services.lsp.capabilities import FEATURES
 
 log = logging.getLogger(__name__)
@@ -96,15 +96,22 @@ class ServerSpec:
         serves the files announced with that id: ``["typescript"]`` serves ``.ts`` only."""
         if not self.enabled:
             return False
-        if language_id in self.languages:
+        # the syntax, or the language it extends (a language pack's split-off language)
+        if any(x in self.languages for x in syntax.REGISTRY.family(language_id)):
             return True
         return uri is not None and wire_language_id(language_id, uri) in self.languages
+
+    def serves_syntax(self, language_id: str) -> bool:
+        """Enabled and for some file of ``language_id`` (or of the language it extends)."""
+        ids = self.syntax_ids
+        return self.enabled and any(x in ids for x in syntax.REGISTRY.family(language_id))
 
     @property
     def syntax_ids(self) -> frozenset[str]:
         """The syntaxes (editor language ids) ``languages`` can match: wire ids mapped back
         (``typescript`` → ``javascript``); for decisions made without a file."""
-        return frozenset(WIRE_SYNTAX.get(x, x) for x in self.languages) | frozenset(self.languages)
+        wire = syntax.REGISTRY.wire_syntax()
+        return frozenset(wire.get(x, x) for x in self.languages) | frozenset(self.languages)
 
     def same_process(self, other: ServerSpec) -> bool:
         """Equal in everything that needs a restart to change."""
@@ -172,13 +179,15 @@ def resolve_command(
     search_path: str | None = None,
     tools: Path | None = None,
     trusted: bool = False,
+    project_dirs: Sequence[str] = (),
 ) -> list[str] | None:
     """``argv`` with ``argv[0]`` resolved to an absolute executable (a bundled program may
     need more than one word: ``[node, script]``), or ``None`` if not found.
 
-    ``trusted``: the project folder is trusted — only then its virtual environment and
-    commands relative to it are used. ``search_path`` overrides ``PATH``, ``tools`` the
-    bundle folder (tests)."""
+    ``trusted``: the project folder is trusted — only then its virtual environment, the
+    ``project_dirs`` (folders of the project a language pack names, searched first:
+    ``vendor/bin``) and commands relative to it are used. ``search_path`` overrides
+    ``PATH``, ``tools`` the bundle folder (tests)."""
     if not argv:
         return None
     exe, rest = argv[0], list(argv[1:])
@@ -193,6 +202,10 @@ def resolve_command(
         return [found, *rest] if found else None
     candidates: list[str | None] = []
     if trusted:
+        for rel in project_dirs:
+            d = root / rel
+            if d.is_dir():
+                candidates.append(programs.which(exe, path=str(d)))
         for name in VENV_DIRS:
             d = _bin_dir(root / name)
             if d.is_dir():
@@ -327,35 +340,16 @@ def effective_command(spec: ServerSpec, root: Path) -> tuple[str, ...]:
 
 # == language ids on the wire ===================================================================
 # wire language id → the one syntax it is a variant of
-WIRE_SYNTAX = {
-    "typescript": "javascript",
-    "typescriptreact": "javascript",
-    "javascriptreact": "javascript",
-    "c": "cpp",
-}
-_JS_FAMILY_IDS = {
-    ".ts": "typescript",
-    ".mts": "typescript",
-    ".cts": "typescript",
-    ".tsx": "typescriptreact",
-    ".jsx": "javascriptreact",
-    ".js": "javascript",
-    ".mjs": "javascript",
-    ".cjs": "javascript",
-}
-
-
 def wire_language_id(language_id: str, uri: str) -> str:
-    """The ``languageId`` sent in ``didOpen``: our syntax id, except that the one C/C++
-    syntax (``cpp``) is announced as ``c`` for ``.c`` files and the one JavaScript syntax as
-    ``typescript`` / ``typescriptreact`` / ``javascriptreact`` / ``javascript`` by extension.
-    (A server's ``languages`` are syntax ids; this only changes what is sent.)"""
-    low = uri.lower()
-    if language_id == "cpp" and low.endswith(".c"):
-        return "c"
-    if language_id == "javascript":
-        return _JS_FAMILY_IDS.get(os.path.splitext(low)[1], language_id)
-    return language_id
+    """The ``languageId`` sent in ``didOpen``: the syntax's ``lsp_ids`` entry for the file's
+    extension (:meth:`~untitled3000.core.syntax.SyntaxDef.lsp_id`: the one C/C++ syntax
+    announces ``.c`` files as ``c``, the one JavaScript syntax ``typescript`` /
+    ``typescriptreact`` / ``javascriptreact`` by extension; language packs bring their own),
+    else the syntax id. (A server's ``languages`` are syntax ids; this only changes what is
+    sent.)"""
+    if not syntax.is_known(language_id):
+        return language_id
+    return syntax.get_syntax(language_id).lsp_id(PurePosixPath(uri.rsplit("/", 1)[-1]))
 
 
 def fallback_python(
@@ -478,6 +472,11 @@ def specs_from_settings(
             continue
         command = raw.get("command")
         languages = raw.get("languages")
+        if command is None and languages is None:
+            # e.g. only "enabled": false for a language pack's server while that pack is
+            # disabled: incomplete without the pack, not a mistake
+            log.debug("lsp.servers.%s: no command and languages (a pack's server?)", name)
+            continue
         if (
             not isinstance(command, list)
             or not command

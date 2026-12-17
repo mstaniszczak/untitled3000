@@ -48,6 +48,7 @@ from typing import Any, cast
 from untitled3000.core import bundled
 from untitled3000.core.async_bridge import AsyncRuntime
 from untitled3000.core.jsonrpc import ErrorCode, ResponseError
+from untitled3000.core.pack_tools import server_meta
 from untitled3000.core.paths import normalize_path
 from untitled3000.services import process
 from untitled3000.services.lsp import capabilities as caps_mod
@@ -129,8 +130,11 @@ def _retriable(e: ResponseError) -> bool:
     )
 
 
-def missing_message(name: str, exe: str) -> str:
-    """Why a server did not start and how to fix it (status bar, details tab)."""
+def missing_message(name: str, exe: str, install_hint: str = "") -> str:
+    """Why a server did not start and how to fix it (status bar, details tab).
+    ``install_hint``: a language pack's own advice for its server."""
+    if install_hint:
+        return f"{exe} not found — {install_hint}, or set lsp.servers.{name}.command"
     stem = os.path.splitext(os.path.basename(exe))[0].lower()
     package = NPM_PACKAGES.get(stem)
     if package is not None:
@@ -532,12 +536,27 @@ class LspManager:
         ):
             return
         command = effective_command(srv.spec, self.root)
+        pack = server_meta(srv.name)  # a language pack's server (API 1.8.0)
+        if pack is not None and pack.spec.trusted_only and not self._trusted:
+            srv.gave_up = True
+            self._set_state(
+                srv,
+                "missing",
+                f"{srv.name} (from the plugin {pack.plugin}) runs only in a trusted folder — "
+                "trust this folder to start it",
+            )
+            return
         argv = resolve_command(
-            command, self.root, search_path=self._search_path, trusted=self._trusted
+            command,
+            self.root,
+            search_path=self._search_path,
+            trusted=self._trusted,
+            project_dirs=pack.spec.command.project_dirs if pack is not None else (),
         )
         if argv is None:
             srv.gave_up = True
-            self._set_state(srv, "missing", missing_message(srv.name, srv.spec.command[0]))
+            hint = pack.spec.install_hint if pack is not None else ""
+            self._set_state(srv, "missing", missing_message(srv.name, srv.spec.command[0], hint))
             return
         if is_tsc(argv):
             version = self._tsc_versions.get(argv[0])

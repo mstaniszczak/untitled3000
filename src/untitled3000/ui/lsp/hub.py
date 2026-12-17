@@ -194,12 +194,12 @@ class LspHub:
         if path is not None:
             uri = path_to_uri(path)
             return any(s.handles(language, uri) for s in self._specs)
-        return any(s.enabled and language in s.syntax_ids for s in self._specs)
+        return any(s.serves_syntax(language) for s in self._specs)
 
     def servers_for(self, language: str) -> list[str]:
         """Names of the enabled servers configured for some file of the syntax ``language``
         (no file is known here: only the self-test and status code ask this way)."""
-        return [s.name for s in self._specs if s.enabled and language in s.syntax_ids]
+        return [s.name for s in self._specs if s.serves_syntax(language)]
 
     def _timing(self) -> tuple[float, float]:
         """(change debounce, request timeout) in seconds."""

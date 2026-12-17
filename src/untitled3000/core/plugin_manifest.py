@@ -971,7 +971,11 @@ def load_manifest(plugin_dir: Path, *, builtin: bool = False) -> Manifest:
         raise ManifestError(str(path), [f"no {MANIFEST_FILE} in {plugin_dir}"]) from None
     except (OSError, UnicodeDecodeError, jsonc.JsoncError) as e:
         raise ManifestError(str(path), [str(e)]) from None
-    return parse_manifest(obj, source=str(path), builtin=builtin)
+    manifest = parse_manifest(obj, source=str(path), builtin=builtin)
+    problems = packs.starter_file_problems(manifest.pack, plugin_dir)  # API 1.8.0
+    if problems:
+        raise ManifestError(str(path), problems)
+    return manifest
 
 
 def entry_file(plugin_dir: Path, manifest: Manifest) -> Path | None:

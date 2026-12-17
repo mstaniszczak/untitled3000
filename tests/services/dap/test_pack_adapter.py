@@ -98,14 +98,14 @@ def test_templates_for_the_active_language(toy_language: None) -> None:
     )  # fmt: skip
     try:
         names = [c.name for c in default_configs(None, "toy")]
-        assert names[-1] == "Toy: Run" and "Python: Current File" in names
+        assert names[0] == "Toy: Run" and "Python: Current File" in names  # its language first
         assert "Toy: Run" not in [c.name for c in default_configs(None, "css")]
         (tpl,) = [c for c in default_configs(None, "toy") if c.name == "Toy: Run"]
         assert tpl.inputs[0].description == "Level" and tpl.inputs[0].default == "3"
         text = starter_text(None, "toy")
         jsonc.loads(text)  # valid
         lf = parse_launch(text, source="launch.json", known_types=known_types())
-        assert not lf.errors and lf.configs[-1].name == "Toy: Run"
+        assert not lf.errors and lf.configs[0].name == "Toy: Run"
         assert "Toy: Run" not in starter_text(None, "css")
     finally:
         d.dispose()

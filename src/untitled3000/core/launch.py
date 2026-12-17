@@ -624,7 +624,8 @@ _MARKER_SCAN = 2000  # entries of one folder looked at for a glob marker
 
 def has_marker(root: Path, markers: Sequence[str]) -> bool:
     """``root`` has one of a debugger's ``project_markers`` (relative files or globs; a glob
-    matches within its folder only). Blocking, a bounded number of ``stat`` / ``iterdir``."""
+    matches within its folder only; case ignored on Windows, like its file system). Blocking,
+    a bounded number of ``stat`` / ``iterdir``."""
     import fnmatch
     import itertools
 
@@ -639,7 +640,7 @@ def has_marker(root: Path, markers: Sequence[str]) -> bool:
             entries = list(itertools.islice(parent.iterdir(), _MARKER_SCAN))
         except OSError:
             continue
-        if any(fnmatch.fnmatchcase(e.name, name) for e in entries):
+        if any(fnmatch.fnmatch(e.name, name) for e in entries):  # normcase: Windows
             return True
     return False
 
@@ -743,10 +744,12 @@ def default_configs(
 ) -> tuple[LaunchConfig, ...]:
     """Built-in configurations used when the project has no ``launch.json`` (a C / C++
     project, :func:`untitled3000.core.cpp.is_cpp_project`, gets :func:`cpp_configs` first;
-    the language packs' templates for the active tab's ``language`` come last)."""
+    then the language packs' templates offered for the project's markers or the active
+    tab's ``language`` — the project's own languages before the editor's Python ones)."""
     from untitled3000.core.cpp import is_cpp_project
 
     out = cpp_configs(root) if root is not None and is_cpp_project(root) else []
+    out += pack_templates(language, root, trusted=trusted)
     out += [
         LaunchConfig("Python: Current File", program="${file}", builtin=True),
         LaunchConfig(
@@ -777,7 +780,6 @@ def default_configs(
             builtin=True,
         )
     )
-    out += pack_templates(language, root, trusted=trusted)
     return tuple(out)
 
 
@@ -815,10 +817,10 @@ _STARTER_CACHE: dict[str, tuple[int, int, str]] = {}  # path → (mtime_ns, size
 
 def _starter_file(pack: Any) -> str | None:
     """The text of a debugger's ``starter_file`` (cached; None: missing, too large, not
-    UTF-8)."""
+    UTF-8, not a list of configurations)."""
     import logging
 
-    from untitled3000.core.language_packs import MAX_STARTER_BYTES
+    from untitled3000.core.language_packs import read_starter_file
 
     path = Path(pack.paths.plugin_dir) / pack.spec.starter_file
     try:
@@ -826,9 +828,7 @@ def _starter_file(pack: Any) -> str | None:
         hit = _STARTER_CACHE.get(str(path))
         if hit is not None and hit[:2] == (st.st_mtime_ns, st.st_size):
             return hit[2]
-        if st.st_size > MAX_STARTER_BYTES:
-            raise ValueError(f"larger than {MAX_STARTER_BYTES} bytes")
-        text = path.read_bytes().decode("utf-8")
+        text = read_starter_file(path)
     except (OSError, ValueError) as e:
         logging.getLogger(__name__).warning("starter_file of %s: %s", pack.plugin, e)
         return None
@@ -844,6 +844,16 @@ def _fill_values(text: str, values: Mapping[str, str]) -> str:
     return _VALUE.sub(lambda m: json.dumps(values.get(m.group(1), ""))[1:-1], text)
 
 
+def _ends_with_comma(fragment: str) -> bool:
+    """A ``starter_file`` fragment ends with a comma (or holds nothing): the next
+    configuration can follow it as it is."""
+    try:
+        jsonc.loads("[" + fragment + "\n0]")
+    except jsonc.JsoncError:
+        return False
+    return True
+
+
 def _pack_starter(
     root: Path | None, language: str | None, trusted: bool = False
 ) -> tuple[str, str]:
@@ -856,8 +866,9 @@ def _pack_starter(
         plan = _templates_plan(pack, root, language, trusted)
         text = _starter_file(pack) if pack.spec.starter_file else None
         if text is not None:
-            filled = _fill_values(text, plan.values)
-            configs.append("\n" + filled.rstrip())
+            filled = _fill_values(text, plan.values).rstrip()
+            comma = "" if _ends_with_comma(filled) else "\n    ,"  # on its own line: a comment
+            configs.append("\n" + filled + comma)
         else:
             templates = (
                 plan.configurations
@@ -877,8 +888,9 @@ def _pack_starter(
 def starter_text(
     root: Path | None = None, language: str | None = None, *, trusted: bool = False
 ) -> str:
-    """A commented ``launch.json`` with the default configurations (for "create file");
-    the language packs' templates for the active tab's ``language`` last."""
+    """A commented ``launch.json`` with the default configurations (for "create file"):
+    the language packs' offered for the project or the active tab's ``language`` first
+    (after the C / C++ ones), then the editor's Python ones."""
     pack_configs, pack_inputs = _pack_starter(root, language, trusted)
     django = root is not None and (root / "manage.py").is_file()
     from untitled3000.core.cpp import guess_program, is_cpp_project
@@ -912,7 +924,7 @@ def starter_text(
 // ${{relativeFile}}, ${{env:NAME}}, ${{input:ID}} (asked when the configuration starts).
 // Interpreter: "python" if given, else the project's .venv / venv, else python on PATH.
 {{
-  "configurations": [{cpp}
+  "configurations": [{cpp}{pack_configs}
     {{
       "name": "Python: Current File",
       "type": "python",
@@ -948,10 +960,10 @@ def starter_text(
       "type": "python",
       "request": "attach",
       "connect": {{"host": "localhost", "port": 5678}},
-    }},{pack_configs}
+    }},
   ],
-  "inputs": [{cpp_inputs}
-    {{"id": "module", "description": "Module to run (python -m …)", "default": ""}},{pack_inputs}
+  "inputs": [{cpp_inputs}{pack_inputs}
+    {{"id": "module", "description": "Module to run (python -m …)", "default": ""}},
   ],
 }}
 """

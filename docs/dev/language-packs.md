@@ -326,7 +326,7 @@ process belongs to the session and is stopped with it.
 | `inputs` | no | `launch.json`-style `[{"id", "description", "default"}]` for `${input:ID}` in the templates |
 | `default_arguments` | no | `{"launch": {…}, "attach": {…}}`: arguments sent when the configuration does not set that key (default path mappings go here, in the adapter's own format: `{"attach": {"pathMappings": {"/var/www/html": "${workspaceFolder}"}}}`) |
 | `install_hint` | no | shown when the adapter program is not found (one line, at most 200 characters, like every `install_hint`) |
-| `project_markers` | no | file names or globs **relative to the project** (`["CMakeLists.txt", "meson.build", "src/*.cpp"]`): when the project has one of them, the templates are offered whatever the active tab is (see Templates below). At most 32, each at most 128 characters, `/` separated, no `..`, no absolute paths; `*` / `?` match within one folder only. Checked with a bounded number of `stat` / `iterdir` calls, never on the GUI thread |
+| `project_markers` | no | file names or globs **relative to the project** (`["CMakeLists.txt", "meson.build", "src/*.cpp"]`): when the project has one of them, the templates are offered whatever the active tab is (see Templates below). At most 32, each at most 128 characters, `/` separated, no `..`, no absolute paths; `*` / `?` match within one folder only; case is ignored on Windows. Checked with a bounded number of `stat` / `iterdir` calls, never on the GUI thread |
 | `starter_file` | no | a JSONC file of the pack (relative path, at most 64 KB, UTF-8) with the configurations a **new** `launch.json` gets instead of the templates — comments and commented examples kept as written; `${value:NAME}` is filled by the [`templates` hook](#the-templates-hook) |
 | `hooks` | no | Python functions of the pack called when the adapter starts and when its templates are offered: [Python hooks](#python-hooks) |
 
@@ -350,8 +350,10 @@ defaults to the debugger's; `request` to `launch`). They are offered:
 
 - in **Debug: Select and Start Configuration…** when the project has no `launch.json` and
   the active tab's language is one of the debugger's `languages`, or the project has one of
-  its `project_markers` (after the built-in Python ones);
-- in the new file **Debug: Open launch.json** creates, under the same condition.
+  its `project_markers` — **before** the editor's built-in Python ones (the project's own
+  language first: a CMake project gets its C / C++ configurations on top);
+- in the new file **Debug: Open launch.json** creates, under the same condition and in the
+  same order.
 
 The debugger's [`templates` hook](#the-templates-hook) can compute them for the project:
 configurations with concrete strings (e.g. the program the project most likely builds), the
@@ -361,7 +363,10 @@ inputs' defaults, and the values a `starter_file` uses.
 the `configurations` list: objects separated by commas, comments allowed) as written,
 instead of the templates as plain JSON; `${value:NAME}` in it is the templates hook's value
 `NAME`, escaped for a JSON string (empty without one). The file is read once (re-read when
-it changes); a missing, too large or non-UTF-8 file falls back to the templates.
+it changes). Its shape is checked when the manifest is read — a missing, too large or
+non-UTF-8 file, or one that is not configurations (objects) separated by commas, refuses
+the manifest; the last configuration may end without a comma (the editor adds one). If the
+file changes into a bad one later, the templates are used.
 
 ```jsonc
 // starter.jsonc

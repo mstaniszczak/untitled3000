@@ -17,6 +17,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Literal
 
 from untitled3000.core import jsonc
@@ -787,6 +788,48 @@ def parse_formatter_setting(
 
 
 # == the pack ==================================================================================
+def starter_fragment_problem(text: str) -> str | None:
+    """Why ``text`` is not a ``starter_file`` (a fragment of the ``configurations`` list of
+    ``launch.json``: objects separated by commas, JSONC), or None."""
+    from untitled3000.core import jsonc
+
+    try:
+        items = jsonc.loads("[" + text + "\n]")
+    except jsonc.JsoncError as e:
+        return f"not a list of configurations (JSONC): {e}"
+    if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
+        return "must hold launch configurations (objects) separated by commas"
+    return None
+
+
+def read_starter_file(path: Path) -> str:
+    """A ``starter_file``'s text, checked (size, UTF-8, shape); ``ValueError`` /
+    ``OSError`` say why not. Blocking."""
+    if path.stat().st_size > MAX_STARTER_BYTES:
+        raise ValueError(f"larger than {MAX_STARTER_BYTES} bytes")
+    try:
+        text = path.read_bytes().decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError("not UTF-8") from None
+    problem = starter_fragment_problem(text)
+    if problem is not None:
+        raise ValueError(problem)
+    return text
+
+
+def starter_file_problems(pack: LanguagePack, plugin_dir: Path) -> list[str]:
+    """The ``starter_file`` of each debugger read and checked (when the manifest is read)."""
+    out: list[str] = []
+    for i, d in enumerate(pack.debuggers):
+        if not d.starter_file:
+            continue
+        try:
+            read_starter_file(plugin_dir / d.starter_file)
+        except (OSError, ValueError) as e:
+            out.append(f"debuggers[{i}]: starter_file {_q(d.starter_file)}: {e}")
+    return out
+
+
 def has_pack_keys(contrib: Mapping[str, Any]) -> bool:
     return any(k in contrib for k in CONTRIB_KEYS)
 

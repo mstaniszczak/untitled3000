@@ -148,3 +148,71 @@ def test_a_too_large_starter_file_falls_back_to_the_templates(
     data = jsonc.loads(starter_text(None, "hooky"))
     hooky = [c for c in data["configurations"] if c["type"] == "hooky-dbg"]
     assert [c["program"] for c in hooky] == ["${input:program}"]
+
+
+def test_pack_templates_come_before_the_editors_and_after_cpp(
+    register: Callable[..., Any], tmp_path: Path
+) -> None:
+    register(hooked=False, starter_file="starter.jsonc")
+    (tmp_path / "hooky.toml").write_text("")
+    (tmp_path / "CMakeLists.txt").write_text("project(x)\n")
+    (tmp_path / "main.cpp").write_text("int main() {}\n")
+    names = [c.name for c in default_configs(tmp_path, None)]
+    hooky, python = names.index("Hooky: Launch"), names.index("Python: Current File")
+    assert hooky < python
+    assert all(not n.startswith(("Python", "pytest")) for n in names[:hooky])
+    data = jsonc.loads(starter_text(tmp_path, None))
+    order = [c["name"] for c in data["configurations"]]
+    assert order.index("Hooky: Launch") < order.index("Python: Current File")
+
+
+def test_a_starter_file_without_a_final_comma_is_joined_safely(
+    register: Callable[..., Any], tmp_path: Path
+) -> None:
+    pack = tmp_path / "pack"
+    pack.mkdir()
+    (pack / "s.jsonc").write_text('{"name": "A", "type": "hooky-dbg"} // no comma\n')
+    register(plugin_dir=pack, hooked=False, starter_file="s.jsonc")
+    data = jsonc.loads(starter_text(None, "hooky"))
+    assert next(c["name"] for c in data["configurations"]) == "A"
+
+
+def test_has_marker_ignores_case_on_windows(tmp_path: Path) -> None:
+    (tmp_path / "Hooky.TOML").write_text("")
+    (tmp_path / "Main.HKY").write_text("")
+    expected = sys.platform == "win32"
+    assert has_marker(tmp_path, ["*.hky"]) is expected
+
+
+@pytest.mark.parametrize(
+    ("text", "ok"),
+    [
+        ('{"name": "a"},\n// {"name": "b"},\n', True),
+        ('{"name": "a"}\n', True),
+        ("", True),
+        ('{"name": "a"} {"name": "b"}', False),
+        ('"just a string",', False),
+        ("[{}]", False),
+    ],
+)
+def test_starter_fragment_shape(text: str, ok: bool) -> None:
+    from untitled3000.core.language_packs import starter_fragment_problem
+
+    assert (starter_fragment_problem(text) is None) is ok
+
+
+def test_a_bad_starter_file_refuses_the_manifest(tmp_path: Path) -> None:
+    import json
+
+    from untitled3000.core.plugin_manifest import ManifestError, load_manifest
+
+    (tmp_path / "plugin.json").write_text(json.dumps({
+        "name": "bad_pack", "version": "1.0.0", "api": "1.8", "min_editor_version": "0.10.0",
+        "contributes": {"debuggers": [{"type": "bad-dbg", "label": "Bad",
+                                       "command": ["bad-dap"], "starter_file": "s.jsonc"}]},
+    }))  # fmt: skip
+    (tmp_path / "s.jsonc").write_text("{not json")
+    with pytest.raises(ManifestError, match="starter_file"):
+        load_manifest(tmp_path)
+    (tmp_path / "s.jsonc").write_text('{"name": "ok"},')
+    assert load_manifest(tmp_path).pack.debuggers[0].starter_file == "s.jsonc"

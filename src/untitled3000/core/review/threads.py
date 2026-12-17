@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -131,6 +132,11 @@ def side_lines(text: str | None) -> list[str] | None:
     return [x.removesuffix("\r") for x in text.split("\n")] if text is not None else None
 
 
+def clean_message(text: str) -> str:
+    """A message typed by the user, made safe and cut to :data:`MAX_TEXT`."""
+    return cut(clean_text(text, 10_000_000, multiline=True).strip(), MAX_TEXT)
+
+
 def excerpt(lines: Sequence[str]) -> list[str]:
     return [cut(ln, MAX_EXCERPT_CHARS) for ln in lines[:MAX_EXCERPT_LINES]]
 
@@ -182,9 +188,18 @@ class Placement:
     current: tuple[str, ...] = ()
 
 
+def _prefix_matches(first: str, line: str) -> bool:
+    """``line`` can be the line whose excerpt is ``first`` (excerpts are cut)."""
+    if line == first:
+        return True
+    return len(first) >= MAX_EXCERPT_CHARS and cut(line, MAX_EXCERPT_CHARS) == first
+
+
 def place(thread: Thread, side_lines: Sequence[str] | None) -> Placement:
     """Where ``thread`` belongs in a file whose lines on the thread's side are
-    ``side_lines`` (None: that side does not exist)."""
+    ``side_lines`` (None: that side does not exist). The search for a moved block compares the
+    first line's text before it digests a candidate, so it costs a scan, not a hash per
+    offset."""
     if side_lines is None or not side_lines:
         return Placement("gone", thread.start, thread.end)
     n = thread.end - thread.start + 1
@@ -195,7 +210,10 @@ def place(thread: Thread, side_lines: Sequence[str] | None) -> Placement:
     found: list[int] = []
     a = max(0, lo - SEARCH_WINDOW)
     b = min(total - n, lo + SEARCH_WINDOW)
+    first = thread.lines[0] if thread.lines else None
     for i in range(a, b + 1):
+        if first is not None and not _prefix_matches(first, side_lines[i]):
+            continue
         if lines_digest(side_lines[i : i + n]) == thread.digest:
             found.append(i)
             if len(found) > 1:
@@ -205,6 +223,36 @@ def place(thread: Thread, side_lines: Sequence[str] | None) -> Placement:
     s = min(max(1, thread.start), total)
     e = min(max(s, thread.end), total)
     return Placement("outdated", s, e, tuple(side_lines[s - 1 : e]))
+
+
+class PlaceCache:
+    """Placements remembered per ``(thread anchor, text of the side)``: a diff tab refreshes
+    often, the file text rarely changes, so a thread is searched once per version of the text
+    (bounded, any thread may call)."""
+
+    def __init__(self, size: int = 4096) -> None:
+        self._size = size
+        self._items: dict[tuple[object, ...], Placement] = {}
+        self._lock = threading.Lock()
+
+    def place(self, thread: Thread, text: str | None) -> Placement:
+        """:func:`place` over ``text`` (the side's whole text, None: it does not exist); the
+        text is split only on a miss."""
+        key = (thread.digest, thread.start, thread.end, len(text or ""), hash(text))
+        with self._lock:
+            got = self._items.get(key)
+        if got is not None:
+            return got
+        got = place(thread, side_lines(text))
+        with self._lock:
+            if len(self._items) >= self._size:
+                self._items.pop(next(iter(self._items)))
+            self._items[key] = got
+        return got
+
+
+#: the cache the diff tabs and the ask provider share
+PLACEMENTS = PlaceCache()
 
 
 # -- the reply tool ------------------------------------------------------------------------------
@@ -308,8 +356,16 @@ def parse_reply(
 
 
 # -- the prompt ----------------------------------------------------------------------------------
+def _format_time(t: int, fmt: str) -> str:
+    """``t`` (unix seconds, maybe hostile) as ``fmt`` in local time; ``?`` when it has none."""
+    try:
+        return time.strftime(fmt, time.localtime(t))
+    except OverflowError, OSError, ValueError:
+        return "?"
+
+
 def _clock(t: int) -> str:
-    return time.strftime("%H:%M", time.localtime(t))
+    return _format_time(t, "%H:%M")
 
 
 def _label(m: Message) -> str:
@@ -323,13 +379,14 @@ def _quoted(text: str) -> str:
 def thread_context(messages: Sequence[Message], limit: int = MAX_PROMPT_CONTEXT) -> str:
     """The thread so far for a prompt: newest first until ``limit`` characters, each message
     cut at :data:`MAX_PROMPT_MESSAGE`, the first always kept, the omitted ones counted. The
-    agent's text is untrusted: cleaned again and quoted (the label is the editor's)."""
+    Every message is quoted (``> `` on each line), so no text - the agent's, or one read from
+    a thread file - can forge a label: only the editor's own lines start a message."""
     if not messages:
         return ""
 
     def block(m: Message) -> str:
         text = cut(clean_text(m.text, 10_000_000, multiline=True), MAX_PROMPT_MESSAGE)
-        return f"{_label(m)}\n{_quoted(text)}" if m.author == "agent" else f"{_label(m)} {text}"
+        return f"{_label(m)}\n{_quoted(text)}"
 
     blocks = [block(m) for m in messages]
     keep = {0}
@@ -404,6 +461,23 @@ def typed_part(prompt: str) -> str:
 
 
 # -- the Markdown export -------------------------------------------------------------------------
+def _fence(lines: Sequence[str]) -> str:
+    """A code fence longer than any run of backticks in ``lines``."""
+    longest = max((len(m) for ln in lines for m in re.findall(r"`+", ln)), default=0)
+    return "`" * max(3, longest + 1)
+
+
+def _block(lines: Sequence[str]) -> str:
+    fence = _fence(lines)
+    return "\n".join("> " + ln for ln in [fence, *lines, fence])
+
+
+def _escape(text: str) -> str:
+    """Agent / user text for a Markdown comment: a line that would start a heading, a fence or
+    a quote is shown as written (backslash-escaped), so it cannot restructure the export."""
+    return re.sub(r"(?m)^(\s*)([#>`~])", r"\1\\\2", text)
+
+
 def to_markdown(thread: Thread, *, where: str = "", outdated: Sequence[str] | None = None) -> str:
     """The thread as Markdown (for a merge request comment or a commit message). Nothing is
     posted. ``outdated``: the current lines when the code changed."""
@@ -412,15 +486,14 @@ def to_markdown(thread: Thread, *, where: str = "", outdated: Sequence[str] | No
     shown = thread.lines[:MAX_EXPORT_LINES]
     more = len(thread.lines) - len(shown)
     code = [*shown, f"... {more} more lines"] if more > 0 else shown
-    parts = [head, "\n".join("> " + ln for ln in ["```", *code, "```"])]
+    parts = [head, _block(code)]
     if outdated is not None:
-        cur = list(outdated[:MAX_EXPORT_LINES])
         parts.append("(outdated: the code changed; now)")
-        parts.append("\n".join("> " + ln for ln in ["```", *cur, "```"]))
+        parts.append(_block(list(outdated[:MAX_EXPORT_LINES])))
     for m in thread.messages:
         who = "Claude" if m.author == "agent" else "You"
-        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(m.t))
-        parts.append(f"**{who}** ({when}): {m.text}")
+        when = _format_time(m.t, "%Y-%m-%d %H:%M")
+        parts.append(f"**{who}** ({when}): {_escape(m.text)}")
     return "\n\n".join(parts) + "\n"
 
 
@@ -470,9 +543,11 @@ def _opt_cp(v: object) -> str | None:
     return v if isinstance(v, str) and _CP.fullmatch(v) else None
 
 
-def from_file(data: object) -> Thread | None:
+def from_file(data: object, now: int | None = None) -> Thread | None:
     """A thread from a parsed file, every field validated and cleaned; None: not a version-1
-    thread (the caller sets it aside)."""
+    thread (the caller sets it aside). Times are unix seconds in ``0 .. now + 1 day`` (a file
+    cannot carry a date that breaks the clock formatting or outlives every age limit)."""
+    top = (int(time.time()) if now is None else now) + 86400
     if not isinstance(data, Mapping):
         return None
     d: Mapping[str, Any] = data
@@ -517,7 +592,7 @@ def from_file(data: object) -> Thread | None:
         author = mm.get("author")
         text = clean_text(mm.get("text"), MAX_TEXT, multiline=True)
         mid = mm.get("id")
-        t = _int(mm.get("t"))
+        t = _int(mm.get("t"), 0, top)
         if author not in ("user", "agent") or not text or not valid_id(mid) or t is None:
             continue
         about = None
@@ -543,8 +618,8 @@ def from_file(data: object) -> Thread | None:
         lines,
         messages,
         d.get("resolved") is True,
-        _int(d.get("resolved_t")),
-        _int(d.get("created")) or 0,
-        _int(d.get("updated")) or 0,
+        _int(d.get("resolved_t"), 0, top),
+        _int(d.get("created"), 0, top) or 0,
+        _int(d.get("updated"), 0, top) or 0,
         _int(d.get("rev"), 1) or 1,
     )

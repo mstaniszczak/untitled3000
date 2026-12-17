@@ -115,10 +115,10 @@ manifest still loads in an older editor.
 | `web` | no | options of your [web views](#web-views-api-120) (API 1.2.0): `{"wasm": true}` lets your pages compile WebAssembly (adds `'wasm-unsafe-eval'` to their CSP; default `false`) |
 | `permissions` | no | `["settings.write_any"]` (API 1.6.0): what your plugin asks the user for beyond its own things — see [Permissions](#permissions-api-160). An unknown name, a non-string or a duplicate refuses the manifest |
 | `backends` | no | `{"<name>": {"module": "backend.server", "envs": ["plugin", "project"]}}` — modules that run as [plugin backends](plugin-backends.md) in their own Python process (API 1.2.0); `envs` default `["plugin"]`. Their package is skipped by the import check below |
-| `contributes.commands` | no | `[{id, title, description, kind, when}]` — `kind` = `window` (default) / `text` / `application`; no `title` = hidden from the palette |
+| `contributes.commands` | no | `[{id, title, description, kind, when, aliases}]` — `kind` = `window` (default) / `text` / `application`; no `title` = hidden from the palette. `aliases` (API 1.8.0): ids of editor commands this one replaces — key bindings, menu entries and `commands.execute` of such an id run it while the editor has no command of that id ([details](language-packs.md#settings-and-commands-of-a-pack)) |
 | `contributes.keymap` | no | `[{keys, command, args, when}]` — same format as the user keymap ([Key bindings](../user/keybindings.md)); the user's keymap wins |
-| `contributes.settings` | no | `{key: {default, description, scope}}` — defaults of `<name>.<key>`; the user overrides them in settings.jsonc (`"hello": {"greeting": "Hi"}`). `scope` (API 1.4.0): `"project"` (default) or `"machine"` — a setting that names a program, its arguments or environment, or an interpreter must be `"machine"`: a project folder's `project.json` can set it only when the folder is trusted ([Running programs from a plugin](#running-programs-from-a-plugin-api-140)); any other value refuses the manifest. A key cannot also be the group of another (`a` and `a.b`): the manifest is refused |
-| `contributes.menu` | no | `[{menu, command, args, caption}]` — appended (after a separator) to the top-level menu with that caption (`"Edit"`, `"View"` …); an unknown caption makes a new menu before Preferences and Help (they always close the menu bar) |
+| `contributes.settings` | no | `{key: {default, description, scope}}` — defaults of `<name>.<key>`; the user overrides them in settings.jsonc (`"hello": {"greeting": "Hi"}`). `scope` (API 1.4.0): `"project"` (default) or `"machine"` — a setting that names a program, its arguments or environment, or an interpreter must be `"machine"`: a project folder's `project.json` can set it only when the folder is trusted ([Running programs from a plugin](#running-programs-from-a-plugin-api-140)); any other value refuses the manifest. A key cannot also be the group of another (`a` and `a.b`): the manifest is refused. `aliases` (API 1.8.0): retired editor keys read as this setting in every settings layer ([details](language-packs.md#settings-and-commands-of-a-pack)) |
+| `contributes.menu` | no | `[{menu, command, args, caption, after, before}]` — appended (after a separator) to the top-level menu with that caption (`"Edit"`, `"View"` …); an unknown caption makes a new menu before Preferences and Help (they always close the menu bar). `after` / `before` (API 1.8.0): a command id whose entry is in that menu or a submenu of it — the entry goes right next to it, without a separator (appended as usual when there is no such entry) |
 | `contributes.panes` | no | `[{id, title, entry, placement}]` — [web panes](#web-views-api-120) known before your code runs (API 1.2.0): a *View* menu entry each, `plugins.toggle_pane` starts your plugin; `entry` default `"web/index.html"`, `placement` `"right"` (default) / `"left"` / `"bottom"` |
 | `contributes.tree_views` | no | `[{id, title, placement}]` — [tree views](#tree-views-api-130) known before your code runs (API 1.3.0), like declared panes; `placement` `"left"` (default) / `"right"` / `"bottom"`; an id is a pane's or a tree view's, not both |
 | `contributes.menus` | no | `{"tree/<plugin>.<view id>": [{command, caption, args, when, group}]}` — the context menu of a [tree view](#tree-views-api-130)'s items (API 1.3.0); other menu names are warnings (ignored) |
@@ -192,7 +192,14 @@ placement="side", mode="toggle", factory, debounce_ms=300) -> PreviewProvider` (
 (1.3.0, [file watching](#file-watching-api-130)), `debug -> Debug` (1.3.0,
 [debug sessions](#debug-sessions-api-130)),
 `tree_view(view_id, *, title=None, provider, placement=None, show_filter=False) -> TreeView`
-(1.3.0, [tree views](#tree-views-api-130)).
+(1.3.0, [tree views](#tree-views-api-130)),
+`lsp -> Lsp` (1.8.0: requests to the language servers of a view's file —
+`servers(view)`, `request(view, method, params=None, *, server=None, position=None,
+timeout=None) -> Pending[LspResponse]`, failures `LspError`; see
+[language server requests](language-packs.md#language-server-requests-ctxlsp)).
+Language packs' Python hooks get `ServerStart` / `ServerLaunch`, `AdapterStart` /
+`AdapterLaunch`, `TemplatesQuery` / `Templates` and raise `HookError` (1.8.0,
+[Python hooks](language-packs.md#python-hooks)).
 
 **`CommandContext`** (first argument of a command) — `window: Window | None`,
 `view: View | None` (always set for `kind="text"`), `source` (`"palette"`, `"key"`,

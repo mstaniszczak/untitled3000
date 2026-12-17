@@ -327,6 +327,7 @@ process belongs to the session and is stopped with it.
 | `default_arguments` | no | `{"launch": {…}, "attach": {…}}`: arguments sent when the configuration does not set that key (default path mappings go here, in the adapter's own format: `{"attach": {"pathMappings": {"/var/www/html": "${workspaceFolder}"}}}`) |
 | `install_hint` | no | shown when the adapter program is not found (one line, at most 200 characters, like every `install_hint`) |
 | `project_markers` | no | file names or globs **relative to the project** (`["CMakeLists.txt", "meson.build", "src/*.cpp"]`): when the project has one of them, the templates are offered whatever the active tab is (see Templates below). At most 32, each at most 128 characters, `/` separated, no `..`, no absolute paths; `*` / `?` match within one folder only. Checked with a bounded number of `stat` / `iterdir` calls, never on the GUI thread |
+| `starter_file` | no | a JSONC file of the pack (relative path, at most 64 KB, UTF-8) with the configurations a **new** `launch.json` gets instead of the templates — comments and commented examples kept as written; `${value:NAME}` is filled by the [`templates` hook](#the-templates-hook) |
 | `hooks` | no | Python functions of the pack called when the adapter starts and when its templates are offered: [Python hooks](#python-hooks) |
 
 **What the editor sends** for a configuration of a pack's type — the VS Code model, no
@@ -352,8 +353,30 @@ defaults to the debugger's; `request` to `launch`). They are offered:
   its `project_markers` (after the built-in Python ones);
 - in the new file **Debug: Open launch.json** creates, under the same condition.
 
-The `default` of an input can be computed for the project by the debugger's
-[`templates` hook](#the-templates-hook) (e.g. the program the project most likely builds).
+The debugger's [`templates` hook](#the-templates-hook) can compute them for the project:
+configurations with concrete strings (e.g. the program the project most likely builds), the
+inputs' defaults, and the values a `starter_file` uses.
+
+**Starter file** (`starter_file`): a new `launch.json` gets the file's text (a fragment of
+the `configurations` list: objects separated by commas, comments allowed) as written,
+instead of the templates as plain JSON; `${value:NAME}` in it is the templates hook's value
+`NAME`, escaped for a JSON string (empty without one). The file is read once (re-read when
+it changes); a missing, too large or non-UTF-8 file falls back to the templates.
+
+```jsonc
+// starter.jsonc
+    {
+      "name": "Demo: Launch",
+      "type": "demo-dbg",
+      "request": "launch",
+      "program": "${workspaceFolder}/${value:program}",
+    },
+    // {
+    //   "name": "Demo: attach to a board",
+    //   "type": "demo-dbg",
+    //   "request": "attach",
+    // },
+```
 
 A running session whose pack is disabled or uninstalled is stopped first. **Child
 sessions** (the adapter's `startDebugging` reverse request, used e.g. by js-debug for Node
@@ -569,10 +592,15 @@ def adapter_start(start: api.AdapterStart) -> api.AdapterLaunch | None:
     args.setdefault("stopOnEntry", start.stop_on_entry)
     return start.launch(arguments=args, env={"DEMO_DEBUG": "1"})
 
-def templates(query: api.TemplatesQuery) -> dict[str, str] | None:
+def templates(query: api.TemplatesQuery) -> api.Templates | None:
     newest = max((query.root / "build").glob("*.exe"), default=None,
                  key=lambda p: p.stat().st_mtime) if query.root else None
-    return {"program": newest.relative_to(query.root).as_posix()} if newest else None
+    if newest is None:
+        return None
+    program = newest.relative_to(query.root).as_posix()
+    return api.Templates(
+        configurations=[{"name": "Demo: Launch", "program": f"${{workspaceFolder}}/{program}"}],
+        inputs={"program": program}, values={"program": program})
 ```
 
 ### Declaring hooks
@@ -585,7 +613,7 @@ dotted `pkg.mod` allowed).
 |---|---|---|---|
 | `lsp_servers[]` | `start` | before the server process starts (every start: the first, after a crash, after a settings or trust change) | [`ServerStart`](#the-server-start-hook) → `ServerLaunch` or `None` |
 | `debuggers[]` | `start` | before the adapter process starts (every debug start, restarts too) | [`AdapterStart`](#the-adapter-start-hook) → `AdapterLaunch` or `None` |
-| `debuggers[]` | `templates` | when the debugger's templates are offered (picker without `launch.json`, a new `launch.json`) | [`TemplatesQuery`](#the-templates-hook) → `{input id: default}` or `None` |
+| `debuggers[]` | `templates` | when the debugger's templates are offered (picker without `launch.json`, a new `launch.json`) | [`TemplatesQuery`](#the-templates-hook) → `Templates` or `None` |
 
 Manifest rules: a `hooks` value that is not `"module:function"`, or `hooks` in a pack
 without `entry`, refuse the manifest (*`lsp_servers[0]: "hooks" needs the pack's code: add
@@ -748,9 +776,19 @@ offered — the active tab's language matches or a `project_markers` file exists
 `TemplatesQuery`: `type`, `plugin`, `plugin_dir`, `os`, `pack_settings`, `root` (`None`
 without a project), `language` (the active tab's, `None` without a tab), `trusted` (the
 folder's actual trust), `inputs` (`Mapping[str, str]`: each input's `default` from the
-manifest). It returns `{input id: default}` for the inputs it fills (unknown ids are a
-warning in the Plugins log), or `None`. The values are the defaults shown when the input is
-asked, and written into a new `launch.json`'s `inputs`.
+manifest). It returns `None` (the manifest's templates as they are) or
+`api.Templates(configurations=None, inputs={}, values={})`:
+
+- `configurations`: a list of configurations (objects, `name` required; `type` / `request`
+  default as in `launch_templates`) **replacing** the manifest's templates — concrete
+  strings are fine (a guessed program path instead of `${input:program}`); `None` keeps the
+  manifest's;
+- `inputs`: `{input id: default}` — the defaults shown when the input is asked and written
+  into a new `launch.json`'s `inputs` (unknown ids are a warning in the Plugins log);
+- `values`: `{name: string}` for `${value:NAME}` in the `starter_file`.
+
+The hook has 2 s; a failure or time-out is logged and the manifest's templates are offered
+(fail open: nothing runs from them). It is never called on the GUI thread.
 
 ## Language server requests (`ctx.lsp`)
 
@@ -798,6 +836,12 @@ def switch(c: api.CommandContext) -> None:
   the file is not open in a server (a tab without a file), the view was closed, a time-out
   (`code` `None`).
 
+A plugin's request goes through **the same queue** as the editor's own requests to that
+server — including a server the editor ships (not a pack's): the editor's ordering, the
+document sync before it, the time-out and the cancellation on close apply alike, so a slow
+plugin request delays nothing else but cannot jump the queue either. Plugins are trusted
+code, so any method other than the refused ones above may be sent.
+
 Servers → plugin requests and notifications (a server's own notifications such as
 progress of its indexing) are not part of 1.8.0.
 
@@ -824,11 +868,11 @@ through **aliases**:
 - Scope: the stricter one — when either the pack's key is `"machine"` or the alias was an
   editor machine setting, a project's value of the alias applies only in a trusted folder.
   The editor keeps its retired machine keys in its machine list for this.
-- **Settings Problems** shows a used alias as a note with a fix: *"`lsp.clangd.path` is now
+- **Settings Problems** shows a used alias as a note naming the new key: *"`lsp.clangd.path` is now
   `cpp.clangd.path` (plugin cpp)"*. While no enabled pack claims an old key, it is reported
-  like any unknown key — with the hint which pack would read it, when the editor knows it.
-- Two packs claiming one alias: the first in pack order wins (a conflict note like other
-  conflicts).
+  like any unknown key.
+- Two packs claiming one alias: the first in pack order wins (a warning in the Plugins log
+  of the other one).
 
 **Commands** of a pack are ordinary plugin commands (`contributes.commands` +
 `@api.command`); a command that replaces one the editor removed keeps the user's key
@@ -843,6 +887,16 @@ An alias is used only while the editor has no command of that id; the palette sh
 pack's command, a key binding or menu entry naming the old id runs it, `commands.execute`
 of the old id too. First in pack order wins.
 
+**Menu entries** of a pack (`contributes.menu`) can sit where the editor's own entry for
+the language is today: `after` / `before` name a command whose entry is in that menu or
+one of its submenus; the pack's entry goes right next to it, without a separator (a menu
+without that entry gets it appended after a separator, as without `after`):
+
+```jsonc
+"menu": [{"menu": "Code", "command": "cpp.switch_header_source",
+          "after": "lsp.switch_header_source"}]
+```
+
 **Server and debugger names stay as they were**: a pack that names its server `clangd` and
 its debugger types `lldb-dap` / `gdb` keeps the users' `lsp.servers.clangd` entries and
 `launch.json` files working without any alias; per-syntax settings follow the language id
@@ -855,7 +909,7 @@ its debugger types `lldb-dap` / `gdb` keeps the users' `lsp.servers.clangd` entr
 - `${config:…}` (settings) in adapter arguments;
 - child debug sessions (`startDebugging`), see [debuggers](#contributesdebuggers);
 - hooks of formatters; a server's requests and notifications to a plugin;
-- comments in launch templates (a new `launch.json` gets the templates as plain JSON).
+- comments in `launch_templates` (use a `starter_file` for a commented `launch.json`).
 
 ## Reserved for later
 
@@ -901,7 +955,8 @@ warning:
   `services/dap/adapters.py` (`AdapterServer`: a spawned TCP adapter; `get_adapter` /
   `known_types` include the packs'), `services/dap/client.py` + `services/rpc/transport.py`
   (`spawn_server`: stderr drained, connect only while the process lives). The breakpoint
-  margin asks `pack_debuggers_for(syntax)` (`ui/debug/bridge.py`).
+  margin asks `pack_debuggers_for(syntax)` (`ui/debug/views.py`); `offered_debuggers` /
+  `has_marker` (`project_markers`) and the starter file cache are in `core/launch.py`.
 - **Hooks** — the types in `api/packs.py` (`ServerStart`, `ServerLaunch`, `AdapterStart`,
   `AdapterLaunch`, `TemplatesQuery`, `HookError`) and `api/lsp.py` (`Lsp`, `LspResponse`,
   `LspError`), standard library only; `core/pack_hooks.py` (wx-free: the resolved hooks per

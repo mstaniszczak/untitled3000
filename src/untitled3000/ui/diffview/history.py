@@ -94,11 +94,12 @@ class HistoryVersion:
     async def load(self, *, encoding: str | None, fallback: str) -> Loaded:
         old, new = await self._texts(fallback)
         facts = {"path": self.path, "oldPath": None, "status": "M", "binary": False}
+        info = self.entry.encoding_info
         return Loaded(
             old,
             new,
             None,
-            "utf-8",
+            str((info or {}).get("encoding") or "utf-8"),  # as ``decode_version``
             facts,
             caps(openInEditor=new is not None, restore=True),
             computed=True,

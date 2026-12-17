@@ -144,6 +144,12 @@ class AgentDiff:
     def worktree_path(self) -> Path | None:
         return self.file
 
+    @property
+    def checkpoint_id(self) -> str | None:
+        """The checkpoint this diff starts at; None for a turn (``until``): its new side is
+        not "now" (``DiffFacts.checkpoint``)."""
+        return self.checkpoint.id if self.until is None else None
+
     # -- texts ------------------------------------------------------------------------------
     async def _current(self) -> tuple[bytes | None, str | None]:
         """``(bytes now, buffer text)``: the open tab's text encoded, else the disk."""
@@ -225,7 +231,7 @@ class AgentDiff:
         return old, new, fmt, change
 
     async def load(self, *, encoding: str | None, fallback: str) -> Loaded:
-        old, new, _fmt, change = await self._texts()
+        old, new, fmt, change = await self._texts()
         exact = change is not None and (change.pre_image.exists is False or old is not None)
         status = STATUS.get(change.kind, "M") if change is not None else "M"
         facts: dict[str, Any] = {
@@ -245,7 +251,7 @@ class AgentDiff:
             old,
             new,
             None,
-            "utf-8",
+            fmt.encoding,
             facts,
             caps(
                 openInEditor=new is not None,

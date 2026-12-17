@@ -222,6 +222,104 @@ each class is counted ("N more"); files whose content before the change is unkno
 or very large are counted as not analysed. `"review.default_grouping": "risk"` starts the
 list that way.
 
+## Complexity
+
+When a change makes a **Python function clearly more complex**, the first hunk that touches
+it gets a badge such as **`parse: 6 → 14`**; the tooltip lists every function of that hunk
+(the badge shows the worst).
+
+The number is the *cyclomatic complexity* of the function: 1, plus 1 for each `if` / `elif`,
+`for`, `while`, `except` handler, conditional expression (`a if c else b`), extra operand of
+`and` / `or`, `for` clause and `if` of a comprehension, and `case` of a `match`. A nested
+function counts on its own, not in the function around it; a method is `Class.method`.
+
+- A function that already existed is labelled when its complexity rose by at least
+  `"review.complexity_min_increase"` (default `3`). A fall is never shown.
+- A function that is *new* in the diff is labelled (`name: new → 12`) when its complexity is
+  at least `"review.complexity_warn"` (default `10`; `0` = never for new functions).
+- `"review.complexity_min_increase": 0` switches the whole feature off.
+
+**This is a heuristic.** Functions are matched by their name (with the class or function
+around them), so a **renamed or moved function counts as new**. Several definitions of one
+name (`@overload`, a property's getter and setter) are matched in order when both sides have
+the same number of them; when the number changed, that name is left out (which one is new is
+a guess), unless the name is new altogether (the most complex one is shown as new). The badge sits on the first hunk that really *changes a line* of the function (context
+lines do not count; a change inside a nested function belongs to that function). Only Python files are looked at, and nothing is
+shown for a file that does not parse or is very large (over 120 000 characters). A badge
+never folds or hides a hunk.
+
+## Test coverage of the changed lines
+
+When your project has a **coverage report**, the diff shows which of the **changed lines no
+test ran**: a solid strip at the left edge of the line, and a badge on the hunk, such as
+**`3 of 12 changed lines not covered`**. Lines the report does not list (comments, blank
+lines, the continuation of a long statement) are not counted; a hunk whose changed lines all
+ran has no badge. A Python file that is not in the report at all gets the badge **`not in the
+coverage data`** on its first hunk, for example a new file that no test imports.
+
+**Making the report.** Untitled 3000 reads what coverage.py writes, nothing else:
+
+```
+python -m coverage run -m pytest
+python -m coverage json          # coverage.json  (or: python -m coverage xml  ->  coverage.xml)
+```
+
+Leave `coverage.json` or `coverage.xml` in the project folder, or name the file with the
+setting `"review.coverage_file"` (relative to the project; empty = look in the project folder
+and in `.untitled/local/coverage/`, and use the newest). The setting is a *machine* setting: a
+folder's own project settings can set it only when you trust the folder. A report made inside
+Docker works too — the paths in it (`/app/shop/cart.py`) are only compared with your file's
+path, never opened; run the tests there with the project mounted and the report written to the
+project folder:
+
+```
+docker compose run --rm app sh -c "python -m coverage run -m pytest && python -m coverage json"
+```
+
+**When the data may be old.** If you saved the file *after* the tests started, the marks turn
+dashed and the badge says **`... not covered, data older than file`**: the line numbers may no
+longer fit. Run the tests again. The start of the tests is taken from the `run.json` the editor's own
+test run writes, else from the report's own time (when it has a time zone), else from its file
+time.
+
+**When nothing is shown.** The diff must show the file as it is on disk now (not a commit, a
+staged version, an earlier turn of the agent or a tab with unsaved changes). A report in the
+project folder or in `.untitled/local/coverage/` that is a link or junction (or behind a linked
+folder) is not used; a report you name in `"review.coverage_file"` may be a link, it is your own
+choice. A report larger than 20 MB, broken, or one that cannot be told apart for this file (two
+files it lists could both be it) is ignored; so is a path in it that nothing else vouches for
+(a lone `cart.py` could be any `cart.py`). The badge `not in the coverage data` appears only
+for a Python file that is not a test and sits beside files the report does cover (in the same
+top-level folder of the project, for a file in the project folder: beside other files there).
+The time of a `coverage.json` written without a time zone is not trusted (a container may use
+another clock): the report's file time is used instead.
+
+**Updating.** A new report in the project folder updates the open diffs when the editor sees
+the file change (it does not for a file your `.gitignore` hides, or on a network share or in
+WSL: the next refresh of the diff reads it). A report you name outside every project is watched;
+a report written by the editor's own run updates them at once.
+
+## Diagnostics on the changed lines
+
+A diff tab marks the errors (red), warnings and information the editor already knows - from the
+language servers, the settings problems and plugins - on the **added lines** they cover; the
+tooltip has the message, the source and the code. A label on the hunk counts them (`2 errors,
+1 warning`).
+
+- In an **agent change** (checkpoint against the current text) only the *new* problems are
+  counted (`2 new errors`): one the file already had at the checkpoint (same source, code and
+  message) is "was there before" - still marked, not counted. If the editor has no record of the
+  checkpoint, or the file was not checked then (it was not open, or a server was still working
+  on it), nothing is claimed and all are counted.
+- Shown only when the diff displays the file as it is now: an old commit, staged text or most
+  past turns of the agent show nothing (a turn whose result is still the current text does show
+  the marks, without "new").
+- The marks are as fresh as the servers' last answer: just after a file changes on disk (an agent
+  edited it, above all one that is not open) they can sit on the old lines for a moment.
+- A file nobody has checked gets a quiet label `diagnostics: not checked` on its first hunk;
+  open the file in a tab to get its problems. The editor never starts a language server for this.
+- `"review.diagnostics": false` switches it off.
+
 ## Ask the agent about a hunk
 
 Every hunk of a diff tab has an **Ask the agent** button on its header (and the command
@@ -287,3 +385,72 @@ both tools.
 To switch it off set `"review.agent_guide": false` (the endpoint stops answering at once;
 Claude Code terminals started afterwards get no flags). `review.enabled: false` switches
 it off too.
+
+## Run the tests with coverage
+
+*Review: Run Tests with Coverage* runs the project's tests under
+[coverage.py](https://coverage.readthedocs.io) and keeps the report for the diff tabs (the marks
+that use it come with them). It runs `python -m coverage run -m pytest`, then `coverage json`, in
+the project's folder.
+
+- **Which Python.** The project's own, the one the debugger would use: `"python"` in
+  `.untitled/project.json`, else the project's `.venv` / `venv`, else `python` on `PATH`. Never
+  the Python that ships with the editor, and never the editor's own (also not when `python` on
+  `PATH` happens to be the editor's environment). A project inside WSL runs
+  in its distribution. A project whose Python lives in a Docker container runs there: see
+  *Tests in a Docker project* below.
+- **Nothing is installed.** If coverage or pytest is missing in that Python, the Debug Console and
+  the status bar say so and show how to add them (`<python> -m pip install coverage pytest`, or
+  `uv add --dev coverage pytest`); you do it, in your own environment.
+- **It runs what is saved on disk.** Unsaved changes in open tabs are not part of the run: save
+  first.
+- **Output** streams into the Debug Console; the status bar shows the start, the result and a
+  *Coverage: running* field (click it to cancel). The run refuses to start while a debug session
+  runs (the console belongs to it), when one runs already in this project, and in a folder that is
+  not trusted (the editor asks, as it does for debugging). It never starts by itself.
+- **The report** is made when the tests ran, also when some of them fail (exit code 0 or 1); not
+  when pytest could not start, was interrupted (for example by collection errors), collected
+  nothing, or the run was cancelled, nor when another test command ends with a code other than 0
+  or 1. It goes to `.untitled/local/coverage/` (`coverage.json`, the data file
+  `.coverage` and `run.json` with the moment the tests started); a new report replaces the old
+  one (the report first, then `run.json`: if that second step fails the marks may look older than
+  they are, and the console says so), and a failed or cancelled run leaves the old one. A project that configures
+  coverage's parallel mode is combined first.
+- **Cancel** (*Review: Cancel Coverage Run*, or the status field) kills the whole process tree.
+  So does closing the window or switching the window to another project (in WSL as well).
+- **Tests in a Docker project.** When the project's Python is in a container (the rule of the
+  Python choice above: no `"python"` in project.json and no `.venv`, but a compose file or
+  `"docker": {"service"}`), the tests run in the container. The service and the way are those of
+  *Docker: Run Tests in Container*: the project's `"docker": {"service"}` (else the only or first
+  running service), and `docker.run_mode` (`auto`: `docker exec` into the running container, else
+  a new container that is removed afterwards - without its dependencies: start those yourself in
+  the Docker pane). The command is the project's `"docker": {"test_command"}` (else the setting
+  `docker.test_command`) and must be `pytest ...`, `python -m pytest ...` or `python <script> ...`
+  (`python manage.py test`); it runs as `python -m coverage run ...`. `make`, `tox`, `uv run` or a
+  shell line cannot be run under coverage: the message says so. `review.coverage_command` is added
+  to a pytest command only. The project must be bind-mounted (`volumes: - .:/app`, not read-only):
+  the report is written to `.untitled/local/coverage/` through the mount, with file names relative
+  to the project. Coverage and pytest must be in the image: nothing is installed or started for
+  you (only an image that was never built or pulled is made by Compose first, which takes a while). Cancel ends the tests *inside* the container (a new container is removed), also when
+  you close the window (the editor waits for that at most 2 seconds; a slower Docker may leave
+  them running). Docker inside a WSL distribution works too.
+- **`review.coverage_command`** - extra arguments for pytest, a list with one string per argument
+  (`["-x", "tests/unit"]`), `[]` by default. A list rather than a command line: nothing is split
+  or quoted, so it means the same on Windows, Linux and inside WSL. A machine setting: a project's
+  own `project.json` can set it only in a trusted folder.
+- **`review.coverage_test_command`** - what runs the tests on this machine and in WSL, `"pytest"`
+  by default. The same forms as the Docker test command (POSIX quoting): `pytest ...`,
+  `python -m pytest ...`, `python <script> ...` or `python -m <module> ...`. For a Django project
+  that is not pytest:
+
+  ```jsonc
+  "review.coverage_test_command": "python manage.py test"
+  ```
+
+  (with pytest-django, the default `pytest` works too). `python` in it always means the project's
+  own Python the run chose (never another interpreter, whatever path the command names), and
+  only the arguments after it are used. `review.coverage_command` is added to a pytest command
+  only. When the tests are not pytest only coverage must be installed, and the report is made on
+  the same rule (exit code 0 or 1). `make`, `tox`, `uv run` or a shell line are refused with the
+  list of what works, before anything starts. A machine setting like the one above. A Docker
+  project keeps using its own `test_command`.

@@ -377,6 +377,9 @@ def compose_command(
     workdir: str = "",
     mode: ComposeMode = "exec",
     env: Mapping[str, str] | None = None,
+    no_tty: bool = False,
+    name: str = "",
+    no_deps: bool = False,
 ) -> list[str]:
     """The docker arguments of a compose terminal (after the ``docker`` program).
 
@@ -385,10 +388,19 @@ def compose_command(
     container, ``run`` in a new one removed afterwards (``run --rm``: the service is not
     running); ``command`` defaults to :data:`SHELL_FALLBACK`; ``env`` goes into the
     container (``-e NAME=value``); ``workdir`` = ``-w`` (``""`` = the service's
-    ``working_dir``)."""
+    ``working_dir``). For a command that is not a terminal: ``no_tty`` = ``-T`` (output
+    through pipes); ``name`` = ``--name`` and ``no_deps`` = ``--no-deps`` of a ``run`` (a
+    one-off container we can find again; the service's dependencies are not started)."""
     if not service:
         raise ValueError("a compose terminal needs a service")
     out = [*compose_args, "exec"] if mode == "exec" else [*compose_args, "run", "--rm"]
+    if mode == "run":
+        if name:
+            out += ["--name", name]
+        if no_deps:
+            out.append("--no-deps")
+    if no_tty:
+        out.append("-T")
     if workdir:
         out += ["-w", workdir]
     for k, v in (env or {}).items():

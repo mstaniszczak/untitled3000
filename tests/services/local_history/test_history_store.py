@@ -239,7 +239,7 @@ def test_crash_between_blob_and_row_leaves_only_an_orphan(
     assert len(blob_files(st)) == 1  # ... an orphan blob only
     # a young orphan is kept (it may belong to a snapshot in flight), an old one is removed
     assert st.prune(LIM).blobs == 0
-    assert st.prune(LIM, orphan_grace_s=0).blobs == 1
+    assert st.prune(LIM, orphan_grace_s=-1).blobs == 1
     assert blob_files(st) == []
     # and the same content can be snapshotted afterwards
     assert snap(st, root, "a.py", b"data") is not None
@@ -269,7 +269,7 @@ def test_crash_between_row_deletion_and_blob_deletion_never_dangles(
     for e in st.timeline(root / "a.py"):
         assert st.read(st.row_id(e.id) or 0) is not None
     assert len(blob_files(st)) == 3
-    st.prune(LIM, orphan_grace_s=0)
+    st.prune(LIM, orphan_grace_s=-1)
     assert len(blob_files(st)) == 1
 
 
@@ -280,7 +280,7 @@ def test_prune_removes_stale_temp_files(st: ProjectStore, root: Path) -> None:
     tmp.write_bytes(b"half")
     st.prune(LIM)
     assert tmp.exists()
-    st.prune(LIM, orphan_grace_s=0)
+    st.prune(LIM, orphan_grace_s=-1)
     assert not tmp.exists() and len(blob_files(st)) == 1
 
 

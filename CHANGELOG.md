@@ -8,6 +8,66 @@ minor versions may still change settings, commands and the plugin API.
 
 ## [Unreleased]
 
+### Added
+- **Review assist: coverage of the changed lines.** A diff marks the changed lines that no
+  test ran (a strip in the gutter) and gives each hunk a badge (`3 of 12 changed lines not
+  covered`), from a standard coverage.py report: `coverage json` or Cobertura `coverage.xml`
+  (the project folder, `.untitled/local/coverage/`, or the new setting `review.coverage_file`,
+  machine scope). Data older than the file (saved after the tests started) is shown dashed and
+  says so; a Python file (not a test) missing from a report that covers its neighbours gets
+  `not in the coverage data`. Nothing is shown for a diff that is not the file on disk; the
+  project's own reports are never read through a link.
+- **Run the tests with coverage.** *Review: Run Tests with Coverage* (`review.run_coverage`) runs
+  `python -m coverage run -m pytest` and `coverage json` in the project's own Python (never the
+  editor's or the bundled one; inside WSL for a WSL project; nothing is ever installed - a missing
+  coverage or pytest is explained), streams the output to the Debug Console and keeps the report
+  in `.untitled/local/coverage/` for the diff tabs. Only in a trusted folder, one run per project,
+  not during a debug session. *Review: Cancel Coverage Run* (`review.cancel_coverage`, or click
+  the status field) kills the process tree. New machine-scope setting `review.coverage_command`
+  (extra pytest arguments, a list of strings, default `[]`). In a Docker project the tests run
+  in the container (the service and mode of *Docker: Run Tests in Container*; the project's
+  `test_command` as `python -m coverage run ...`; the project must be bind-mounted), and a cancel
+  ends them inside the container. New machine-scope setting `review.coverage_test_command`
+  (default `"pytest"`) for the tests run on this machine and in WSL: `python manage.py test`,
+  `python -m unittest` and the other forms of the Docker test command work too (the project's own
+  Python always runs them; only coverage must be installed when it is not pytest); anything else
+  is refused with the list of what works.
+- **Review assist: diagnostics on the changed lines.** A diff tab marks the errors, warnings and
+  information the editor already has (language servers, settings problems, plugins) on the added
+  lines they cover, with the message, source and code in the tooltip, and a label per hunk
+  (`2 errors, 1 warning`). In an agent diff "checkpoint <-> current text" only the *new* ones are
+  counted (`2 new errors`; ones the file already had at the checkpoint stay marked). Only when the
+  diff shows the file as it is now; a file nobody checked gets a quiet label on its first hunk;
+  never starts a language server. New setting `review.diagnostics` (default `true`).
+- **Review assist: complexity change.** A diff hunk gets a badge (`parse: 6 → 14`) when it
+  makes a Python function clearly more complex (cyclomatic complexity, counted from the
+  syntax tree of both sides; a heuristic, a renamed function counts as new). New settings
+  `review.complexity_min_increase` (default `3`; `0` switches the badge off) and
+  `review.complexity_warn` (default `10`: also label a new function that complex; `0` = never).
+- **Windows: Untitled 3000 is offered for text and code files.** A new Setup task, *Offer
+  Untitled 3000 for text and code files (Open with, Default apps)*, ticked by default (also
+  when updating), adds the editor to Explorer's *Open with* list and to *Settings -> Apps ->
+  Default apps* for about 55 types (`.py`, `.md`, `.json`, `.txt`, `.toml`, `.cpp` ...). It
+  never makes the editor the default program of anything, and leaves out what Windows runs on
+  a double click (`.bat`, `.cmd`, `.ps1`, `.psm1`, `.psd1`, `.pyw`). Per user, no
+  administrator rights; unticking the task on an update, or uninstalling, removes exactly
+  what it wrote. New command `app.set_default_editor` (*Application: Set as Default
+  Editor...*) opens the Windows page for choosing default apps - on Windows 11 22H2 or later
+  the page of this editor - and says why when the copy is not registered (portable zip, run
+  from source) or the system is not Windows.
+
+### Changed
+- **The macOS package is signed and notarised.** The `.dmg` of a release is signed with an
+  Apple Developer ID certificate (hardened runtime, secure timestamp), notarised by Apple and
+  stapled, so a downloaded copy opens like any other app: the `xattr -dr
+  com.apple.quarantine` step is no longer needed (it stays documented for 0.9.0 and older
+  packages).
+
+### Fixed
+- **`git add -A` while the editor makes `.untitled/local`** could fail with "unable to stat":
+  the folder's `.gitignore` was written through a temporary file. It is now created in place,
+  and one that is a link is left alone instead of being written through.
+
 ## [0.9.0] - 2026-12-11
 
 ### Added

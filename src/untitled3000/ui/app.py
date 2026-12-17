@@ -288,6 +288,10 @@ class Application:
             self.project_config_changed(watched[0])
         for w in list(self.windows):
             w.handle_disk_event(ev)
+        if self._review_providers is not None:
+            from untitled3000.ui.review_assist import coverage_disk_event
+
+            coverage_disk_event(self, ev.path)
         plugins = getattr(self, "plugins", None)
         if plugins is not None:
             plugins.disk_event(ev)  # files the plugins watch (ctx.watch, API 1.3.0)
@@ -686,6 +690,9 @@ class Application:
             log.exception("stopping plugins failed")
         self.forge.shutdown()
         self.git.shutdown()
+        source = getattr(self, "_review_diagnostics", None)
+        if source is not None:
+            source.close()  # its debounce timer
         try:
             self.lsp.shutdown()  # shutdown/exit every server, kill what doesn't stop
         except Exception:

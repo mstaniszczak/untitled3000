@@ -16,7 +16,8 @@ run_file() {
     fi
 }
 failed=()
-for f in tests/ui/test_*.py; do
+# the folders inside tests/ui too (tests/ui/diffview)
+for f in $(find tests/ui -name 'test_*.py' | sort); do
     echo "::group::$f"
     run_file "$f"
     rc=$?

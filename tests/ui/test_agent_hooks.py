@@ -899,3 +899,33 @@ def test_a_closed_terminal_drops_its_write_timer() -> None:
     assert timer.cancelled
     timer.fn()
     assert ("t1", "waiting") not in seen
+
+
+def test_a_checkpoint_is_handed_to_the_diagnostics_before_the_prompt_is_typed(
+    monkeypatch: Any,
+) -> None:
+    from untitled3000.ui import review_assist
+
+    taken: list[tuple[Any, Any]] = []
+    monkeypatch.setattr(
+        review_assist, "checkpoint_taken", lambda _app, cp, root: taken.append((cp, root))
+    )
+    h, _store, term, *_ = _hooks()
+    typed: list[str] = []
+    term.before_prompt("t1", ROOT, "explain", lambda: typed.append("x"))
+    ((cp, root),) = taken
+    assert cp.origin == "prompt" and root == ROOT and typed == ["x"]
+    assert h.known
+
+
+def test_a_failing_diagnostics_record_never_holds_back_the_prompt(monkeypatch: Any) -> None:
+    from untitled3000.ui import review_assist
+
+    def boom(*_a: Any) -> None:
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(review_assist, "checkpoint_taken", boom)
+    _h, _store, term, *_ = _hooks()
+    typed: list[str] = []
+    term.before_prompt("t1", ROOT, "explain", lambda: typed.append("x"))
+    assert typed == ["x"]

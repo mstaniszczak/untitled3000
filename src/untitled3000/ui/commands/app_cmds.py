@@ -271,3 +271,48 @@ def uninstall_shell_command(ctx: CommandContext) -> None:
     on Windows, its folder from your user PATH — nothing else. The launcher of Setup's task
     stays (run Setup again without the task, or uninstall the editor)."""
     _run_shell_command_job(ctx, install=False)
+
+
+@commands.command("app.set_default_editor", title="Application: Set as Default Editor…")
+def set_default_editor(ctx: CommandContext) -> None:
+    """Open the Windows page for choosing default apps (*Settings → Apps → Default apps*), on
+    the page of this editor where Windows 11 22H2 or later has one, so you can pick it for
+    text and code file types (``.py``, ``.md``, ``.json`` …). Needs the installed editor with
+    Setup's task *Offer Untitled 3000 for text and code files* (on by default): the portable
+    zip, a run from source and other systems get a short message saying why. Nothing is
+    changed for you — the choice stays yours."""
+    from untitled3000 import platform
+    from untitled3000.core import file_associations as fa
+    from untitled3000.ui import dialogs
+
+    frame = ctx.window
+    app = ctx.app
+    exe = sys.executable
+
+    def job() -> fa.DefaultAppsAction:
+        windows = platform.IS_WINDOWS
+        action = fa.default_apps_action(
+            windows=windows,
+            registered=windows and platform.default_apps_registered(exe),
+            build=platform.windows_build(),
+        )
+        if action.uri:
+            platform.open_default_apps_settings(action.uri)
+        return action
+
+    def done(fut: Any) -> None:
+        def show() -> None:
+            import logging
+
+            try:
+                action: fa.DefaultAppsAction = fut.result()
+            except Exception as e:
+                logging.getLogger(__name__).exception("default apps settings")
+                dialogs.inform(frame if frame else None, f"Failed: {e}", error=True)
+                return
+            if action.message:
+                dialogs.inform(frame if frame else None, action.message)
+
+        app.dispatcher.post(show)
+
+    app.runtime.run_blocking(job).add_done_callback(done)

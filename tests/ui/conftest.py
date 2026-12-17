@@ -212,6 +212,14 @@ def new_window(app: Any) -> Any:
     return frame
 
 
+class _Tick(wx.Timer):
+    """A repeating timer that does nothing: its expiry is an event, so a blocked
+    ``Dispatch()`` on GTK always returns soon."""
+
+    def Notify(self) -> None:
+        pass
+
+
 def pump(until: Callable[[], bool], timeout: float = 3.0) -> bool:
     """Run the wx event loop until ``until()`` is true (or timeout).
 
@@ -223,6 +231,12 @@ def pump(until: Callable[[], bool], timeout: float = 3.0) -> bool:
     loop = wx.GUIEventLoop()
     previous = wx.EventLoopBase.GetActive()
     wx.EventLoopBase.SetActive(loop)
+    # on GTK Pending() can be true while no event is ready and Dispatch() then waits for the
+    # next one (a CI test hung 10 minutes): a short repeating timer makes sure one arrives
+    # (DispatchTimeout is no option there, see below)
+    tick = _Tick() if sys.platform.startswith("linux") else None
+    if tick is not None:
+        tick.Start(25)
     try:
         while time.monotonic() < deadline:
             # bounded: a WebView2 child keeps the queue non-empty (it posts messages all the
@@ -246,6 +260,8 @@ def pump(until: Callable[[], bool], timeout: float = 3.0) -> bool:
             time.sleep(0.005)
         return until()
     finally:
+        if tick is not None:
+            tick.Stop()
         wx.EventLoopBase.SetActive(previous)
 
 

@@ -361,11 +361,67 @@ html.busy .act {
 }
 .mk {
   flex: none;
+  position: relative;
   width: 14px;
   text-align: center;
   color: var(--dv-muted);
   user-select: none;
   -webkit-user-select: none;
+}
+/* the review assist's marks on single lines (diff.js marksIn): out of the flow, in the gutter.
+   Told apart without colour: a solid / dashed strip, a letter on a chip. */
+.lm {
+  position: absolute;
+  box-sizing: border-box;
+}
+.lm-bar {
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 4px;
+}
+.lm-bar.k-uncovered {
+  background: var(--dv-warning);
+}
+.lm-bar.k-uncovered-stale {
+  width: 3px;
+  background: repeating-linear-gradient(to bottom, var(--dv-muted) 0, var(--dv-muted) 3px, transparent 3px, transparent 6px);
+}
+.lm-sign {
+  top: 3px;
+  bottom: 3px;
+  right: 0;
+  width: 9px;
+  border-radius: 2px;
+  font-family: var(--dv-font);
+  font-size: 9px;
+  font-weight: bold;
+  line-height: calc(var(--row-h) - 6px);
+  text-align: center;
+  color: var(--dv-bg);
+}
+.lm-sign.k-diag-error {
+  background: var(--dv-error);
+}
+.lm-sign.k-diag-error::before {
+  content: "E";
+}
+.lm-sign.k-diag-warning {
+  background: var(--dv-warning);
+}
+.lm-sign.k-diag-warning::before {
+  content: "W";
+}
+.lm-sign.k-diag-info {
+  background: var(--dv-accent);
+}
+.lm-sign.k-diag-info::before {
+  content: "i";
+}
+/* the comment button leaves the letter its place: both can be reached */
+.gp.lm-on .plus {
+  left: 0;
+  width: 8px;
 }
 .code {
   flex: 1 1 auto;

@@ -303,16 +303,13 @@ Requirements:
 
 Download the `…-macos-arm64.dmg` package, then:
 
-1. Open the dmg and drag **Untitled 3000** to **Applications**.
-2. Remove the download quarantine flag (Terminal, one line):
+Open the dmg and drag **Untitled 3000** to **Applications**. The application is signed with a Developer ID and notarised by Apple, so it opens like any other app.
 
-   ```bash
-   xattr -dr com.apple.quarantine "/Applications/Untitled 3000.app"
-   ```
+Packages up to 0.9.0 were only ad-hoc signed and not notarised: macOS refused to open a downloaded copy of them ("is damaged and can't be opened"). For such a package, remove the quarantine flag first (Terminal, one line), and if macOS still blocks it use **System Settings → Privacy & Security → Open Anyway**:
 
-3. If macOS still blocks it: **System Settings → Privacy & Security → Open Anyway**.
-
-Why: the application is ad-hoc signed but not notarised by Apple, so macOS refuses to open a downloaded copy — often with the message that it "is damaged and can't be opened". It is not damaged; step 2 tells macOS you trust this copy.
+```bash
+xattr -dr com.apple.quarantine "/Applications/Untitled 3000.app"
+```
 
 For additional information, updates and removal instructions, see [Installing and updating](docs/user/install.md).
 

@@ -341,6 +341,11 @@ class DiagnosticStore:
         e = self._entries.get(self._key(uri))
         return sorted(e.by_server) if e else []
 
+    def snapshot(self) -> dict[str, tuple[Diagnostic, ...]]:
+        """Every file's merged diagnostics by the store's key of its URI: references to the
+        immutable tuples (O(files); a later change replaces a file's tuple, never edits it)."""
+        return {k: e.merged for k, e in self._entries.items()}
+
     def uris(self) -> list[str]:
         """URIs with diagnostics, sorted by display path (case-insensitive)."""
         return [e.uri for e in self._sorted_entries()]

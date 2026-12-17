@@ -20,7 +20,7 @@ User guide: [review-assist](../user/review-assist.md). The diff view itself:
 
 | Module | Thread | What |
 |---|---|---|
-| `core/review/annotations.py` | any | The model: `HunkAnnotation` (+ `Badge`, `Note`, `HunkAction`), the facts a provider gets (`DiffFacts`, `HunkFacts`, `facts_of`), cleaning / caps (`clean_text`, `clean`), the merge (`combine`, `merge`), the wire form (`MergedHunk.wire`, `wire`). Pure, no wx. |
+| `core/review/annotations.py` | any | The model: `HunkAnnotation` (+ `Badge`, `Note`, `HunkAction`, `LineMark`), the facts a provider gets (`DiffFacts`, `HunkFacts`, `facts_of`), cleaning / caps (`clean_text`, `clean`), the merge (`combine`, `merge`), the wire form (`MergedHunk.wire`, `wire`). Pure, no wx. |
 | `services/review/providers.py` | GUI (registry) / loop (runs) | `AnnotationProvider` / `ActionProvider` protocols, `ProviderRegistry`, `run_provider` / `run_action` (timeouts, a failing provider isolated, cancellation passed through). No wx. |
 | `ui/diffview/annotations.py` | GUI | `AnnotationChannel`: one per diff tab, hangs on its `DiffController`: starts a run per document, merges, sends; routes `hunkAction`. No wx (tests drive it with a fake page / host). |
 | `ui/review_assist.py` | GUI | `install_providers(app, registry)`: where the built-in providers register. |
@@ -41,6 +41,7 @@ class HunkAnnotation:
     notes: tuple[Note, ...] = ()       # Note(text, author="agent", outdated=False)
     reviewed: bool | None = None       # None = no state
     actions: tuple[HunkAction, ...] = ()  # HunkAction(id, label, tooltip="")
+    marks: tuple[LineMark, ...] = ()   # LineMark(side, first, last, kind, tooltip="")
 ```
 
 - `Badge.kind`, `HunkAction.id`, `Note.author` and provider ids are **tokens**
@@ -64,6 +65,30 @@ class HunkAnnotation:
   4000, an action's status / error text 200 (`MAX_STATUS`); per hunk 6 badges, 20 notes,
   4 actions; note text in one diff 200 000 characters (more is dropped). The page escapes
   every text again — it never becomes HTML.
+- **Badges** are one per provider and hunk (put details into the tooltip): the semantic diff,
+  the risk triage, complexity, coverage and diagnostics make five of the six.
+
+**Line marks.** `LineMark(side, first, last, kind, tooltip="")` marks the lines `first` ..
+`last` (1-based, both included, numbered like `HunkFacts`) of the `old` or `new` side of the
+annotation's hunk. Use one range for a block of lines, not a mark per line.
+
+- `kind` is a token. The page has a look for `MARK_KINDS` (a contract): `uncovered`,
+  `uncovered-stale`, `diag-error`, `diag-warning`, `diag-info`; any other token looks like
+  `diag-info`, an invalid one becomes `diag-info`. An empty tooltip gets the page's own words
+  for the kind ("Not covered by tests", "Error" …).
+- **Bounds**: a mark belongs to the lines of its hunk (context lines inside it included). What
+  goes past `old_lines` / `new_lines` is cut off; a mark wholly outside — also one on a side
+  the hunk has no lines of — is dropped, and so is one with a wrong side, a range that is not
+  two whole numbers or `first` > `last`. `clean` / `merge` need the hunks' facts for that: `clean(pid, anns,
+  len(facts.hunks), facts.hunks)`; without them every mark is dropped (tests of a provider!).
+- **Caps** are *per provider*, so one with many marks never takes another's place: 500 in a
+  hunk (`MAX_MARKS`), 2000 in a diff (`MAX_MARK_TOTAL`), 100 000 UTF-16 units of tooltips in a
+  diff (`MAX_MARK_TEXT`: past it a mark stays, without its tooltip). All providers together:
+  2000 / 8000 (`MAX_HUNK_MARKS`, `MAX_DIFF_MARKS`). What is over is dropped silently, the
+  provider's last ones first; a line without a mark then says nothing, so a provider for which
+  that matters (coverage) gives its counts in the badge.
+- Marks speak about line *numbers*: a provider whose data is about the file as it is now first
+  asks [whether the diff shows that](#is-the-new-side-the-current-file).
 
 **Facts** (what a provider gets, made off the GUI thread for each new document):
 
@@ -79,6 +104,7 @@ class DiffFacts:
     complete: bool = True      # False: hunks only (gaps)
     ignore_whitespace: bool = False
     others: tuple[FileTexts, ...] = ()  # other files of the same diff (path, old_text, new_text), when the source has them
+    encoding: str = "utf-8"    # the codec both texts were decoded with
 
 @dataclass(frozen=True, slots=True)
 class HunkFacts:
@@ -106,6 +132,7 @@ providers in registry order:
 
 - badges, notes, actions: concatenated in provider order (and each provider's own order),
   capped per hunk; one provider's action id counts once per hunk;
+- marks: all of them, in the same order (the page shows several on one line together);
 - `collapsed`: the first provider that collapses the hunk gives the summary (an empty
   summary becomes "collapsed"); **never collapsed unless a provider says so**;
 - `reviewed`, `key`: the first provider that gives one;
@@ -133,7 +160,7 @@ registry.changed(pid | None)                          # GUI thread: run pid (Non
 
 - Register in `ui/review_assist.install_providers` (once, on the first diff tab) with the
   fixed order: **10 reviewed state, 20 semantic diff, 30 the agent's review guide, 40 risk
-  triage, 50 ask the agent**.
+  triage, 50 ask the agent, 60 complexity, 70 coverage, 80 diagnostics**.
   Import the provider's module inside that function (the startup budget).
 - `annotate` runs on the `AsyncRuntime`'s loop thread, **never the GUI thread**, for every
   document a diff tab shows (each refresh, *Ignore whitespace*, a theme change rebuild).
@@ -156,6 +183,23 @@ registry.changed(pid | None)                          # GUI thread: run pid (Non
   cursor of the active diff tab (`DiffController.cursor` → `core.diffview.hunk_at_row`) and
   calls the same service function as `on_action`.
 - `review.enabled` false: no run at all (the tab rebuilds when the setting changes).
+
+### Is the new side the current file?
+
+Coverage data and diagnostics are about the lines of the file as it is *now*; a commit, an old
+turn, staged content or a pull request may show another text, where their numbers would lie.
+`services/review/current.py` (no wx) answers; a provider says nothing on False:
+
+| Function | True only when the diff's new side is … |
+|---|---|
+| `await new_side_is_file(facts)` | … the text of `facts.worktree` on disk now (read in a thread, decoded strictly with `facts.encoding`). An agent or history diff of a tab with unsaved changes shows the buffer: False. |
+| `new_side_is_text(facts, text)` | … `text`: an open tab's buffer, which the *caller* took on the GUI thread (a provider runs on the loop and must not touch a view). In a provider run it through `asyncio.to_thread`. |
+
+Line endings and a byte order mark do not count. False for a deleted or empty new side, no
+file, over 10 MB (`MAX_SIZE`), a document of hunks only (`complete` false), hunks whose added
+lines are not where the new text has them (the file changed while the diff was loaded), bytes
+the encoding cannot decode, and any read error. The answer holds for the moment of the call:
+ask it again after reading slow data (a coverage file), before returning marks.
 
 ## Messages
 
@@ -182,7 +226,8 @@ Each item of `annotations` / `hunks`:
   "collapsed": "cosmetic: 12 lines" | null,
   "notes": [{"author": "agent", "text": "Why: …", "outdated": false}],
   "reviewed": true | false | null,
-  "actions": [{"provider": "reviewed", "id": "mark", "label": "Mark reviewed", "tooltip": "…"}]
+  "actions": [{"provider": "reviewed", "id": "mark", "label": "Mark reviewed", "tooltip": "…"}],
+  "marks": [{"side": "new", "first": 10, "last": 14, "kind": "uncovered", "tooltip": "…"}]
 }
 ```
 
@@ -202,7 +247,8 @@ Reviewed" / "Not reviewed" —, badges, the folded summary), `actsHtml` (*Show l
 *Collapse* for a collapsed hunk, then the providers' action buttons, `data-a="hunk-action"
 data-h data-p data-id`), `notesHtml` (a thread-look block: the author kind's label, "local
 only", an *Outdated* badge, the text in `white-space: pre-wrap`; no reply / edit / post),
-`folded`, `openKey`. Everything goes through `DiffModel.esc` — text, `title` and data
+`folded`, `openKey`, `lineMarks` (the marks of a row) and `markLook` (how they are shown).
+Everything goes through `DiffModel.esc` — text, `title` and data
 attributes; no DOM, no HTML sink (guard in `test_page_files.py`).
 
 `diff.js`:
@@ -211,6 +257,19 @@ attributes; no DOM, no HTML sink (guard in `test_page_files.py`).
   blocks re-rendered (`h:<i>`, `n:<i>` block versions).
 - The hunk bar shows `headHtml` after the header and `actsHtml` before the staging buttons.
 - Notes: a block after the hunk's last line (`type: "notes"`).
+- **Line marks** (`marksIn`): put into the gutter cells of the rendered lines, out of the
+  flow (no text shifts, the code cell is untouched: copy and find never see them). Two lanes:
+  a **strip** at the left edge of the +/- column (`uncovered` solid, `uncovered-stale`
+  dashed) and a **letter** on a chip in the comment gutter (`diag-error` E, `diag-warning` W,
+  `diag-info` i — told apart without colour; the hovered line's `+` button gets narrower to
+  leave it room). *Several marks on one line*: each lane shows its most severe kind, and the
+  tooltip — on the line numbers, the +/- column, the strip and the letter — lists every
+  mark: letters before strips, the most severe first, equal texts once, after 12 lines "… and
+  N more". Unified: a row shows the marks of its old and its new number; split: each side
+  shows its own. Only rows of the hunk itself carry marks (not the context around it, not
+  lines loaded into a gap); a folded hunk's marks come with its lines. They are no block: a
+  message that changes only marks redraws them in place, without re-rendering a chunk (a text
+  selection survives).
 - **Collapsed**: a collapsed hunk's lines are *folded into its header bar* — `S.hidden`
   (line → hunk) lines are not rendered (the chunk estimate and `lineTop` leave them out);
   the bar shows the summary and *Show lines*. The user's choice is kept per `openKey` (the
@@ -225,11 +284,12 @@ attributes; no DOM, no HTML sink (guard in `test_page_files.py`).
   and drops a selection over the fold (`caretOffFolds`). So the hunk shortcuts (the hunk at
   the cursor) never act on a hunk the user cannot see. Pure helpers: `review.js` `foldedIn`,
   `nearestShown` (node-tested).
-- `diffview.stats()` adds `annotated`, `hidden`, `notes` (`threads` counts review threads
+- `diffview.stats()` adds `annotated`, `hidden`, `marks` (strips and letters in the DOM), `notes` (`threads` counts review threads
   only).
 - CSS: `.rv` (bar part), `.rv-state` (`.ok` / `.rv-no`), `.rv-b.k-<kind>` (cosmetic /
-  moved / rename in the accent colour), `.rv-folded`, `.rv-sum`, `.rv-notes`, `.rv-text`
-  — theme variables only, both themes.
+  moved / rename in the accent colour), `.rv-folded`, `.rv-sum`, `.rv-notes`, `.rv-text`;
+  `.lm` (`.lm-bar` / `.lm-sign`, `.k-<mark kind>`: `--dv-warning`, `--dv-muted`, `--dv-error`,
+  `--dv-accent`) — theme variables only, both themes.
 
 ## The semantic diff (provider `semantic`, order 20)
 
@@ -335,6 +395,177 @@ into an immutable `SemanticSettings` the provider holds; `ui/review_assist.insta
 replaces it when `review.comments_are_cosmetic`, `review.docstrings_are_cosmetic`,
 `review.collapse_cosmetic` or `files.associations` change, then calls
 `registry.changed("semantic")`.
+
+## Complexity (provider `complexity`, order 60)
+
+User side: [review-assist](../user/review-assist.md#complexity).
+
+| Module | What |
+|---|---|
+| `core/review/complexity.py` | Pure: `functions_of(text, cancel=)` -> `FunctionInfo(name, complexity, first, last)` per function (None: does not parse / over `MAX_AST_CHARS`); `changes(old, new, min_increase=, warn=)` -> `Change`; `first_hunks`, `hunk_annotations`. |
+| `services/review/complexity.py` | `ComplexityProvider` (`annotate` -> `asyncio.to_thread(compute)`), `ComplexitySettings` / `settings_of`, `_Sides` (LRU of measured sides by blake2b digest of the text). |
+| `ui/review_assist.install_complexity` | Registers it; the snapshot of `review.complexity_min_increase` / `review.complexity_warn` is taken on the GUI thread and replaced on a change, then `registry.changed("complexity")`. |
+
+**The counting rule** (the module docstring is the reference): a function starts at 1; `if`
+(an `elif` is an `if` in the `else`), `while`, `for` / `async for`, each `except` handler,
+`a if c else b`, each extra operand of `and` / `or`, each comprehension `for` clause and its
+`if`s, each `match` `case` add 1. A nested function or class's method is counted on its own
+and adds nothing to its parent; its decorators and default values belong to the parent; a
+lambda belongs to its function. The walk is iterative (a deep tree cannot hit the recursion
+limit) and checks `cancel` every 2000 nodes.
+
+**Pairing.** By path: `Class.method`, `outer.inner`. A path that occurs equally often on both
+sides is paired in source order (getter / setter, overloads); with a different count it is
+skipped (which definition was added or removed is a guess), except a path only on the new
+side: one definition is new, several give the most complex one as new. The user never sees a
+`#N`. No rename detection: a renamed
+function is a new one (the limit is then `review.complexity_warn`). `changes`: `min_increase`
+0 gives nothing; a paired function counts when `new - old >= min_increase`; an unpaired one
+when `new >= warn` (`warn` 0: never). A fall is never reported.
+
+**Placement.** The badge (`kind` `complexity`, text `name: old → new` / `name: new → N`, a
+function named like the reviewed indicator gets `complexity: …` instead; a name is cut to 24
+characters) sits on the first hunk (lowest index) that **really changed a line** of the
+function: `HunkFacts.added_at` on the new side, `removed_at` on the old one (a paired
+function), never the context rows `new_lines` / `old_lines` include. A changed line belongs
+to the *innermost* function whose span (decorators to `end_lineno`) holds it, so a change in
+a nested function does not touch the outer one; a function no hunk owns that way falls back
+to the first hunk with a changed line anywhere in its span. Several functions in a hunk: the
+largest rise is the text (+ ` (+N)`); the tooltip lists as many as fit in `MAX_TOOLTIP`
+(names cut to 40) then "+N more", its closing sentence always stays. Not run for a
+hunks-only document (`complete` false), a deleted file, a non-Python path (`.py`, `.pyi`,
+`.pyw`), text that does not parse or is over the semantic
+diff's `MAX_AST_CHARS`.
+
+## Coverage (provider `coverage`, order 70)
+
+User side: [review-assist](../user/review-assist.md#test-coverage-of-the-changed-lines).
+
+| Module | What |
+|---|---|
+| `core/review/coverage.py` | Pure: `parse_json` / `parse_xml` / `parse` -> `Report(files, stamp)`; `lookup(report, rel, root)` -> `("found" / "absent" / "ambiguous", FileData)`; `count`, `annotate`, `not_in_data`. |
+| `services/review/coverage.py` | `CoverageProvider`: `locate` (the report: a few `stat`s), `compute` (parse cached in `_Reports` by path + mtime + size, match, stale), `settings_of`. |
+| `ui/review_assist.install_coverage` / `coverage_disk_event` | Registers it; project reports arrive through the tree events of the project index (`app.index_listeners`, `idx.listeners`); only a named report outside every project gets one `watch_file` (dropped when the setting changes); `registry.changed("coverage")` on the setting or such an event. |
+
+**The file contract** (what a plugin or a script may write; the editor's own *Run Tests with
+Coverage* writes exactly this). Standard coverage.py output only, nothing else is read:
+
+- `coverage json` output: `meta.timestamp` (ISO time), `files.<path>.executed_lines` /
+  `missing_lines` (lists of whole numbers >= 1). Entries of another shape are skipped. A
+  `timestamp` **without a time zone** is local time of whoever made the report (a UTC container
+  writes UTC): it is not used, the file's modification time stands in.
+- Cobertura `coverage.xml` (`coverage xml`): `<coverage timestamp=ms>` (epoch, used), `<class
+  filename>` with `<line number hits>`; a line is missing when its hits add up to 0. A document
+  with a DTD is refused (no entity is ever expanded).
+- Which file, the first that exists: the setting `review.coverage_file` (**machine scope**: a
+  folder's own value counts only when it is trusted; relative = to the project; it is the user's
+  own machine-wide choice, so it **may be a link**); else the newest of
+  `<project>/.untitled/local/coverage/coverage.json`, `<project>/coverage.json` and
+  `<project>/coverage.xml`. Of these a link or junction, or a folder below the project on the
+  way that is one, is not followed (`platform.is_redirected`). Over 20 MB (`MAX_BYTES`),
+  100 000 files or 5 000 000 line entries (counted before the sets are built): not used. At
+  most one parse runs at a time (tabs asking together wait for it) and 2 reports are kept.
+- `run.json` next to **the editor's own report only** (`.untitled/local/coverage/`):
+  `{"started": <epoch seconds>}`, the moment the tests started. One beside a root-level or
+  named report is ignored.
+- After writing a report under `.untitled/local` (hidden from the file watcher), call
+  `registry.changed("coverage")` on the GUI thread. Reports in the project root are noticed
+  through the project index's tree events — which do not arrive when the project's ignore rules
+  hide the file or the watch is not native (a share, WSL); the diff then reads the new report at
+  its next refresh. Nothing is watched for a user without coverage data.
+
+**Paths** in a report are only ever compared with the diff's file, never opened, and are folded
+(`posixpath.normpath`, `\` to `/`) first. *Exact* first: the same project-relative path, or an
+absolute path that is that file under the project folder (Windows paths ignore case); several
+exact matches are no answer. Otherwise the report's paths *start elsewhere* than the project
+(Docker's `/app`, a sub-project of a monorepo) and `lookup` looks for a **mapping**: cut the
+prefix `P` off the report's paths, put `Q` in front, where `P` / `Q` are what is left of a
+candidate's path and of the diff file's path after their common tail. A mapping counts only when
+**other** report entries vouch for it: for up to 20 other entries under `P`, `Q + rest` is an
+existing file of the project (`exists(rel)`: the service stats only a clean relative path, no
+`..`, drive, `:` or leading slash). The mapping with the most vouchers wins; a tie or none is
+`ambiguous` (nothing shown, not even a badge). A candidate that is itself another file of the
+project gives no mapping (a report's `app1/models.py` is not a new `app2/models.py`), and over
+50 candidates (`__init__.py`) are `ambiguous`. Exception: no other entry under `P`, then a common
+tail of two or more components is enough. The chosen mapping is kept with the parsed report
+(`Report.mappings`): a file the mapped report lacks is then `absent`.
+
+**Behaviour.** Not run for a hunks-only document, a deleted file, a file outside every open
+project or without a report (then it costs a few `stat`s: the file is not even read), or when
+`new_side_is_file(facts)` is false — asked after the stats and again after a report was parsed.
+Per hunk, among the *added* lines: those the report lists (executed or missing) are the changed
+lines; the missing ones get a mark `uncovered` (one per block of consecutive lines) and the
+hunk one badge `coverage`: "3 of 12 changed lines not covered" (counted from the full lists, not
+from the capped marks). Unlisted lines count nowhere; no uncovered line: no badge. **Stale**:
+the file's modification time is after the start of the tests (`run.json` `started` of the
+editor's own report, else the report's time stamp when it has a time zone, else its
+modification time): marks `uncovered-stale`, badge "3 of 12 not covered, data older than file".
+**"Not in the coverage data"** (first hunk) only for a Python file (`.py`, `.pyi`, `.pyw`)
+that is not a test (`is_test_path`: `test_*.py`, `*_test.py`, `conftest.py`, a folder `tests` /
+`test`) when the report covers another file below the same top-level folder of the project (for
+a file in the root: another file in the root; `covers_siblings`); the text says only what is
+known. The page needs no change (`uncovered` / `uncovered-stale` are in `MARK_KINDS`).
+
+## Diagnostics (provider `diagnostics`, order 80)
+
+Marks `diag-error` / `diag-warning` / `diag-info` on the **added** lines a diagnostic covers
+(hints are not shown) and a badge per hunk (`2 errors, 1 warning`), setting `review.diagnostics`.
+
+| Module | Thread | What |
+|---|---|---|
+| `core/review/diagnostics.py` | any | `Finding` (a diagnostic as shown, 1-based lines), `findings_of`, `classify` (new / before, duplicates counted over the whole file), `hunk_annotations`, `annotations_for`, `Snapshot`, `Record` / `Records`. Pure. |
+| `services/review/diagnostics.py` | loop | `DiagnosticsProvider(take, enabled)`: gets a `Snapshot`, checks the new side, computes in a thread. |
+| `ui/review_diagnostics.py` | GUI | `DiagnosticsSource`: reads the stores, `take` (loop -> GUI hand-off), the debounce, the checkpoint records. |
+
+**Threading.** The stores (`proj.store` in `ui/lsp/hub.py`, the extra stores of each window's
+`LspBridge`) belong to the GUI thread. `take(path, checkpoint)` posts `snapshot` through the
+dispatcher and awaits a future settled with `call_soon_threadsafe` (timeout 10 s, then no
+answer); the provider never touches a store. A `Snapshot` holds references to immutable
+`Diagnostic` tuples, the open tab's change counter and, only for a provider run, its buffer text
+(not over 10 MB). Nothing here opens a file in a language server.
+
+**Line numbers.** Open in a tab: `new_side_is_text(facts, buffer)`; otherwise
+`new_side_is_file`; False = nothing. A past turn's diff names no checkpoint, but its new side
+may still be the current text (the newest turn, the file unchanged since): then it shows marks,
+without a new / before claim. The marks are what the stores hold, like the editor's squiggles
+(an edit shifts them; after a reload from disk they are right again when the server answers).
+Of two project stores holding one file, the one of the project that owns the open document is
+used; a closed file takes all, deduplicated by `(source, code, message, range)`.
+
+**Checked.** `LspManager.checked_by(uri)`: the servers that answered for the current text of an
+**open** document, an empty or unchanged list too (a server that gives no version counts once it
+answered). A closed file is checked only when there are diagnostics for it: many servers publish
+an empty list when a file is closed, which says nothing. Diagnostics of an extra store count.
+
+**Not checked.** Not checked, not open in a tab and the editor has an enabled server for its
+language (`hub.handles`): a quiet badge on hunk 0 only.
+
+**Keystroke budget.** Every edit of a file with diagnostics shifts its squiggles and emits a
+store change; `LspBridge` passes the URIs to `DiagnosticsSource.stores_changed`, which is one
+dict lookup when no diff tab asked and otherwise arms a 0.5 s debounce for a file a diff tab
+asked about (`watched`, at most 128, snapshots without text). When it fires, files no open diff
+tab shows are dropped (`shown()`; one asked since the last pass gets a grace pass), the others
+are snapshotted again (without text) and compared (`Snapshot` equality: diagnostics, tab stamp,
+checked, wanted); a changed one replaces the stored value and the provider runs again
+(`registry.changed("diagnostics")`): one change, one run. Opening / closing a tab of a file
+calls it too. A provider run takes the buffer's text on the GUI thread (`GetText` plus a decode:
+about 0.25 ms for 1 MB for the decode, under 1 ms in all; not over 10 MB), reused while the
+buffer's change counter is the same and a run still holds it (weak reference). At most once per
+debounce, only while typing in a file that has diagnostics and is shown in a diff tab.
+
+**New or before (agent diffs).** `DiffFacts.checkpoint` (the checkpoint id; only for "checkpoint
+<-> current text", `AgentDiff.checkpoint_id`). When a `prompt` or `manual` checkpoint is taken
+(`AgentHooks.new_checkpoint` -> `review_assist.checkpoint_taken`, never raising; a `turn_end` one
+is only the end of a range and keeps nothing) the project's stores are kept as a `Record`:
+references to the immutable diagnostics and, per file, the servers that had checked its text
+(above); <= 5000 files; in memory only. `Records` keeps ~8 per project
+(32 in all) but never evicts the first record of the newest session (the list's default start,
+`agent_review.default_checkpoint`), the newest `manual` one and the newest. A finding is *before*
+when the file had the same `(source, code, message)` then; the occurrences on unchanged lines use
+up the old count first (they were certainly there), then the changed lines in order; the rest
+are *new*. No record, or the file not checked then by each server that has diagnostics for it
+now (a slow one would have its old problems called new): no claim (plain counts). With a claim the
+badge counts the new ones only; older ones keep their marks.
 
 ## Risk triage (provider `risk`, order 40)
 
@@ -578,18 +809,24 @@ question; real `ClaudeActions` over a fake frame and terminal, no window); scena
   agent change; GUI: `tests/ui/diffview/test_semantic_tab.py`.
 
 - `tests/core/test_review_annotations.py` — cleaning, tokens, facts, merge order / caps /
-  bad entries / hostile text, wire form.
+  bad entries / hostile text, line marks (bounds, caps, several providers), wire form.
 - `tests/services/review/test_review_providers.py` — registry order, ids, listeners,
   failing / slow / wrong providers, cancellation, actions.
 - `tests/ui/diffview/test_annotations_channel.py` (no window) — the controller + channel
   with a fake host and `tests/fake_review.FakeProvider`: init field, late message, versions,
   cancellation on a new document and on close, `review.enabled`, `changed` / unregister,
   `hunkAction` and its refusals.
+- `tests/services/review/test_current.py`, `tests/ui/diffview/test_current_sources.py` — "is
+  the new side the current file?": texts, encodings, limits; the real git / agent / history
+  sources.
 - `tests/ui/diffview/test_review_js.py` (node) — `review.js` with hostile text parsed back
-  with Python's HTML parser: only the page's tags / attributes, the text intact.
+  with Python's HTML parser: only the page's tags / attributes, the text intact; line marks:
+  the checks, the marks of a row, several on one line.
 - GUI (`-m gui`, CI): `tests/ui/diffview/test_review_assist_tab.py` — a real diff tab with
   the fake provider: badges, notes, folded hunk, *Show lines* / *Collapse*, *Mark reviewed*,
-  the setting off, cancellation when the tab closes.
+  the setting off, cancellation when the tab closes, line marks of two providers;
+  `tests/ui/diffview/test_diff_page.py` — the rendered line marks (both layouts, folded
+  hunks, scrolling, copying, a message with only marks).
 
 ## Reviewed state (the `reviewed` provider, order 10)
 
@@ -696,3 +933,95 @@ width only while a tab has marks.
 `tests/ui/diffview/test_reviewed_scenarios_ui.py` (CI); editor marks:
 `tests/services/review/test_editor_marks.py`, `tests/ui/test_review_marks.py` (no window),
 `tests/ui/test_editor_review_marks_ui.py` (scenario GUI tests, CI).
+
+## Running the tests with coverage (`review.run_coverage`)
+
+The producing side of the coverage marks; the provider that reads the files is separate.
+
+| Module | What |
+|---|---|
+| `services/review/coverage_run.py` | The steps (`run_coverage`), `resolve_target`, `prepare`, `parse_extra_args`; the seam `Target` with `LocalTarget` and `WslTarget` (`PlainTarget` = the defaults). wx-free. |
+| `services/review/coverage_docker.py`, `core/review/coverage_command.py` | The Docker target (`resolve_docker_target`, `DockerTarget`) and the pure part: the test command -> `coverage run ...`, the launcher / killer programs. |
+| `ui/coverage_run/controller.py` | The window side: checks before a start, Debug Console output through the `Dispatcher`, the status field, cancel / close. |
+| `ui/coverage_run/commands.py`, `subsystem.py` | `review.run_coverage`, `review.cancel_coverage`; the status field `coverage_run` (click = cancel); workspace hook (switching away ends the run), `on_close`. |
+
+**Steps** (all through `services/dap/build.run_build`, so the output streams and `stop` kills the
+process tree): probe that coverage and pytest import in the project's Python (never installs) ->
+`coverage run -m pytest <review.coverage_command>` (or the command of `review.coverage_test_command`, see below) -> `coverage combine` when `.coverage.*` files
+exist -> `coverage json -i --fail-under=0 -o coverage.json.new` (a `fail_under` in the project's
+config must not fail the step; `-i` tolerates a vanished source file). A report is made for exit
+codes 0 and 1 only (`REPORT_CODES`: one rule for every target and test command; for a command that
+is not pytest a failing run is 1 as well, and `_tests_message(pytest=False)` words the rest). `coverage.json` is replaced first, `run.json` last: a reader that sees
+the new report with the old `started` only errs towards "stale".
+
+**Contract with the reader** (`.untitled/local/coverage/`): `coverage.json` = `coverage json`
+output; `run.json` = `{"started": <epoch seconds>}` taken just before the tests start;
+`.coverage` = the data file (`COVERAGE_FILE`). After a report the controller calls
+`registry.changed("coverage")` when the review providers' registry exists.
+
+**File work** (`_clear_data`, `_write_started`, `_publish` ...) runs in `asyncio.to_thread`, never on
+the shared loop (a `\\wsl.localhost` folder is slow); `.new` files are unlinked before they are
+written. The probe prints the missing module names on its **last line**; any other failure shows
+the probe's own output (the only captured output, its tail, 8000 characters). The controller joins
+the output of a run in `Output` (one posted callback per flush, 2 MB cap) and, once the window is
+closing, touches nothing (a crash is still logged; the diff tabs are still told of a report).
+`COVERAGE_FILE` wins over `[run] data_file` in the project's config (checked with coverage.py 7.18,
+with and without `parallel`).
+
+**The Python** is `services/dap/python.resolve_interpreter` with the project.json value and
+`debuggee_env`; the `bundled` and `editor` results are refused, and so is a `path` result that is the editor's own
+interpreter or lies in its virtual environment (`uv run` puts that first on `PATH`). `backend_transport` (as for plugin
+backends) decides between this machine, WSL and Docker. **WSL**: the Python is looked up through the
+`\\wsl.localhost` share (`.venv` / `venv` / project.json); the command is
+`core/wsl.wsl_command`, whose wrapper turns the kill of `wsl.exe` into SIGTERM / SIGKILL of the
+program's process group inside the distribution, so cancel needs nothing of its own.
+
+**Docker** (`services/review/coverage_docker.py`). `resolve_target` raises `DockerRequired` (a
+`CoverageError`) when `backend_transport` says `"docker"` (the rule is unchanged); the controller
+(`_resolve`) then awaits `resolve_docker_target(root, extra, DockerSettings)` instead - the docker CLI is
+async - racing it with `stop` (an engine that does not answer ends with the cancel; `DockerCli`
+timeouts give the message). It picks the service and the mode with the functions of *Docker: Run
+Tests* (`default_service`, `choose_mode`, the `ContainerMapper`, `compose_command`) and the command
+from project.json `test_command` / `docker.test_command` (`coverage_command.coverage_args`: pytest,
+`python -m pytest`, `python <script>`, `python -m <module>`; extra arguments for pytest only; a
+shell line or any other program is an `UnsupportedCommand` with the list of what works). The
+working folder is `to_container(root)`, `COVERAGE_FILE` and the report path are mapped the same
+way, so `coverage json` (run there) names files relative to the project: `lookup` of stream D
+matches them exactly (tested). No mount for the project or the report folder, or a read-only one,
+is a message; `compose run` gets `--no-deps` (nothing is started that the user did not start).
+
+Extra `Target` members: `needs_pytest` (the probe), `tests_args`, `install_hint`, `start_failed`
+(docker's 125-127 = could not run), `terminate()`. **Cancel**: `run_build` kills the local
+`docker` client; `step` then awaits `target.terminate()`. Mode `exec` (by the container's id, not
+`compose exec`, so the kill reaches the very container): every step is
+`python -c <LAUNCHER> /tmp/u3k-cov-<token>-<n>.pid python <args>`; the launcher (base64, one line:
+no quoting through `docker` / `wsl.exe`) makes a session, writes its process group id to the file
+and runs the command; the second `docker exec` runs the KILLER, which `killpg`s that group only
+(or leaves `<file>.stop` when the launcher is not up yet, which makes it exit). Mode `run`: the
+container is named `u3k-cov-<token>-<n>`, `docker rm -f <name>` ends it. Nothing is killed by a program
+name or a pattern. The window close waits `CLOSE_WAIT` (2 s) for the run; a slower kill goes on in
+the loop. **Tests**: `tests/services/review/test_coverage_docker.py` (fake docker, with the new
+`matches` / `files` of `tests/fake_docker.py`), `tests/core/review/test_coverage_command.py` (the
+launcher / killer for real on POSIX), `tests/services/review/test_coverage_docker_real.py`
+(`U3K_TEST_DOCKER=1`: one-off and running container, cancel ends the process), controller cases in
+`tests/ui/test_coverage_controller.py`.
+
+**Setting** `review.coverage_command`: a list of strings (exact argv, no shell, no quoting that
+differs between Windows, POSIX and WSL); machine scope (`core/settings_scope.py`), it chooses
+arguments of a program the folder's tests run.
+
+**Setting** `review.coverage_test_command`: a string (default `"pytest"`), machine scope. It is
+the Docker `test_command` for this machine and WSL: `coverage_run.parse_test_command` splits it
+with `docker_pane.parse_command` and turns it into a `CoverageCommand` with
+`coverage_command.coverage_args` (an unsupported one is a `CoverageError` with the "Possible: ..."
+text). The controller reads the setting on the GUI thread when the run starts and, after
+`resolve_target` answered, `coverage_run.with_test_command(target, value)` gives a `LocalTarget` /
+`WslTarget` its `command` (any other target, i.e. Docker, is returned as it is, so a bad value never
+blocks a Docker run). The target always runs *its own* Python: `CoverageCommand.python` is
+ignored and only `command.args` (after the interpreter) is used; `tests_args(extra)` appends the
+`review.coverage_command` arguments for a pytest command only; `needs_pytest` is False for any
+other command, which makes the probe check coverage alone (`PROBE_COVERAGE`).
+
+**Tests.** `tests/services/review/test_coverage_run.py` with the fake `tests/fake_coverage.py`
+(exit codes, cancel in every step with a child process, a hung process, output that is not UTF-8,
+parallel files, which Python); scenario GUI tests `tests/ui/test_coverage_run_ui.py` (CI).

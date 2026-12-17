@@ -179,6 +179,8 @@ compose file in its `.untitled/project.json`:
 - *Docker: Run Tests in Container* (`docker.run_tests`) — runs `pytest` (or the project's
   `test_command`, else the setting `docker.test_command`) in the default service, in the
   project folder as seen in the container, in a new terminal tab.
+  *Review: Run Tests with Coverage* uses the same service, mode and command in a Docker project
+  (see [review assist](review-assist.md#run-the-tests-with-coverage)).
 - *Docker: Run Command in Service…* (`docker.run_in_service`, also in a service's
   right-click menu) — pick the service, type a command (`python manage.py migrate`,
   `pytest tests/test_pricing.py -x` …; quoting as in a Linux shell); recent commands are

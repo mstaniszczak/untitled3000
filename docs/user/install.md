@@ -29,8 +29,8 @@ and has these files (`<version>` e.g. `0.2.0`):
 | `SHA256SUMS.txt` | the SHA-256 checksums of the files above |
 
 The packages are built from the tagged source by GitHub Actions. The Windows ones are
-**code-signed** (publisher *Open Source Developer Marcin Staniszczak*); the macOS app is not
-signed with an Apple certificate, so it needs one Terminal command (see below). To check a
+**code-signed** (publisher *Open Source Developer Marcin Staniszczak*); the macOS app is
+signed with an Apple Developer ID and notarised (from 0.9.1; see below). To check a
 download, compare its checksum with `SHA256SUMS.txt` (Windows: `Get-FileHash <file>`,
 Linux: `sha256sum <file>`, macOS: `shasum -a 256 <file>`). Every file also carries a signed **build provenance**
 attestation (from the next release on): with the [GitHub CLI](https://cli.github.com/),
@@ -88,11 +88,27 @@ published at `https://github.com/git-for-windows/git/releases/tag/<tag>`.
 2. Options: a desktop icon, and *"Open with Untitled 3000"* in Explorer's right-click menu
    for any file (both off by default); *Add the "u3k" command to PATH* (on by default) to
    open files and folders from a terminal with `u3k .`
-   ([From a terminal](getting-started.md#from-a-terminal-u3k)).
+   ([From a terminal](getting-started.md#from-a-terminal-u3k)); and *Offer Untitled 3000 for
+   text and code files* (on by default, see below).
 3. Start it from the Start menu (*Untitled 3000*).
 
 Windows SmartScreen may still ask before the first start, until the new signing certificate
 has built a reputation: **More info → Run anyway**.
+
+**Open with and default apps**: with the task *Offer Untitled 3000 for text and code files*
+(on by default, also when you update from an older version) Windows lists the editor under
+*Open with* for about 55 text and code types (`.py`, `.md`, `.json`, `.txt`, `.toml`,
+`.cpp` ...) and in *Settings → Apps → Default apps*. Nothing is taken over: the editor does
+not become the default program of any type until you choose it. To do that run
+**Application: Set as Default Editor…** from the command palette — it opens *Default apps*
+(on Windows 11 22H2 or later directly on the page of Untitled 3000; on older systems on the
+general page) — and set the editor for the types you want, or use *Open with → Choose
+another app → Always* in Explorer. Mind that a `.py` or `.js` file then opens in the editor
+on a double click instead of running. `.bat`, `.cmd`, `.ps1`, `.psm1`, `.psd1` and `.pyw`
+are not offered at all (Windows runs them on a double click). Untick the task in the setup
+(or on an update) to remove the offer again; the uninstaller removes it too, and Windows then
+asks which program to use for the types you had set to the editor. The portable
+zip and runs from source register nothing — the command then only says so.
 
 **Updating**: run the setup of the newer version. It finds the existing installation and
 replaces it in the same folder — there is always exactly one *Untitled 3000* in
@@ -151,26 +167,25 @@ only**; Intel Macs are not supported.
 ### Installing on macOS
 
 1. Open the `.dmg` and drag **Untitled 3000** onto **Applications**.
-2. Remove the download's quarantine flag — in Terminal, one line:
+2. Start *Untitled 3000*. macOS may say it was downloaded from the internet: choose **Open**.
 
-   ```
-   xattr -dr com.apple.quarantine "/Applications/Untitled 3000.app"
-   ```
-
-3. Start *Untitled 3000*. If macOS still blocks it: *System Settings → Privacy & Security*
-   → **Open Anyway** next to the message about Untitled 3000, and confirm.
-
-Why: the app is **ad-hoc signed, not notarised** (there is no paid Apple Developer ID
-behind it). A browser marks every download with a quarantine flag, and Gatekeeper refuses
-to open a quarantined app that Apple has not notarised — it says *"Untitled 3000 is damaged
-and can't be opened"* or that it *cannot verify the developer*. The app is not damaged;
-removing the flag (step 2) tells macOS you trust this copy. Compare the `.dmg` with
+The app is **signed with a Developer ID and notarised by Apple** (from 0.9.1), so Gatekeeper
+accepts a downloaded copy without any Terminal command. Compare the `.dmg` with
 `SHA256SUMS.txt` first if you want to be sure it is the published one (see
 [Downloads](#downloads)).
 
+**Older packages** (0.9.0 and before) were only ad-hoc signed, not notarised: macOS refused
+to open a downloaded copy (*"Untitled 3000 is damaged and can't be opened"*). For such a
+package remove the download's quarantine flag once, in Terminal:
+
+```
+xattr -dr com.apple.quarantine "/Applications/Untitled 3000.app"
+```
+
+and if macOS still blocks it: *System Settings → Privacy & Security* → **Open Anyway**.
+
 **Updating**: drag the newer **Untitled 3000** onto Applications and choose **Replace** —
-the app's name and bundle identifier never change, so there is one copy. A new download is
-quarantined again: repeat step 2.
+the app's name and bundle identifier never change, so there is one copy.
 
 **Uninstalling**: move *Untitled 3000* from Applications to the Bin.
 

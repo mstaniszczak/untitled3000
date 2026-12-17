@@ -396,3 +396,11 @@ def test_accept_rows_is_refused_while_the_tab_has_unsaved_edits(tmp_path: Path) 
     doc = from_texts(loaded.old_text, loaded.new_text)
     _run(src.apply_rows("keep", doc, loaded, change_rows_in(doc, hunk_rows(doc, 0))))
     assert len(store.accepted) == 1
+
+
+def test_a_checkpoint_diff_names_its_checkpoint_a_turn_does_not(tmp_path: Path) -> None:
+    src, store = _source(tmp_path, b"a\n", b"b\n")
+    assert src.checkpoint_id == "cp-1-0123456789ab"
+    until = Checkpoint("cp-2-0123456789ab", 1_764_800_000_001, str(tmp_path), "", "turn_end")
+    turn = AgentDiff(store, store._change(), src.checkpoint, until)  # type: ignore[arg-type]
+    assert turn.checkpoint_id is None

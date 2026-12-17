@@ -126,7 +126,7 @@ def _lines(pattern: str) -> list[int]:
 
 
 def test_the_final_signature_comes_after_every_run_from_the_bundle() -> None:
-    sign_calls = _lines(r"^sign_app$")
+    sign_calls = _lines(r"^sign_app --timestamp")
     assert len(sign_calls) == 2, "one signature for the runs, the final one after them"
     runs = _lines(RUNS)
     assert len(runs) == 4  # --check-only, --bench-startup, --self-test twice
@@ -152,5 +152,89 @@ def test_the_dmg_is_checked_mounted_read_only() -> None:
     assert "hdiutil attach -nobrowse -readonly" in script
     assert 'codesign --verify --deep --strict --verbose=2 "$DMG_APP"' in script
     assert 'bundle_manifest.py compare "$DMG_APP" "$MANIFEST_SIGNED"' in script
-    spctl = [line for line in script.splitlines() if line.startswith("spctl ")]
-    assert spctl and all(line.endswith("|| true") for line in spctl)  # information only
+    # ad-hoc: Gatekeeper's verdict is information only (it rejects an ad-hoc signature)
+    info = [
+        ln for ln in script.splitlines() if ln.lstrip().startswith("spctl ") and "|| true" in ln
+    ]
+    assert len(info) == 1 and "--type execute" in info[0]
+
+
+# -- Developer ID signature and notarisation ---------------------------------------------------
+TEXT = SCRIPT.read_text(encoding="utf-8")
+
+
+def _function(name: str) -> str:
+    start = TEXT.index(f"\n{name}() {{\n")
+    return TEXT[start : TEXT.index("\n}\n", start)]
+
+
+def test_the_identity_signature_has_hardened_runtime_timestamp_and_no_deep() -> None:
+    body = _function("sign_app_identity")
+    signs = [ln for ln in body.splitlines() if "codesign" in ln and "--sign" in ln]
+    assert len(signs) == 2  # nested bundles, the app (each Mach-O file: below)
+    for ln in signs:
+        assert "--options runtime" in ln and '"$stamp"' in ln, ln
+        assert "--deep" not in ln, ln
+    assert 'args=(--force --sign "$SIGN_ID" --options runtime "$stamp")' in body
+    assert 'codesign "${args[@]}" "$f"' in body
+    assert '--entitlements "$ENT_DIR/entitlements.plist" "$APP"' in body
+    # the signature for the runs has no secure timestamp (speed), the final one has
+    assert "sign_app --timestamp=none" in TEXT and "sign_app --timestamp\n" in TEXT
+    # --deep signs only on the ad-hoc path; everything else with it is a verification
+    for ln in LINES:
+        if "--deep" in ln and "codesign" in ln and "--sign" in ln:
+            assert "--sign -" in ln, ln
+    assert "sign_app_adhoc" in _function("sign_app")
+    assert "--deep" not in _function("sign_app_identity").replace("--verify --deep", "")
+
+
+def test_the_identity_build_notarises_staples_and_requires_spctl() -> None:
+    assert 'codesign --force --sign "$SIGN_ID" --timestamp "$DMG"' in TEXT
+    assert '"${NOTARY[@]}" submit "$DMG"' in TEXT and "--wait" in TEXT and "--timeout" in TEXT
+    assert '"${NOTARY[@]}" log "$NOTARY_ID"' in TEXT  # on a verdict other than Accepted
+    assert '!= "Accepted"' in TEXT
+    assert 'stapler staple "$DMG"' in TEXT and 'stapler validate "$DMG"' in TEXT
+    app = 'spctl --assess --type execute -vv "$DMG_APP" || die'
+    dmg = "spctl --assess --type open --context context:primary-signature -vv"
+    assert app in TEXT and dmg in TEXT
+    assert TEXT.index("stapler validate") < TEXT.index("hdiutil attach -nobrowse")
+    assert TEXT.index("hdiutil attach -nobrowse") < TEXT.index(dmg)
+    for var in ("U3K_NOTARY_KEY", "U3K_NOTARY_KEY_ID", "U3K_NOTARY_ISSUER"):
+        assert f"${{{var}:-}}" in TEXT  # checked before the long build starts
+    assert TEXT.index("U3K_NOTARY_ISSUER:-") < TEXT.index('step "uv sync"')
+
+
+def test_the_entitlements_files_hold_only_the_chosen_keys() -> None:
+    import plistlib
+
+    prefix = "com.apple.security.cs."
+    chosen = {
+        "entitlements.plist": {"allow-unsigned-executable-memory"},
+        "entitlements-python.plist": {
+            "allow-unsigned-executable-memory",
+            "disable-library-validation",
+        },
+        "entitlements-node.plist": {"allow-jit", "allow-unsigned-executable-memory"},
+    }
+    folder = ROOT / "packaging" / "macos"
+    assert {p.name for p in folder.glob("*.plist")} == set(chosen)
+    for name, keys in chosen.items():
+        data = plistlib.loads((folder / name).read_bytes())
+        assert data == {prefix + k: True for k in keys}, name
+    # every file the script names exists, each executable gets its own
+    for name in re.findall(r'"\$ENT_DIR/([\w.-]+)"', TEXT):
+        assert name in chosen, name
+    ent = _function("entitlements_for")
+    assert "Contents/MacOS/untitled3000" in ent and "$TOOLS/node/node" in ent
+    assert "$TOOLS/python/bin/python3" in ent
+
+
+def test_the_script_parses_with_bash() -> None:
+    import shutil
+    import subprocess
+
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("no bash")
+    done = subprocess.run([bash, "-n", str(SCRIPT)], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr

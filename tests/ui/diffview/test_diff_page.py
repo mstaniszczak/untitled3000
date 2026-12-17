@@ -795,3 +795,138 @@ def test_folded_hunks_are_never_acted_on_unseen(diff: DiffPage) -> None:
     diff.until("diffview.stats().find.matches", lambda n: n == 1)
     diff.until("diffview.stats().hidden", lambda n: n == 0)
     assert diff.wait_op("cursor", lambda m: m["row"] == 17)
+
+
+MARKED = (
+    "Array.from(document.querySelectorAll('.ln')).filter(e => e.querySelector('.lm')).map(e =>"
+    " [+e.getAttribute('data-l'), Array.from(e.querySelectorAll('.lm')).map(m =>"
+    " m.className.replace('lm ', ''))])"
+)
+TEXT_AT = (
+    "Array.from(document.querySelectorAll('.ln .tx')).map(e => {"
+    " var r = e.getBoundingClientRect(); return [r.left, r.top, r.height]; })"
+)
+
+
+def _mark(side: str, first: int, last: int, kind: str, tooltip: str = "") -> dict[str, Any]:
+    return {"side": side, "first": first, "last": last, "kind": kind, "tooltip": tooltip}
+
+
+def _marks(hunk: int, *marks: dict[str, Any], collapsed: str | None = None) -> dict[str, Any]:
+    return {
+        "hunk": hunk,
+        "key": None,
+        "badges": [],
+        "collapsed": collapsed,
+        "notes": [],
+        "reviewed": None,
+        "actions": [],
+        "marks": list(marks),
+    }
+
+
+HUNK_0 = _marks(
+    0,
+    _mark("new", 6, 8, "uncovered", "Not run"),
+    _mark("new", 6, 6, "diag-error", "<b>boom</b>"),
+    _mark("old", 5, 5, "diag-warning"),
+    _mark("new", 12, 12, "diag-error", "a line outside every hunk"),
+)
+
+
+def test_line_marks_of_the_review_assist(diff: DiffPage) -> None:
+    msg: dict[str, Any] = {**docs.small_init(), "version": 1}
+    rows = msg["doc"]["rows"]
+    diff.init(msg)
+    before = diff.probe(TEXT_AT)
+    # a message that brings only marks: nothing moves, a text selection survives
+    diff.js(
+        "var s = window.getSelection(); var r = document.createRange();"
+        " r.selectNodeContents(document.querySelector('.ln[data-l=\"6\"] .tx'));"
+        " s.removeAllRanges(); s.addRange(r);"
+    )
+    diff.send({"op": "annotations", "version": 1, "hunks": [HUNK_0]})
+    diff.until("diffview.stats().marks", lambda n: n == 5)
+    assert diff.probe(MARKED) == [
+        [5, ["lm-sign k-diag-warning"]],
+        [6, ["lm-sign k-diag-error", "lm-bar k-uncovered"]],
+        [7, ["lm-bar k-uncovered"]],
+        [9, ["lm-bar k-uncovered"]],
+    ]
+    assert diff.probe(TEXT_AT) == before
+    assert diff.probe("window.getSelection().toString()") == rows[6][5]
+    # every text in the tooltip of the gutter, as text; the page's own words without one
+    title = "document.querySelector('.ln[data-l=\"%d\"] %s').title"
+    for cell in (".gn", ".mk", ".lm-sign", ".lm-bar"):
+        assert diff.probe(title % (6, cell)) == "<b>boom</b>\nNot run"
+    assert diff.probe(title % (5, ".lm-sign")) == "Warning"
+    # told apart without colour too
+    looks = diff.probe(
+        "{letter: getComputedStyle(document.querySelector('.k-diag-error'), '::before').content,"
+        " bar: getComputedStyle(document.querySelector('.lm-bar')).backgroundColor,"
+        " width: getComputedStyle(document.querySelector('.lm-bar')).width}"
+    )
+    assert looks["letter"] == '"E"' and looks["width"] == "4px"
+    assert looks["bar"] not in ("", "transparent", "rgba(0, 0, 0, 0)")
+    # a click on a letter is a click in the gutter; copying gives the code only
+    diff.js(
+        MOUSE + "var m = document.querySelector('.ln[data-l=\"6\"] .lm-sign');"
+        " __mouse(m, 'mousedown'); __mouse(m, 'mouseup');"
+        " var b = document.querySelector('.ln[data-l=\"9\"] .mk');"
+        " __mouse(b, 'mousedown', {shiftKey: true}); __mouse(b, 'mouseup');"
+        " document.querySelector('[data-a=sel-copy]').click();"
+    )
+    assert diff.wait_op("selection", lambda m: m["rows"] == [6, 9])
+    assert diff.wait_op("copy")["text"] == "\n".join(r[5] for r in rows[6:10])
+    # split: each mark on its own side
+    diff.send({"op": "layout", "layout": "split"})
+    diff.until("diffview.stats()", lambda s: s["layout"] == "split" and s["marks"] == 5)
+    side = (
+        "Array.from(document.querySelectorAll('.ln[data-l=\"5\"] .side.%s .lm'))"
+        ".map(m => m.className)"
+    )
+    assert diff.probe(side % "l") == ["lm lm-sign k-diag-warning"]
+    assert diff.probe(side % "r") == ["lm lm-sign k-diag-error", "lm lm-bar k-uncovered"]
+    # other marks replace them, none take everything away
+    other = _marks(0, _mark("new", 3, 3, "uncovered-stale"))
+    diff.send({"op": "annotations", "version": 1, "hunks": [other]})
+    diff.until(MARKED, lambda m: m == [[2, ["lm-bar k-uncovered-stale"]]])
+    diff.send({"op": "annotations", "version": 1, "hunks": []})
+    diff.until("diffview.stats().marks", lambda n: n == 0)
+    left = "document.querySelectorAll('.ln .g[title], .ln .mk[title], .gp.lm-on').length"
+    assert diff.probe(left) == 0
+
+
+def test_line_marks_of_a_folded_hunk_come_with_its_lines(diff: DiffPage) -> None:
+    fold = _marks(1, _mark("new", 18, 18, "some-kind"), collapsed="cosmetic: 17 lines")
+    diff.init(docs.small_init() | {"version": 1, "annotations": [HUNK_0, fold]})
+    diff.until("diffview.stats()", lambda s: s["hidden"] == 17 and s["marks"] == 5)
+    diff.js("document.querySelector('.rv-toggle[data-h=\"1\"]').click();")
+    diff.until("diffview.stats()", lambda s: s["hidden"] == 0 and s["marks"] == 6)
+    assert [24, ["lm-sign k-diag-info"]] in diff.probe(MARKED)  # an unknown kind
+    diff.js("document.querySelector('.rv-toggle[data-h=\"1\"]').click();")
+    diff.until("diffview.stats()", lambda s: s["hidden"] == 17 and s["marks"] == 5)
+
+
+def test_line_marks_follow_the_scroll_and_the_theme(diff: DiffPage) -> None:
+    msg: dict[str, Any] = {**docs.big_init(5000), "version": 1}
+    hunks = [
+        _marks(i, _mark("new", 1, 10**6, "uncovered")) for i in range(len(msg["doc"]["hunks"]))
+    ]
+    diff.init(msg | {"annotations": hunks})
+    count = (
+        "{all: document.querySelectorAll('.ln.add').length,"
+        " marked: document.querySelectorAll('.ln.add .lm-bar').length,"
+        " removed: document.querySelectorAll('.ln.del .lm').length}"
+    )
+
+    def every_added_line(c: dict[str, int]) -> bool:
+        return 0 < c["all"] == c["marked"] and c["removed"] == 0
+
+    diff.until(count, every_added_line)
+    diff.js("document.getElementById('scroller').scrollTop = diffview.stats().total / 2;")
+    diff.until("diffview.stats().scrollTop", lambda y: y > 0)
+    diff.until(count, every_added_line)
+    diff.js("document.documentElement.style.setProperty('--u3k-warning', 'rgb(1, 2, 3)');")
+    color = "getComputedStyle(document.querySelector('.lm-bar')).backgroundColor"
+    diff.until(color, lambda c: c == "rgb(1, 2, 3)")

@@ -78,6 +78,7 @@ class LaunchMixin(BridgeHost):
         root = self.frame.project_root
         active = self.frame.active_view()
         language = active.buffer.syntax if active is not None else None  # packs' templates
+        trusted = root is not None and self.app.trust.is_trusted(root)  # templates hooks
 
         def load() -> tuple[LaunchFile, Any]:
             from untitled3000.core.launch import load_launch_file
@@ -87,13 +88,14 @@ class LaunchMixin(BridgeHost):
             if root is None:
                 from untitled3000.core.launch import LaunchFile, default_configs
 
-                return LaunchFile(default_configs(None, language)), None
+                return LaunchFile(default_configs(None, language, trusted=trusted)), None
             project = Project.open(root)
             lf = load_launch_file(
                 project.launch_path,
                 root=root,
                 known_types=DebugManager.known_types(),
                 language=language,
+                trusted=trusted,
             )
             return lf, project.config.python
 
@@ -222,6 +224,7 @@ class LaunchMixin(BridgeHost):
         path = root / CONFIG_DIR / LAUNCH_FILE
         active = self.frame.active_view()
         language = active.buffer.syntax if active is not None else None  # packs' templates
+        trusted = self.app.trust.is_trusted(root)
 
         def create() -> bool:
             if path.exists():
@@ -229,7 +232,7 @@ class LaunchMixin(BridgeHost):
             from untitled3000.core.launch import starter_text
 
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(starter_text(root, language).encode("utf-8"))
+            path.write_bytes(starter_text(root, language, trusted=trusted).encode("utf-8"))
             return True
 
         async def work() -> bool:
@@ -435,7 +438,9 @@ class LaunchMixin(BridgeHost):
         if not self.life.open or self.closed:
             return  # stopped while the container was starting
         self._check_mappings(config, variables)
-        fut = self.manager.start(config, variables)
+        folder = variables.workspace_folder
+        trusted = folder is not None and self.app.trust.is_trusted(Path(folder))
+        fut = self.manager.start(config, variables, trusted=trusted)
 
         def started(sid: int) -> None:
             self.life.start_answered()

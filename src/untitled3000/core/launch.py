@@ -308,13 +308,14 @@ def load_launch_file(
     root: Path | None = None,
     known_types: Sequence[str] | None = None,
     language: str | None = None,
+    trusted: bool = False,
 ) -> LaunchFile:
     """Read ``path``; a missing file gives :func:`default_configs` (``root``: project,
-    ``language``: the active tab's)."""
+    ``language``: the active tab's, ``trusted``: the folder's trust)."""
     try:
         text = path.read_text(encoding="utf-8-sig")
     except FileNotFoundError:
-        return LaunchFile(default_configs(root, language), (), str(path), False)
+        return LaunchFile(default_configs(root, language, trusted=trusted), (), str(path), False)
     except (OSError, UnicodeDecodeError) as e:
         return LaunchFile((), (LaunchError(str(e), source=str(path)),), str(path), True)
     return parse_launch(text, source=str(path), known_types=known_types)
@@ -618,22 +619,120 @@ def pack_debuggers_for(language: str | None) -> list[Any]:
     ]
 
 
-def _pack_inputs(spec: Any) -> dict[str, LaunchInput]:
+_MARKER_SCAN = 2000  # entries of one folder looked at for a glob marker
+
+
+def has_marker(root: Path, markers: Sequence[str]) -> bool:
+    """``root`` has one of a debugger's ``project_markers`` (relative files or globs; a glob
+    matches within its folder only; case ignored on Windows, like its file system). Blocking,
+    a bounded number of ``stat`` / ``iterdir``."""
+    import fnmatch
+    import itertools
+
+    for m in markers:
+        folder, _, name = m.replace("\\", "/").rpartition("/")
+        parent = root / folder if folder else root
+        if not any(ch in name for ch in "*?["):
+            if (parent / name).exists():
+                return True
+            continue
+        try:
+            entries = list(itertools.islice(parent.iterdir(), _MARKER_SCAN))
+        except OSError:
+            continue
+        if any(fnmatch.fnmatch(e.name, name) for e in entries):  # normcase: Windows
+            return True
+    return False
+
+
+def offered_debuggers(root: Path | None, language: str | None) -> list[Any]:
+    """The packs' debuggers whose templates are offered: for the active tab's ``language``,
+    or with one of their ``project_markers`` in ``root`` (pack order, each once)."""
+    out = pack_debuggers_for(language)
+    if root is not None:
+        for o in PACK_DEBUGGERS.snapshot().values():
+            pd = o.value
+            if (
+                pd not in out
+                and pd.spec.project_markers
+                and has_marker(root, pd.spec.project_markers)
+            ):
+                out.append(pd)
+    return out
+
+
+def _templates_plan(pack: Any, root: Path | None, language: str | None, trusted: bool) -> Any:
+    """What the debugger's ``templates`` hook (API 1.8.0) says, or an empty plan (no hook,
+    a failure — logged — or called on the GUI thread)."""
+    import logging
+    import threading
+
+    from untitled3000.core.pack_hooks import (
+        HOOKS,
+        TEMPLATES_LIMIT,
+        HookFailure,
+        TemplatesPlan,
+        check_templates,
+    )
+
+    ref = pack.spec.hooks.get("templates")
+    if not ref:
+        return TemplatesPlan()
+    if threading.current_thread() is threading.main_thread():
+        logging.getLogger(__name__).warning("templates hook of %s skipped: GUI thread", pack.plugin)
+        return TemplatesPlan()
+    from untitled3000.api.packs import TemplatesQuery
+    from untitled3000.core.pack_tools import os_key
+
+    query = TemplatesQuery(
+        type=pack.spec.type,
+        plugin=pack.plugin,
+        root=root,
+        language=language,
+        trusted=trusted,
+        inputs={i["id"]: i.get("default", "") for i in pack.spec.inputs},
+        pack_settings=HOOKS.settings(pack.plugin),
+        plugin_dir=Path(pack.paths.plugin_dir),
+        os=os_key(),
+    )
+    try:
+        result = HOOKS.call(
+            pack.plugin, ref, query, point="templates",
+            limit=TEMPLATES_LIMIT, activation_limit=TEMPLATES_LIMIT,
+        )  # fmt: skip
+        return check_templates(result, pack.plugin)
+    except HookFailure as e:
+        logging.getLogger(__name__).info("templates of %s: %s", pack.plugin, e)
+        return TemplatesPlan()
+
+
+def _pack_inputs(spec: Any, defaults: Mapping[str, str] | None = None) -> dict[str, LaunchInput]:
+    given = defaults or {}
     return {
-        i["id"]: LaunchInput(i["id"], i.get("description") or i["id"], i.get("default", ""))
+        i["id"]: LaunchInput(
+            i["id"], i.get("description") or i["id"], given.get(i["id"], i.get("default") or "")
+        )
         for i in spec.inputs
     }
 
 
-def pack_templates(language: str | None) -> list[LaunchConfig]:
-    """The launch templates of the packs' debuggers for ``language`` (built-in
-    configurations: offered when the project has no ``launch.json``)."""
+def pack_templates(
+    language: str | None, root: Path | None = None, *, trusted: bool = False
+) -> list[LaunchConfig]:
+    """The launch templates of the packs' debuggers offered for ``language`` / ``root``
+    (built-in configurations: offered when the project has no ``launch.json``); a
+    ``templates`` hook may give the configurations and the inputs' defaults."""
     out: list[LaunchConfig] = []
-    for pack in pack_debuggers_for(language):
-        inputs = _pack_inputs(pack.spec)
-        for tpl in pack.spec.launch_templates:
+    for pack in offered_debuggers(root, language):
+        plan = _templates_plan(pack, root, language, trusted)
+        inputs = _pack_inputs(pack.spec, plan.inputs)
+        templates = (
+            plan.configurations if plan.configurations is not None else pack.spec.launch_templates
+        )
+        for tpl in templates:
+            raw = {"type": pack.spec.type, "request": "launch", **dict(tpl)}
             try:
-                cfg = config_from_json(dict(tpl), input_defs=inputs)
+                cfg = config_from_json(raw, input_defs=inputs)
             except LaunchError:
                 continue
             out.append(replace(cfg, builtin=True))
@@ -641,14 +740,16 @@ def pack_templates(language: str | None) -> list[LaunchConfig]:
 
 
 def default_configs(
-    root: Path | None = None, language: str | None = None
+    root: Path | None = None, language: str | None = None, *, trusted: bool = False
 ) -> tuple[LaunchConfig, ...]:
     """Built-in configurations used when the project has no ``launch.json`` (a C / C++
     project, :func:`untitled3000.core.cpp.is_cpp_project`, gets :func:`cpp_configs` first;
-    the language packs' templates for the active tab's ``language`` come last)."""
+    then the language packs' templates offered for the project's markers or the active
+    tab's ``language`` — the project's own languages before the editor's Python ones)."""
     from untitled3000.core.cpp import is_cpp_project
 
     out = cpp_configs(root) if root is not None and is_cpp_project(root) else []
+    out += pack_templates(language, root, trusted=trusted)
     out += [
         LaunchConfig("Python: Current File", program="${file}", builtin=True),
         LaunchConfig(
@@ -679,7 +780,6 @@ def default_configs(
             builtin=True,
         )
     )
-    out += pack_templates(language)
     return tuple(out)
 
 
@@ -712,25 +812,86 @@ _CPP_STARTER = """
     // }},"""
 
 
-def _pack_starter(language: str | None) -> tuple[str, str]:
-    """The packs' templates and inputs for ``language`` as ``launch.json`` text."""
-    import json
+_STARTER_CACHE: dict[str, tuple[int, int, str]] = {}  # path → (mtime_ns, size, text)
 
+
+def _starter_file(pack: Any) -> str | None:
+    """The text of a debugger's ``starter_file`` (cached; None: missing, too large, not
+    UTF-8, not a list of configurations)."""
+    import logging
+
+    from untitled3000.core.language_packs import read_starter_file
+
+    path = Path(pack.paths.plugin_dir) / pack.spec.starter_file
+    try:
+        st = path.stat()
+        hit = _STARTER_CACHE.get(str(path))
+        if hit is not None and hit[:2] == (st.st_mtime_ns, st.st_size):
+            return hit[2]
+        text = read_starter_file(path)
+    except (OSError, ValueError) as e:
+        logging.getLogger(__name__).warning("starter_file of %s: %s", pack.plugin, e)
+        return None
+    _STARTER_CACHE[str(path)] = (st.st_mtime_ns, st.st_size, text)
+    return text
+
+
+_VALUE = re.compile(r"\$\{value:([A-Za-z0-9_.-]+)\}")
+
+
+def _fill_values(text: str, values: Mapping[str, str]) -> str:
+    """``${value:NAME}`` → the hook's value, escaped for a JSON string (unknown: empty)."""
+    return _VALUE.sub(lambda m: json.dumps(values.get(m.group(1), ""))[1:-1], text)
+
+
+def _ends_with_comma(fragment: str) -> bool:
+    """A ``starter_file`` fragment ends with a comma (or holds nothing): the next
+    configuration can follow it as it is."""
+    try:
+        jsonc.loads("[" + fragment + "\n0]")
+    except jsonc.JsoncError:
+        return False
+    return True
+
+
+def _pack_starter(
+    root: Path | None, language: str | None, trusted: bool = False
+) -> tuple[str, str]:
+    """The offered packs' configurations and inputs for a new ``launch.json``: a debugger's
+    ``starter_file`` (``${value:NAME}`` filled from its templates hook, JSON-escaped) as it
+    is, else its templates as JSON."""
     configs: list[str] = []
     inputs: list[str] = []
-    for pack in pack_debuggers_for(language):
-        for tpl in pack.spec.launch_templates:
-            body = json.dumps(dict(tpl), indent=2, ensure_ascii=False).replace("\n", "\n    ")
-            configs.append(f"\n    {body},")
+    for pack in offered_debuggers(root, language):
+        plan = _templates_plan(pack, root, language, trusted)
+        text = _starter_file(pack) if pack.spec.starter_file else None
+        if text is not None:
+            filled = _fill_values(text, plan.values).rstrip()
+            comma = "" if _ends_with_comma(filled) else "\n    ,"  # on its own line: a comment
+            configs.append("\n" + filled + comma)
+        else:
+            templates = (
+                plan.configurations
+                if plan.configurations is not None
+                else pack.spec.launch_templates
+            )
+            for tpl in templates:
+                raw = {"type": pack.spec.type, "request": "launch", **dict(tpl)}
+                body = json.dumps(raw, indent=2, ensure_ascii=False).replace("\n", "\n    ")
+                configs.append(f"\n    {body},")
         for i in pack.spec.inputs:
-            inputs.append(f"\n    {json.dumps(dict(i), ensure_ascii=False)},")
+            item = {**dict(i), "default": plan.inputs.get(i["id"], i.get("default", ""))}
+            inputs.append(f"\n    {json.dumps(item, ensure_ascii=False)},")
     return "".join(configs), "".join(inputs)
 
 
-def starter_text(root: Path | None = None, language: str | None = None) -> str:
-    """A commented ``launch.json`` with the default configurations (for "create file");
-    the language packs' templates for the active tab's ``language`` last."""
-    pack_configs, pack_inputs = _pack_starter(language)
+def starter_text(
+    root: Path | None = None, language: str | None = None, *, trusted: bool = False
+) -> str:
+    """A commented ``launch.json`` with the default configurations (for "create file"):
+    the language packs' offered for the project or the active tab's ``language`` first
+    (after the C / C++ ones), then the editor's Python ones."""
+    pack_configs, pack_inputs = _pack_starter(root, language, trusted)
     django = root is not None and (root / "manage.py").is_file()
     from untitled3000.core.cpp import guess_program, is_cpp_project
 
@@ -763,7 +924,7 @@ def starter_text(root: Path | None = None, language: str | None = None) -> str:
 // ${{relativeFile}}, ${{env:NAME}}, ${{input:ID}} (asked when the configuration starts).
 // Interpreter: "python" if given, else the project's .venv / venv, else python on PATH.
 {{
-  "configurations": [{cpp}
+  "configurations": [{cpp}{pack_configs}
     {{
       "name": "Python: Current File",
       "type": "python",
@@ -799,10 +960,10 @@ def starter_text(root: Path | None = None, language: str | None = None) -> str:
       "type": "python",
       "request": "attach",
       "connect": {{"host": "localhost", "port": 5678}},
-    }},{pack_configs}
+    }},
   ],
-  "inputs": [{cpp_inputs}
-    {{"id": "module", "description": "Module to run (python -m …)", "default": ""}},{pack_inputs}
+  "inputs": [{cpp_inputs}{pack_inputs}
+    {{"id": "module", "description": "Module to run (python -m …)", "default": ""}},
   ],
 }}
 """

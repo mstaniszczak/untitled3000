@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from untitled3000.core.keymap import Binding
 from untitled3000.core.plugin_manifest import ContextMenuEntry, MenuContribution, merge_menu
-from untitled3000.core.settings import LayerData, deep_merge
+from untitled3000.core.settings import LayerData, deep_merge, pick_aliases
 from untitled3000.core.settings_scope import plugin_machine_keys, set_plugin_machine_keys
 
 if TYPE_CHECKING:
@@ -26,12 +26,14 @@ class PluginContributions:
 
     def __init__(self, host: PluginHost) -> None:
         self.host = host
+        self._alias_warned: set[str] = set()
 
     def rebuild_layers(self) -> None:
         """Keymap and settings ``plugins`` layers + menus from every contributing plugin."""
         bindings: list[Binding] = []
         tree: dict[str, Any] = {}
         machine: dict[str, list[str]] = {}
+        claims: list[tuple[str, dict[str, str]]] = []
         for rec in self.host.records.values():
             if not rec.contributed or rec.manifest is None:
                 continue
@@ -42,6 +44,7 @@ class PluginContributions:
                 ]
                 defaults = rec.manifest.setting_defaults()
                 machine[rec.name] = rec.manifest.machine_setting_keys()
+                claims.append((rec.name, rec.manifest.setting_aliases()))
             except Exception as e:
                 log.exception("plugin %s: its key bindings / settings were skipped", rec.name)
                 self.host.log.write(rec.name, "error", f"key bindings and settings skipped: {e}")
@@ -55,12 +58,35 @@ class PluginContributions:
         for name, keys in pack_machine.items():
             machine[name] = [*machine.get(name, []), *keys]
         self.host.app.keymap.set_layer("plugins", bindings)
-        self.host.app.settings.set_layer("plugins", LayerData(general=tree))
+        aliases = self.pick_aliases(claims, machine)
+        # machine keys first (an untrusted project's alias of one is held back before any
+        # alias applies), then the aliases and the plugins layer in one notification
         self.update_machine_keys(machine)
+        self.host.app.settings.set_aliases(aliases, layers={"plugins": LayerData(general=tree)})
         self.host.languages.after_change()
         for w in self.host.app.windows:
             if w:
                 w.rebuild_menus()
+
+    def pick_aliases(
+        self, claims: list[tuple[str, dict[str, str]]], machine: dict[str, list[str]]
+    ) -> dict[str, str]:
+        """The plugins' setting aliases in force (API 1.8.0); an alias of a machine setting
+        becomes a machine key of the plugin too (added to ``machine``: the stricter scope
+        wins; a retired editor machine key stays one in ``MACHINE_SCOPE`` anyway)."""
+        settings = self.host.app.settings
+        aliases, warnings = pick_aliases(claims, settings.layer("default").general)
+        for plugin, text in warnings:
+            if text not in self._alias_warned:
+                self._alias_warned.add(text)
+                self.host.log.write(plugin, "warning", text)
+        for plugin, own in claims:
+            stricter = [
+                a for a, t in own.items() if aliases.get(a) == t and t in machine.get(plugin, ())
+            ]
+            if stricter:
+                machine[plugin] = [*machine[plugin], *stricter]
+        return aliases
 
     def update_machine_keys(self, machine: dict[str, list[str]]) -> None:
         """Settings the plugins declare ``"scope": "machine"``: a plugin that is gone or
@@ -132,4 +158,4 @@ class PluginContributions:
     def extend_menu(self, spec: list[Any]) -> list[Any]:
         """``default_menu.jsonc`` spec plus the plugins' menu entries: appended (after a
         separator) to the top-level menu with that caption, or in a new menu before Help."""
-        return merge_menu(spec, self.menu_contributions())
+        return merge_menu(spec, self.menu_contributions(), self.host.app.registry.resolve)

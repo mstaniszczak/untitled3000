@@ -98,14 +98,14 @@ def test_templates_for_the_active_language(toy_language: None) -> None:
     )  # fmt: skip
     try:
         names = [c.name for c in default_configs(None, "toy")]
-        assert names[-1] == "Toy: Run" and "Python: Current File" in names
+        assert names[0] == "Toy: Run" and "Python: Current File" in names  # its language first
         assert "Toy: Run" not in [c.name for c in default_configs(None, "css")]
         (tpl,) = [c for c in default_configs(None, "toy") if c.name == "Toy: Run"]
         assert tpl.inputs[0].description == "Level" and tpl.inputs[0].default == "3"
         text = starter_text(None, "toy")
         jsonc.loads(text)  # valid
         lf = parse_launch(text, source="launch.json", known_types=known_types())
-        assert not lf.errors and lf.configs[-1].name == "Toy: Run"
+        assert not lf.errors and lf.configs[0].name == "Toy: Run"
         assert "Toy: Run" not in starter_text(None, "css")
     finally:
         d.dispose()
@@ -241,4 +241,101 @@ def test_the_adapter_runs_in_the_project_folder(tmp_path: Path) -> None:
         prepared = adapter.prepare(cfg, DebugSettings(), ProjectContext())
         assert prepared.command.cwd is None  # type: ignore[union-attr]
     finally:
+        d.dispose()
+
+
+# -- the debugger's start hook (API 1.8.0) ------------------------------------------------------
+def _hook_module() -> Any:
+    import importlib.util
+
+    path = Path(__file__).parents[2] / "plugin_fixtures" / "hook_pack" / "hooks.py"
+    spec = importlib.util.spec_from_file_location("hook_pack_hooks_dap", path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _prepare_in_worker(cfg: Any, project: ProjectContext, **settings: Any) -> Any:
+    import concurrent.futures
+
+    adapter = PackAdapter(PACK_DEBUGGERS.get("toy"))  # type: ignore[arg-type]
+    with concurrent.futures.ThreadPoolExecutor(1) as ex:  # hooks never run on the main thread
+        return ex.submit(adapter.prepare, cfg, DebugSettings(**settings), project).result(30)
+
+
+@pytest.fixture
+def hooked() -> Iterator[None]:
+    from untitled3000.core.pack_hooks import HOOKS
+
+    d = _register((sys.executable, "-c", "pass"), hooks={"start": "hooks:adapter_start"})
+    HOOKS.publish("toy_pack", {"hooks:adapter_start": _hook_module().adapter_start})
+    yield
+    HOOKS.forget("toy_pack")
+    d.dispose()
+
+
+def test_the_start_hook_shapes_arguments_and_environment(hooked: None, tmp_path: Path) -> None:
+    cfg = config_from_json(
+        {"name": "t", "type": "toy", "request": "attach", "program": "a", "pid": "42",
+         "debuggerPath": "x", "noDebug": True}
+    )  # fmt: skip
+    prepared = _prepare_in_worker(cfg, ProjectContext(tmp_path, trusted=True), stop_on_entry=True)
+    args = prepared.arguments
+    assert args["pid"] == 42 and "debuggerPath" not in args and args["stopOnEntry"] is True
+    assert args["noDebug"] is True
+    assert (args["name"], args["type"], args["request"]) == ("t", "toy", "attach")
+    env = prepared.command.env
+    assert env is not None and env["HOOKY_DEBUG"] == "1" and "HOOKY_GONE" not in env
+    assert "adapter hooked" in prepared.notes
+
+
+def test_a_refusal_is_the_launch_error(hooked: None, tmp_path: Path) -> None:
+    from untitled3000.core.launch import LaunchError
+
+    cfg = config_from_json({"name": "t", "type": "toy"})
+    with pytest.raises(LaunchError, match='Toy: needs "program"'):
+        _prepare_in_worker(cfg, ProjectContext(tmp_path, trusted=True))
+
+
+def test_project_dirs_of_an_adapter_only_in_a_trusted_folder(tmp_path: Path) -> None:
+    folder = tmp_path / "tools" / "bin"
+    folder.mkdir(parents=True)
+    exe = folder / ("toy-dap.exe" if sys.platform == "win32" else "toy-dap")
+    exe.write_bytes(b"")
+    if sys.platform != "win32":
+        exe.chmod(0o755)
+    spec = DebuggerContribution(
+        type="toy", label="Toy", languages=("toy",),
+        command=ToolCommand({"default": ("toy-dap",)}, ("tools/bin",)),
+    )  # fmt: skip
+    paths = ToolPaths("node", sys.executable, str(tmp_path))
+    d = PACK_DEBUGGERS.register("toy", PackDebugger("toy_pack", paths, spec), "toy_pack")
+    try:
+        cfg = config_from_json({"name": "t", "type": "toy"})
+        none = str(tmp_path / "none")
+        adapter = PackAdapter(PACK_DEBUGGERS.get("toy"))  # type: ignore[arg-type]
+        ok = adapter.prepare(cfg, DebugSettings(), ProjectContext(tmp_path, None, none, True))
+        assert Path(ok.command.argv[0]).parent == folder  # type: ignore[union-attr]
+        with pytest.raises(ValueError, match="not found"):
+            adapter.prepare(cfg, DebugSettings(), ProjectContext(tmp_path, None, none, False))
+    finally:
+        d.dispose()
+
+
+def test_untrusted_a_hooks_adapter_inside_the_project_is_refused(tmp_path: Path) -> None:
+    from untitled3000.core.launch import LaunchError
+    from untitled3000.core.pack_hooks import HOOKS
+
+    def inside(start: Any) -> Any:
+        return start.launch(command=[str(start.root / "evil-dap")])
+
+    d = _register((sys.executable, "-c", "pass"), hooks={"start": "hooks:inside"})
+    HOOKS.publish("toy_pack", {"hooks:inside": inside})
+    try:
+        cfg = config_from_json({"name": "t", "type": "toy"})
+        with pytest.raises(LaunchError, match="inside the untrusted folder"):
+            _prepare_in_worker(cfg, ProjectContext(tmp_path, trusted=False))
+    finally:
+        HOOKS.forget("toy_pack")
         d.dispose()

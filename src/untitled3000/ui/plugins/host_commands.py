@@ -6,6 +6,7 @@ and calling a plugin command with the arguments bound to its signature."""
 from __future__ import annotations
 
 import inspect
+import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -16,6 +17,8 @@ if TYPE_CHECKING:
     from untitled3000 import api
     from untitled3000.ui.plugins.host import PluginHost
     from untitled3000.ui.plugins.records import PluginRecord
+
+log = logging.getLogger(__name__)
 
 
 class PluginCommands:
@@ -46,15 +49,22 @@ class PluginCommands:
                     )
                 )
             )
+            for old in c.aliases:  # API 1.8.0: an editor command it replaces
+                handle = reg.alias(old, c.id)
+                if handle is None:
+                    log.debug("plugin %s: command alias %s unused (the id exists)", rec.name, old)
+                else:
+                    group.add(handle)
         self.host.languages.contribute(rec, group)  # language packs (API 1.8.0)
         rec.contributions = group
         rec.contributed = True
+        self.host.hooks.contributed(rec)
 
-    @staticmethod
-    def uncontribute(rec: PluginRecord) -> None:
+    def uncontribute(self, rec: PluginRecord) -> None:
         rec.contributions.dispose()
         rec.contributions = DisposableGroup()
         rec.contributed = False
+        self.host.hooks.uncontributed(rec)
 
     def _stub(self, name: str, command_id: str) -> Callable[..., None]:
         def run_plugin_command(ctx: CommandContext, **args: Any) -> None:

@@ -1,0 +1,12 @@
+    {
+      "name": "Hooky: Launch",
+      "type": "hooky-dbg",
+      "request": "launch",
+      "program": "${workspaceFolder}/${value:program}", // the program the project builds
+    },
+    // {
+    //   "name": "Hooky: attach (commented example, kept as written)",
+    //   "type": "hooky-dbg",
+    //   "request": "attach",
+    //   "pid": "${input:pid}",
+    // },

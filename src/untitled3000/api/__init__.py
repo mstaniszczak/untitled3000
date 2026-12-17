@@ -100,6 +100,20 @@ from untitled3000.api.backend import (
     BackendError,
     BackendState,
 )
+
+# -- API 1.8: language servers, language pack hooks
+from untitled3000.api.lsp import Lsp, LspError, LspResponse, LspServerInfo, PositionEncoding
+from untitled3000.api.packs import (
+    AdapterLaunch,
+    AdapterStart,
+    HookError,
+    OsName,
+    ProgramFinder,
+    ServerLaunch,
+    ServerStart,
+    Templates,
+    TemplatesQuery,
+)
 from untitled3000.api.providers import DefinitionProvider, Hover, HoverProvider, Location
 from untitled3000.core.disposable import Disposable
 
@@ -195,6 +209,8 @@ __all__ = [
     "MAX_WATCHES",
     "TREE_ICONS",
     "VERSION",
+    "AdapterLaunch",
+    "AdapterStart",
     "Backend",
     "BackendCrashed",
     "BackendEnv",
@@ -231,15 +247,22 @@ __all__ = [
     "FileFilter",
     "GroupDirection",
     "HighlightStyle",
+    "HookError",
     "Hover",
     "HoverProvider",
     "Location",
     "Logger",
+    "Lsp",
+    "LspError",
+    "LspResponse",
+    "LspServerInfo",
     "MarginIcon",
     "MarginMarker",
+    "OsName",
     "PanePlacement",
     "Pending",
     "PluginContext",
+    "PositionEncoding",
     "PreviewCondition",
     "PreviewFactory",
     "PreviewLayout",
@@ -249,6 +272,7 @@ __all__ = [
     "PreviewProvider",
     "PreviewSession",
     "PreviewShown",
+    "ProgramFinder",
     "QuickItem",
     "Region",
     "RegionMarker",
@@ -259,6 +283,8 @@ __all__ = [
     "ScrollAt",
     "Secrets",
     "SecretsError",
+    "ServerLaunch",
+    "ServerStart",
     "SettingInfo",
     "SettingInfoScope",
     "SettingLayer",
@@ -274,6 +300,8 @@ __all__ = [
     "TabGroup",
     "TabToolbar",
     "Task",
+    "Templates",
+    "TemplatesQuery",
     "TextEdit",
     "TextInput",
     "TextInputHandler",
@@ -1695,6 +1723,14 @@ class PluginContext(abc.ABC):
         :meth:`Debug.on_session_started`) and look into a stopped one
         (:meth:`DebugSession.on_stopped`, :meth:`DebugSession.evaluate`). See
         :class:`Debug`; added in API 1.3.0."""
+
+    # -- API 1.8: language servers
+    @property
+    @abc.abstractmethod
+    def lsp(self) -> Lsp:
+        """Requests to the **language servers** of a view's file (:class:`Lsp`): a server's
+        own extensions (``textDocument/switchSourceHeader``) or standard requests the editor
+        has no command for. Added in API 1.8.0."""
 
     # -- API 1.3: file watching
     @abc.abstractmethod

@@ -135,6 +135,7 @@ ErrorReporter = Callable[[str, BaseException], None]
 class CommandRegistry:
     def __init__(self, on_error: ErrorReporter | None = None) -> None:
         self._commands: dict[str, CommandInfo] = {}
+        self._aliases: dict[str, str] = {}  # old id → command id (plugins, API 1.8.0)
         self._on_error = on_error
         self._executed_listeners: list[Callable[[str, dict[str, Any], CommandContext], None]] = []
 
@@ -149,6 +150,26 @@ class CommandRegistry:
                 del self._commands[info.id]
 
         return Disposable(remove)
+
+    def alias(self, old_id: str, command_id: str) -> Disposable | None:
+        """``old_id`` runs ``command_id`` (a plugin's command replacing one the editor
+        removed, API 1.8.0) while no command has that id: key bindings, menu entries and
+        ``execute`` of the old id. None when the id is taken (a command or an alias)."""
+        if old_id in self._commands or old_id in self._aliases:
+            return None
+        self._aliases[old_id] = command_id
+
+        def remove() -> None:
+            if self._aliases.get(old_id) == command_id:
+                del self._aliases[old_id]
+
+        return Disposable(remove)
+
+    def resolve(self, command_id: str) -> str:
+        """``command_id`` itself, or the command an alias of it names."""
+        if command_id in self._commands:
+            return command_id
+        return self._aliases.get(command_id, command_id)
 
     def register_set(self, cmds: CommandSet) -> Disposable:
         handles = [self.register(c) for c in cmds]
@@ -165,10 +186,12 @@ class CommandRegistry:
 
     # -- queries ---------------------------------------------------------------------------
     def get(self, command_id: str) -> CommandInfo | None:
-        return self._commands.get(command_id)
+        return self._commands.get(self.resolve(command_id))
 
     def __contains__(self, command_id: object) -> bool:
-        return command_id in self._commands
+        return command_id in self._commands or (
+            isinstance(command_id, str) and self._aliases.get(command_id) in self._commands
+        )
 
     def all(self) -> list[CommandInfo]:
         return list(self._commands.values())
@@ -192,7 +215,7 @@ class CommandRegistry:
         return True
 
     def is_checked(self, command_id: str, ctx: CommandContext) -> bool:
-        info = self._commands.get(command_id)
+        info = self.get(command_id)
         if info is None or info.is_checked is None:
             return False
         try:
@@ -213,9 +236,10 @@ class CommandRegistry:
         Unknown ids and bad arguments raise (they are programming/config errors);
         exceptions from the command itself are logged and reported, never propagated.
         """
-        info = self._commands.get(command_id)
+        info = self.get(command_id)
         if info is None:
             raise CommandNotFound(command_id)
+        command_id = info.id
         ctx = ctx or CommandContext()
         args = dict(args or {})
         if not self.is_available(info, ctx):

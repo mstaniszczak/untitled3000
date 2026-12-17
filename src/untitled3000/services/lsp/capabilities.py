@@ -16,7 +16,7 @@ Feature names (also the values of ``ServerSpec.disabled_features``) are in :data
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any, Literal
 
@@ -71,6 +71,33 @@ _FEATURE_CAPS: dict[str, tuple[str, str, str | None]] = {
 }
 
 FEATURES: tuple[str, ...] = (*_FEATURE_CAPS, "diagnostics")
+
+# requests of a feature that are not its capability's main method
+_EXTRA_METHODS: dict[str, str] = {
+    "completionItem/resolve": "completion_resolve",
+    "textDocument/prepareRename": "prepare_rename",
+    "codeAction/resolve": "code_action_resolve",
+    "textDocument/diagnostic": "diagnostics",
+    "workspace/diagnostic": "diagnostics",
+    "textDocument/switchSourceHeader": "switch_source_header",  # clangd's, no capability
+}
+
+
+def method_disabled(method: str, disabled: Collection[str]) -> str | None:
+    """The entry of ``disabled`` (a server's ``disabled_features``) that switches the
+    request ``method`` off — a feature name (or its parent's) or the method itself —, or
+    None."""
+    if method in disabled:
+        return method
+    features = {f for f, (_cap, m, flag) in _FEATURE_CAPS.items() if m == method and not flag}
+    if method in _EXTRA_METHODS:
+        features.add(_EXTRA_METHODS[method])
+    for f in sorted(features):
+        for name in (f, _PARENT.get(f)):
+            if name is not None and name in disabled:
+                return name
+    return None
+
 
 # A disabled feature also disables its sub-features.
 _PARENT: dict[str, str] = {

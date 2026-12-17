@@ -148,7 +148,7 @@ class LanguageClient:
         loop = asyncio.get_running_loop()
         self._ready = loop.create_future()
         self._ready.add_done_callback(_consume_exception)
-        env = {**os.environ, **self.spec.env} if self.spec.env else None
+        env = merged_env(os.environ, self.spec.env) if self.spec.env else None
         try:
             proc = await self._io.spawn(self.argv, cwd=self.root, env=env)
         except OSError as e:
@@ -335,3 +335,18 @@ class LanguageClient:
 def _consume_exception(fut: asyncio.Future[bool]) -> None:
     if not fut.cancelled():
         fut.exception()  # mark retrieved: a failed start is reported elsewhere
+
+
+def merged_env(base: Mapping[str, str], changes: Mapping[str, str | None]) -> dict[str, str]:
+    """``base`` with ``changes``: a value sets a variable, ``None`` removes it (names compare
+    without case on Windows, like the system does)."""
+    env = dict(base)
+    for k, v in changes.items():
+        if os.name == "nt":
+            for key in [e for e in env if e.upper() == k.upper()]:
+                del env[key]
+        else:
+            env.pop(k, None)
+        if v is not None:
+            env[k] = v
+    return env

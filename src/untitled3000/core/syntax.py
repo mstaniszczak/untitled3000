@@ -57,6 +57,9 @@ class SyntaxDef:
     extends: str | None = None
     #: (extension, LSP languageId) pairs: what servers are told for such files
     lsp_ids: tuple[tuple[str, str], ...] = ()
+    #: the review's whitespace rule may ignore leading whitespace (it is layout only);
+    #: None = the editor's own table decides (``core/semantic_diff/registry.py``)
+    diff_ignores_indentation: bool | None = None
 
     def lsp_id(self, path: str | PurePath | None) -> str:
         """The ``languageId`` sent to language servers for ``path`` (longest suffix of

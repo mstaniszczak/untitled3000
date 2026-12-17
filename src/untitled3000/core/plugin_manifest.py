@@ -14,7 +14,7 @@ Messages show keys and values as they are written in JSON (``"name": "Bad Name"`
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -87,6 +87,8 @@ class CommandContribution:
     description: str | None = None
     kind: CommandKind = "window"
     when: str | None = None
+    # API 1.8.0: ids of editor commands this one replaces (used while the editor has none)
+    aliases: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,6 +106,7 @@ class SettingContribution:
     description: str = ""
     scope: str = "project"  # "machine": names a program / arguments / interpreter (trusted
     # folders only, see core.settings_scope); "project": any layer may set it
+    aliases: tuple[str, ...] = ()  # API 1.8.0: retired editor keys read as this setting
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,6 +115,9 @@ class MenuContribution:
     command: str
     args: Mapping[str, Any] = field(default_factory=dict)
     caption: str | None = None
+    # API 1.8.0: next to the entry of this command in the menu (its submenus included)
+    after: str | None = None
+    before: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -238,6 +244,16 @@ class Manifest:
         """The contributed settings of scope ``"machine"``, with the plugin's namespace."""
         return [f"{self.name}.{s.key}" for s in self.settings if s.scope == "machine"]
 
+    def setting_aliases(self) -> dict[str, str]:
+        """API 1.8.0: retired editor key → the plugin's setting (with its namespace). An
+        alias inside the plugin's own namespace is never one."""
+        return {
+            a: f"{self.name}.{s.key}"
+            for s in self.settings
+            for a in s.aliases
+            if a.split(".", 1)[0] != self.name
+        }
+
     def setting_defaults(self) -> dict[str, Any]:
         """The contributed settings as a tree under the plugin's namespace. A key that is
         also the group of another (refused by validation) is skipped, never raised on."""
@@ -262,6 +278,9 @@ class Manifest:
         """Whether an editor event activates this plugin. Contributed commands always
         activate it on their first run (an implicit ``on_command`` event)."""
         if kind == "on_command" and any(c.id == arg for c in self.commands):
+            return True
+        # a language pack's hooks (API 1.8.0) need its code for files of their languages
+        if kind == "on_syntax" and self.entry_module and arg in self.pack.hook_languages():
             return True
         return any(
             e.kind == kind and (e.kind == "on_startup" or e.arg == arg) for e in self.activation
@@ -374,6 +393,12 @@ def parse_manifest(obj: Any, *, source: str = MANIFEST_FILE, builtin: bool = Fal
             "editors would load the plugin without them)"
         )
     if entry == "":
+        for i, srv in enumerate(pack.servers):
+            if srv.hooks:
+                problems.append(f'lsp_servers[{i}]: "hooks" needs the pack\'s code: add "entry"')
+        for i, dbg in enumerate(pack.debuggers):
+            if dbg.hooks:
+                problems.append(f'debuggers[{i}]: "hooks" needs the pack\'s code: add "entry"')
         for key, present in (
             ('"contributes.commands"', bool(contrib.get("commands"))),
             ('"activation"', bool(act)),
@@ -719,8 +744,26 @@ def _commands(raw: Any, problems: list[str]) -> list[CommandContribution]:
             problems.append(f'{where}"kind": {_q(kind)} must be one of {", ".join(_KINDS)}')
             kind = "window"
         when = _when(c, where, problems)
-        out.append(CommandContribution(cid, title, desc, kind, when))
+        aliases = _aliases(c, where, _COMMAND_RE, '"area.verb_object"', problems)
+        out.append(CommandContribution(cid, title, desc, kind, when, aliases))
     return out
+
+
+def _aliases(
+    spec: Mapping[str, Any], where: str, pattern: re.Pattern[str], shape: str, problems: list[str]
+) -> tuple[str, ...]:
+    """``"aliases"`` (API 1.8.0): a list of editor ids / keys (dotted)."""
+    raw = spec.get("aliases", [])
+    if not isinstance(raw, list):
+        problems.append(f'{where}"aliases" must be a list, not {_q(raw)}')
+        return ()
+    out: list[str] = []
+    for a in raw:
+        if not isinstance(a, str) or "." not in a or not pattern.match(a):
+            problems.append(f'{where}"aliases": {_q(a)} must look like {shape}')
+        elif a not in out:
+            out.append(a)
+    return tuple(out)
 
 
 def _when(obj: Mapping[str, Any], where: str, problems: list[str]) -> str | None:
@@ -790,7 +833,8 @@ def _settings(raw: Any, problems: list[str]) -> list[SettingContribution]:
         if scope not in SETTING_SCOPES:
             problems.append(f'{where}"scope" must be "machine" or "project", not {_q(scope)}')
             scope = "project"
-        out.append(SettingContribution(key, spec["default"], desc, scope))
+        aliases = _aliases(spec, where, _SETTING_RE, '"section.key"', problems)
+        out.append(SettingContribution(key, spec["default"], desc, scope, aliases))
     # "a" and "a.b" cannot both be settings: "a" would be a value and a group at once
     keys = {c.key for c in out}
     clashes = sorted(k for k in keys if any(o.startswith(k + ".") for o in keys))
@@ -829,7 +873,16 @@ def _menu(raw: Any, problems: list[str]) -> list[MenuContribution]:
         if caption is not None and not isinstance(caption, str):
             problems.append(f'{where}"caption" must be a string, not {_q(caption)}')
             caption = None
-        out.append(MenuContribution(menu, command, args, caption))
+        anchors: dict[str, str | None] = {}
+        for k in ("after", "before"):
+            v = e.get(k)
+            if v is not None and (not isinstance(v, str) or not _COMMAND_RE.match(v)):
+                problems.append(f'{where}"{k}" must be a command id, not {_q(v)}')
+                v = None
+            anchors[k] = v
+        if anchors["after"] and anchors["before"]:
+            problems.append(f'{where}"after" and "before" cannot both be given')
+        out.append(MenuContribution(menu, command, args, caption, **anchors))
     return out
 
 
@@ -851,12 +904,19 @@ def order_menus(spec: list[Any]) -> list[Any]:
     return head + [t for t in tail if t is not None]
 
 
-def merge_menu(spec: list[Any], contribs: Iterable[MenuContribution]) -> list[Any]:
+def merge_menu(
+    spec: list[Any],
+    contribs: Iterable[MenuContribution],
+    resolve: Callable[[str], str] | None = None,
+) -> list[Any]:
     """A menu spec (``default_menu.jsonc`` shape) plus contributed entries: appended (after
     one separator) to the top-level menu with that caption (``&`` and case ignored), or to a
     new menu before Preferences and Help (:func:`order_menus`). ``spec`` itself is not
-    modified. Used for plugin manifests and for the window's subsystems
-    (``ui/extensions.py``)."""
+    modified. An entry with ``after`` / ``before`` (API 1.8.0) goes right next to the entry
+    of that command in the menu or one of its submenus, without a separator; appended as
+    above when the menu has no such entry; ``resolve`` (the command registry's: an alias →
+    its command) applies to both sides. Used for plugin manifests and for the window's
+    subsystems (``ui/extensions.py``)."""
     contribs = list(contribs)
     if not contribs:
         return spec
@@ -869,9 +929,35 @@ def merge_menu(spec: list[Any], contribs: Iterable[MenuContribution]) -> list[An
                 return top
         return None
 
+    def res(cid: str) -> str:
+        return resolve(cid) if resolve is not None else cid
+
+    def place(children: list[Any], c: MenuContribution, item: dict[str, Any]) -> bool:
+        """Next to the anchor's entry in ``children`` or a submenu (copied on the way)."""
+        anchor = res(c.after or c.before or "")
+        for i, child in enumerate(children):
+            if not isinstance(child, dict):
+                continue
+            if isinstance(child.get("command"), str) and res(child["command"]) == anchor:
+                children.insert(i + 1 if c.after else i, item)
+                return True
+            if isinstance(child.get("children"), list):
+                sub = dict(child, children=list(child["children"]))
+                if place(sub["children"], c, item):
+                    children[i] = sub
+                    return True
+        return False
+
     separated: set[int] = set()
     for c in contribs:
+        item: dict[str, Any] = {"command": c.command}
+        if c.args:
+            item["args"] = dict(c.args)
+        if c.caption:
+            item["caption"] = c.caption
         top = find(c.menu)
+        if top is not None and (c.after or c.before) and place(top["children"], c, item):
+            continue  # API 1.8.0: next to an editor entry, no separator
         if top is None:
             top = {"caption": c.menu, "children": []}
             tail_at = next((i for i, t in enumerate(spec) if _menu_key(t) in TAIL_MENUS), None)
@@ -880,11 +966,6 @@ def merge_menu(spec: list[Any], contribs: Iterable[MenuContribution]) -> list[An
         if id(top) not in separated:
             top["children"].append("-")
             separated.add(id(top))
-        item: dict[str, Any] = {"command": c.command}
-        if c.args:
-            item["args"] = dict(c.args)
-        if c.caption:
-            item["caption"] = c.caption
         top["children"].append(item)
     return spec
 
@@ -898,7 +979,11 @@ def load_manifest(plugin_dir: Path, *, builtin: bool = False) -> Manifest:
         raise ManifestError(str(path), [f"no {MANIFEST_FILE} in {plugin_dir}"]) from None
     except (OSError, UnicodeDecodeError, jsonc.JsoncError) as e:
         raise ManifestError(str(path), [str(e)]) from None
-    return parse_manifest(obj, source=str(path), builtin=builtin)
+    manifest = parse_manifest(obj, source=str(path), builtin=builtin)
+    problems = packs.starter_file_problems(manifest.pack, plugin_dir)  # API 1.8.0
+    if problems:
+        raise ManifestError(str(path), problems)
+    return manifest
 
 
 def entry_file(plugin_dir: Path, manifest: Manifest) -> Path | None:

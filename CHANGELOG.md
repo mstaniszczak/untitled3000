@@ -22,6 +22,34 @@ minor versions may still change settings, commands and the plugin API.
   pack's servers and formatters run only in trusted folders by default, their `settings`
   and `initialization_options` are machine keys. Uninstall / update of a pack waits up to
   5 s for its programs to end. See `docs/dev/language-packs.md`.
+- **Python hooks of language packs (Plugin API 1.8.0).** A pack with code can name
+  `"module:function"` hooks: `lsp_servers[].hooks.start` (change a server's command,
+  settings, initialization options and environment before every start, with
+  `api.ServerStart` / `api.ServerLaunch`), `debuggers[].hooks.start` (the adapter's command,
+  environment and launch / attach arguments, `api.AdapterStart` / `api.AdapterLaunch`) and
+  `debuggers[].hooks.templates` (the launch templates for the project, with concrete values,
+  `api.TemplatesQuery` / `api.Templates`). Hooks run off the GUI thread within time limits;
+  `api.HookError` refuses with a message. The pack is activated on demand (and when a file of
+  its hooked language opens); a change to the pack's settings restarts its hooked servers.
+- **`ctx.lsp`** (Plugin API 1.8.0, `api.Lsp`, `api.LspResponse`, `api.LspError`,
+  `api.LspServerInfo`): any
+  plugin can send a request to a running language server of a view's file (a server's own
+  extensions such as `textDocument/switchSourceHeader`); lifecycle requests, `$/` methods and
+  the editor's document notifications are refused, and so is a method the server's
+  `disabled_features` switch off (by feature name or method).
+- **Language pack debuggers** (Plugin API 1.8.0): `project_markers` offer a debugger's
+  templates when the project has one of those files, whatever tab is active;
+  `starter_file` gives a new `launch.json` the pack's own commented configurations
+  (`${value:NAME}` filled by the templates hook); `project_dirs` of a debugger's command
+  are searched in trusted folders.
+- **Aliases in `plugin.json`** (Plugin API 1.8.0): `contributes.settings.<key>.aliases`
+  reads retired editor settings as the plugin's setting in every layer (never in a wider
+  scope; Settings Problems notes the new key); `contributes.commands[].aliases` lets key
+  bindings and menu entries of a removed editor command run the plugin's command.
+- **`contributes.menu` `after` / `before`** (Plugin API 1.8.0): a plugin's menu entry goes
+  right next to the entry of a given command, also inside a submenu.
+- **`languages[].diff_ignores_indentation`** (Plugin API 1.8.0): a pack's language whose
+  semantic diff ignores re-indentation, like the editor's C-family languages.
 - **External formatters.** New command *Format: Format File* (`format.format_file`, argument
   `formatter`) and settings `format.on_save` (default `true`, also per syntax) and
   `format.formatters` (default `{}`; your own formatters, merged field by field with the
@@ -50,6 +78,8 @@ minor versions may still change settings, commands and the plugin API.
   `diff.minimap` (default `true`, applies to open tabs at once).
 
 ### Changed
+- A language server's program is looked up off the editor's event loop (every server, not
+  only hooked ones); requests sent while a server is being prepared wait for it.
 - **Sessions remember whether you picked a tab's syntax** (new `"syntax_chosen": true` in a
   tab's session state, written only when true). A restored tab whose syntax was detected is
   detected again, so a language pack installed or removed meanwhile takes effect. Sessions

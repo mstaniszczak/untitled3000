@@ -423,6 +423,7 @@ class DockerDebugController:
             self.frame.show_error("Open the project folder first")
             return
         runner = self._runner(root)
+        trusted = self.app.trust.is_trusted(root)  # language packs' templates hooks
 
         async def work() -> tuple[ComposeProject, LaunchFile]:
             from untitled3000.core.launch import load_launch_file
@@ -436,7 +437,10 @@ class DockerDebugController:
                 # project.json "docker": {"service": …} comes first in the pickers
                 self._preferred_service = project_docker(project.config.raw).service
                 return load_launch_file(
-                    project.launch_path, root=root, known_types=DebugManager.known_types()
+                    project.launch_path,
+                    root=root,
+                    known_types=DebugManager.known_types(),
+                    trusted=trusted,
                 )
 
             lf = await asyncio.to_thread(launch)
@@ -596,9 +600,10 @@ class DockerDebugController:
             return
         path = Path(lf.path) if lf.path else root / ".untitled" / "launch.json"
         name = str(entry.config["name"])
+        trusted = self.app.trust.is_trusted(root)
 
         async def work() -> tuple[int, int]:
-            return await asyncio.to_thread(_append_entry, path, root, entry)
+            return await asyncio.to_thread(_append_entry, path, root, entry, trusted)
 
         def done(pos: tuple[int, int]) -> None:
             self.frame.set_status_message(f'Added "{name}" to .untitled/launch.json', timeout=8)
@@ -623,9 +628,10 @@ def _docker_mode(config: LaunchConfig) -> str | None:
     return mode if isinstance(mode, str) else None
 
 
-def _append_entry(path: Path, root: Path, entry: Any) -> tuple[int, int]:
-    """Add ``entry`` to launch.json (created from the starter text when missing); the
-    0-based (line, column) where it starts. Blocking."""
+def _append_entry(path: Path, root: Path, entry: Any, trusted: bool = False) -> tuple[int, int]:
+    """Add ``entry`` to launch.json (created from the starter text when missing; ``trusted``:
+    the folder's trust, for the language packs' templates hooks); the 0-based (line,
+    column) where it starts. Blocking."""
     from untitled3000.core.docker_debug import entry_jsonc
     from untitled3000.core.jsonc_edit import append_to_list
     from untitled3000.core.launch import starter_text
@@ -633,7 +639,7 @@ def _append_entry(path: Path, root: Path, entry: Any) -> tuple[int, int]:
     try:
         text = path.read_text(encoding="utf-8-sig")
     except FileNotFoundError:
-        text = starter_text(root)
+        text = starter_text(root, trusted=trusted)
     new, offset = append_to_list(text, ["configurations"], [entry_jsonc(entry)])
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(new.encode("utf-8"))

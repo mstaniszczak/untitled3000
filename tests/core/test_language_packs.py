@@ -3,6 +3,8 @@ are the vectors ``tests/vectors/language_packs/``)."""
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from untitled3000.core.language_packs import (
@@ -73,7 +75,7 @@ def test_project_dirs_must_be_relative_folders(folder: str) -> None:
     assert any("must be a folder relative to the project" in p for p in problems), problems
 
 
-def test_project_dirs_of_a_debugger_are_a_warning() -> None:
+def test_project_dirs_of_a_debugger_are_read() -> None:
     from untitled3000.core.language_packs import parse_pack
 
     problems: list[str] = []
@@ -81,8 +83,90 @@ def test_project_dirs_of_a_debugger_are_a_warning() -> None:
     contrib = {"debuggers": [{"type": "toy", "label": "Toy",
                "command": {"default": ["toy-dap"], "project_dirs": ["vendor/bin"]}}]}  # fmt: skip
     pack = parse_pack(contrib, problems, warnings, private_env=False)
-    assert problems == [] and len(pack.debuggers) == 1
-    assert any('"project_dirs" is not searched for debug adapters' in w for w in warnings)
+    assert problems == [] and warnings == []
+    assert pack.debuggers[0].command.project_dirs == ("vendor/bin",)
+
+
+def _parse(contrib: dict[str, Any], entry: str | None = "main:activate") -> Any:
+    from untitled3000.core.plugin_manifest import parse_manifest
+
+    obj: dict[str, Any] = {"name": "p", "version": "1.0.0", "min_editor_version": "0.10.0"}
+    if entry is not None:
+        obj["entry"] = entry
+    return parse_manifest({**obj, "contributes": contrib})
+
+
+def test_hooks_are_read_and_checked() -> None:
+    from untitled3000.core.plugin_manifest import ManifestError
+
+    m = _parse({
+        "lsp_servers": [{"name": "s", "command": ["s"], "languages": ["toy"],
+                         "hooks": {"start": "hooks:server_start", "later": "x:y"}}],
+        "debuggers": [{"type": "d", "label": "D", "command": ["d"], "languages": ["toy2"],
+                       "hooks": {"start": "pkg.hooks:start", "templates": "hooks:tpl"},
+                       "project_markers": ["CMakeLists.txt", "src/*.cpp"],
+                       "starter_file": "debug/starter.jsonc"}],
+    })  # fmt: skip
+    assert m.pack.servers[0].hooks == {"start": "hooks:server_start"}
+    assert any('unknown call point "later"' in w for w in m.warnings)
+    d = m.pack.debuggers[0]
+    assert d.hooks == {"start": "pkg.hooks:start", "templates": "hooks:tpl"}
+    assert d.project_markers == ("CMakeLists.txt", "src/*.cpp")
+    assert d.starter_file == "debug/starter.jsonc"
+    assert m.pack.hook_languages() == ("toy", "toy2")
+    assert m.activates_on("on_syntax", "toy2") and not m.activates_on("on_syntax", "other")
+    for bad in ("hooks", "hooks:", "a b:c", ":f"):
+        with pytest.raises(ManifestError, match="must look like"):
+            _parse({"lsp_servers": [{"name": "s", "command": ["s"], "languages": ["t"],
+                                     "hooks": {"start": bad}}]})  # fmt: skip
+    for bad_path in ("../x.jsonc", "/abs.jsonc", "C:/x.jsonc", "a/../b"):
+        with pytest.raises(ManifestError):
+            _parse({"debuggers": [{"type": "d", "label": "D", "command": ["d"],
+                                   "project_markers": [bad_path]}]})  # fmt: skip
+        with pytest.raises(ManifestError, match="starter_file"):
+            _parse({"debuggers": [{"type": "d", "label": "D", "command": ["d"],
+                                   "starter_file": bad_path}]})  # fmt: skip
+    with pytest.raises(ManifestError, match="at most 32"):
+        _parse({"debuggers": [{"type": "d", "label": "D", "command": ["d"],
+                               "project_markers": [f"f{i}" for i in range(33)]}]})  # fmt: skip
+
+
+def test_hooks_need_an_entry() -> None:
+    from untitled3000.core.plugin_manifest import ManifestError
+
+    with pytest.raises(ManifestError, match=r'lsp_servers\[0\]: "hooks" needs the pack\'s code'):
+        _parse({"lsp_servers": [{"name": "s", "command": ["s"], "languages": ["t"],
+                                 "hooks": {"start": "h:f"}}]}, entry=None)  # fmt: skip
+    with pytest.raises(ManifestError, match=r'debuggers\[0\]: "hooks" needs'):
+        _parse({"debuggers": [{"type": "d", "label": "D", "command": ["d"],
+                               "hooks": {"start": "h:f"}}]}, entry=None)  # fmt: skip
+    m = _parse({"lsp_servers": [{"name": "s", "command": ["s"], "languages": ["t"]}]},
+               entry=None)  # fmt: skip
+    assert not m.activates_on("on_syntax", "t")
+
+
+def test_diff_ignores_indentation_of_a_pack_language() -> None:
+    from untitled3000.core.plugin_manifest import ManifestError
+    from untitled3000.core.semantic_diff.registry import _LOOSE, _STRICT, analyzer_for
+    from untitled3000.core.syntax import REGISTRY
+
+    m = _parse({"languages": [
+        {"id": "loose", "name": "Loose", "extensions": ["lo"], "diff_ignores_indentation": True},
+        {"id": "strict_kid", "name": "Kid", "extensions": ["sk"], "extends": "javascript",
+         "diff_ignores_indentation": False},
+        {"id": "js_kid", "name": "JsKid", "extensions": ["jk"], "extends": "javascript"},
+    ]}, entry=None)  # fmt: skip
+    with pytest.raises(ManifestError, match="diff_ignores_indentation"):
+        _parse({"languages": [{"id": "x", "name": "X", "diff_ignores_indentation": 1}]})
+    regs = [REGISTRY.register(d, "p", (0, "p")) for d in m.pack.languages]
+    try:
+        assert analyzer_for("loose") is _LOOSE
+        assert analyzer_for("strict_kid") is _STRICT  # its own word beats the parent's
+        assert analyzer_for("js_kid") is _LOOSE  # javascript is in the editor's table
+        assert analyzer_for("cpp") is _LOOSE  # the editor's table (until C++ is a pack)
+    finally:
+        for r in regs:
+            r.dispose()
 
 
 def test_an_install_hint_is_one_short_line() -> None:

@@ -1233,7 +1233,7 @@
                 "languages": [
                   "toy"
                 ],
-                "hooks": {}
+                "trace": {}
               }
             ],
             "snippets": []
@@ -1301,7 +1301,7 @@
         "warnings": [
           "unknown contribution \"snippets\" ignored",
           "languages[0]: unknown key \"indentation\" ignored",
-          "lsp_servers[0]: unknown key \"hooks\" ignored",
+          "lsp_servers[0]: unknown key \"trace\" ignored",
           "lsp_servers[0]: \"command\": unknown key \"freebsd\" ignored"
         ]
       }

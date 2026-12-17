@@ -407,6 +407,8 @@ class Application:
             self.sync_native_appearance()
         if any(k.startswith("files.watch.") for k in keys) and hasattr(self, "watcher"):
             self.watcher.configure(**self._watch_options())
+        if hasattr(self, "plugins"):
+            self.plugins.hooks.settings_changed(keys)  # before the servers read them
         if hasattr(self, "lsp"):
             self.lsp.settings_changed(keys)
         if hasattr(self, "git"):

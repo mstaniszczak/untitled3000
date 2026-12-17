@@ -182,6 +182,22 @@ def test_a_background_tab_does_not_use_up_the_offer(fx: Fx) -> None:
     assert page.shown is not None and fx.offers.offered == {"ext:toy"}
 
 
+def test_install_checks_again_that_the_pack_is_not_there(fx: Fx) -> None:
+    v, page = fx.view("x.toy")
+    fx.offers.consider(v)
+    fx.host.records["toy"] = object()  # installed while the bar was up
+    page.actions["Install"]()
+    assert fx.installs == [] and "already installed" in page.frame.messages[0]
+
+
+def test_a_failed_chain_names_the_packs_not_installed(fx: Fx) -> None:
+    fx.fail = True
+    frame = SimpleNamespace(messages=[], set_status_message=lambda m: frame.messages.append(m))
+    fx.offers._install_chain(frame, list(CAT.packs))  # type: ignore[arg-type]
+    assert "not installed: toy" in frame.messages[0]
+    assert any("toy: language pack was not installed" in m for m in fx.logs)
+
+
 def test_a_pack_matched_by_shebang_only() -> None:
     cat = parse_catalogue(
         {
@@ -216,6 +232,18 @@ def test_a_pack_matched_by_shebang_only() -> None:
     other = Page()
     offers.consider(SimpleNamespace(buffer=buf, page=other), "#!/bin/sh")  # type: ignore[arg-type]
     assert other.shown is None
+
+
+def test_dependencies_without_a_window_are_logged(fx: Fx) -> None:
+    fx.host.app.active_window = lambda: None
+    rec = SimpleNamespace(
+        name="app_plugin",
+        title="App",
+        manifest=SimpleNamespace(requires_packs=("toy",), recommends_packs=("nowhere",)),
+    )
+    fx.offers.after_install(rec)  # type: ignore[arg-type]
+    assert any("requires the language pack 'toy'" in m for m in fx.logs)
+    assert any("'nowhere'" in m for m in fx.logs)
 
 
 def test_find_for_offers_even_with_a_syntax_and_after_never(fx: Fx) -> None:

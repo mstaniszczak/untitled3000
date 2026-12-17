@@ -201,24 +201,39 @@ class PackOffers:
         then: Callable[[], None] | None = None,
         *,
         confirmed: bool = False,
+        on_fail: Callable[[], None] | None = None,
     ) -> bool:
         """Confirm, then install ``pack`` the way *Install from URL* does; ``then`` after it
-        is installed. The open tabs are detected again by the host when the pack arrives."""
+        is installed (or was already), ``on_fail`` when it is not (refused, failed). The open
+        tabs are detected again by the host when the pack arrives."""
+        if pack.name in self.installed():  # e.g. installed while a stale bar was shown
+            frame.set_status_message(f"{pack.display_name} is already installed")
+            if then is not None:
+                then()
+            return False
         if not confirmed and not self._ask_install(frame, pack, f"{pack.display_name} support"):
+            if on_fail is not None:
+                on_fail()
             return False
         try:
             spec = parse_spec(pack.url)
         except SpecError as e:
             frame.show_error(f"{pack.display_name}: {e}")
+            if on_fail is not None:
+                on_fail()
             return False
-        return self.host.manager.install(
+        started = self.host.manager.install(
             spec.url,
             ref=spec.ref,
             kind=spec.kind,
             subdir=spec.subdir,
             tag_prefix=spec.tag_prefix,
             then=(lambda _r: then()) if then is not None else None,
+            on_fail=on_fail,
         )
+        if not started and on_fail is not None:
+            on_fail()
+        return started
 
     # -- dependencies ------------------------------------------------------------------------
     def after_install(self, rec: PluginRecord) -> None:
@@ -246,7 +261,16 @@ class PackOffers:
                     )
                 else:
                     rows.append((pack, required))
-        if not rows or frame is None:
+        if not rows:
+            return
+        if frame is None:  # no window to ask in: leave a trace in the plugins log
+            for p, req in rows:
+                self.host.log.write(
+                    rec.name,
+                    "warning",
+                    f"{'requires' if req else 'recommends'} the language pack {p.name!r}, "
+                    "which is not installed (no window to offer it in)",
+                )
             return
         import wx
 
@@ -272,7 +296,16 @@ class PackOffers:
         self._install_chain(frame, chosen)
 
     def _install_chain(self, frame: MainFrame, packs: list[CataloguePack]) -> None:
+        """Install ``packs`` one after the other; when one fails the rest is not started and
+        the status bar and the log name every pack that was not installed."""
         if not packs:
             return
         first, rest = packs[0], packs[1:]
-        self.install(frame, first, then=lambda: self._install_chain(frame, rest))
+
+        def failed() -> None:
+            names = ", ".join(p.name for p in packs)
+            frame.set_status_message(f"Language packs not installed: {names}")
+            for p in packs:
+                self.host.log.write(p.name, "warning", "language pack was not installed")
+
+        self.install(frame, first, then=lambda: self._install_chain(frame, rest), on_fail=failed)

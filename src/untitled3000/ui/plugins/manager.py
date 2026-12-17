@@ -158,7 +158,10 @@ class PluginManagerUI:
         then: Callable[[InstallResult], None] | None = None,
         permissions: tuple[str, ...] = (),
         expect: tuple[str, str] | None = None,
+        on_fail: Callable[[], None] | None = None,
     ) -> bool:
+        """Install; ``then`` runs after it succeeded, ``on_fail`` when it did not (an error,
+        or a permission the user refused)."""
         where = f"{url}#{subdir}" if subdir else url
         self._status(f"Installing a plugin from {where}…", timeout=0)
 
@@ -186,6 +189,8 @@ class PluginManagerUI:
 
         def asked(exc: BaseException) -> bool:
             if not isinstance(exc, PermissionsNeeded):
+                if on_fail is not None:
+                    on_fail()
                 return False
             if self.ask_permissions(exc):
                 self.install(
@@ -197,9 +202,12 @@ class PluginManagerUI:
                     then=then,
                     permissions=(*permissions, *exc.permissions),
                     expect=exc.expect,
+                    on_fail=on_fail,
                 )
             else:
                 self._status(f"Install of {exc.name} cancelled: its permission was not given", 8)
+                if on_fail is not None:
+                    on_fail()
             return True
 
         coro = self.service.install(

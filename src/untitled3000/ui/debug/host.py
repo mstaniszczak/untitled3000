@@ -230,6 +230,11 @@ class BridgeHost:
         return self.app.settings.get(f"debug.{key}", default)
 
     @property
+    def manager_if_started(self) -> DebugManager | None:
+        """The window's debug manager if one was created (never creates it)."""
+        return self._manager
+
+    @property
     def manager(self) -> DebugManager:
         """The window's debug manager (created on first use: keeps startup lean)."""
         if self._manager is None:

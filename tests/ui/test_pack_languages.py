@@ -171,7 +171,7 @@ def _quiesce_host(waits: list[Any], types: set[str]) -> Any:
     host.app.lsp = SimpleNamespace(projects={"p": SimpleNamespace(manager=_Mgr())})
     stopped: list[str] = []
     debug_mgr = SimpleNamespace(types_running=lambda: frozenset(types))
-    debug = SimpleNamespace(_manager=debug_mgr, stop=lambda: stopped.append("stop"))
+    debug = SimpleNamespace(manager_if_started=debug_mgr, stop=lambda: stopped.append("stop"))
     host.app.windows = [SimpleNamespace(debug=debug)]
     host.formatters = SimpleNamespace(
         running={}, cancel=lambda name: stopped.append(f"cancel {name}")

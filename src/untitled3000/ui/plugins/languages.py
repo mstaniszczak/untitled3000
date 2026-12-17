@@ -201,7 +201,8 @@ class PluginLanguages:
         def debugging() -> list[Any]:
             out = []
             for frame in list(app.windows):
-                manager = getattr(getattr(frame, "debug", None), "_manager", None)
+                debug = getattr(frame, "debug", None)
+                manager = debug.manager_if_started if debug is not None else None
                 if frame and manager is not None and manager.types_running() & types:
                     out.append(frame)
             return out

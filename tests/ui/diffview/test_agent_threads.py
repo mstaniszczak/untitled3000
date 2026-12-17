@@ -181,3 +181,27 @@ def test_markdown_export(rig):
     md = rig.th.markdown_of(th.id)
     assert md and md.startswith("**a.py:5**") and "**You**" in md
     assert rig.th.markdown_of("tnone") is None
+
+
+def test_next_and_previous_thread_wrap_over_open_threads(rig):
+    from untitled3000.ui.diffview import threads_cmds
+
+    a = make(rig, 5, ("line five",))
+    b = make(rig, 15, ("line 15",))
+    rig.store.set_resolved(make(rig, 2, ("line 2",)).id, True)
+    said: list[str] = []
+    revealed: list[tuple[str, int]] = []
+    frame = SimpleNamespace(set_status_message=said.append)
+    ctl = SimpleNamespace(cursor=None, reveal=lambda side, line: revealed.append((side, line)))
+    tab = SimpleNamespace(threads=rig.th, controller=ctl)
+    threads_cmds.goto_thread(frame, tab, 1)
+    assert revealed[-1] == ("new", 5) and "1 of 2" in said[-1]
+    ctl.cursor = row_of(rig, 5)
+    threads_cmds.goto_thread(frame, tab, 1)
+    assert revealed[-1] == ("new", 14)
+    ctl.cursor = row_of(rig, 14)
+    threads_cmds.goto_thread(frame, tab, 1)
+    assert revealed[-1] == ("new", 5) and "wrapped" in said[-1]
+    threads_cmds.goto_thread(frame, tab, -1)
+    assert revealed[-1] == ("new", 14)
+    assert a.id and b.id

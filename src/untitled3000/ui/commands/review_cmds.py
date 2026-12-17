@@ -141,3 +141,22 @@ def copy_thread_markdown(ctx: CommandContext) -> None:
     from untitled3000.ui.diffview import threads_cmds
 
     threads_cmds.copy_thread(ctx.window, _tab(ctx))
+
+
+@commands.command("review.next_thread", title="Review: Next Review Thread", is_enabled=_has_threads)
+def next_thread(ctx: CommandContext) -> None:
+    """Move the cursor of the active agent diff tab to the next open review thread (wraps
+    round; the status bar says which one)."""
+    from untitled3000.ui.diffview import threads_cmds
+
+    threads_cmds.goto_thread(ctx.window, _tab(ctx), 1)
+
+
+@commands.command(
+    "review.previous_thread", title="Review: Previous Review Thread", is_enabled=_has_threads
+)
+def previous_thread(ctx: CommandContext) -> None:
+    """Move the cursor of the active agent diff tab to the previous open review thread."""
+    from untitled3000.ui.diffview import threads_cmds
+
+    threads_cmds.goto_thread(ctx.window, _tab(ctx), -1)

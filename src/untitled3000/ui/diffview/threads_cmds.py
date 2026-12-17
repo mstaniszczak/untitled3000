@@ -44,7 +44,6 @@ def show_threads(frame: Any, tab: Any) -> None:
     def chosen(item: Any) -> None:
         t: T.Thread = item.payload
         tab.controller.reveal(t.side, t.start)
-        tab.controller.refresh(keep=True)
 
     frame.quick_panel().show(items, chosen, placeholder="Review threads of this diff")
 
@@ -65,3 +64,30 @@ def copy_thread(frame: Any, tab: Any) -> None:
         frame.set_status_message("Thread copied as Markdown")
 
     frame.quick_panel().show(items, chosen, placeholder="Copy which thread as Markdown?")
+
+
+def pick(rows: list[tuple[int, Any]], row: int, direction: int) -> Any | None:
+    """The first of ``rows`` ``(row, thread)`` (document order) after ``row`` (``direction``
+    > 0) or the last before it; None: there is none that way."""
+    if direction >= 0:
+        return next((t for r, t in rows if r > row), None)
+    return next((t for r, t in reversed(rows) if r < row), None)
+
+
+def goto_thread(frame: Any, tab: Any, direction: int) -> None:
+    """Move the cursor of ``tab`` to the next / previous open thread of the diff (wrapping)."""
+    shown, _orphans = tab.threads.wire_threads()
+    rows = sorted((t["row"], t) for t in shown if not t["resolved"] and t["row"] is not None)
+    if not rows:
+        frame.set_status_message("No open review threads in this diff")
+        return
+    cursor = tab.controller.cursor
+    target = pick(rows, cursor if cursor is not None else -1, direction)
+    wrapped = target is None
+    if target is None:
+        target = rows[0][1] if direction >= 0 else rows[-1][1]
+    tab.controller.reveal(target["side"], target["line"])
+    pos = [t for _, t in rows].index(target) + 1
+    frame.set_status_message(
+        f"Review thread {pos} of {len(rows)}" + (" (wrapped)" if wrapped else "")
+    )

@@ -44,6 +44,7 @@ from untitled3000.core.docker import (
     parse_ps,
 )
 from untitled3000.services import process
+from untitled3000.services.cli import CliNotFound, CliRunner, CliStartError, CliTimeout, Launch
 from untitled3000.services.wsl import find_wsl
 
 DEFAULT_TIMEOUT = 30.0
@@ -204,6 +205,7 @@ class DockerCli:
         options: ComposeOptions | None = None,
     ) -> None:
         self.root = os.fspath(root)
+        self._cli = CliRunner()  # no command log for docker
         self.place: DockerPlace = docker_place(root)
         self.docker: tuple[str, ...] = tuple(docker or ("docker",))
         self.env = dict(env or {})
@@ -276,12 +278,14 @@ class DockerCli:
         argv, cwd = self.argv(args)
         if not self.place.in_wsl and programs.which(argv[0]) is None:
             raise DockerError("docker not found — is Docker installed?")
+        launch = Launch(argv, cwd, self._env(), cwd or self.root)
         try:
-            out = await process.run(argv, cwd=cwd, env=self._env(), input=input, timeout=timeout)
-        except TimeoutError:
+            res = await self._cli.run(launch, input=input, timeout=timeout)
+        except CliTimeout:
             raise DockerError(f"{command_label(args)} timed out") from None
-        except OSError as e:
-            raise DockerError(f"docker could not start: {e}") from None
+        except (CliNotFound, CliStartError) as e:
+            raise DockerError(f"docker could not start: {e.cause}") from None
+        out = process.CompletedProcess(tuple(argv), res.returncode, res.stdout, res.stderr)
         if check and out.returncode != 0:
             err = out.stderr.decode("utf-8", "replace")
             reason = _first_line(err) or _first_line(out.stdout.decode("utf-8", "replace"))

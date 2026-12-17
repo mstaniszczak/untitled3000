@@ -30,10 +30,13 @@ import re
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from untitled3000.core.wsl import decode_wsl_output, is_service_error
 from untitled3000.services import process
-from untitled3000.services.git.commandlog import CommandLog, CommandRecord, CommandState
+
+if TYPE_CHECKING:  # the log is only handed in: importing it here would loop through git/__init__
+    from untitled3000.services.git.commandlog import CommandLog, CommandRecord, CommandState
 
 REDACTED = "***"
 

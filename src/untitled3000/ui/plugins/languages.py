@@ -166,6 +166,7 @@ class PluginLanguages:
                 "order": f.order,
                 "timeout_ms": f.timeout_ms,
                 "enabled": f.enabled,
+                "trusted_only": f.trusted_only,
             }
         if servers:
             tree["lsp"] = {"servers": servers}

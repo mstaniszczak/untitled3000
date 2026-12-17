@@ -109,3 +109,28 @@ def test_a_missing_program_is_told_once_per_session(tmp_path: Path, toy: Any) ->
     with pytest.raises(FormatterMissing):
         asyncio.run(entry.fn(_will_save(tmp_path / "a.toy", "x")))
     assert asyncio.run(entry.fn(_will_save(tmp_path / "a.toy", "x"))) is None
+
+
+def test_a_users_formatter_is_trusted_only_unless_the_user_says_otherwise(
+    tmp_path: Path, toy: Any
+) -> None:
+    cmd = [sys.executable, "-c", UPPER]
+    hub = _hub({"up": {"command": cmd, "languages": ["toy"], "on_save": True}}, trusted=False)
+    (entry,) = hub.save_entries("toy")
+    with pytest.raises(FormatFailed, match="trusted folder"):
+        asyncio.run(entry.fn(_will_save(tmp_path / "a.toy", "let")))
+    mine = {"up": {"command": cmd, "languages": ["toy"], "on_save": True, "trusted_only": False}}
+    hub = _hub(mine, trusted=False)
+    (entry,) = hub.save_entries("toy")
+    assert asyncio.run(entry.fn(_will_save(tmp_path / "a.toy", "let"))) == "LET"
+
+
+def test_an_untrusted_project_cannot_switch_a_formatter_on_or_retarget_it() -> None:
+    from untitled3000.core.settings_scope import is_machine_key
+
+    for field in ("command", "env", "trusted_only", "enabled", "on_save", "languages", "mode",
+                  "cwd"):  # fmt: skip
+        assert is_machine_key(f"format.formatters.toyfmt.{field}"), field
+    for field in ("title", "order", "timeout_ms", "exit_codes"):
+        assert not is_machine_key(f"format.formatters.toyfmt.{field}"), field
+    assert not is_machine_key("format.on_save")

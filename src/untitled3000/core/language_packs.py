@@ -681,7 +681,8 @@ def parse_formatter_setting(
     name: str, obj: Any, problems: list[str], warnings: list[str]
 ) -> FormatterContribution | None:
     """One ``format.formatters.<name>`` entry of the settings (the fields of a pack's
-    formatter except ``install_hint`` / ``trusted_only``: those come from the pack). An entry
+    formatter except ``install_hint``, which comes from the pack; ``trusted_only`` defaults
+    to true for the user's formatters too). An entry
     without ``command`` and ``languages`` (a user's partial override of a disabled pack's
     formatter) is None without a problem."""
     where = f"format.formatters.{name}: "
@@ -691,7 +692,7 @@ def parse_formatter_setting(
     if "command" not in obj and "languages" not in obj:
         return None
     c = _Ctx(problems, warnings, private_env=False)
-    rest = {k: v for k, v in obj.items() if k not in ("install_hint", "trusted_only", "name")}
+    rest = {k: v for k, v in obj.items() if k not in ("install_hint", "name")}
     return _formatter(where, {"name": name, **rest}, c)
 
 

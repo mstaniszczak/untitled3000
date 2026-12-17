@@ -105,7 +105,7 @@ class PluginFormatters:
         app = self.host.app
         trusted = app.trust.is_trusted(project_root or path.parent)
         title = fmt.title or fmt.name
-        if pack is not None and pack.spec.trusted_only and not trusted:
+        if fmt.trusted_only and not trusted:  # "trusted_only": false only in user settings
             raise FormatFailed(f"{title} runs only in a trusted folder")
         argv = fmt.command.for_os(os_key())
         if not argv:

@@ -373,9 +373,12 @@ Commands and settings (editor 0.10.0):
   message (the language server's formatting stays **LSP: Format Document**).
 - `format.on_save` (default `true`; also per syntax): `false` = no formatter runs on save.
 - `format.formatters` (default `{}`): the formatters by name, merged with the packs' field
-  by field — the same fields as above except `install_hint`, `trusted_only` and
-  `project_dirs`. `format.formatters.*.command` and `.env` are machine settings (a
-  project's value applies only in a trusted folder).
+  by field — the same fields as above except `install_hint` and `project_dirs`.
+  `trusted_only` defaults to `true` for your own formatters too. `command`, `env`,
+  `trusted_only`, `enabled`, `on_save`, `languages`, `mode` and `cwd` of
+  `format.formatters.*` are machine settings (a project's value applies only in a trusted
+  folder): an untrusted project cannot switch a formatter on or point it at other files.
+  `format.on_save` itself is an ordinary setting.
 
 ## Precedence
 

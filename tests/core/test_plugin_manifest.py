@@ -259,3 +259,35 @@ def test_manifest_is_read_as_plain_json_first_and_jsonc_still_works(tmp_path: Pa
         jsonc.loads_json_first("{ nope")
     (tmp_path / "plugin.json").write_text(commented, encoding="utf-8")
     assert load_manifest(tmp_path).name == "demo"
+
+
+def test_a_large_language_pack_manifest_is_read_quickly(tmp_path: Path) -> None:
+    """Startup reads every plugin.json: a pack with 300 languages and their tools (~200 KB)
+    must stay cheap (plain JSON first). The bound is generous: a measurement, not a bench."""
+    import json
+    import time
+
+    langs = [
+        {"id": f"lang{i}", "name": f"Language {i}", "extensions": [f"x{i}", f"y{i}"],
+         "line_comment": "#", "shebangs": [f"run{i}"]}
+        for i in range(300)
+    ]  # fmt: skip
+    servers = [
+        {"name": f"ls{i}", "command": ["${node}", f"${{plugin_dir}}/s{i}.js", "--stdio"],
+         "languages": [f"lang{i}"], "settings": {f"k{j}": j for j in range(20)}}
+        for i in range(300)
+    ]  # fmt: skip
+    obj = {
+        "name": "big_pack",
+        "version": "1.0.0",
+        "min_editor_version": "0.10.0",
+        "contributes": {"languages": langs, "lsp_servers": servers},
+    }
+    d = tmp_path / "big_pack"
+    d.mkdir()
+    (d / "plugin.json").write_text(json.dumps(obj, indent=2), encoding="utf-8")
+    t0 = time.perf_counter()
+    m = load_manifest(d)
+    took = time.perf_counter() - t0
+    assert len(m.pack.languages) == 300 and len(m.pack.servers) == 300
+    assert took < 2.0, f"reading a 300-language pack manifest took {took:.3f} s"

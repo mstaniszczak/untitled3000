@@ -176,6 +176,50 @@ def test_set_caret_block_and_overtype_restored_when_the_plugin_stops(
     assert b.GetCaretStyle() & 0xF == stc.STC_CARETSTYLE_LINE and not b.GetOvertype()
 
 
+# -- View.apply_edits (API 1.8.0) --------------------------------------------------------------
+def test_apply_edits_one_undo_step_and_selections_follow(rt: Any, u3k: Any) -> None:
+    ed = u3k.new_file()
+    old = "zażółć\nb\nc\n"
+    ed.SetText(old)
+    ed.EmptyUndoBuffer()
+    view = rt.view(ed)
+    n = len("zażółć\n")  # characters
+    # out of order, in characters; the caret at the end of "b" sits at the end of an edit
+    ed.set_selections([(len("zażółć\nb".encode()),) * 2])
+    view.apply_edits([(n + 2, n + 3, "CC"), (0, 3, "ZA"), (n + 1, n + 1, "-")])
+    assert ed.GetText() == "ZAółć\nb-\nCC\n"
+    assert [(r.a, r.b) for r in view.selections()] == [(8, 8)]  # after the insertion
+    ed.Undo()
+    assert ed.GetText() == old and not ed.CanUndo()
+
+
+def test_apply_edits_refuses_overlaps_and_changes_nothing(rt: Any, u3k: Any) -> None:
+    ed = u3k.new_file()
+    ed.SetText("abcdef")
+    ed.EmptyUndoBuffer()
+    with pytest.raises(ValueError):
+        rt.view(ed).apply_edits([(0, 4, "x"), (2, 5, "y")])
+    assert ed.GetText() == "abcdef" and not ed.CanUndo()
+
+
+def test_apply_edits_explicit_selections_are_in_the_new_text(rt: Any, u3k: Any) -> None:
+    ed = u3k.new_file()
+    ed.SetText("ażb\nc")
+    view = rt.view(ed)
+    view.apply_edits([(0, 3, "xxxxx")], selections=[(0, 5), (6, 7)])
+    assert ed.GetText() == "xxxxx\nc"
+    assert [ed.GetTextRange(a, c) for a, c in ed.selections()] == ["xxxxx", "c"]
+
+
+def test_apply_edits_caret_inside_a_replaced_range_goes_to_its_end(rt: Any, u3k: Any) -> None:
+    ed = u3k.new_file()
+    ed.SetText("c\nb\na")
+    view = rt.view(ed)
+    ed.set_selections([(2, 2)])
+    view.apply_edits([(0, 5, "a\nb\nc!")])
+    assert ed.GetCurrentPos() == len("a\nb\nc!")
+
+
 # -- undo groups -------------------------------------------------------------------------------
 def test_undo_group_spans_events_and_nests(rt: Any, u3k: Any) -> None:
     ed = u3k.new_file()

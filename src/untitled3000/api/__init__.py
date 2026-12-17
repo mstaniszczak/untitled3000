@@ -624,6 +624,31 @@ class View(abc.ABC):
         """Replace the text of ``region``."""
 
     @abc.abstractmethod
+    def apply_edits(
+        self,
+        edits: Iterable[tuple[int, int, str]],
+        *,
+        selections: Sequence[Region | tuple[int, int]] | None = None,
+    ) -> None:
+        """Apply several edits in **one undo step**. Each edit is ``(start, end, text)``
+        (character offsets of the text as it is now, like every position of this class):
+        ``[start, end)`` becomes ``text``, given as is (line endings are never converted).
+
+        The edits may come in any order but must not overlap (``ValueError``; nothing is
+        changed). Edits that only touch are fine, and so are several insertions at one
+        position: they end up in the order given.
+
+        ``selections=None``: the current selections follow the edits. A caret or an end of
+        a selection that is before an edit, or at the start of a replaced range, stays
+        where it is (shifted by the edits before it); at a pure insertion it ends up
+        **after** the inserted text; inside a replaced range or at its end it ends up at the
+        **end of the replacement**; the direction of a selection and the main one are kept.
+        Otherwise ``selections`` (positions in the text **after** the edits, ``main`` is the
+        first) replace the selections, like :meth:`set_selections`.
+
+        Added in API 1.8.0."""
+
+    @abc.abstractmethod
     def edit(self) -> AbstractContextManager[None]:
         """``with view.edit(): …`` — the changes inside are one undo step."""
 

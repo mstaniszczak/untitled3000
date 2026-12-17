@@ -132,6 +132,33 @@ class WxView(api.View):
         ed.SetTargetRange(a, b)
         ed.ReplaceTarget(text)
 
+    def apply_edits(
+        self,
+        edits: Iterable[tuple[int, int, str]],
+        *,
+        selections: Sequence[api.Region | tuple[int, int]] | None = None,
+    ) -> None:
+        from untitled3000.ui.editor.apply_edits import apply_edits
+
+        ed = self.editor
+        items = [(_int("start", a), _int("end", b), t) for a, b, t in edits]
+        for a, b, t in items:
+            if not isinstance(t, str):
+                raise TypeError(f"edit text must be a str, not {type(t).__name__}")
+            if a < 0 or b < a:
+                raise ValueError(f"bad edit range {a}..{b}")
+        flat = to_bytes(ed, [p for a, b, _ in items for p in (a, b)])
+        byte_edits = [(flat[2 * i], flat[2 * i + 1], t) for i, (_, _, t) in enumerate(items)]
+        if selections is None:
+            apply_edits(ed, byte_edits, ed.selections())  # main first
+            return
+        pairs = [_region(r) for r in selections]
+        if not pairs:
+            raise ValueError("selections must not be empty")
+        apply_edits(ed, byte_edits)
+        after = to_bytes(ed, [p for pair in pairs for p in pair])
+        ed.set_selections([(after[2 * i], after[2 * i + 1]) for i in range(len(pairs))])
+
     def edit(self) -> AbstractContextManager[None]:
         return self.editor.undo_group()
 

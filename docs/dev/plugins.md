@@ -245,6 +245,11 @@ multiple=False) -> Pending[Path | list[Path] | None]` (1.3.0, [file dialogs](#fi
 `substr(region)`, `length()`, `line_count()`, `line_of(pos)`, `line_region(line)`;
 `selections() -> [Region]` (main first), `set_selections(regions, main=0)`;
 `insert(pos, text)`, `replace(region, text)`, `edit()` (context manager: one undo step),
+`apply_edits(edits, *, selections=None)` (1.8.0: several `(start, end, text)` edits in character
+offsets, any order, one undo step; overlapping edits raise `ValueError` and change nothing;
+without `selections` the current ones follow the edits — a caret inside a replaced range ends
+at the end of the replacement, one at a pure insertion after the inserted text — otherwise
+`selections` are positions in the new text),
 `set_text(text, *, minimal=True) -> bool` (1.1.0: the whole text in one undo step, only
 the differing parts replaced — carets, selections, folds and scroll stay);
 `set_caret(style=None, *, overtype=None)` (1.1.0: `"line"` / `"block"` caret, overtype on /

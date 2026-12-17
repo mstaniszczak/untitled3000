@@ -36,6 +36,8 @@ TOOL_NAME = "answer_review_question"
 PROVIDER_ID = "ask"
 ACTION_ID = "ask"
 ACTION_LABEL = "Ask the agent"
+RESOLVE_ID = "resolve"
+RESOLVE_LABEL = "Resolve question"
 ORDER = 50
 
 #: the longest answer taken (the channel's note cap minus the prefix)
@@ -113,6 +115,31 @@ def ask_action() -> HunkAction:
     )
 
 
+def resolve_action() -> HunkAction:
+    return HunkAction(
+        RESOLVE_ID,
+        RESOLVE_LABEL,
+        "The agent answered: mark the question resolved (its note goes away)",
+    )
+
+
+def answered_at(
+    threads: Sequence[T.Thread], facts: DiffFacts, rel: str, hunk_index: int
+) -> list[T.Thread]:
+    """The answered, unresolved questions whose note sits on hunk ``hunk_index``."""
+    out: list[T.Thread] = []
+    for th in threads:
+        if th.origin != "ask" or th.resolved or th.path != rel:
+            continue
+        if not any(m.author == "agent" for m in th.messages):
+            continue
+        p = T.PLACEMENTS.place(th, facts.new_text if th.side == "new" else facts.old_text)
+        own = _hunk_in(facts, th.side, p.start, p.end)  # type: ignore[arg-type]
+        if own is not None and own.index == hunk_index:
+            out.append(th)
+    return out
+
+
 def _answer_text(thread: T.Thread) -> str:
     """The note of a question: the pending text, or the agent's newest message."""
     last = thread.messages[-1]
@@ -136,10 +163,9 @@ def annotate_threads(
     notes: dict[int, list[Note]] = {}
     if facts.kind != "agent":
         for th in threads:
-            if th.origin != "ask":
+            if th.origin != "ask" or th.resolved:
                 continue
-            text = T.side_lines(facts.new_text if th.side == "new" else facts.old_text)
-            p = T.place(th, text)
+            p = T.PLACEMENTS.place(th, facts.new_text if th.side == "new" else facts.old_text)
             own = _hunk_in(facts, th.side, p.start, p.end) if th.path == rel else None  # type: ignore[arg-type]
             if own is not None:
                 outdated = p.kind not in ("placed", "moved")
@@ -157,7 +183,10 @@ def annotate_threads(
     for h in facts.hunks:
         if hunk_span(h) is None:
             continue
+        actions = (action,)
+        if facts.kind != "agent" and answered_at(threads, facts, rel, h.index):
+            actions = (action, resolve_action())
         out.append(
-            HunkAnnotation(hunk=h.index, notes=tuple(notes.get(h.index, ())), actions=(action,))
+            HunkAnnotation(hunk=h.index, notes=tuple(notes.get(h.index, ())), actions=actions)
         )
     return out

@@ -13,7 +13,15 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 
 from untitled3000.core.review.annotations import DiffFacts, HunkAnnotation, HunkFacts
-from untitled3000.core.review.ask import ACTION_ID, ORDER, PROVIDER_ID, annotate_threads, hunk_span
+from untitled3000.core.review.ask import (
+    ACTION_ID,
+    ORDER,
+    PROVIDER_ID,
+    RESOLVE_ID,
+    annotate_threads,
+    answered_at,
+    hunk_span,
+)
 from untitled3000.services.review.thread_store import ThreadStore
 
 __all__ = ["ORDER", "PROVIDER_ID", "AskProvider"]
@@ -28,10 +36,12 @@ class AskProvider:
         store: ThreadStore,
         enabled: Callable[[], bool] = lambda: True,
         on_ask: AskFn | None = None,
+        on_resolved: Callable[[], None] | None = None,
     ) -> None:
         self.store = store
         self.enabled = enabled
         self.on_ask = on_ask
+        self.on_resolved = on_resolved
 
     @property
     def id(self) -> str:
@@ -46,6 +56,16 @@ class AskProvider:
     async def on_action(
         self, action: str, hunk: HunkFacts, key: str | None, facts: DiffFacts
     ) -> str | None:
+        if action == RESOLVE_ID and self.enabled() and facts.worktree is not None:
+            rel, found = self.store.for_file(facts.worktree)
+            done = answered_at(found, facts, rel, hunk.index)
+            if not done:
+                raise ValueError("No answered question on this hunk")
+            for th in done:
+                self.store.set_resolved(th.id, True)
+            if self.on_resolved is not None:
+                self.on_resolved()
+            return f"Resolved {len(done)} question" + ("s" if len(done) > 1 else "")
         if action != ACTION_ID or self.on_ask is None or not self.enabled():
             raise ValueError("Asking the agent is not available")
         if hunk_span(hunk) is None:

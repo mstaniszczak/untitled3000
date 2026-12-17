@@ -323,7 +323,10 @@ def install_ask(app: Any, registry: ProviderRegistry) -> None:
     def ask(facts: Any, hunk: Any) -> None:  # on the runtime's loop
         app.dispatcher.post(lambda: ask_in_active_window(app, facts, hunk))
 
-    registry.register(AskProvider(app.review_threads, lambda: on[0], ask), order=ORDER)
+    def resolved() -> None:  # on the runtime's loop
+        app.dispatcher.post(lambda: threads_changed(app))
+
+    registry.register(AskProvider(app.review_threads, lambda: on[0], ask, resolved), order=ORDER)
 
     def changed(keys: set[str]) -> None:
         if any(k in (ENABLED_SETTING, AGENT_GUIDE_SETTING, "review") for k in keys):

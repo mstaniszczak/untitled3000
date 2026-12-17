@@ -147,3 +147,18 @@ def test_an_answer_about_other_lines_keeps_the_note_at_its_own_hunk() -> None:
 def test_the_typed_question_is_what_follows_the_prefill() -> None:
     text = A.prompt_text("q1", "a.py", A.HunkSpan("new", 1, 1))
     assert A.typed_question(text + " why? ") == "why?" and A.typed_question("nothing") == ""
+
+
+def test_an_answered_question_offers_resolve_and_a_resolved_one_shows_nothing() -> None:
+    answered = question(text=NEW, answer="Retries.")
+    anns = annotate([answered])
+    assert [a.id for a in anns[0].actions] == ["ask", "resolve"]
+    assert [a.id for a in anns[1].actions] == ["ask"]  # no question there
+    pending = question(text=NEW)
+    assert [a.id for a in annotate([pending])[0].actions] == ["ask"]  # nothing to resolve yet
+    answered.resolved = True
+    anns = annotate([answered])
+    assert anns[0].notes == () and [a.id for a in anns[0].actions] == ["ask"]
+    # on an agent diff the button stays, the question is a thread of the page
+    agent = annotate([question(text=NEW, answer="x")], facts(kind="agent"))
+    assert [a.id for a in agent[0].actions] == ["ask"]

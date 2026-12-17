@@ -340,8 +340,10 @@ bar says so and nothing else happens.
 - The question appears only once the prompt went out (or waits for a busy Claude Code); a prompt
   that is cancelled, replaced by a newer waiting one or refused leaves nothing. If you delete the
   question id from the text, the prompt is still sent but the answer cannot be linked to the hunk.
-- Questions are kept per project (`.untitled/local/review-threads/`) until you resolve them; only
-  the agent's chance to answer expires (12 hours, from the terminal that was asked). An answer
+- A question the agent answered is kept per project (`.untitled/local/review-threads/`) until you
+  resolve it (the hunk's *Resolve question* button, or the thread's *Resolve*). A question nobody
+  can answer any more - asked more than 12 hours ago, its terminal closed, or the editor
+  restarted - is dropped, and "Asked" shows only while the agent can still answer. An answer
   for an unknown or old question, or from another terminal, is refused and the agent is told to
   answer in the terminal. Answers are untrusted text, shown as plain text and never posted to a
   pull request.

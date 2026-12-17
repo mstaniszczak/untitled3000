@@ -72,4 +72,4 @@ def ask_hunk(frame: Any, facts: DiffFacts, hunk: HunkFacts, focus: Any = None) -
         _say(frame, "The lines of this hunk are not available")
         return
     span = HunkSpan(span.side, span.start, span.start + len(lines) - 1)
-    actions.ask_review(path, span, lines, facts.checkpoint, focus)
+    actions.ask_review(path, span, lines, facts.agent_range, focus)

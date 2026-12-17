@@ -127,6 +127,28 @@ def test_the_pending_note_becomes_the_answer(rig: Rig) -> None:
     assert hunks[0]["notes"] == []  # the other hunk is untouched
 
 
+def test_the_resolve_action_resolves_the_answered_question(rig: Rig) -> None:
+    import asyncio
+
+    rig.start()
+    f = rig.h.channel.facts()
+    assert f is not None and f.worktree is not None
+    lines = (T.side_lines(f.new_text) or [])[29:30]
+    th = T.make_thread(
+        "q777777", "ask", "src/app.py", T.Scope("file"), "new", 30, lines,
+        T.Message("m1", "user", 1, "why?"),
+    )  # fmt: skip
+    rig.store.create(rig.root, th, arm=("t1", ""))
+    rig.store.reply(rig.root, "t1", T.Reply("q777777", "because"))
+    done: list[int] = []
+    provider = AskProvider(rig.store, on_resolved=lambda: done.append(1))
+    msg = asyncio.run(provider.on_action("resolve", f.hunks[1], None, f))
+    assert msg == "Resolved 1 question" and done == [1]
+    assert rig.store.get("q777777").resolved  # type: ignore[union-attr]
+    with pytest.raises(ValueError):
+        asyncio.run(provider.on_action("resolve", f.hunks[1], None, f))
+
+
 # -- the command's helper ----------------------------------------------------------------------
 class FakeActions:
     def __init__(self) -> None:

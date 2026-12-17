@@ -303,12 +303,12 @@ class ClaudeActions:
         path: Path,
         span: HunkSpan,
         lines: Sequence[str],
-        checkpoint: str | None,
+        agent_range: tuple[str, str | None] | None,
         focus: wx.Window | None,
     ) -> None:
         """Open the prompt box about a changed hunk of ``path`` (``span``: its changed lines,
-        ``lines``: their text, ``checkpoint``: the agent checkpoint of an agent diff) of a diff
-        tab: prefilled with a question id the agent answers through its
+        ``lines``: their text, ``agent_range``: start checkpoint and turn end of an agent
+        diff) of a diff tab: prefilled with a question id the agent answers through its
         ``answer_review_question`` tool. Sent like any prompt; the question is kept as a review
         thread (``origin == "ask"``) when it went out. Without a Claude Code in the project the
         status bar says so."""
@@ -338,7 +338,7 @@ class ClaudeActions:
             )
             window = ask_scope(self.frame)
             posix = rel.replace("\\", "/")
-            kept = T.Scope("agent", checkpoint) if checkpoint else T.Scope("file")
+            kept = T.Scope("agent", *agent_range) if agent_range else T.Scope("file")
 
             def delivered(result: SendResult, typed: str) -> None:
                 # kept only now that the prompt went out (or waits for a busy Claude Code:
@@ -352,15 +352,17 @@ class ClaudeActions:
                     span.start,
                     lines,
                     T.Message(
-                        "m" + qid[1:], "user", int(time.time()), typed or T.ASKED_IN_TERMINAL
+                        "m" + qid[1:],
+                        "user",
+                        int(time.time()),
+                        T.clean_message(typed) or T.ASKED_IN_TERMINAL,
                     ),
                 )
                 try:
-                    store.create(root, thread)
+                    store.create(root, thread, arm=(target.terminal_id, window))
                 except ValueError as e:
                     self.frame.set_status_message(str(e))
                     return
-                store.arm(qid, target.terminal_id, window)
                 self._tracked_threads[target.terminal_id] = (qid, result.status == "queued")
                 threads_changed(app)
 

@@ -838,7 +838,7 @@ def load_manifest(plugin_dir: Path, *, builtin: bool = False) -> Manifest:
     """Read and parse ``<plugin_dir>/plugin.json`` (blocking file I/O)."""
     path = plugin_dir / MANIFEST_FILE
     try:
-        obj = jsonc.load(path)
+        obj = jsonc.load(path, json_first=True)  # usually plain JSON: fast
     except FileNotFoundError:
         raise ManifestError(str(path), [f"no {MANIFEST_FILE} in {plugin_dir}"]) from None
     except (OSError, UnicodeDecodeError, jsonc.JsoncError) as e:

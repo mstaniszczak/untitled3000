@@ -243,3 +243,19 @@ def test_a_name_that_is_an_editor_settings_section_is_refused(name: str) -> None
     # a built-in plugin ships with the editor: no check (none is named like a section today)
     assert parse_manifest(good(name=name), builtin=True).name == name
     assert parse_manifest(good(name="demo")).name == "demo"
+
+
+def test_manifest_is_read_as_plain_json_first_and_jsonc_still_works(tmp_path: Path) -> None:
+    from untitled3000.core import jsonc
+
+    plain = '{"name": "demo", "version": "1.0.0", "entry": "main:run"}'
+    assert jsonc.loads_json_first(plain) == jsonc.loads(plain)
+    commented = '\ufeff// c\n{"name": "demo", /* x */ "version": "1.0.0", "entry": "main:run",}'
+    assert jsonc.loads_json_first(commented) == jsonc.loads(commented)
+    assert jsonc.loads_json_first("") is None
+    with pytest.raises(jsonc.JsoncError, match="NaN is not valid JSON"):
+        jsonc.loads_json_first('{"a": NaN}')  # json.loads would accept it: refused as before
+    with pytest.raises(jsonc.JsoncError):
+        jsonc.loads_json_first("{ nope")
+    (tmp_path / "plugin.json").write_text(commented, encoding="utf-8")
+    assert load_manifest(tmp_path).name == "demo"

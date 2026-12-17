@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import string
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -17,7 +18,7 @@ from untitled3000.core.buffer import Buffer
 from untitled3000.core.document import DocumentOwner
 from untitled3000.core.selection import SelectionState
 from untitled3000.core.settings import Settings
-from untitled3000.core.syntax import get_syntax
+from untitled3000.core.syntax import SyntaxDef, get_syntax
 from untitled3000.core.textfile import LoadedText
 from untitled3000.core.textpos import Pos, to_offset
 from untitled3000.core.theme import Theme
@@ -27,7 +28,10 @@ from untitled3000.ui.editor.sticky import StickyScroll
 from untitled3000.ui.fonts import mono_face
 
 _EOL_MODES = {"\r\n": stc.STC_EOL_CRLF, "\n": stc.STC_EOL_LF, "\r": stc.STC_EOL_CR}
-_BRACES = "()[]{}"
+_BRACES = "()[]{}"  # a language's brackets (SyntaxDef.brackets) replace these
+# Scintilla's default word characters (letters, digits, _), extended by a language pack's
+# word_chars
+_DEFAULT_WORD_CHARS = string.ascii_letters + string.digits + "_"
 _PY_DEDENT_KEYWORDS = re.compile(r"^\s*(return|pass|break|continue|raise)\b")
 
 # Scintilla default keys that clash with our keymap, which provides the real ones.
@@ -129,6 +133,8 @@ class EditorView(stc.StyledTextCtrl):
         self._settings: Settings | None = None
         self._theme: Theme | None = None
         self._font_delta = 0
+        self._braces = _BRACES
+        self._word_chars = ""  # the extra word characters set by _apply_language
         self.overrides: dict[str, object] = {}  # view-local settings (toggles), highest priority
         self._sel_state: SelectionState | None = None
         # selections in the focused colours (``selection``) or not (``selection_inactive``)
@@ -254,6 +260,14 @@ class EditorView(stc.StyledTextCtrl):
         self.owner.git_doc = doc
 
     # -- configuration ----------------------------------------------------------------------
+    def _apply_language(self, sdef: SyntaxDef) -> None:
+        """The language's brackets (for ``editor.match_brackets``) and extra word characters
+        (a language pack's ``word_chars``; the default set is never touched otherwise)."""
+        self._braces = "".join(a + b for a, b in sdef.brackets)
+        if sdef.word_chars or self._word_chars:
+            self.SetWordChars(_DEFAULT_WORD_CHARS + sdef.word_chars)
+            self._word_chars = sdef.word_chars
+
     def configure(self, settings: Settings, theme: Theme) -> None:
         """(Re)apply settings and theme. Cheap enough to call on every settings change."""
         self._settings, self._theme = settings, theme
@@ -269,6 +283,7 @@ class EditorView(stc.StyledTextCtrl):
         if not self._selection_active:
             styling.apply_selection_colours(self, theme, active=False)
         styling.apply_syntax(self, theme, self.buffer.syntax)
+        self._apply_language(get_syntax(self.buffer.syntax))
         from untitled3000.ui.find_panel import define_find_indicator
 
         define_find_indicator(self, theme)
@@ -768,9 +783,10 @@ class EditorView(stc.StyledTextCtrl):
         pos = self.GetCurrentPos()
         brace = -1
         # GetCharAt returns a (possibly signed) byte; braces are ASCII
-        if pos > 0 and chr(self.GetCharAt(pos - 1) & 0xFF) in _BRACES:
+        braces = self._braces
+        if pos > 0 and chr(self.GetCharAt(pos - 1) & 0xFF) in braces:
             brace = pos - 1
-        elif chr(self.GetCharAt(pos) & 0xFF) in _BRACES:
+        elif chr(self.GetCharAt(pos) & 0xFF) in braces:
             brace = pos
         if brace < 0:
             self.BraceHighlight(stc.STC_INVALID_POSITION, stc.STC_INVALID_POSITION)

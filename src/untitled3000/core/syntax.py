@@ -154,6 +154,7 @@ class _Entry:
     defn: SyntaxDef
     owner: str
     seq: int
+    rank: tuple[int, str] = (0, "")
 
 
 class SyntaxRegistry:
@@ -171,12 +172,15 @@ class SyntaxRegistry:
         self._listeners: list[Callable[[], None]] = []
 
     # -- changes ---------------------------------------------------------------------------
-    def register(self, defn: SyntaxDef, owner: str) -> Disposable:
-        """Add ``defn`` for the plugin ``owner``; dispose the result to remove it again."""
+    def register(
+        self, defn: SyntaxDef, owner: str, rank: tuple[int, str] | None = None
+    ) -> Disposable:
+        """Add ``defn`` for the plugin ``owner``; dispose the result to remove it again.
+        ``rank``: the owner's place among packs (default ``(0, owner)``: by name)."""
         if defn.id in RESERVED_IDS:
             raise ValueError(f"the syntax id {defn.id!r} is reserved for the editor")
         self._seq += 1
-        entry = _Entry(defn, owner, self._seq)
+        entry = _Entry(defn, owner, self._seq, rank or (0, owner))
         self._entries.append(entry)
         self._changed()
 
@@ -257,7 +261,7 @@ class _Index:
     order) before the editor's definitions at every detection step."""
 
     def __init__(self, core: tuple[SyntaxDef, ...], entries: list[_Entry]) -> None:
-        packs: list[_Entry] = sorted(entries, key=lambda e: (e.owner, e.seq))
+        packs: list[_Entry] = sorted(entries, key=lambda e: (e.rank, e.seq))
         self.conflicts: list[Conflict] = []
         self.owners: dict[str, str] = {}
         pack_defs: list[SyntaxDef] = []

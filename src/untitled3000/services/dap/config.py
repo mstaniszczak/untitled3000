@@ -18,10 +18,6 @@ class DebugSettings:
     console_max_lines: int = 10000
     adapter_timeout_s: float = 30.0
     request_timeout_s: float = 10.0
-    # C / C++ (services/dap/native.py); "" = find it (PATH, then the LLVM install folders)
-    lldb_dap_path: str = ""
-    lldb_python_dir: str = ""  # folder with the python3XY.dll liblldb needs (Windows)
-    gdb_path: str = ""
 
 
 def settings_from(get: Callable[[str, Any], Any]) -> DebugSettings:

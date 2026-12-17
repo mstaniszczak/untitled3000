@@ -79,8 +79,6 @@ KNOWN_KEYS = frozenset(
         "build",
     }
 )
-# C/C++ adapters (services/dap/native.py): attach by "pid" / gdb "target", checked there
-NATIVE_TYPES = frozenset({"lldb-dap", "gdb"})
 DEFAULT_ATTACH_HOST = "localhost"
 DEFAULT_ATTACH_PORT = 5678
 
@@ -397,7 +395,7 @@ def _config_from_json(
             h, p = raw.get("host", DEFAULT_ATTACH_HOST), raw.get("port")
         if not isinstance(h, str) or not h:
             raise _KeyError("connect", "the attach host must be a string")
-        if p is None and "processId" not in raw and typ not in NATIVE_TYPES:
+        if p is None and "processId" not in raw:
             raise _KeyError(None, 'an "attach" configuration needs "connect": {"port": …}')
         if p is not None and (not _is_int(p) or not 0 < p < 65536):
             raise _KeyError("connect" if connect is not None else "port", "invalid port")
@@ -577,38 +575,6 @@ class _Positions:
 MODULE_INPUT = LaunchInput("module", "Module to run (python -m …)", "")
 
 
-PROGRAM_INPUT_ID = "program"
-PID_INPUT_ID = "pid"
-
-
-def cpp_configs(root: Path | None) -> list[LaunchConfig]:
-    """The built-in C / C++ configurations (lldb-dap): launch the program the project
-    builds (asked, with :func:`untitled3000.core.cpp.guess_program` as the default) and attach
-    to a running process (asks for its id)."""
-    from untitled3000.core.cpp import guess_program
-
-    guess = guess_program(root) if root is not None else ""
-    program = LaunchInput(PROGRAM_INPUT_ID, "Program to debug (relative to the project)", guess)
-    pid = LaunchInput(PID_INPUT_ID, "Process id to attach to", "")
-    return [
-        LaunchConfig(
-            "C++: Launch program (lldb-dap)",
-            type="lldb-dap",
-            program="${input:program}",
-            input_defs={PROGRAM_INPUT_ID: program},
-            builtin=True,
-        ),
-        LaunchConfig(
-            "C++: Attach to process (lldb-dap)",
-            type="lldb-dap",
-            request="attach",
-            extra={"pid": "${input:pid}"},
-            input_defs={PID_INPUT_ID: pid},
-            builtin=True,
-        ),
-    ]
-
-
 def pack_debuggers_for(language: str | None) -> list[Any]:
     """The language packs' debuggers (``PackDebugger``) whose ``languages`` include
     ``language`` (or the language it extends), in pack order."""
@@ -758,14 +724,10 @@ def default_configs(
     trusted: bool = False,
     file: str | None = None,
 ) -> tuple[LaunchConfig, ...]:
-    """Built-in configurations used when the project has no ``launch.json`` (a C / C++
-    project, :func:`untitled3000.core.cpp.is_cpp_project`, gets :func:`cpp_configs` first;
-    then the language packs' templates offered for the project's markers or the active
-    tab's ``language`` — the project's own languages before the editor's Python ones)."""
-    from untitled3000.core.cpp import is_cpp_project
-
-    out = cpp_configs(root) if root is not None and is_cpp_project(root) else []
-    out += pack_templates(language, root, trusted=trusted, file=file)
+    """Built-in configurations used when the project has no ``launch.json``: the language
+    packs' templates offered for the project's markers or the active tab's ``language`` —
+    the project's own languages before the editor's Python ones."""
+    out = pack_templates(language, root, trusted=trusted, file=file)
     out += [
         LaunchConfig("Python: Current File", program="${file}", builtin=True),
         LaunchConfig(
@@ -797,35 +759,6 @@ def default_configs(
         )
     )
     return tuple(out)
-
-
-_CPP_STARTER = """
-    {{
-      "name": "C++: Launch program (lldb-dap)",
-      "type": "lldb-dap", // LLVM's lldb-dap (setting debug.lldb_dap_path); or "gdb" (GDB 14+)
-      "request": "launch",
-      "program": "${{workspaceFolder}}/{program}", // built with debug info (-g / /Zi)
-      "args": [],
-      "cwd": "${{workspaceFolder}}",
-      // "build": "cmake --build build", // run before every launch; a failed build stops here
-      // "env": {{"MY_VAR": "1"}},
-      // "stopOnEntry": true, // stop at the program's entry point
-      // "initCommands": ["settings set target.max-children-count 512"], // lldb commands
-    }},
-    {{
-      "name": "C++: Attach to process (lldb-dap)",
-      "type": "lldb-dap",
-      "request": "attach",
-      "pid": "${{input:pid}}", // asked when it starts
-    }},
-    // {{
-    //   "name": "ESP32: attach over OpenOCD (gdb)",
-    //   "type": "gdb", // gdb --interpreter=dap (GDB 14+ built with Python)
-    //   "request": "attach",
-    //   "debuggerPath": "xtensa-esp32-elf-gdb",
-    //   "program": "${{workspaceFolder}}/build/app.elf",
-    //   "target": "localhost:3333", // gdb "target remote"
-    // }},"""
 
 
 _STARTER_CACHE: dict[str, tuple[int, int, str]] = {}  # path → (mtime_ns, size, text)
@@ -909,23 +842,10 @@ def starter_text(
     file: str | None = None,
 ) -> str:
     """A commented ``launch.json`` with the default configurations (for "create file"):
-    the language packs' offered for the project or the active tab's ``language`` first
-    (after the C / C++ ones), then the editor's Python ones."""
+    the language packs' offered for the project or the active tab's ``language`` first,
+    then the editor's Python ones."""
     pack_configs, pack_inputs = _pack_starter(root, language, trusted, file)
     django = root is not None and (root / "manage.py").is_file()
-    from untitled3000.core.cpp import guess_program, is_cpp_project
-
-    cpp = (
-        _CPP_STARTER.format(program=guess_program(root))
-        if root is not None and is_cpp_project(root)
-        else ""
-    )
-    cpp_inputs = (
-        """
-    {"id": "pid", "description": "Process id to attach to", "default": ""},"""
-        if cpp
-        else ""
-    )
     dj = (
         """
     {
@@ -944,7 +864,7 @@ def starter_text(
 // ${{relativeFile}}, ${{env:NAME}}, ${{input:ID}} (asked when the configuration starts).
 // Interpreter: "python" if given, else the project's .venv / venv, else python on PATH.
 {{
-  "configurations": [{cpp}{pack_configs}
+  "configurations": [{pack_configs}
     {{
       "name": "Python: Current File",
       "type": "python",
@@ -982,7 +902,7 @@ def starter_text(
       "connect": {{"host": "localhost", "port": 5678}},
     }},
   ],
-  "inputs": [{cpp_inputs}{pack_inputs}
+  "inputs": [{pack_inputs}
     {{"id": "module", "description": "Module to run (python -m …)", "default": ""}},
   ],
 }}

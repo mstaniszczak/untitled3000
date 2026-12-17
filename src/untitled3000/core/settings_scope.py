@@ -41,6 +41,9 @@ type Scope = Literal["machine", "project"]
 #: Retired editor machine keys (0.10.0: C / C++ moved to the ``cpp`` pack, which reads them
 #: as aliases): still held back in an untrusted project.
 RETIRED_MACHINE: tuple[str, ...] = (
+    "debug.lldb_dap_path",  # lldb-dap debug adapter
+    "debug.lldb_python_dir",  # folder lldb loads python3XY.dll from
+    "debug.gdb_path",  # gdb
     "lsp.clangd.path",  # clangd
     "lsp.clangd.args",  # clangd's arguments
     "lsp.clangd.query_driver",  # compilers clangd may run
@@ -55,9 +58,6 @@ MACHINE_SCOPE: tuple[str, ...] = (
     "forge.glab_path",  # GitLab CLI
     "docker.docker_path",  # docker
     "plugins.uv_path",  # uv, creates plugin environments
-    "debug.lldb_dap_path",  # lldb-dap debug adapter
-    "debug.lldb_python_dir",  # folder lldb loads python3XY.dll from
-    "debug.gdb_path",  # gdb
     "lsp.servers.*.command",  # a language server's command line
     "lsp.servers.*.env",  # its environment
     "lsp.servers.*.settings.python.pythonPath",  # basedpyright runs this interpreter

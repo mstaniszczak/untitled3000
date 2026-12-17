@@ -113,6 +113,14 @@ minor versions may still change settings, commands and the plugin API.
     scope in the editor. A changed `cpp.*` setting restarts clangd. A user `lsp.servers`
     entry of your own that runs clangd under another name no longer gets the `lsp.clangd`
     options, the per-project `compile_commands.json` discovery or the LLVM folder lookup.
+  - **Native debugging** (`lldb-dap`, `gdb`) is no longer built in: without the pack a
+    `launch.json` configuration of those types is an unknown type, and a C / C++ project no
+    longer gets *C++: Launch program* / *Attach to process* or the C++ part of a new
+    `launch.json`; the pack brings all three back (its configurations are raw: every key
+    goes to the adapter, the editor keeps `build`). The settings `debug.lldb_dap_path`,
+    `debug.lldb_python_dir` and `debug.gdb_path` are gone from the defaults; the pack's
+    `cpp.debug.*` read them as aliases, and they stay machine scope. C / C++ files get the
+    breakpoint margin from the pack's debugger (`DEBUG_SYNTAXES` is Python only).
 
 ### Fixed
 - **Batch file programs get their arguments unchanged.** A program found as a `.cmd` /

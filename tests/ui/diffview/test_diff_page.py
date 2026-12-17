@@ -978,8 +978,9 @@ def test_minimap_click_jumps_and_drag_scrolls(diff: DiffPage) -> None:
     )
     stats = diff.until("diffview.stats()", lambda s: s["scrollTop"] > 0)
     assert 0.6 < stats["scrollTop"] / stats["total"] < 0.85
-    # the click did not move the cursor or take the keyboard focus from the page
+    # the click did not move the cursor; the page keeps (gets) the keyboard focus
     assert stats["cursor"] == -1
+    assert diff.probe("document.activeElement.id") == "scroller"
     # a drag follows the pointer and stops at the button release
     diff.js(
         POINTER + "var m = document.getElementById('mm');"
@@ -997,14 +998,21 @@ def test_minimap_click_jumps_and_drag_scrolls(diff: DiffPage) -> None:
     diff.until("diffview.stats().scrollTop", lambda y: y > before)
 
 
+# pixels of the strip: per canvas row whether the middle column / the right edge is inked
+MM_COLUMNS = (
+    "(function () { var c = document.getElementById('mm-cv'); var ctx = c.getContext('2d');"
+    " var mid = ctx.getImageData(Math.floor(c.width / 2) - 1, 0, 1, c.height).data;"
+    " var edge = ctx.getImageData(c.width - 2, 0, 1, c.height).data; var out = [];"
+    " for (var y = 0; y < c.height; y++) out.push([mid[y * 4 + 3] > 0, edge[y * 4 + 3] > 0,"
+    " edge[y * 4], edge[y * 4 + 1], edge[y * 4 + 2]]); return out; })()"
+)
+
+
 def test_minimap_draws_added_and_removed_lines_and_marks(diff: DiffPage) -> None:
     msg = docs.big_init(5000) | {"version": 1, "minimap": True}
-    hunks = [
-        _marks(i, _mark("new", 1, 10**6, "diag-error")) for i in range(len(msg["doc"]["hunks"]))
-    ]
-    diff.init(msg | {"annotations": hunks})
+    diff.init(msg)
     diff.until(MM_STATE, lambda s: s["shown"] and s["height"] > 0)
-    # somewhere on the strip there are green (added) and red (removed) pixels
+    # somewhere on the left half of the strip there are green (added) and red (removed) pixels
     scan = (
         "(function () { var c = document.getElementById('mm-cv'); var d = c.getContext('2d')"
         ".getImageData(0, 0, Math.floor(c.width / 2), c.height).data; var g = 0, r = 0;"
@@ -1014,26 +1022,64 @@ def test_minimap_draws_added_and_removed_lines_and_marks(diff: DiffPage) -> None
     )
     colours = diff.until(scan, lambda c: c["green"] > 0 and c["red"] > 0)
     assert colours["green"] > 0 and colours["red"] > 0
-    # the marks are drawn at the right edge
-    edge = (
-        "(function () { var c = document.getElementById('mm-cv'); var d = c.getContext('2d')"
-        ".getImageData(c.width - 2, 0, 1, c.height).data; var n = 0;"
-        " for (var i = 3; i < d.length; i += 4) if (d[i]) n++; return n; })()"
+    # unified runs fill the whole width, so only a canvas row inked at the right edge but not in
+    # the middle can be a mark: there are none without marks ...
+    only_edge = lambda cols: [c for c in cols if c[1] and not c[0]]  # noqa: E731
+    assert only_edge(diff.probe(MM_COLUMNS)) == []
+    # ... and, with an error mark on context lines, such rows come in the error colour
+    hunks = [
+        _marks(i, _mark("new", 1, 10**6, "diag-error")) for i in range(len(msg["doc"]["hunks"]))
+    ]
+    diff.send({"op": "annotations", "version": 1, "hunks": hunks})
+    diff.until(MM_COLUMNS, lambda cols: len(only_edge(cols)) > 0)
+    expected = diff.probe(
+        "(function () { var c = document.createElement('canvas').getContext('2d');"
+        " c.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--dv-error')"
+        " || '#f14c4c'; c.fillRect(0, 0, 1, 1); return Array.from(c.getImageData(0, 0, 1, 1).data)"
+        ".slice(0, 3); })()"
     )
-    assert diff.probe(edge) > 0
+    rows = only_edge(diff.probe(MM_COLUMNS))
+    assert [rows[0][2], rows[0][3], rows[0][4]] == expected
+
+
+HASH = (
+    "(function () { var c = document.getElementById('mm-cv'); var d = c.getContext('2d')"
+    ".getImageData(0, 0, c.width, c.height).data; var h = 0;"
+    " for (var i = 0; i < d.length; i++) h = (h * 31 + d[i] + i) % 1000003; return h; })()"
+)
 
 
 def test_minimap_follows_layout_folds_and_marks_changes(diff: DiffPage) -> None:
     diff.init(docs.big_init(5000) | {"version": 1, "minimap": True})
-    diff.until(MM_STATE, lambda s: s["shown"])
+    diff.until(MM_STATE, lambda s: s["shown"] and s["height"] > 0)
+    unified = diff.until(HASH, lambda h: h != 0)
+    # split view draws the removed lines on the left half and the added ones on the right
     diff.send({"op": "layout", "layout": "split"})
-    diff.until("diffview.stats()", lambda s: s["layout"] == "split" and s["minimap"]["shown"])
-    diff.send({"op": "layout", "layout": "unified"})
-    diff.until("diffview.stats()", lambda s: s["layout"] == "unified" and s["minimap"]["shown"])
+    diff.until("diffview.stats().layout", lambda v: v == "split")
+    split = diff.until(HASH, lambda h: h not in (0, unified))
+    # a folded hunk takes its lines out of the strip: the page gets shorter, the box taller
+    box = diff.probe(MM_BOX)["height"]
+    total = diff.stats()["total"]
+    fold = _marks(0, collapsed="cosmetic: lines folded away")
+    diff.send({"op": "annotations", "version": 1, "hunks": [fold]})
+    diff.until("diffview.stats()", lambda s: s["hidden"] > 0 and s["total"] < total)
+    diff.until(HASH, lambda h: h not in (0, split))
+    assert diff.probe(MM_BOX)["height"] >= box
+    # marks change the picture too
+    folded = diff.probe(HASH)
+    marks = _marks(0, _mark("new", 1, 10**6, "diag-error"), collapsed="cosmetic: lines folded away")
+    diff.send({"op": "annotations", "version": 1, "hunks": [marks]})
+    diff.until(HASH, lambda h: h not in (0, folded))
 
 
 def test_minimap_is_hidden_when_the_page_does_not_scroll(diff: DiffPage) -> None:
+    diff.frame.SetSize((1100, 1600))  # tall enough for the whole small diff, whatever the font
     diff.init(docs.small_init() | {"version": 1, "minimap": True})
+    fits = (
+        "document.getElementById('scroller').scrollHeight"
+        " <= document.getElementById('scroller').clientHeight"
+    )
+    diff.until(fits, lambda v: v is True)
     diff.until(MM_STATE, lambda s: s["on"] and not s["shown"])
     assert diff.probe("document.getElementById('mm').hidden") is True
     # a long diff brings it, a short one takes it away again
@@ -1060,10 +1106,20 @@ def test_minimap_leaves_the_page_keys_and_find_alone(diff: DiffPage) -> None:
     diff.js(MOUSE + "__key(null, 'ArrowDown'); __key(null, 'ArrowDown');")
     diff.until("diffview.stats().cursor", lambda c: c >= 1)
     diff.send({"op": "find", "action": "show"})
-    diff.until("document.getElementById('find').hidden", lambda h: h is False)
-    # the find bar sits left of the strip
+    diff.until("document.activeElement.id", lambda v: v == "find-q")
+    diff.js(
+        "var q = document.getElementById('find-q'); q.value = 'extra_4640';"
+        " q.dispatchEvent(new Event('input', {bubbles: true}));"
+    )
+    diff.until("diffview.stats().find", lambda f: f["matches"] == 1 and f["marks"] >= 1)
+    # the find bar sits left of the strip, and the strip is still there and up to date
     right = diff.probe(
         "[document.getElementById('find').getBoundingClientRect().right,"
         " document.getElementById('mm').getBoundingClientRect().left]"
     )
     assert right[0] <= right[1]
+    diff.until(MM_STATE, lambda s: s["shown"])
+    # Escape closes the bar and gives the focus back to the page
+    diff.js(MOUSE + "__key(document.getElementById('find-q'), 'Escape');")
+    diff.until("diffview.stats().find.open", lambda v: v is False)
+    diff.until("document.activeElement.id", lambda v: v == "scroller")

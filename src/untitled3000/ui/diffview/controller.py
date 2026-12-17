@@ -546,6 +546,7 @@ class DiffController:
             "layout": self.layout,
             "ignoreWhitespace": self.ignore_whitespace,
             "wordDiff": bool(self.host.setting("diff.word_diff", True)),
+            "minimap": bool(self.host.setting("diff.minimap", True)),
             "caps": self.caps,
             "doc": p.built.wire,
             "styles": styles,
@@ -608,6 +609,14 @@ class DiffController:
         if self._init_msg is not None:
             self._init_msg["layout"] = layout
         self.send({"op": "layout", "layout": layout})
+
+    def set_minimap(self, value: bool) -> None:
+        """``diff.minimap`` changed: the page shows / hides its strip, and a page that loads
+        again (``page_ready``) gets the new value with the cached ``init``."""
+        value = bool(value)
+        if self._init_msg is not None:
+            self._init_msg["minimap"] = value
+        self.send({"op": "minimap", "value": value})
 
     def set_ignore_whitespace(self, value: bool | None = None) -> None:
         """``diff.toggle_ignore_whitespace`` / the page's checkbox: rebuild the document."""

@@ -17,7 +17,9 @@ With it they get everything 0.9 had built in:
 
 ## Installing it
 
-Open a C or C++ file: the bar above it offers the pack (**Install**). You can also run
+Open a C or C++ file: the bar above it offers the pack (**Install**); if you used C / C++
+in 0.9 (its settings, or a `launch.json` with `lldb-dap` / `gdb`), it says *C / C++ support
+is a plugin now*. You can also run
 **Plugins: Find a Language Pack for This File**, or **Plugins: Install from URL** with
 `https://github.com/mstaniszczak/untitled3000-plugins#cpp`. The editor asks before it
 installs anything. The tools themselves (LLVM: clangd, clang-format, lldb-dap; or gdb)

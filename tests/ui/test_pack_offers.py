@@ -298,3 +298,112 @@ def test_available_lists_only_not_installed(fx: Fx) -> None:
     assert [p.name for p in fx.offers.available()] == ["toy"]
     fx.host.records["toy"] = object()
     assert fx.offers.available() == []
+
+
+# -- the C / C++ upgrade path (core/cpp_upgrade.py) ------------------------------------------
+CPP_CAT = parse_catalogue(
+    {
+        "version": 1,
+        "packs": [
+            {
+                "name": "cpp",
+                "display_name": "C / C++",
+                "description": "C and C++.",
+                "url": "https://example.com/plugins#cpp",
+                "extensions": ["c", "cpp", "h"],
+            }
+        ],
+    }
+)
+
+
+class CppFx(Fx):
+    def __init__(self, tmp_path: Path, layers: dict[str, Any] | None = None) -> None:
+        super().__init__(tmp_path)
+        from untitled3000.core.settings import LayerData
+
+        given = layers or {}
+        self.host.app.settings.layer = lambda n: given.get(n, LayerData())
+        self.offers = PackOffers(self.host, CPP_CAT)  # type: ignore[arg-type]
+        self.later: list[Any] = []  # background looks at launch.json, run by the test
+        self.offers._in_background = lambda fn, done: self.later.append((fn, done))  # type: ignore[method-assign]
+
+    def cpp_view(self, name: str, root: Path | None) -> tuple[Any, Page]:
+        v, page = self.view(name)
+        page.frame.project_root = root  # type: ignore[attr-defined]
+        return v, page
+
+    def run_later(self) -> None:
+        for fn, done in self.later:
+            done(fn())
+        self.later.clear()
+
+
+@pytest.fixture
+def no_confirm(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(dialogs, "confirm", lambda *a, **k: True)
+
+
+def test_cpp_offer_says_it_is_a_plugin_now_after_old_settings(
+    tmp_path: Path, no_confirm: None
+) -> None:
+    from untitled3000.core.settings import LayerData
+
+    fx = CppFx(tmp_path, {"user": LayerData({"lsp": {"clangd": {"path": "/x/clangd"}}})})
+    v, page = fx.cpp_view("a.cpp", None)
+    fx.offers.consider(v)
+    assert page.shown is not None
+    assert page.shown[0] == "C / C++ support is a plugin now"
+    assert page.shown[1] == ["Install", "Not now", "Never for .cpp"]
+    page.press("Install")
+    assert (fx.installs[0]["url"], fx.installs[0]["subdir"]) == (
+        "https://example.com/plugins",
+        "cpp",
+    )
+
+
+def test_cpp_offer_after_a_native_launch_json(tmp_path: Path, no_confirm: None) -> None:
+    root = tmp_path / "proj"
+    (root / ".untitled").mkdir(parents=True)
+    (root / ".untitled" / "launch.json").write_text(
+        '{"configurations": [{"name": "a", "type": "lldb-dap"}]}', encoding="utf-8"
+    )
+    fx = CppFx(tmp_path)
+    v, page = fx.cpp_view("a.cpp", root)
+    fx.offers.consider(v)
+    assert page.shown is None and len(fx.later) == 1  # launch.json is read in a worker
+    v2, page2 = fx.cpp_view("b.cpp", root)
+    fx.offers.consider(v2)
+    assert len(fx.later) == 1  # one look per extension while it is pending
+    fx.run_later()
+    assert page.shown is not None and page.shown[0] == "C / C++ support is a plugin now"
+    assert "ext:cpp" in fx.offers.offered
+    fx.offers.consider(v2)
+    assert page2.shown is None  # once per extension and session, as any offer
+
+
+def test_cpp_offer_without_anything_configured_is_the_usual_one(
+    tmp_path: Path, no_confirm: None
+) -> None:
+    root = tmp_path / "proj"
+    root.mkdir()
+    fx = CppFx(tmp_path)
+    v, page = fx.cpp_view("a.cpp", root)
+    fx.offers.consider(v)
+    fx.run_later()
+    assert page.shown is not None
+    assert page.shown[0].startswith("C / C++ support is available as a plugin")
+    v2, page2 = fx.cpp_view("b.h", None)  # no project: no look at launch.json
+    fx.offers.consider(v2)
+    assert fx.later == [] and page2.shown is not None
+
+
+def test_cpp_offer_dropped_when_the_tab_changed_meanwhile(tmp_path: Path, no_confirm: None) -> None:
+    root = tmp_path / "proj"
+    root.mkdir()
+    fx = CppFx(tmp_path)
+    v, page = fx.cpp_view("a.cpp", root)
+    fx.offers.consider(v)
+    v.buffer.syntax = "cpp"  # the pack arrived before the look finished
+    fx.run_later()
+    assert page.shown is None and "ext:cpp" not in fx.offers.offered

@@ -998,6 +998,14 @@ Rules (`core/pack_offer.py`, pure):
   "C++ support is a pack now")` (`ui/plugins/pack_offers.py`) shows the same bar for a named
   catalogue pack (or the confirmation when no file is open) and returns False when the pack
   is unknown or installed.
+- **The C / C++ upgrade path** (0.10.0, `core/cpp_upgrade.py`): the automatic offer of the
+  `cpp` pack says "C / C++ support is a plugin now" when the user had C / C++ configured —
+  a 0.9 setting in the user or project layer (`lsp.clangd.*`, `lsp.servers.clangd`,
+  `debug.lldb_dap_path` / `lldb_python_dir` / `gdb_path`, settings of the syntax `cpp`) or
+  a project `launch.json` with an `lldb-dap` / `gdb` configuration (read in a worker, at most
+  1 MB; the offer waits for it and counts as made for its extension meanwhile). The same
+  rules otherwise: once per extension and session, "Never", nothing installed without a
+  click.
 
 ## Not expressible in 1.8.0
 

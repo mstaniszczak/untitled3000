@@ -146,6 +146,10 @@ minor versions may still change settings, commands and the plugin API.
     text (LP4's offer names the pack). The syntax id stays `cpp`, so `"syntax": {"cpp": …}`
     settings, `files.associations` to `cpp` and the importers' C / C++ mappings work with
     the pack. The Windows installer still offers the editor for those extensions.
+  - **Upgrading**: opening a C / C++ file without the pack shows the pack offer above it;
+    when you had C / C++ configured in 0.9 (any of the settings above, settings of the syntax
+    `cpp`, or a project `launch.json` with `lldb-dap` / `gdb` configurations) it says *C / C++
+    support is a plugin now*. Nothing is installed without your click.
 
 ### Fixed
 - **Batch file programs get their arguments unchanged.** A program found as a `.cmd` /

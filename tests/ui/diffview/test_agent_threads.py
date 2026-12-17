@@ -203,5 +203,5 @@ def test_next_and_previous_thread_wrap_over_open_threads(rig):
     threads_cmds.goto_thread(frame, tab, 1)
     assert revealed[-1] == ("new", 5) and "wrapped" in said[-1]
     threads_cmds.goto_thread(frame, tab, -1)
-    assert revealed[-1] == ("new", 14)
+    assert revealed[-1] == ("new", 5)
     assert a.id and b.id

@@ -158,4 +158,4 @@ class PluginContributions:
     def extend_menu(self, spec: list[Any]) -> list[Any]:
         """``default_menu.jsonc`` spec plus the plugins' menu entries: appended (after a
         separator) to the top-level menu with that caption, or in a new menu before Help."""
-        return merge_menu(spec, self.menu_contributions())
+        return merge_menu(spec, self.menu_contributions(), self.host.app.registry.resolve)

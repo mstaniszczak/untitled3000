@@ -903,7 +903,9 @@ bindings and menu entries working with `aliases` likewise:
 
 An alias is used only while the editor has no command of that id; the palette shows the
 pack's command, a key binding or menu entry naming the old id runs it, `commands.execute`
-of the old id too. First in pack order wins.
+of the old id too. First in pack order wins. What runs is the pack's command: the
+editor's command history (e.g. the palette's recently used commands) records the pack's
+id, not the old one. A menu entry's `after` / `before` naming either id finds the other.
 
 **Menu entries** of a pack (`contributes.menu`) can sit where the editor's own entry for
 the language is today: `after` / `before` name a command whose entry is in that menu or

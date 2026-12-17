@@ -14,7 +14,7 @@ Messages show keys and values as they are written in JSON (``"name": "Bad Name"`
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -904,13 +904,18 @@ def order_menus(spec: list[Any]) -> list[Any]:
     return head + [t for t in tail if t is not None]
 
 
-def merge_menu(spec: list[Any], contribs: Iterable[MenuContribution]) -> list[Any]:
+def merge_menu(
+    spec: list[Any],
+    contribs: Iterable[MenuContribution],
+    resolve: Callable[[str], str] | None = None,
+) -> list[Any]:
     """A menu spec (``default_menu.jsonc`` shape) plus contributed entries: appended (after
     one separator) to the top-level menu with that caption (``&`` and case ignored), or to a
     new menu before Preferences and Help (:func:`order_menus`). ``spec`` itself is not
     modified. An entry with ``after`` / ``before`` (API 1.8.0) goes right next to the entry
     of that command in the menu or one of its submenus, without a separator; appended as
-    above when the menu has no such entry. Used for plugin manifests and for the window's
+    above when the menu has no such entry; ``resolve`` (the command registry's: an alias →
+    its command) applies to both sides. Used for plugin manifests and for the window's
     subsystems (``ui/extensions.py``)."""
     contribs = list(contribs)
     if not contribs:
@@ -924,13 +929,16 @@ def merge_menu(spec: list[Any], contribs: Iterable[MenuContribution]) -> list[An
                 return top
         return None
 
+    def res(cid: str) -> str:
+        return resolve(cid) if resolve is not None else cid
+
     def place(children: list[Any], c: MenuContribution, item: dict[str, Any]) -> bool:
         """Next to the anchor's entry in ``children`` or a submenu (copied on the way)."""
-        anchor = c.after or c.before
+        anchor = res(c.after or c.before or "")
         for i, child in enumerate(children):
             if not isinstance(child, dict):
                 continue
-            if child.get("command") == anchor:
+            if isinstance(child.get("command"), str) and res(child["command"]) == anchor:
                 children.insert(i + 1 if c.after else i, item)
                 return True
             if isinstance(child.get("children"), list):

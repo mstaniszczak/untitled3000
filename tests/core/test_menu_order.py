@@ -96,3 +96,14 @@ def test_an_anchor_inside_a_submenu() -> None:
     out = merge_menu(spec, [MenuContribution("Tools", "x.y", after="a.b")])
     assert out[0]["children"][0]["children"] == [{"command": "a.b"}, {"command": "x.y"}]
     assert spec[0]["children"][0]["children"] == [{"command": "a.b"}]  # not modified
+
+
+def test_an_anchor_through_a_command_alias() -> None:
+    aliases = {"lsp.switch_header_source": "cpp.switch"}
+    spec: list[Any] = [{"caption": "Code", "children": [{"command": "cpp.switch"}, "-"]}]
+    out = merge_menu(
+        spec,
+        [MenuContribution("Code", "cpp.extra", after="lsp.switch_header_source")],
+        lambda cid: aliases.get(cid, cid),
+    )
+    assert out[0]["children"][:2] == [{"command": "cpp.switch"}, {"command": "cpp.extra"}]

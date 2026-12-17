@@ -974,7 +974,11 @@ Rules (`core/pack_offer.py`, pure):
   plugin manager's install of *Plugins: Install from URL* (permissions, code check).
   The open tabs are detected again by the host when the pack arrives.
 - **"Never"** is kept in the app state (`state.json`, `misc.pack_offer_ignored`: targets
-  such as `ext:cpp`, `name:makefile`, at most 500). *Plugins: Reset Ignored Pack Offers*
+  such as `ext:cpp`, `name:makefile`, at most 500), written with the rest of the state when
+  a window closes (a click never writes a file; a second instance keeps it for its session
+  and says so in the status bar). The bar uses the theme keys `info_background` /
+  `info_foreground`. A background tab shows its bar but does not use up the session's offer
+  for the extension; a tab whose syntax changes loses its bar. *Plugins: Reset Ignored Pack Offers*
   clears it.
 - **The command** *Plugins: Find a Language Pack for This File* (`plugins.find_language_pack`)
   offers a pack for the active file regardless of the setting, the list and its syntax;

@@ -320,7 +320,11 @@ it), and go back to the editor's own definition when you disable or remove the p
   **Plugins: Manage Installed Plugins** also lists the known packs you have not installed.
 - A plugin can **need** a pack (`requires_packs`): it stays off, with a message naming the
   pack, until the pack is installed and enabled; after installing such a plugin the editor
-  offers the missing packs (never installs them without asking).
+  offers the missing packs (never installs them without asking). Disabling or uninstalling
+  a pack later does not stop the plugins that need it: they keep running until their next
+  reload or the next start of the editor, when they wait for the pack again.
+- **"Never for .ext"** is written to the editor's saved state when a window closes; a second
+  editor started separately remembers it for that session only (the status bar says so).
 
 Writing a pack: [Language packs](../dev/language-packs.md).
 

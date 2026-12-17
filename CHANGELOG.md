@@ -8,6 +8,8 @@ minor versions may still change settings, commands and the plugin API.
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-17
+
 ### Added
 - **Review assist: coverage of the changed lines.** A diff marks the changed lines that no
   test ran (a strip in the gutter) and gives each hunk a badge (`3 of 12 changed lines not

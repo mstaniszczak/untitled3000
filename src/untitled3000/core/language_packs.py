@@ -325,8 +325,10 @@ def parse_tool(
         ok = False
 
     def check_dir(d: str) -> str | None:
-        parts = d.replace("\\", "/").split("/")
-        if not d or _absolute(d) or ".." in parts or "${" in d:
+        norm = d.replace("\\", "/")
+        parts = norm.split("/")
+        rooted = norm.startswith("/") or (len(d) >= 2 and d[1] == ":")  # \x, C:x, C:\x, //x
+        if not d or rooted or _absolute(d) or ".." in parts or "${" in d:
             return "must be a folder relative to the project, without .."
         return None
 
@@ -559,6 +561,11 @@ def _debugger(where: str, obj: dict[str, Any], c: _Ctx) -> DebuggerContribution 
         for k, argv in command.argv.items():
             if not any("${port}" in s for s in argv):
                 c.bad(f'{where}"command": {_q(k)}: a "tcp" adapter needs ${{port}} in its command')
+    if command is not None and command.project_dirs:
+        c.warnings.append(
+            f'{where}"command": "project_dirs" is not searched for debug adapters in this '
+            "editor (API 1.8.0): the program is looked up on PATH and in the editor's bundle"
+        )
     languages = _ids(obj, "languages", where, c, required=False)
     adapter_id = _text(obj, "adapter_id", where, c)
     templates: list[dict[str, Any]] = []

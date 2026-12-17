@@ -58,3 +58,28 @@ def test_a_whole_argument_variable_must_not_look_like_an_option() -> None:
     assert fill_run_variables(("--path=${fileBasename}",), {"fileBasename": "-x.php"}) == (
         "--path=-x.php",
     )
+
+
+@pytest.mark.parametrize(
+    "folder", ["\\tools", "/tools", "C:tools", "C:\\tools", "c:/tools", "//srv/x", "a/../b", ""]
+)
+def test_project_dirs_must_be_relative_folders(folder: str) -> None:
+    from untitled3000.core.language_packs import parse_pack
+
+    problems: list[str] = []
+    contrib = {"lsp_servers": [{"name": "toy_ls", "languages": ["toy"],
+               "command": {"default": ["toy-ls"], "project_dirs": [folder]}}]}  # fmt: skip
+    parse_pack(contrib, problems, [], private_env=False)
+    assert any("must be a folder relative to the project" in p for p in problems), problems
+
+
+def test_project_dirs_of_a_debugger_are_a_warning() -> None:
+    from untitled3000.core.language_packs import parse_pack
+
+    problems: list[str] = []
+    warnings: list[str] = []
+    contrib = {"debuggers": [{"type": "toy", "label": "Toy",
+               "command": {"default": ["toy-dap"], "project_dirs": ["vendor/bin"]}}]}  # fmt: skip
+    pack = parse_pack(contrib, problems, warnings, private_env=False)
+    assert problems == [] and len(pack.debuggers) == 1
+    assert any('"project_dirs" is not searched for debug adapters' in w for w in warnings)

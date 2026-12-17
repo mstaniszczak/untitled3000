@@ -46,14 +46,17 @@ minor versions may still change settings, commands and the plugin API.
   environment and launch / attach arguments, `api.AdapterStart` / `api.AdapterLaunch`) and
   `debuggers[].hooks.templates` (the launch templates for the project, with concrete values,
   `api.TemplatesQuery` / `api.Templates`). Hooks run off the GUI thread within time limits;
-  `api.HookError` refuses with a message. The pack is activated on demand (and when a file of
+  `api.HookError` refuses with a message. `AdapterStart.file` / `TemplatesQuery.file`: the
+  active tab's file. The pack is activated on demand (and when a file of
   its hooked language opens); a change to the pack's settings restarts its hooked servers.
 - **`ctx.lsp`** (Plugin API 1.8.0, `api.Lsp`, `api.LspResponse`, `api.LspError`,
   `api.LspServerInfo`): any
   plugin can send a request to a running language server of a view's file (a server's own
   extensions such as `textDocument/switchSourceHeader`); lifecycle requests, `$/` methods and
   the editor's document notifications are refused, and so is a method the server's
-  `disabled_features` switch off (by feature name or method).
+  `disabled_features` switch off (by feature name or method). `ctx.lsp.uri(view)` gives the
+  file's URI as the server sees it and `request(…, text_document=False)` sends the
+  parameters exactly as given, for requests of another shape (clangd's `{"uri": …}`).
 - **Language pack debuggers** (Plugin API 1.8.0): `project_markers` offer a debugger's
   templates when the project has one of those files, whatever tab is active;
   `starter_file` gives a new `launch.json` the pack's own commented configurations
@@ -111,6 +114,46 @@ minor versions may still change settings, commands and the plugin API.
   ignored without a warning.
 - Plugin manifests are read as plain JSON first (much faster for large manifests); JSONC
   still works.
+
+### Removed
+
+- **C / C++ support moved to the `cpp` language pack** (plugins repository, `cpp` folder);
+  install it to keep what 0.9 had built in. Contract changes:
+  - the command **LSP: Switch Header / Source** (`lsp.switch_header_source`, Alt+O, *Code*
+    menu) is now the pack's **C++: Switch Header / Source** (`cpp.switch_header_source`);
+    the old id is an alias of it, so key bindings and menu entries naming it keep working.
+  - **clangd** is no longer a built-in server: `lsp.servers.clangd` and the `lsp.clangd`
+    section are gone from the defaults; the pack declares the server `clangd` and the
+    settings `cpp.clangd.{path, compile_commands_dir, query_driver, background_index,
+    header_insertion, clang_tidy, fallback_flags, args}`, read through their old
+    `lsp.clangd.*` names as aliases. `lsp.clangd.path` / `args` / `query_driver` stay machine
+    scope in the editor. A changed `cpp.*` setting restarts clangd. A user `lsp.servers`
+    entry of your own that runs clangd under another name no longer gets the `lsp.clangd`
+    options, the per-project `compile_commands.json` discovery or the LLVM folder lookup.
+  - **Native debugging** (`lldb-dap`, `gdb`) is no longer built in: without the pack a
+    `launch.json` configuration of those types is an unknown type, and a C / C++ project no
+    longer gets *C++: Launch program* / *Attach to process* or the C++ part of a new
+    `launch.json`; the pack brings all three back (its configurations are raw: every key
+    goes to the adapter, the editor keeps `build`). The settings `debug.lldb_dap_path`,
+    `debug.lldb_python_dir` and `debug.gdb_path` are gone from the defaults; the pack's
+    `cpp.debug.*` read them as aliases, and they stay machine scope. C / C++ files get the
+    breakpoint margin from the pack's debugger (`DEBUG_SYNTAXES` is Python only).
+  - `core/cpp.py` (compile_commands discovery, header / source pairs, project detection) and
+    `core/toolchain.py` (LLVM folders, program lookup, the Python DLL of lldb) moved into the
+    pack.
+  - With them went the LLVM-folder lookup of `clang-format` for external formatters (new in
+    0.10): the pack contributes a `clang-format` formatter for `cpp`, which is found on
+    `PATH` or through `format.formatters.clang-format.command` (formatters take no search
+    folders).
+  - The **`cpp` syntax** (C++, extensions `c cc cpp cxx h hh hpp hxx ino`, `.c` announced
+    as `c` to servers) and its lexer are the pack's: without it these files open as plain
+    text (the pack offer above the file names the pack). The syntax id stays `cpp`, so `"syntax": {"cpp": …}`
+    settings, `files.associations` to `cpp` and the importers' C / C++ mappings work with
+    the pack. The Windows installer still offers the editor for those extensions.
+  - **Upgrading**: opening a C / C++ file without the pack shows the pack offer above it;
+    when you had C / C++ configured in 0.9 (any of the settings above, settings of the syntax
+    `cpp`, or a project `launch.json` with `lldb-dap` / `gdb` configurations) it says *C / C++
+    support is a plugin now*. Nothing is installed without your click.
 
 ### Fixed
 - **Batch file programs get their arguments unchanged.** A program found as a `.cmd` /

@@ -13,8 +13,7 @@
    source;
 4. the editor's own environment (the directory of ``sys.executable``, and its ``Scripts``
    subdirectory on Windows) — the servers installed with the editor from source;
-5. for LLVM programs (``clangd``): the LLVM install folders
-   (:func:`untitled3000.core.toolchain.llvm_bin_dirs`, e.g. ``%ProgramFiles%/LLVM/bin``).
+5. a language pack's ``search_dirs`` (from its start hook, e.g. LLVM's install folders).
 
 **TypeScript** (``tsc --lsp --stdio``, TypeScript 7+): a ``tsc`` older than 7 has no language
 server. Before starting a ``tsc`` command the manager runs ``tsc --version`` once per resolved
@@ -39,15 +38,6 @@ server finds itself) the bundled Python is used, so the standard library resolve
 **Overlays** (:func:`effective_settings` ``overlays``, :func:`merge_overlay`): settings the
 editor adds for one project — e.g. Docker support's ``extraPaths`` for the packages copied
 out of a container — merged over the spec settings without overriding the user's values.
-
-**clangd** (C / C++): a spec whose program is ``clangd`` gets the options of the ``lsp.clangd``
-settings section (:func:`apply_clangd_options`: program path, ``--background-index``,
-``--header-insertion``, ``--clang-tidy``, ``--query-driver``, ``--compile-commands-dir``,
-extra arguments, ``fallbackFlags``); flags already in its ``command`` win. At start
-(:func:`effective_command`) a relative ``--compile-commands-dir`` is made absolute against
-the project, and without one the project's build trees are searched for a
-``compile_commands.json`` that clangd would not find by itself
-(:func:`untitled3000.core.cpp.find_compile_commands_dir`).
 """
 
 from __future__ import annotations
@@ -57,11 +47,11 @@ import os
 import re
 import sys
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from untitled3000.core import bundled, cpp, programs, syntax, toolchain
+from untitled3000.core import bundled, programs, syntax
 from untitled3000.services.lsp.capabilities import FEATURES
 
 log = logging.getLogger(__name__)
@@ -237,10 +227,6 @@ def resolve_command(
             found = programs.which(exe, path=str(d))
             if found:
                 return [found, *rest]
-    if _is_llvm_tool(exe):
-        found = toolchain.find_program(exe, extra_dirs=toolchain.llvm_bin_dirs(), search_path="")
-        if found:
-            return [found, *rest]
     for d in extra_dirs:
         if not trusted and _inside(d, root):
             continue
@@ -329,10 +315,6 @@ def find_program(
     return None
 
 
-def _is_llvm_tool(exe: str) -> bool:
-    return Path(exe).stem.lower().startswith(("clangd", "clang-format"))
-
-
 # == TypeScript ================================================================================
 def is_tsc(argv: Sequence[str]) -> bool:
     """``argv`` runs ``tsc`` (``tsc``, ``tsc.cmd``, a full path to it …) as a language server."""
@@ -351,96 +333,13 @@ def tsc_too_old(version: tuple[int, ...] | None) -> bool:
     return version is not None and version[0] < TSC_MIN_MAJOR
 
 
-# == clangd =====================================================================================
-COMPILE_COMMANDS_FLAG = "--compile-commands-dir"
-
-
-def is_clangd(spec: ServerSpec) -> bool:
-    """The spec runs clangd (``clangd``, ``clangd-18``, a full path to ``clangd.exe`` …)."""
-    return bool(spec.command) and Path(spec.command[0]).stem.lower().startswith("clangd")
-
-
-def _has_flag(argv: Sequence[str], flag: str) -> bool:
-    return any(a == flag or a.startswith(flag + "=") for a in argv)
-
-
-def clangd_args(options: Mapping[str, Any]) -> list[str]:
-    """Command-line flags for the ``lsp.clangd`` settings (see ``default_settings.jsonc``)."""
-    out: list[str] = []
-    bg = options.get("background_index", True)
-    out.append("--background-index" if bg else "--background-index=false")
-    insertion = options.get("header_insertion", "never")
-    if isinstance(insertion, str) and insertion:
-        out.append(f"--header-insertion={insertion}")
-    if options.get("clang_tidy"):
-        out.append("--clang-tidy")
-    drivers = options.get("query_driver") or []
-    if isinstance(drivers, str):
-        drivers = [drivers]
-    drivers = [d for d in drivers if isinstance(d, str) and d]
-    if drivers:
-        out.append("--query-driver=" + ",".join(drivers))
-    ccdir = options.get("compile_commands_dir")
-    if isinstance(ccdir, str) and ccdir:
-        out.append(f"{COMPILE_COMMANDS_FLAG}={ccdir}")
-    extra = options.get("args") or []
-    out += [a for a in extra if isinstance(a, str)]
-    return out
-
-
-def apply_clangd_options(spec: ServerSpec, options: Mapping[str, Any] | None) -> ServerSpec:
-    """``spec`` (a clangd spec) with the ``lsp.clangd`` options applied: ``path`` replaces
-    the program, each flag is appended unless the command already has it, ``fallback_flags``
-    become ``initializationOptions.fallbackFlags``."""
-    if not is_clangd(spec) or options is None:
-        return spec
-    command = list(spec.command)
-    path = options.get("path")
-    if isinstance(path, str) and path:
-        command[0] = path
-    for arg in clangd_args(options):
-        flag = arg.split("=", 1)[0]
-        if not arg.startswith("-") or not _has_flag(command, flag):
-            command.append(arg)
-    init = spec.initialization_options
-    flags = options.get("fallback_flags") or []
-    flags = [f for f in flags if isinstance(f, str)]
-    if flags and (init is None or isinstance(init, Mapping)):
-        init = dict(init or {})
-        init.setdefault("fallbackFlags", flags)
-    return replace(spec, command=tuple(command), initialization_options=init)
-
-
-def effective_command(spec: ServerSpec, root: Path) -> tuple[str, ...]:
-    """``spec.command`` as started for the project ``root`` (clangd: an absolute
-    ``--compile-commands-dir``, found in the project's build trees when not configured)."""
-    if not is_clangd(spec):
-        return spec.command
-    out: list[str] = []
-    configured = False
-    for arg in spec.command:
-        if arg.startswith(COMPILE_COMMANDS_FLAG + "="):
-            configured = True
-            value = os.path.expandvars(os.path.expanduser(arg.split("=", 1)[1]))
-            p = Path(value)
-            arg = f"{COMPILE_COMMANDS_FLAG}={p if p.is_absolute() else root / p}"
-        elif arg == COMPILE_COMMANDS_FLAG:
-            configured = True
-        out.append(arg)
-    if not configured:
-        found = cpp.find_compile_commands_dir(root)
-        if found is not None:
-            out.append(f"{COMPILE_COMMANDS_FLAG}={found}")
-    return tuple(out)
-
-
 # == language ids on the wire ===================================================================
 # wire language id → the one syntax it is a variant of
 def wire_language_id(language_id: str, uri: str) -> str:
     """The ``languageId`` sent in ``didOpen``: the syntax's ``lsp_ids`` entry for the file's
-    extension (:meth:`~untitled3000.core.syntax.SyntaxDef.lsp_id`: the one C/C++ syntax
-    announces ``.c`` files as ``c``, the one JavaScript syntax ``typescript`` /
-    ``typescriptreact`` / ``javascriptreact`` by extension; language packs bring their own),
+    extension (:meth:`~untitled3000.core.syntax.SyntaxDef.lsp_id`: the one JavaScript syntax
+    announces ``typescript`` / ``typescriptreact`` / ``javascriptreact`` by extension;
+    language packs bring their own),
     else the syntax id. (A server's ``languages`` are syntax ids; this only changes what is
     sent.)"""
     if not syntax.is_known(language_id):
@@ -555,12 +454,9 @@ def lookup_section(settings: Mapping[str, Any], section: str | None) -> Any:
     return _deep_copy(node)
 
 
-def specs_from_settings(
-    servers: Mapping[str, Any] | None, *, clangd: Mapping[str, Any] | None = None
-) -> list[ServerSpec]:
+def specs_from_settings(servers: Mapping[str, Any] | None) -> list[ServerSpec]:
     """``lsp.servers`` (name → object) → specs, in the configured order (= priority for
-    single-answer requests). Invalid entries are logged and skipped. ``clangd`` = the
-    ``lsp.clangd`` section, applied to clangd specs (:func:`apply_clangd_options`)."""
+    single-answer requests). Invalid entries are logged and skipped."""
     out: list[ServerSpec] = []
     for name, raw in (servers or {}).items():
         if not isinstance(raw, Mapping):
@@ -603,9 +499,4 @@ def specs_from_settings(
                 enabled=bool(raw.get("enabled", True)),
             )
         )
-    if clangd is not None:
-        if not isinstance(clangd, Mapping):
-            log.warning("lsp.clangd: expected an object")
-        else:
-            out = [apply_clangd_options(s, clangd) for s in out]
     return out

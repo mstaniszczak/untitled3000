@@ -106,6 +106,10 @@ def test_the_templates_hook_gives_concrete_values(
     # nothing to say (no program): the manifest's templates, the input's own default
     cfg = next(c for c in _worker(default_configs, None, "hooky") if c.type == "hooky-dbg")
     assert cfg.extra["program"] == "${input:program}" and _default(cfg) == "a.out"
+    # TemplatesQuery.file: the active tab's file
+    configs = _worker(default_configs, None, "hooky", file=str(tmp_path / "x" / "cur.hky"))
+    cfg = next(c for c in configs if c.type == "hooky-dbg")
+    assert cfg.extra["program"] == "${workspaceFolder}/cur.hky"
 
 
 def test_on_the_gui_thread_the_hook_is_skipped(
@@ -150,17 +154,14 @@ def test_a_too_large_starter_file_falls_back_to_the_templates(
     assert [c["program"] for c in hooky] == ["${input:program}"]
 
 
-def test_pack_templates_come_before_the_editors_and_after_cpp(
+def test_pack_templates_come_before_the_editors(
     register: Callable[..., Any], tmp_path: Path
 ) -> None:
     register(hooked=False, starter_file="starter.jsonc")
     (tmp_path / "hooky.toml").write_text("")
-    (tmp_path / "CMakeLists.txt").write_text("project(x)\n")
-    (tmp_path / "main.cpp").write_text("int main() {}\n")
     names = [c.name for c in default_configs(tmp_path, None)]
     hooky, python = names.index("Hooky: Launch"), names.index("Python: Current File")
-    assert hooky < python
-    assert all(not n.startswith(("Python", "pytest")) for n in names[:hooky])
+    assert hooky == 0 and hooky < python
     data = jsonc.loads(starter_text(tmp_path, None))
     order = [c["name"] for c in data["configurations"]]
     assert order.index("Hooky: Launch") < order.index("Python: Current File")

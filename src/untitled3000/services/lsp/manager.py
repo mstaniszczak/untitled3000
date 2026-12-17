@@ -78,7 +78,6 @@ from untitled3000.services.lsp.servers import (
     TSC_OLD_MARK,
     ServerSpec,
     confine_hook_launch,
-    effective_command,
     effective_settings,
     find_program,
     is_tsc,
@@ -479,13 +478,21 @@ class LspManager:
         owned: Collection[str] = (),
         position: T.Position | None = None,
         timeout: float | None = None,
+        text_document: bool = True,
     ) -> concurrent.futures.Future[tuple[str, Any, str]]:
         """A plugin's request to a server of ``uri`` (``ctx.lsp.request``, API 1.8.0):
         ``(server name, raw result, position encoding)``; ``position`` in the UI's UTF-8
         terms. See ``Requests.custom``."""
         return self._submit(
             self._requests.custom(
-                uri, method, params, server=server, owned=owned, pos=position, timeout=timeout
+                uri,
+                method,
+                params,
+                server=server,
+                owned=owned,
+                pos=position,
+                timeout=timeout,
+                text_document=text_document,
             )
         )
 
@@ -497,13 +504,6 @@ class LspManager:
             for n, (spec, _c, _s) in self._triggers.items()
             if spec.handles(language_id, uri)
         ]
-
-    def switch_source_header(self, uri: str) -> concurrent.futures.Future[str | None]:
-        """clangd's ``textDocument/switchSourceHeader``: the URI of the header of a source
-        file (or the source of a header), ``None`` if unknown. No capability announces it, so
-        every ready server of the document's language is asked; one that does not know the
-        method counts as "no answer". Disable with the feature name ``switch_source_header``."""
-        return self._submit(self._requests.switch_source_header(uri))
 
     def stop(self) -> concurrent.futures.Future[None]:
         """Shut every server down (``shutdown`` ≤ 2 s → ``exit`` → kill tree)."""
@@ -540,7 +540,7 @@ class LspManager:
     ) -> concurrent.futures.Future[bool]:
         """Any thread: True once the servers ``names`` that the last :meth:`update_specs`
         removed have ended (``shutdown``, then their process tree killed), False after
-        ``timeout`` (a language pack being uninstalled waits for its servers, R7)."""
+        ``timeout`` (a language pack being uninstalled waits for its servers)."""
 
         async def wait() -> bool:
             tasks = [t for n, t in self._stopping.items() if n in names and not t.done()]
@@ -620,7 +620,7 @@ class LspManager:
         to start ``spec`` with (None when its program is not found)."""
         pack = server_meta(spec.name)
         project_dirs = pack.spec.command.project_dirs if pack is not None else ()
-        command: Sequence[str] = effective_command(spec, self.root)
+        command: Sequence[str] = spec.command
         plan: ServerPlan | None = None
         if spec.hook and pack is not None:
             try:

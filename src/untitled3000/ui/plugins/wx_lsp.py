@@ -58,6 +58,18 @@ class WxLsp(api.Lsp):
             for name, off in doc.manager.running_servers(doc.language, doc.uri)
         ]
 
+    def uri(self, view: api.View, server: str | None = None) -> str:
+        _gui_only("uri")
+        ed = self._editor(view)
+        doc = ed.lsp_doc if ed is not None and view.is_alive else None
+        if doc is None:
+            raise api.LspError("the file is not open in a language server")
+        if server is not None and server not in {
+            name for name, _off in doc.manager.running_servers(doc.language, doc.uri)
+        }:
+            raise api.LspError(f"the language server {server} does not serve this file")
+        return doc.uri  # no server runs behind a path mapping: every one sees this URI
+
     def request(
         self,
         view: api.View,
@@ -67,6 +79,7 @@ class WxLsp(api.Lsp):
         server: str | None = None,
         position: int | None = None,
         timeout: float | None = None,
+        text_document: bool = True,
     ) -> api.Pending[api.LspResponse]:
         from untitled3000.ui.plugins.host_services import PendingResult
 
@@ -76,6 +89,8 @@ class WxLsp(api.Lsp):
             raise ValueError(f"ctx.lsp.request: {why}")
         if params is not None and not isinstance(params, Mapping):
             raise ValueError("ctx.lsp.request: params must be a JSON object")
+        if position is not None and not text_document:
+            raise ValueError("ctx.lsp.request: position needs text_document=True")
         pending: PendingResult[api.LspResponse] = PendingResult(self._rt, f"LSP {method}")
         ed = self._editor(view)
         doc = ed.lsp_doc if ed is not None and view.is_alive else None
@@ -100,6 +115,7 @@ class WxLsp(api.Lsp):
             owned=owned,
             position=pos,
             timeout=timeout,
+            text_document=text_document,
         )
 
         def done(f: concurrent.futures.Future[tuple[str, Any, str]]) -> None:

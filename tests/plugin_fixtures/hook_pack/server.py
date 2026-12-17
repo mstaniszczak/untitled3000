@@ -51,7 +51,7 @@ while (msg := read()) is not None:
     elif method == "exit":
         break
     elif method == "textDocument/switchSourceHeader":
-        uri = params["textDocument"]["uri"]
+        uri = params["uri"]  # clangd's shape: a TextDocumentIdentifier as the params
         other = uri[:-4] + (".hkh" if uri.endswith(".hky") else ".hky")
         send({"id": mid, "result": other})
     elif method in ("hooky/echo", "textDocument/hookyEcho"):

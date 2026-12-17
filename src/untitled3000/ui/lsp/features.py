@@ -563,9 +563,6 @@ class LspFeatures:
     def _rel(self, path: Path) -> str:
         return self._navigation._rel(path)
 
-    def switch_header_source(self, view: EditorView) -> None:
-        self._navigation.switch_header_source(view)
-
     # -- rename, formatting, code actions (ui/lsp/code_edits.py) ----------------------------
     def rename(self, view: EditorView) -> None:
         self._code_edits.rename(view)

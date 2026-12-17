@@ -112,7 +112,7 @@ class DebugManager:
 
     def types_running(self) -> frozenset[str]:
         """Any thread: the configuration types of the sessions started and not yet ended
-        (a language pack being uninstalled stops its own first, R7)."""
+        (a language pack being uninstalled stops its own first)."""
         return frozenset(config.type for config, _ in list(self._launches.values()))
 
     @staticmethod
@@ -367,7 +367,9 @@ class DebugManager:
             if resolved.build:
                 await self._build(sid, resolved)
                 self._check_open(config)
-            project = dataclasses.replace(self._project, trusted=trusted)
+            project = dataclasses.replace(
+                self._project, trusted=trusted, file=variables.file if variables else None
+            )
             prepared = await asyncio.to_thread(adapter.prepare, resolved, self._settings, project)
             self._check_open(config)
             session = DebugSession(

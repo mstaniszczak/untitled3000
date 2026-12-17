@@ -142,6 +142,7 @@ class PackAdapter:
             pack_settings=HOOKS.settings(plugin),
             plugin_dir=Path(self.pack.paths.plugin_dir),
             os=os_key(),
+            file=project.file,
             find_program=finder,
         )
         try:

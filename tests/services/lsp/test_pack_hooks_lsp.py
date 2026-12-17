@@ -179,11 +179,20 @@ def test_a_plugins_request_reaches_its_server(hook_pack: None, tmp_path: Path) -
     m = handle[0]
     uri = path_to_uri(tmp_path / "a.hky")
     try:
+        # clangd's shape: {"uri": …} only, nothing added by the editor
         name, result, enc = m.custom_request(
-            uri, "textDocument/switchSourceHeader", owned=["hook_ls"]
+            uri,
+            "textDocument/switchSourceHeader",
+            {"uri": uri},
+            owned=["hook_ls"],
+            text_document=False,
         ).result(20)
         assert name == "hook_ls" and enc == "utf-16"
         assert result == path_to_uri(tmp_path / "a.hkh")
+        _, echo, _ = m.custom_request(
+            uri, "textDocument/hookyEcho", {"uri": uri}, server="hook_ls", text_document=False
+        ).result(20)
+        assert echo == {"uri": uri}
         _, echo, _ = m.custom_request(
             uri, "hooky/echo", {"x": 1}, server="hook_ls", position={"line": 0, "character": 1}
         ).result(20)
@@ -343,7 +352,11 @@ def test_ctx_lsp_is_gui_thread_only() -> None:
 
     lsp = WxLsp(None)  # type: ignore[arg-type]
     with concurrent.futures.ThreadPoolExecutor(1) as ex:
-        for call in (lambda: lsp.servers(None), lambda: lsp.request(None, "x/y")):  # type: ignore[arg-type]
+        for call in (
+            lambda: lsp.servers(None),  # type: ignore[arg-type]
+            lambda: lsp.uri(None),  # type: ignore[arg-type]
+            lambda: lsp.request(None, "x/y"),  # type: ignore[arg-type]
+        ):
             with pytest.raises(RuntimeError, match="GUI thread only"):
                 ex.submit(call).result(5)
 
@@ -358,3 +371,11 @@ def test_a_server_retried_when_its_packs_hooks_come_back(hook_pack: None, tmp_pa
         rec.wait(ServerStateEvent, lambda e: e.state == "running", 20)
     finally:
         _stop(handle)
+
+
+def test_a_position_needs_the_text_document() -> None:
+    from untitled3000.ui.plugins.wx_lsp import WxLsp
+
+    lsp = WxLsp(None)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="position needs text_document"):
+        lsp.request(None, "x/y", position=1, text_document=False)  # type: ignore[arg-type]

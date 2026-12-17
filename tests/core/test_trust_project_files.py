@@ -89,7 +89,7 @@ def test_every_declared_machine_scope_pattern_is_covered() -> None:
         "lsp.servers.*.command",
         "terminal.profiles",
         "claude.config_dir",
-        "debug.gdb_path",
+        "debug.gdb_path",  # retired (the cpp pack's alias), still named in the docs
         "git.path",
         "search.rg_path",
     }

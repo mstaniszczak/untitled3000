@@ -77,15 +77,6 @@ def find_references(ctx: CommandContext) -> None:
         _features(ctx).references(ctx.view)
 
 
-@commands.command("lsp.switch_header_source", title="LSP: Switch Header / Source", kind="text")
-def switch_header_source(ctx: CommandContext) -> None:
-    """C / C++: open the header of the current source file, or the source of the current
-    header. Asks clangd first; without an answer, looks for a file of the same name next to
-    it or in the paired folder (`include` ↔ `src`)."""
-    if ctx.view is not None:
-        _features(ctx).switch_header_source(ctx.view)
-
-
 @commands.command("lsp.rename", title="LSP: Rename Symbol…", kind="text")
 def rename(ctx: CommandContext) -> None:
     """Rename the symbol at the caret everywhere it is used: open tabs change as one undo

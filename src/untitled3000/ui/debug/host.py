@@ -33,7 +33,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-DEBUG_SYNTAXES = frozenset({"python", "cpp"})  # files that get the breakpoint margin without any
+DEBUG_SYNTAXES = frozenset({"python"})  # files that get the breakpoint margin without any
 SEND_DELAY = 0.3  # s: breakpoints moved by typing are re-sent to the session after this
 STALE_DELAY = 0.25  # s after "running" before the stack / variables are cleared (steps)
 STACK_PAGE = 20

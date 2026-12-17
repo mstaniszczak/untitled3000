@@ -22,7 +22,6 @@ from untitled3000.services.lsp.client import LanguageClient
 from untitled3000.services.lsp.convert import PositionMapper
 from untitled3000.services.lsp.mapping import Positions
 from untitled3000.services.lsp.routing import first, gather
-from untitled3000.services.lsp.servers import SWITCH_SOURCE_HEADER
 from untitled3000.services.lsp.state import Doc, Origin, Server
 from untitled3000.services.lsp.uris import uri_key
 
@@ -373,35 +372,6 @@ class Requests:
         servers = await self._capable(None, "workspace_symbols")
         return await gather(servers, ask)
 
-    async def switch_source_header(self, uri: str) -> str | None:
-        doc = self._doc(uri)
-        if doc is None:
-            return None
-        await self._settle(self._servers_for(doc.language_id, doc.uri))
-        clients = [
-            (s, s.client)
-            for s in self._servers_for(doc.language_id, doc.uri)
-            if s.client is not None and SWITCH_SOURCE_HEADER not in s.spec.disabled_features
-        ]
-        ready = await asyncio.gather(*(self._wait_ready(c) for _s, c in clients))
-        servers = [
-            (s, c) for (s, c), ok in zip(clients, ready, strict=True) if ok and s.client is c
-        ]
-        self._flush_for(doc)
-
-        async def ask(srv: Server, c: LanguageClient) -> str | None:
-            try:
-                raw = await c.request(
-                    "textDocument/switchSourceHeader", {"uri": uri}, timeout=self._timeout
-                )
-            except ResponseError as e:
-                if e.code == ErrorCode.METHOD_NOT_FOUND:
-                    return None
-                raise
-            return self._pos.ui_uri(raw) if isinstance(raw, str) and raw else None
-
-        return await first(servers, ask, lambda r: not r, None)
-
     async def custom(
         self,
         uri: str,
@@ -412,14 +382,16 @@ class Requests:
         owned: Collection[str],
         pos: T.Position | None,
         timeout: float | None,
+        text_document: bool = True,
     ) -> tuple[str, Any, str]:
         """A plugin's request (``ctx.lsp.request``, API 1.8.0): ``(server, raw result,
         position encoding)``. ``server`` None = the first of ``owned`` serving ``uri``.
+        ``text_document`` False: ``params`` are sent as they are (no ``textDocument``).
         Raises :class:`LookupError` (no such server / file), ``ResponseError``,
         ``TimeoutError``."""
         limit = self._timeout if timeout is None else max(0.0, timeout)
         async with asyncio.timeout(limit):  # the whole call: settle, ready, the answer
-            return await self._custom(uri, method, params, server, owned, pos)
+            return await self._custom(uri, method, params, server, owned, pos, text_document)
 
     async def _custom(
         self,
@@ -429,6 +401,7 @@ class Requests:
         server: str | None,
         owned: Collection[str],
         pos: T.Position | None,
+        text_document: bool = True,
     ) -> tuple[str, Any, str]:
         doc = self._doc(uri)
         if doc is None:
@@ -451,7 +424,7 @@ class Requests:
             raise LookupError(f"the language server {srv.name} is not running")
         self._flush_for(doc)
         out: dict[str, Any] = dict(params or {})
-        if method.startswith("textDocument/"):
+        if text_document and method.startswith("textDocument/"):
             out.setdefault("textDocument", {"uri": uri})
         if pos is not None:
             out["position"] = self._pos.from_utf8(c).pos(uri, pos)

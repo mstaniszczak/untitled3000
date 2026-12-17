@@ -23,7 +23,7 @@ from untitled3000.core.semantic_diff.whitespace import WhitespaceAnalyzer
 from untitled3000.core.syntax import REGISTRY, detect_syntax
 
 #: languages whose leading whitespace is layout only (the whitespace rule may ignore it)
-INDENT_FREE = frozenset({"json", "javascript", "css", "cpp", "sql"})
+INDENT_FREE = frozenset({"json", "javascript", "css", "sql"})
 
 
 class Analyzer(Protocol):

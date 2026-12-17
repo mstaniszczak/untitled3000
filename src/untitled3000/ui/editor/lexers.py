@@ -24,16 +24,6 @@ _JS_KEYWORDS = (
     "this throw try typeof var void while with yield of get set"
 )
 _JS_WORD2 = "true false null undefined NaN Infinity console window document"
-_CPP_KEYWORDS = (
-    "alignas alignof and asm auto bool break case catch char char8_t char16_t char32_t class "
-    "concept const consteval constexpr constinit const_cast continue co_await co_return "
-    "co_yield decltype default delete do double dynamic_cast else enum explicit export extern "
-    "false float for friend goto if inline int long mutable namespace new noexcept not nullptr "
-    "operator or private protected public register reinterpret_cast requires return short "
-    "signed sizeof static static_assert static_cast struct switch template this thread_local "
-    "throw true try typedef typeid typename union unsigned using virtual void volatile wchar_t "
-    "while xor"
-)
 
 
 @dataclass(frozen=True)
@@ -197,12 +187,6 @@ _C_STYLES = {
     "STC_C_ESCAPESEQUENCE": "keyword2",
     "STC_C_TASKMARKER": "keyword2",
 }
-LEXERS["cpp"] = LexerDef(
-    "STC_LEX_CPP",
-    (_CPP_KEYWORDS, "std size_t"),
-    _C_STYLES,
-    {"fold": "1", "fold.preprocessor": "1", "fold.comment": "1"},
-)
 LEXERS["javascript"] = LexerDef(
     "STC_LEX_CPP",
     (_JS_KEYWORDS, _JS_WORD2),

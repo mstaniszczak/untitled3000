@@ -336,18 +336,18 @@
     },
     {
       "id": "packs_before_core_for_an_extension",
-      "description": "two languages claim .h: the pack's",
+      "description": "two languages claim .jsx: the pack's",
       "input": {
         "packs": [
           {
-            "name": "c_pack",
+            "name": "jsx_pack",
             "contributes": {
               "languages": [
                 {
-                  "id": "c",
-                  "name": "C",
+                  "id": "jsx",
+                  "name": "JSX",
                   "extensions": [
-                    "c",
+                    "jsx",
                     "h"
                   ]
                 }
@@ -357,20 +357,20 @@
         ],
         "files": [
           {
+            "path": "a.jsx"
+          },
+          {
             "path": "a.h"
           },
           {
-            "path": "a.c"
-          },
-          {
-            "path": "a.cpp"
+            "path": "a.js"
           }
         ]
       },
       "expected": [
-        "c",
-        "c",
-        "cpp"
+        "jsx",
+        "jsx",
+        "javascript"
       ]
     },
     {

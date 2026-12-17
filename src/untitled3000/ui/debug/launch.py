@@ -78,6 +78,7 @@ class LaunchMixin(BridgeHost):
         root = self.frame.project_root
         active = self.frame.active_view()
         language = active.buffer.syntax if active is not None else None  # packs' templates
+        file = str(active.buffer.path) if active is not None and active.buffer.path else None
         trusted = root is not None and self.app.trust.is_trusted(root)  # templates hooks
 
         def load() -> tuple[LaunchFile, Any]:
@@ -88,7 +89,8 @@ class LaunchMixin(BridgeHost):
             if root is None:
                 from untitled3000.core.launch import LaunchFile, default_configs
 
-                return LaunchFile(default_configs(None, language, trusted=trusted)), None
+                configs = default_configs(None, language, trusted=trusted, file=file)
+                return LaunchFile(configs), None
             project = Project.open(root)
             lf = load_launch_file(
                 project.launch_path,
@@ -96,6 +98,7 @@ class LaunchMixin(BridgeHost):
                 known_types=DebugManager.known_types(),
                 language=language,
                 trusted=trusted,
+                file=file,
             )
             return lf, project.config.python
 
@@ -224,6 +227,7 @@ class LaunchMixin(BridgeHost):
         path = root / CONFIG_DIR / LAUNCH_FILE
         active = self.frame.active_view()
         language = active.buffer.syntax if active is not None else None  # packs' templates
+        file = str(active.buffer.path) if active is not None and active.buffer.path else None
         trusted = self.app.trust.is_trusted(root)
 
         def create() -> bool:
@@ -232,7 +236,8 @@ class LaunchMixin(BridgeHost):
             from untitled3000.core.launch import starter_text
 
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(starter_text(root, language, trusted=trusted).encode("utf-8"))
+            text = starter_text(root, language, trusted=trusted, file=file)
+            path.write_bytes(text.encode("utf-8"))
             return True
 
         async def work() -> bool:

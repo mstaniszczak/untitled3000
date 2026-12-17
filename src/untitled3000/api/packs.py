@@ -151,6 +151,8 @@ class AdapterStart:
       ``"tcp"`` adapter (else ``None``).
     * ``root``: the project folder (``None`` without one); ``trusted``: the folder's trust as
       the session starts; ``stop_on_entry``: the user's ``debug.stop_on_entry``.
+    * ``file``: the active tab's file as the session starts (``None`` without one) — e.g. a
+      default working folder without a project.
     """
 
     type: str
@@ -167,6 +169,7 @@ class AdapterStart:
     pack_settings: Mapping[str, Any]
     plugin_dir: Path
     os: OsName
+    file: str | None = None
     find_program: ProgramFinder = field(default=_not_found, repr=False, compare=False)
 
     def launch(self, **changes: Any) -> AdapterLaunch:
@@ -199,8 +202,9 @@ class TemplatesQuery:
     (the picker of a project without ``launch.json``, a new ``launch.json``). Added in API
     1.8.0: ``type``, ``plugin``, ``plugin_dir``, ``os``, ``pack_settings`` as for the start
     hooks; ``root`` (``None`` without a project), ``language`` (the active tab's, ``None``
-    without one), ``trusted`` (the folder's actual trust: the picker is built before the
-    trust question) and ``inputs`` (each input's ``default`` from the manifest)."""
+    without one), ``file`` (the active tab's file, ``None`` without one), ``trusted`` (the
+    folder's actual trust: the picker is built before the trust question) and ``inputs``
+    (each input's ``default`` from the manifest)."""
 
     type: str
     plugin: str
@@ -211,3 +215,4 @@ class TemplatesQuery:
     pack_settings: Mapping[str, Any]
     plugin_dir: Path
     os: OsName
+    file: str | None = None

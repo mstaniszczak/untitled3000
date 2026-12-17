@@ -1,6 +1,6 @@
 """Offering language packs (plugin API 1.8.0): the bar above a file no installed language
 handles, the command that finds a pack for the active file, the dependencies of a pack and
-the call LP3's upgrade path uses (:meth:`PackOffers.offer_named`).
+the call the editor's own upgrade paths use (:meth:`PackOffers.offer_named`).
 
 The rules (what is offered when) are pure and live in ``core/pack_offer.py``; the list of
 known packs in ``core/pack_catalogue.py``. Installing goes through the plugin manager — the
@@ -33,6 +33,7 @@ class PackOffers:
         self.host = host
         self._catalogue = catalogue
         self.offered: set[str] = set()  # targets offered in this session
+        self._pending: set[str] = set()  # targets whose offer waits for a look at launch.json
 
     # -- data ------------------------------------------------------------------------------
     @property
@@ -69,10 +70,63 @@ class PackOffers:
             view.buffer.syntax,
             self.installed,
             ignored=self.ignored(),
-            offered=self.offered,
+            offered=self.offered | self._pending,
         )
-        if offer is not None:
+        if offer is None:
+            return
+        from untitled3000.core import cpp_upgrade
+
+        if offer.pack.name == cpp_upgrade.PACK:
+            self._offer_cpp(view, offer)
+        else:
             self.show(view, offer)
+
+    def _offer_cpp(self, view: EditorView, offer: PackOffer) -> None:
+        """The C / C++ upgrade path (0.10.0, ``core/cpp_upgrade.py``): the offer says "C / C++
+        support is a plugin now" when the user had C / C++ configured, in the user settings or
+        the ``project.json`` of the window's own project (checked here), or in that project's
+        launch.json (read in a worker first)."""
+        from untitled3000.core import cpp_upgrade
+
+        page = getattr(view, "page", None)
+        frame = getattr(page, "frame", None)
+        root = getattr(frame, "project_root", None)
+        layers: list[Any] = [self.host.app.settings.layer("user")]
+        opener = getattr(frame, "opener", None)
+        own = opener.layer_of(root) if opener is not None and root is not None else None
+        if own is not None and own.data is not None:
+            layers.append(own.data)  # this window's project, not the app-wide project layer
+        if cpp_upgrade.settings_use_cpp(layers):
+            self.show(view, offer, message=cpp_upgrade.MESSAGE)
+            return
+        if root is None:
+            self.show(view, offer)
+            return
+        self._pending.add(offer.target)
+
+        def looked(native: bool) -> None:
+            self._pending.discard(offer.target)
+            if not view or view.buffer.syntax != pack_offer.PLAIN:
+                return  # closed, or the pack came in the meantime
+            if offer.pack.name in self.installed() or offer.target in self.offered:
+                return
+            self.show(view, offer, message=cpp_upgrade.MESSAGE if native else None)
+
+        self._in_background(lambda: cpp_upgrade.launch_file_uses_native(root), looked)
+
+    def _in_background(self, fn: Callable[[], bool], done: Callable[[bool], None]) -> None:
+        """``fn`` in a worker thread, ``done(result)`` on the GUI thread (False on an error)."""
+        import asyncio
+
+        from untitled3000.core.async_bridge import run_async
+
+        async def work() -> bool:
+            return await asyncio.get_running_loop().run_in_executor(None, fn)
+
+        app = self.host.app
+        run_async(
+            app.runtime, app.dispatcher, work(), on_done=done, on_error=lambda _e: done(False)
+        )
 
     def find_for(self, frame: MainFrame) -> None:
         """*Find a Language Pack for This File*: the offer for the active file, whatever its
@@ -118,7 +172,15 @@ class PackOffers:
         self._show_bar(page, text, actions)
         return True
 
-    def show(self, view: EditorView, offer: PackOffer, *, forced: bool = False) -> None:
+    def show(
+        self,
+        view: EditorView,
+        offer: PackOffer,
+        *,
+        forced: bool = False,
+        message: str | None = None,
+    ) -> None:
+        """The bar above ``view``; ``message`` replaces the usual text (the upgrade path)."""
         page = getattr(view, "page", None)
         if page is None:
             return
@@ -134,7 +196,7 @@ class PackOffers:
             actions.append((f"Never for {offer.label}", lambda: self.never(frame, offer)))
         self._show_bar(
             page,
-            f"{pack.display_name} support is available as a plugin: {pack.description}",
+            message or f"{pack.display_name} support is available as a plugin: {pack.description}",
             actions,
         )
 

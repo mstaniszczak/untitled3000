@@ -151,13 +151,6 @@ Defaults from `src/untitled3000/data/default_settings.jsonc`. Put overrides in y
 | `lsp.servers.ruff.settings` | `{}` | *language servers.* the server's own settings (workspace/configuration) |
 | `lsp.servers.ruff.initialization_options` | `null` | *language servers.* ruff reads its client settings from here, e.g. {"settings": {"lineLength": 100}} |
 | `lsp.servers.ruff.env` | `{}` | *language servers.* extra environment variables for the server process |
-| `lsp.servers.clangd.command` | `["clangd"]` | *language servers.* C / C++ language server (LLVM); looked up on PATH, then in the LLVM install folder (C:/Program Files/LLVM/bin, Homebrew llvm, /usr/lib/llvm-N/bin); its options are the lsp.clangd settings |
-| `lsp.servers.clangd.languages` | `["cpp", "c"]` | *language servers.* syntaxes this server is started for (.c files are announced to it as C) |
-| `lsp.servers.clangd.enabled` | `true` | *language servers.* false = never start clangd |
-| `lsp.servers.clangd.disabled_features` | `[]` | *language servers.* features not to take from clangd (see basedpyright's list; also "switch_source_header") |
-| `lsp.servers.clangd.settings` | `{}` | *language servers.* clangd has no workspace/configuration settings; per-project options go into a .clangd file |
-| `lsp.servers.clangd.initialization_options` | `null` | *language servers.* passed to clangd as initializationOptions (lsp.clangd.fallback_flags is added here) |
-| `lsp.servers.clangd.env` | `{}` | *language servers.* extra environment variables for clangd |
 | `lsp.servers.typescript.command` | `["tsc", "--lsp", "--stdio"]` | *language servers.* TypeScript 7's own language server (JavaScript, TypeScript, JSX, TSX); looked up in the project's node_modules/.bin (trusted folders only), then on PATH. Install it with `npm install --save-dev typescript` (a tsc older than 7 has no --lsp). For TypeScript 6 or tsserver plugins (Vue, Svelte) use typescript-language-server instead, see the language servers guide |
 | `lsp.servers.typescript.languages` | `["javascript"]` | *language servers.* syntaxes this server is started for (the one syntax covers .js .mjs .cjs .jsx .ts .tsx; the server is told each file's own language id) |
 | `lsp.servers.typescript.enabled` | `true` | *language servers.* false = never start this server |
@@ -165,14 +158,6 @@ Defaults from `src/untitled3000/data/default_settings.jsonc`. Put overrides in y
 | `lsp.servers.typescript.settings` | `{}` | *language servers.* the server's own settings (workspace/configuration); project options go into tsconfig.json / jsconfig.json |
 | `lsp.servers.typescript.initialization_options` | `null` | *language servers.* passed as initializationOptions when the server starts |
 | `lsp.servers.typescript.env` | `{}` | *language servers.* extra environment variables for the server process |
-| `lsp.clangd.path` | `""` | *C / C++ (clangd) --- (per project: "settings" in .untitled/project.json).* clangd executable; empty = the lsp.servers.clangd command (PATH, then the LLVM install folder) |
-| `lsp.clangd.compile_commands_dir` | `""` | *C / C++ (clangd) --- (per project: "settings" in .untitled/project.json).* folder with compile_commands.json, relative to the project (e.g. "build/debug"); empty = clangd's own search (each file's folders and their build/ subfolder) plus out/build/*, build/*, cmake-build-* … (the newest one wins) |
-| `lsp.clangd.query_driver` | `[]` | *C / C++ (clangd) --- (per project: "settings" in .untitled/project.json).* globs of compilers clangd may run to learn their system include folders, needed for cross compilers (e.g. ["**/xtensa-esp32*-elf-*", "**/arm-none-eabi-*"], best set per project: "settings": {"lsp.clangd.query_driver": [...]} in .untitled/project.json); empty = only clang / MSVC are understood |
-| `lsp.clangd.background_index` | `true` | *C / C++ (clangd) --- (per project: "settings" in .untitled/project.json).* index the whole project in the background (go to definition / references across files that are not open); the index is kept in .cache/clangd in the project |
-| `lsp.clangd.header_insertion` | `"never"` | *C / C++ (clangd) --- (per project: "settings" in .untitled/project.json).* completing a symbol adds the #include it needs: "iwyu" = yes, "never" = no |
-| `lsp.clangd.clang_tidy` | `false` | *C / C++ (clangd) --- (per project: "settings" in .untitled/project.json).* also report clang-tidy checks (configured in a .clang-tidy file) |
-| `lsp.clangd.fallback_flags` | `[]` | *C / C++ (clangd) --- (per project: "settings" in .untitled/project.json).* compiler flags for files that are not in compile_commands.json (e.g. ["-std=c++20", "-Iinclude"]) |
-| `lsp.clangd.args` | `[]` | *C / C++ (clangd) --- (per project: "settings" in .untitled/project.json).* more clangd command-line arguments (e.g. ["--log=verbose", "-j=4"]) |
 
 ## `format`
 
@@ -241,14 +226,11 @@ Defaults from `src/untitled3000/data/default_settings.jsonc`. Put overrides in y
 | `debug.open_panes_on_start` | `true` | *debugger window.* show the debug panes (Variables, Watch, Call Stack, Breakpoints, Debug Console) when a session starts; a pane you close while debugging stays closed next time |
 | `debug.hide_panes_on_end` | `true` | *debugger window.* hide the debug panes when the session ends; they come back in the same places next time (a run that ends with an error keeps the Debug Console open) |
 | `debug.focus_on_stop` | `true` | *debugger window.* bring the editor window to the front when the program stops (breakpoint, exception, step) |
-| `debug.breakpoint_margin` | `true` | *debugger window.* show the breakpoint margin left of the line numbers in Python and C / C++ files (and in any file with breakpoints); click it to add or remove a breakpoint, right click for more |
+| `debug.breakpoint_margin` | `true` | *debugger window.* show the breakpoint margin left of the line numbers in Python files, in the files of a language pack's debugger (and in any file with breakpoints); click it to add or remove a breakpoint, right click for more |
 | `debug.hover` | `true` | *debugger window.* while the program is paused, resting the mouse on a name shows its value (with a language server, above the server's information) |
 | `debug.console_max_lines` | `10000` | *debug console.* the debug console keeps at most this many lines of program output (older lines are dropped) |
 | `debug.adapter_timeout_s` | `30` | *debug adapter.* give up starting a debug session (adapter start, handshake, launch) after this many seconds |
 | `debug.request_timeout_s` | `10` | *debug adapter.* stop waiting for the debugger's answer (stack, variables, evaluate, step …) after this many seconds |
-| `debug.lldb_dap_path` | `""` | *C / C++.* lldb-dap executable for launch configurations with "type": "lldb-dap"; empty = PATH, then the LLVM install folder (C:/Program Files/LLVM/bin, Homebrew llvm, Xcode) |
-| `debug.lldb_python_dir` | `""` | *C / C++.* Windows: folder with the python3XY.dll that LLVM's lldb is built against (LLVM 21: python310.dll from Python 3.10); empty = PATH and the usual Python install folders |
-| `debug.gdb_path` | `""` | *C / C++.* gdb executable for "type": "gdb" (GDB 14 or newer, built with Python; e.g. a cross gdb such as "xtensa-esp32-elf-gdb"); empty = gdb on PATH |
 | `debug.docker_port` | `5678` | *Docker (debugging Python inside docker compose containers).* debugpy's port in the container for new Docker debug configurations; published on 127.0.0.1 with the same number (one-off pytest / script runs use the next one, 5679) |
 | `debug.docker_start_timeout_s` | `120` | *Docker (debugging Python inside docker compose containers).* after starting the debug container, wait this long for debugpy to listen in it (the first start may also build the image: that time does not count) |
 | `debug.docker_after_stop` | `"ask"` | *Docker (debugging Python inside docker compose containers).* when debugging a compose service in debug mode stops: "ask" whether to run it normally again, "restore" (always run it normally again: docker compose up -d without the debug override), "keep" (it stays in debug mode; Docker: Run Service Normally Again later) |

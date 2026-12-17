@@ -204,7 +204,7 @@ def test_the_named_entry_maps_of_the_defaults() -> None:
     assert by["terminal.profiles"].docs["powershell.command"].startswith("the program")
     assert by["files.associations"].type == "object" and not by["files.associations"].docs
     assert by["editor.font_size"].scope == "any" and by["git.path"].scope == "machine"
-    assert by["lsp.clangd.path"].section == "C / C++ (clangd)"
+    assert by["format.on_save"].section == "external formatters"  # the note after it dropped
 
 
 def test_the_default_file_is_parsed_once() -> None:

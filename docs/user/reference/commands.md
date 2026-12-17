@@ -358,7 +358,6 @@ Every feature is a named command. Run it from the command palette (**Ctrl+Shift+
 | `lsp.restart_servers` | LSP: Restart Language Servers |  |  | window | Stop the language servers of the current project; they start again for the open tabs (use after installing packages or changing the server's configuration). |
 | `lsp.show_servers` | LSP: Show Language Servers |  |  | window | Open a read-only tab about the current project's language servers: state (starting, initializing, running, crashed), process id, command line, server name and version, position encoding, progress, recent log messages and the last lines of stderr — what to look at when a server does not start or misbehaves (also: click the LSP status field). |
 | `lsp.signature_help` | LSP: Show Signature Help | `Ctrl+Shift+Space` |  | text | Show the parameters of the call around the caret, the current one highlighted (also shown automatically after `(` and `,`). |
-| `lsp.switch_header_source` | LSP: Switch Header / Source | `Alt+O` |  | text | C / C++: open the header of the current source file, or the source of the current header. Asks clangd first; without an answer, looks for a file of the same name next to it or in the paired folder (`include` ↔ `src`). |
 
 ## `markdown.*`
 

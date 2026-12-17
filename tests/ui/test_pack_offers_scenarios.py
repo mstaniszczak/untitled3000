@@ -117,3 +117,28 @@ def test_a_plugin_waits_for_its_required_pack(
     assert host.manager.install(toy_repo.url)
     assert pump(lambda: not host.manager.busy, timeout=30)
     assert pump(lambda: host.records["sample_tools"].state in ("inactive", "active"), timeout=10)
+
+
+def test_the_cpp_offer_after_old_settings_says_it_is_a_plugin_now(
+    host: Any, u3k: Any, tmp_path: Path
+) -> None:
+    """The C / C++ upgrade path (core/cpp_upgrade.py): a user with 0.9's clangd settings
+    opens a .cpp file without the pack."""
+    from untitled3000.core.settings import parse_settings_object
+
+    pack = CataloguePack(
+        name="cpp",
+        display_name="C / C++",
+        description="C and C++.",
+        url="https://example.com/plugins#cpp",
+        extensions=("cpp",),
+    )
+    host.pack_offers._catalogue = Catalogue((pack,))
+    u3k.app.settings.set_layer(
+        "user", parse_settings_object({"lsp": {"clangd": {"path": "/x/clangd"}}})
+    )
+    view = _open(u3k, tmp_path / "proj" / "a.cpp")
+    assert view.buffer.syntax == "plain"
+    bar = view.page.pack_bar
+    assert pump(lambda: bar.IsShown(), timeout=10)
+    assert bar.label.GetLabel() == "C / C++ support is a plugin now"

@@ -152,7 +152,7 @@ def test_an_unknown_lexer_is_a_problem(tmp_path: Path) -> None:
     ]
 
 
-# -- R7: a pack's programs end before its folder is touched ---------------------------------
+# -- a pack's programs end before its folder is touched -------------------------------------
 def _quiesce_host(waits: list[Any], types: set[str]) -> Any:
     import concurrent.futures
 

@@ -1,4 +1,4 @@
-"""Updating a language pack that starts programs (R7) without windows: it is turned off
+"""Updating a language pack that starts programs without windows: it is turned off
 for the swap and the old version comes back when the update does not happen — also when
 it fails after a retry the user accepted (changed code)."""
 

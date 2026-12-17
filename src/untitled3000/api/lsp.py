@@ -3,12 +3,13 @@ Re-exported by :mod:`untitled3000.api`; author guide: ``docs/dev/language-packs.
 "Language server requests".
 
 A plugin sends a request to a running server — a server's own extension
-(``textDocument/switchSourceHeader``) or a standard request the editor has no command for —
-and gets the answer as it is::
+(clangd's ``textDocument/switchSourceHeader``, whose parameters are ``{"uri": …}``) or a
+standard request the editor has no command for — and gets the answer as it is::
 
-    ctx.lsp.request(view, "textDocument/switchSourceHeader").then(
-        lambda r: r.result and window.open_file(Path.from_uri(r.result))
-    )
+    params = {"uri": ctx.lsp.uri(view, server="clangd")}
+    ctx.lsp.request(
+        view, "textDocument/switchSourceHeader", params, server="clangd", text_document=False
+    ).then(lambda r: r.result and window.open_file(Path.from_uri(r.result)))
 
 This module is part of the plugin API contract (it imports only the standard library).
 """
@@ -73,6 +74,14 @@ class Lsp(abc.ABC):
         """The running servers for ``view``'s file, highest priority first."""
 
     @abc.abstractmethod
+    def uri(self, view: View, server: str | None = None) -> str:
+        """The URI of ``view``'s file as the server ``server`` sees it (``None``: the
+        servers of the file) — for parameters the editor does not fill in itself (e.g.
+        ``{"uri": …}`` of clangd's ``textDocument/switchSourceHeader``). Raises
+        :class:`LspError` when the file is not open in a language server, or ``server`` is
+        not one of its running servers."""
+
+    @abc.abstractmethod
     def request(
         self,
         view: View,
@@ -82,6 +91,7 @@ class Lsp(abc.ABC):
         server: str | None = None,
         position: int | None = None,
         timeout: float | None = None,
+        text_document: bool = True,
     ) -> Pending[LspResponse]:
         """Send the request ``method`` for ``view``'s file and get the answer.
 
@@ -91,6 +101,9 @@ class Lsp(abc.ABC):
           ``"textDocument": {"uri": …}`` is added unless it has one (the file as the server
           knows it), and with ``position`` (a character offset into ``view.text()``) a
           ``"position"`` in the server's encoding.
+        * ``text_document=False``: ``params`` are sent exactly as given — nothing is added
+          (for methods whose parameters have another shape; use :meth:`uri` for the file's
+          URI). ``position`` cannot be combined with it (``ValueError``).
         * The view's pending changes reach the server first and a starting server is
           waited for — all within ``timeout`` seconds (``None``: ``lsp.request_timeout_s``;
           ``0`` fails unless the answer is there at once).

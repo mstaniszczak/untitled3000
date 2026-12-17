@@ -214,6 +214,12 @@ class ProjectOpener:
 
         run_async(app.runtime, app.dispatcher, work(), on_done=done, on_error=lambda e: None)
 
+    def layer_of(self, root: Path) -> ProjectLayer | None:
+        """The ``project.json`` last read for this window's project ``root`` (None: not read
+        yet). The app's settings hold the project layer of one window at a time; this is
+        the window's own (as written in the file: nothing held back)."""
+        return self._layers.get(path_key(root))
+
     def sync_excludes(self, root: Path, layer: ProjectLayer) -> None:
         """project.json's ``exclude`` list changed: the project's file index takes new
         ignore rules (built in the background: reading the ignore files is slow on WSL /

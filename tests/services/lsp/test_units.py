@@ -11,19 +11,14 @@ import pytest
 
 from untitled3000.services.lsp import capabilities as C
 from untitled3000.services.lsp import convert
-from untitled3000.services.lsp import servers as servers_mod
 from untitled3000.services.lsp import types as T
 from untitled3000.services.lsp.convert import PositionMapper, UriCollector
 from untitled3000.services.lsp.globs import glob_match
 from untitled3000.services.lsp.manager import missing_message
 from untitled3000.services.lsp.servers import (
     ServerSpec,
-    apply_clangd_options,
-    clangd_args,
-    effective_command,
     effective_settings,
     find_venv,
-    is_clangd,
     is_tsc,
     lookup_section,
     merge_overlay,
@@ -529,7 +524,7 @@ def test_uri_round_trip_and_keys(tmp_path: Path) -> None:
         assert uri_to_path("file://server/share/x.py") == Path(r"\\server\share\x.py")
 
 
-def test_default_settings_define_basedpyright_ruff_and_clangd() -> None:
+def test_default_settings_define_basedpyright_ruff_and_tsc() -> None:
     from untitled3000.core import jsonc
     from untitled3000.core.paths import package_data_dir
     from untitled3000.core.settings import Settings, parse_settings_object
@@ -543,134 +538,18 @@ def test_default_settings_define_basedpyright_ruff_and_clangd() -> None:
     assert [(s.name, s.command) for s in specs] == [
         ("basedpyright", ("basedpyright-langserver", "--stdio")),
         ("ruff", ("ruff", "server")),
-        ("clangd", ("clangd",)),
         ("typescript", ("tsc", "--lsp", "--stdio")),
-    ]
+    ]  # C / C++ (clangd) is the cpp language pack's
     assert specs[1].disabled_features == frozenset({"hover"})
     assert all(s.handles("python") for s in specs[:2])
-    assert specs[2].handles("cpp") and not specs[2].handles("python")
-    assert specs[3].handles("javascript") and not specs[3].handles("python")
-    # with the lsp.clangd section applied (what the hub does)
-    specs = specs_from_settings(
-        settings.get("lsp.servers"), clangd=settings.get("lsp.clangd") or {}
-    )
-    assert specs[2].command == ("clangd", "--background-index", "--header-insertion=never")
-    assert specs[0].command == ("basedpyright-langserver", "--stdio")
-
-
-# -- clangd -----------------------------------------------------------------------------------
-def test_clangd_args_from_settings() -> None:
-    assert clangd_args({}) == ["--background-index", "--header-insertion=never"]
-    args = clangd_args(
-        {
-            "background_index": False,
-            "header_insertion": "iwyu",
-            "clang_tidy": True,
-            "query_driver": ["**/xtensa-esp32-elf-*", "C:/arm/bin/arm-none-eabi-g++.exe"],
-            "compile_commands_dir": "build/debug",
-            "args": ["--log=verbose", 3],
-        }
-    )
-    assert args == [
-        "--background-index=false",
-        "--header-insertion=iwyu",
-        "--clang-tidy",
-        "--query-driver=**/xtensa-esp32-elf-*,C:/arm/bin/arm-none-eabi-g++.exe",
-        "--compile-commands-dir=build/debug",
-        "--log=verbose",
-    ]
-    assert "--query-driver=/x/gcc" in clangd_args({"query_driver": "/x/gcc"})
-
-
-def test_apply_clangd_options() -> None:
-    spec = ServerSpec("clangd", ("clangd", "--header-insertion=iwyu"), ("cpp", "c"))
-    out = apply_clangd_options(
-        spec,
-        {"path": "C:/LLVM/bin/clangd.exe", "fallback_flags": ["-std=c++20"], "args": ["-j=2"]},
-    )
-    # the command's own flag wins over the setting; the path replaces the program
-    assert out.command == (
-        "C:/LLVM/bin/clangd.exe",
-        "--header-insertion=iwyu",
-        "--background-index",
-        "-j=2",
-    )
-    assert out.initialization_options == {"fallbackFlags": ["-std=c++20"]}
-    assert spec.command == ("clangd", "--header-insertion=iwyu")  # not modified
-    other = ServerSpec("ruff", ("ruff", "server"), ("python",))
-    assert apply_clangd_options(other, {"path": "x"}) is other
-    assert is_clangd(ServerSpec("x", ("/usr/bin/clangd-18",), ("cpp",)))
-    assert not is_clangd(ServerSpec("x", ("ccls",), ("cpp",)))
-    own = ServerSpec("clangd", ("clangd",), ("cpp",), initialization_options={"fallbackFlags": []})
-    assert apply_clangd_options(own, {"fallback_flags": ["-x"]}).initialization_options == {
-        "fallbackFlags": []
-    }
-
-
-def test_specs_from_settings_apply_the_clangd_section() -> None:
-    raw = {
-        "clangd": {"command": ["clangd"], "languages": ["cpp", "c"]},
-        "ruff": {"command": ["ruff", "server"], "languages": ["python"]},
-    }
-    specs = specs_from_settings(raw, clangd={"clang_tidy": True})
-    assert specs[0].command == (
-        "clangd",
-        "--background-index",
-        "--header-insertion=never",
-        "--clang-tidy",
-    )
-    assert specs[1].command == ("ruff", "server")
-    assert specs_from_settings(raw)[0].command == ("clangd",)  # without the section: as is
-
-
-def test_effective_command_finds_compile_commands(tmp_path: Path) -> None:
-    spec = ServerSpec("clangd", ("clangd", "--background-index"), ("cpp",))
-    assert effective_command(spec, tmp_path) == spec.command  # nothing to find
-    tree = tmp_path / "out" / "build" / "x64-Debug"
-    tree.mkdir(parents=True)
-    (tree / "compile_commands.json").write_text("[]", encoding="utf-8")
-    assert effective_command(spec, tmp_path) == (
-        "clangd",
-        "--background-index",
-        f"--compile-commands-dir={tree}",
-    )
-    rel = ServerSpec("clangd", ("clangd", "--compile-commands-dir=build/rel"), ("cpp",))
-    assert effective_command(rel, tmp_path) == (
-        "clangd",
-        f"--compile-commands-dir={tmp_path / 'build' / 'rel'}",
-    )
-    # clangd finds <root>/build/compile_commands.json by itself: no flag
-    (tmp_path / "build").mkdir()
-    (tmp_path / "build" / "compile_commands.json").write_text("[]", encoding="utf-8")
-    assert effective_command(spec, tmp_path) == spec.command
-    ruff = ServerSpec("ruff", ("ruff", "server"), ("python",))
-    assert effective_command(ruff, tmp_path) == ruff.command
-
-
-def test_clangd_is_found_in_the_llvm_folder(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    llvm = tmp_path / "LLVM" / "bin"
-    llvm.mkdir(parents=True)
-    name = "clangd.exe" if IS_WINDOWS else "clangd"
-    (llvm / name).write_bytes(b"")
-    if not IS_WINDOWS:
-        (llvm / name).chmod(0o755)
-    monkeypatch.setattr(servers_mod.toolchain, "llvm_bin_dirs", lambda: [llvm])
-    found = resolve_command(["clangd", "--background-index"], tmp_path, search_path="")
-    assert found is not None and Path(found[0]).parent == llvm
-    assert found[1:] == ["--background-index"]
-    # only LLVM programs are looked up there
-    (llvm / ("other.exe" if IS_WINDOWS else "other")).write_bytes(b"")
-    assert resolve_command(["other"], tmp_path, search_path="") is None
+    assert specs[2].handles("javascript") and not specs[2].handles("python")
+    assert settings.get("lsp.clangd") is None
 
 
 def test_wire_language_id() -> None:
-    assert wire_language_id("cpp", "file:///p/main.c") == "c"
-    assert wire_language_id("cpp", "file:///p/MAIN.C") == "c"
-    assert wire_language_id("cpp", "file:///p/main.cpp") == "cpp"
-    assert wire_language_id("cpp", "file:///p/x.h") == "cpp"
-    assert wire_language_id("python", "file:///p/a.c") == "python"
+    assert wire_language_id("javascript", "file:///p/MAIN.TS") == "typescript"
+    assert wire_language_id("python", "file:///p/a.ts") == "python"  # by the syntax's table
+    assert wire_language_id("cpp", "file:///p/main.c") == "cpp"  # no such syntax: kept
 
 
 @pytest.mark.parametrize(
@@ -751,5 +630,3 @@ def test_languages_match_the_syntax_id_or_the_wire_id() -> None:
     assert react.handles("javascript", tsx) and react.handles("javascript", jsx)
     assert not react.handles("javascript", ts) and not react.handles("python", ts)
     assert not ServerSpec("s", ("x",), ("typescript",), enabled=False).handles("javascript", ts)
-    c_only = ServerSpec("s", ("x",), ("c",))
-    assert c_only.handles("cpp", "file:///p/a.c") and not c_only.handles("cpp", "file:///p/a.cpp")

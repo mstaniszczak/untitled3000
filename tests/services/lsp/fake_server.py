@@ -18,8 +18,6 @@ tests compare two implementations. Config keys (all optional):
   containing the word ``hang`` never gets its pull answered (only cancelled), one containing
   ``late`` gets it after 0.5 s; ``pull_errors``: error objects answering the next pulls, one
   each; ``pull_result``: answers every pull with this literal result (a malformed report).
-* ``switch_source_header``: answer clangd's ``textDocument/switchSourceHeader`` (``x.cpp`` /
-  ``x.c`` → ``x.h``, anything else → null); without it the method is unknown.
 
 Behaviour: every word ``error`` in an open document is published as a diagnostic (ranges in
 the server's encoding). Hover answers ``"<word>@<line>:<character>"`` with the word's range;
@@ -510,10 +508,6 @@ def handle(msg: dict[str, Any]) -> None:
         respond(rid, [{"name": params["query"], "kind": 12, "location": {"uri": "file:///x"}}])
     elif method == "workspace/executeCommand":
         execute(rid, params["command"], params.get("arguments") or [])
-    elif method == "textDocument/switchSourceHeader" and CONFIG.get("switch_source_header"):
-        uri = params["uri"]  # clangd extension: a TextDocumentIdentifier, answers a URI
-        stem, _, ext = uri.rpartition(".")
-        respond(rid, f"{stem}.h" if ext in ("cpp", "c") else None)
     elif rid is not None:
         respond(rid, error={"code": -32601, "message": f"unknown method {method}"})
 

@@ -766,6 +766,7 @@ hook (its hook may derive anything from them), where a server without hooks gets
 | `root` | the project folder, `None` without a project |
 | `trusted` | the folder's trust as the session starts (see Trust) |
 | `stop_on_entry` | the user's `debug.stop_on_entry` (adapters that take `stopOnEntry` use it as the default) |
+| `file` | the active tab's file as the session starts (`None` without one): e.g. the default working folder without a project |
 
 `start.launch(**changes) -> AdapterLaunch`:
 
@@ -786,7 +787,7 @@ build it first"*.
 Called (in the worker that reads `launch.json`) only when the debugger's templates are
 offered — the active tab's language matches or a `project_markers` file exists — with
 `TemplatesQuery`: `type`, `plugin`, `plugin_dir`, `os`, `pack_settings`, `root` (`None`
-without a project), `language` (the active tab's, `None` without a tab), `trusted` (the
+without a project), `language` and `file` (the active tab's, `None` without a tab), `trusted` (the
 folder's actual trust), `inputs` (`Mapping[str, str]`: each input's `default` from the
 manifest). It returns `None` (the manifest's templates as they are) or
 `api.Templates(configurations=None, inputs={}, values={})`:
@@ -816,7 +817,10 @@ def switch(c: api.CommandContext) -> None:
     def opened(r: api.LspResponse) -> None:
         if isinstance(r.result, str):
             c.window.open_file(Path.from_uri(r.result))
-    ctx.lsp.request(c.view, "textDocument/switchSourceHeader").then(
+    # clangd's request takes a bare TextDocumentIdentifier: {"uri": …}
+    params = {"uri": ctx.lsp.uri(c.view)}
+    ctx.lsp.request(c.view, "textDocument/switchSourceHeader", params,
+                    text_document=False).then(
         opened, lambda e: c.window.status_message(f"no counterpart: {e}"))
 ```
 
@@ -825,14 +829,21 @@ def switch(c: api.CommandContext) -> None:
 - `servers(view) -> list[LspServerInfo]` — the running servers for the view's file, in
   priority order: `name` and `disabled_features` (the user's
   `lsp.servers.<name>.disabled_features`).
-- `request(view, method, params=None, *, server=None, position=None, timeout=None) ->
-  Pending[LspResponse]`:
+- `uri(view, server=None) -> str` — the URI of the view's file as that server (`None`:
+  the file's servers) sees it, for parameters the editor does not fill in itself (clangd's
+  `textDocument/switchSourceHeader` takes `{"uri": …}`). `LspError` when the file is not
+  open in a language server or `server` does not serve it.
+- `request(view, method, params=None, *, server=None, position=None, timeout=None,
+  text_document=True) -> Pending[LspResponse]`:
   - `server`: a server name; `None` = the first running server **of this plugin** (its own
     `lsp_servers`) for the view's file. The server must serve that file.
   - `params`: a JSON object. For a `textDocument/…` method the editor adds
     `"textDocument": {"uri": …}` unless it has one (the file as that server knows it);
     `position` (a character offset into `view.text()`) adds `"position"` in the server's
     position encoding.
+  - `text_document=False`: `params` are sent exactly as given, nothing is added (methods
+    whose parameters have another shape; take the file's URI from `uri()`). `position`
+    needs `text_document=True` (else `ValueError`).
   - Before sending, the view's pending changes are sent to the server (positions refer to
     the text you see) and the editor waits for the server to be initialized — all within
     `timeout` seconds (`None`: `lsp.request_timeout_s`; `0` fails unless the answer is
@@ -915,7 +926,7 @@ without that entry gets it appended after a separator, as without `after`):
 
 ```jsonc
 "menu": [{"menu": "Code", "command": "cpp.switch_header_source",
-          "after": "lsp.switch_header_source"}]
+          "after": "lsp.find_references"}]
 ```
 
 **Server and debugger names stay as they were**: a pack that names its server `clangd` and
@@ -987,6 +998,16 @@ Rules (`core/pack_offer.py`, pure):
   "C++ support is a pack now")` (`ui/plugins/pack_offers.py`) shows the same bar for a named
   catalogue pack (or the confirmation when no file is open) and returns False when the pack
   is unknown or installed.
+- **The C / C++ upgrade path** (0.10.0, `core/cpp_upgrade.py`): the automatic offer of the
+  `cpp` pack says "C / C++ support is a plugin now" when the user had C / C++ configured —
+  a 0.9 setting (`lsp.clangd.*`, `lsp.servers.clangd`, `debug.lldb_dap_path` /
+  `lldb_python_dir` / `gdb_path`, settings of the syntax `cpp`) in the user settings or in
+  the window's own `project.json` (`ProjectOpener.layer_of`: the app-wide project layer may
+  be another window's), or
+  a project `launch.json` with an `lldb-dap` / `gdb` configuration (read in a worker, at most
+  1 MB; the offer waits for it and counts as made for its extension meanwhile). The same
+  rules otherwise: once per extension and session, "Never", nothing installed without a
+  click.
 
 ## Not expressible in 1.8.0
 
@@ -1027,7 +1048,7 @@ warning:
   when a manifest is read, registration while a plugin contributes, the `lsp.servers` /
   `format.formatters` entries of the `plugins` settings layer (with the per-pack machine
   keys), conflict notes (`PluginRecord.notes`, the Plugins log), re-detection of open tabs,
-  and `quiesce()` (R7: waiting for a pack's processes before uninstall / update,
+  and `quiesce()` (waiting for a pack's processes before uninstall / update,
   `ui/plugins/manager.py`).
 - **Language servers** — `services/lsp/servers.py` (`wire_language_id`, `handles` /
   `serves_syntax` with `extends`, `resolve_command(project_dirs=…)`), the manager reads

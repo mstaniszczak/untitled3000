@@ -93,7 +93,7 @@ Ready to use with:
 | Language | Tools |
 |---|---|
 | Python | basedpyright + Ruff |
-| C / C++ | clangd |
+| C / C++ | clangd (the `cpp` language pack) |
 
 Let the language server discover your mistakes before your colleagues do.
 
@@ -161,7 +161,8 @@ It works on my machine. And now also in my container.
 
 ### Debugger — advanced print statement avoidance
 
-Debug Python with debugpy (also inside Docker containers) and C / C++ with lldb-dap.
+Debug Python with debugpy (also inside Docker containers) and C / C++ with lldb-dap (the
+`cpp` language pack).
 
 - Breakpoints.
 - Conditional breakpoints.

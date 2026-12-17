@@ -39,7 +39,7 @@
     ],
     "menu": [
       {"menu": "Code", "command": "hook_pack.switch_header_source",
-       "after": "lsp.switch_header_source"}
+       "after": "lsp.find_references"}
     ],
     "commands": [
       {"id": "hook_pack.switch_header_source", "title": "Hooky: Switch Header / Source",

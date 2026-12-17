@@ -762,46 +762,27 @@ def test_settings_overlay_without_restart(
     assert not (tmp_path / "other.jsonl").exists()  # a C++ server: never started, untouched
 
 
-def test_switch_source_header_and_c_language_id(
+def test_a_files_own_language_id_is_announced(
     make_manager: Callable[..., LspManager],
     fake_spec: Callable[..., ServerSpec],
     tmp_path: Path,
 ) -> None:
-    clangd_like = fake_spec("cl", languages=("cpp",), switch_source_header=True)
-    plain = fake_spec("plain", languages=("cpp",))  # does not know the method
-    m = make_manager(plain, clangd_like)
-    src, c_src = doc_uri(tmp_path, "x.cpp"), doc_uri(tmp_path, "y.c")
-    header = doc_uri(tmp_path, "x.h")
-    m.open(src, "cpp", "int x;\n")
-    m.open(c_src, "cpp", "int y;\n")
-    m.open(header, "cpp", "extern int x;\n")
-    assert m.switch_source_header(src).result(TIMEOUT) == header
-    assert m.switch_source_header(header).result(TIMEOUT) is None
-    assert m.switch_source_header(doc_uri(tmp_path, "not_open.cpp")).result(TIMEOUT) is None
+    spec = fake_spec("js", languages=("javascript",))
+    m = make_manager(spec)
+    js, ts = doc_uri(tmp_path, "x.js"), doc_uri(tmp_path, "y.ts")
+    m.open(js, "javascript", "let x;\n")
+    m.open(ts, "javascript", "let y: number;\n")
+
+    def opens() -> list[dict[str, Any]]:
+        log = read_log(tmp_path / "js.jsonl") if (tmp_path / "js.jsonl").exists() else []
+        return [x for x in log if x.get("method") == "textDocument/didOpen"]
+
+    wait_until(lambda: len(opens()) == 2, TIMEOUT)
     opened = {
         x["params"]["textDocument"]["uri"]: x["params"]["textDocument"]["languageId"]
-        for x in read_log(tmp_path / "cl.jsonl")
-        if x.get("method") == "textDocument/didOpen"
+        for x in opens()
     }
-    assert opened == {src: "cpp", c_src: "c", header: "cpp"}  # one syntax, C announced as C
-
-
-def test_switch_source_header_can_be_disabled(
-    make_manager: Callable[..., LspManager],
-    fake_spec: Callable[..., ServerSpec],
-    tmp_path: Path,
-) -> None:
-    spec = fake_spec(
-        languages=("cpp",),
-        switch_source_header=True,
-        disabled_features=frozenset({"switch_source_header"}),
-    )
-    m = make_manager(spec)
-    src = doc_uri(tmp_path, "x.cpp")
-    m.open(src, "cpp", "int x;\n")
-    assert m.switch_source_header(src).result(TIMEOUT) is None
-    log = read_log(tmp_path / "fake.jsonl")
-    assert not [x for x in log if str(x.get("method", "")).endswith("SourceHeader")]
+    assert opened == {js: "javascript", ts: "typescript"}  # one syntax, TS announced as TS
 
 
 # -- pull diagnostics (LSP 3.17 textDocument/diagnostic) ----------------------------------------
@@ -1293,7 +1274,7 @@ def test_wait_stopped_after_a_server_was_removed(
     recorder: Recorder,
     tmp_path: Path,
 ) -> None:
-    """A language pack being uninstalled waits for its servers (R7)."""
+    """A language pack being uninstalled waits for its servers."""
     m = make_manager(fake_spec())
     m.open(doc_uri(tmp_path), "python", "x = 1\n")
     recorder.wait(ServerStateEvent, lambda e: e.state == "running", TIMEOUT)

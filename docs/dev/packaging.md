@@ -135,8 +135,8 @@ without them (quick test builds).
 
 **Still needed from the system**: git on macOS (Xcode Command Line Tools) and Linux
 (distribution package); `gh` / `glab` for code review; clangd, compilers, `lldb-dap` / `gdb`
-for C / C++ (LLDB on Windows also wants its own Python 3.10 DLL); WebView2 (Windows, part of
-the OS), GTK 3 + WebKitGTK 4.1 (Linux). MinGit has no `git-lfs`; ssh comes from MinGit's own
+for the `cpp` pack (LLDB on Windows also wants its own Python 3.10 DLL); WebView2 (Windows,
+part of the OS), GTK 3 + WebKitGTK 4.1 (Linux). MinGit has no `git-lfs`; ssh comes from MinGit's own
 `usr/bin/ssh.exe`. MinGit's system config (`git/etc/gitconfig`) sets `core.autocrlf=true`
 and the Git Credential Manager like a default Git for Windows install.
 

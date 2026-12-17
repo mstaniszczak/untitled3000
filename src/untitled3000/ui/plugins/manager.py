@@ -329,7 +329,44 @@ class PluginManagerUI:
         coro = self.service.update(
             entry, to_ref, kind=kind, pinned=pinned, expect=expect, permissions=permissions
         )
-        return self._run(name, coro, done, f"Update of {name}", on_error=changed)
+        rec = self.host.records.get(name)
+        if rec is None or not rec.contributed or not self.host.languages.runs_processes(rec):
+            return self._run(name, coro, done, f"Update of {name}", on_error=changed)
+        if name in self.busy:
+            coro.close()
+            self._status(f"Update of {name}: already running for {name}")
+            return False
+        # a language pack whose programs run from its folder: off while the folder is
+        # swapped — its servers / debug sessions / formatter runs end first (R7); the old
+        # version comes back when the update does not happen
+        self.host._unload(rec)
+        self.host.contributions.rebuild_layers()
+
+        def restore() -> None:
+            if self.host.records.get(name) is rec and not rec.contributed:
+                current = self.host.store.get(name)
+                if current is not None and current.enabled:
+                    self.host._load(rec)
+                    self.host.contributions.rebuild_layers()
+
+        def changed_or_restore(exc: BaseException) -> bool:
+            handled = changed(exc)
+            if not (isinstance(exc, PermissionsNeeded | CodeChanged) and self._moving(name)):
+                restore()
+            return handled
+
+        def go() -> None:
+            self.busy.discard(name)
+            if not self._run(name, coro, done, f"Update of {name}", on_error=changed_or_restore):
+                restore()
+
+        self.busy.add(name)
+        self.host.languages.quiesce(rec, go)
+        return True
+
+    def _moving(self, name: str) -> bool:
+        """An operation for ``name`` runs (a retried update after a question)."""
+        return name in self.busy
 
     def ask_code_changed(self, name: str, exc: CodeChanged) -> bool:
         """Ask whether to install the changed code of plugin ``name`` (GUI thread); the
@@ -541,13 +578,20 @@ class PluginManagerUI:
             self._error(f"Uninstall of {name} failed: {exc}")
             return True
 
-        return self._run(
-            name,
-            self.service.remove(name, to_trash=to_trash),
-            done,
-            f"Uninstall of {name}",
-            on_error=failed,
-        )
+        def remove() -> None:
+            self.busy.discard(name)
+            self._run(
+                name,
+                self.service.remove(name, to_trash=to_trash),
+                done,
+                f"Uninstall of {name}",
+                on_error=failed,
+            )
+
+        # a language pack's servers / debug sessions / formatter runs end first (R7)
+        self.busy.add(name)
+        self.host.languages.quiesce(rec, remove)
+        return True
 
     # -- restore -------------------------------------------------------------------------------
     def missing_on_disk(self) -> list[InstalledPlugin]:

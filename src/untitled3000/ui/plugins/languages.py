@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import logging
 import sys
+import time
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from untitled3000.core import bundled
@@ -170,6 +172,67 @@ class PluginLanguages:
         if formatters:
             tree["format"] = {"formatters": formatters}
         return tree, machine
+
+    # -- before a pack's folder changes (R7) ------------------------------------------------
+    @staticmethod
+    def runs_processes(rec: PluginRecord) -> bool:
+        """The plugin is a language pack that starts programs (servers, debuggers,
+        formatters)."""
+        pack = rec.manifest.pack if rec.manifest is not None else None
+        return pack is not None and bool(pack.servers or pack.debuggers or pack.formatters)
+
+    def quiesce(self, rec: PluginRecord, then: Callable[[], None], timeout: float = 5.0) -> None:
+        """Call after ``rec``'s contributions were removed (its servers left the settings):
+        wait — the GUI keeps running — until the pack's language servers (every project),
+        debug sessions and formatter runs have ended, at most ``timeout`` seconds; stop what
+        is left (logged in the Plugins log; servers and debug sessions end by killing their
+        process trees on their own); then ``then()`` touches the folder."""
+        pack = rec.manifest.pack if rec.manifest is not None else None
+        if pack is None or not self.runs_processes(rec):
+            then()
+            return
+        app = self.host.app
+        servers = {s.name for s in pack.servers}
+        types = {d.type for d in pack.debuggers}
+        waits = [p.manager.wait_stopped(servers, timeout) for p in app.lsp.projects.values()]
+
+        def debugging() -> list[Any]:
+            out = []
+            for frame in list(app.windows):
+                manager = getattr(getattr(frame, "debug", None), "_manager", None)
+                if frame and manager is not None and manager.types_running() & types:
+                    out.append(frame)
+            return out
+
+        for frame in debugging():
+            frame.debug.stop()
+        deadline = time.monotonic() + timeout
+
+        def busy() -> list[str]:
+            out = []
+            if any(not f.done() for f in waits):
+                out.append("language servers")
+            if debugging():
+                out.append("a debug session")
+            if self.host.formatters.running.get(rec.name):
+                out.append("a formatter")
+            return out
+
+        def poll() -> None:
+            left = busy()
+            if left and time.monotonic() < deadline:
+                app.dispatcher.call_later(0.1, poll)
+                return
+            if left:
+                self.host.log.write(
+                    rec.name,
+                    "warning",
+                    f"still running after {timeout:g} s: {', '.join(left)}; going on while "
+                    "they are stopped",
+                )
+            then()
+
+        poll()
 
     # -- after a change ---------------------------------------------------------------------
     def conflicts(self) -> list[tuple[str, str, str, str]]:

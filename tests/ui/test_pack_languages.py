@@ -150,3 +150,78 @@ def test_an_unknown_lexer_is_a_problem(tmp_path: Path) -> None:
     assert PluginLanguages(host).check(rec) == [
         'lexers (toy): "lexer": "STC_LEX_TOYTOY" is not a lexer of this editor\'s Scintilla'
     ]
+
+
+# -- R7: a pack's programs end before its folder is touched ---------------------------------
+def _quiesce_host(waits: list[Any], types: set[str]) -> Any:
+    import concurrent.futures
+
+    from untitled3000.core.async_bridge import ManualDispatcher
+
+    host = _host()
+    disp = ManualDispatcher()
+    host.app.dispatcher = disp
+
+    class _Mgr:
+        def wait_stopped(self, names: Any, timeout: float) -> concurrent.futures.Future[bool]:
+            f: concurrent.futures.Future[bool] = concurrent.futures.Future()
+            waits.append((set(names), f))
+            return f
+
+    host.app.lsp = SimpleNamespace(projects={"p": SimpleNamespace(manager=_Mgr())})
+    stopped: list[str] = []
+    debug_mgr = SimpleNamespace(types_running=lambda: frozenset(types))
+    debug = SimpleNamespace(_manager=debug_mgr, stop=lambda: stopped.append("stop"))
+    host.app.windows = [SimpleNamespace(debug=debug)]
+    host.formatters = SimpleNamespace(running={})
+    host.stopped = stopped
+    return host
+
+
+def test_quiesce_waits_for_servers_and_debug_sessions() -> None:
+    waits: list[Any] = []
+    types = {"toy"}
+    host = _quiesce_host(waits, types)
+    rec = _record(FIXTURE)
+    done: list[bool] = []
+    PluginLanguages(host).quiesce(rec, lambda: done.append(True))
+    assert host.stopped == ["stop"]  # the pack's debug session is asked to end
+    assert waits[0][0] == {"toy_ls"} and not done
+    waits[0][1].set_result(True)
+    host.app.dispatcher.advance(0.1)
+    assert not done  # the debug session is still there
+    types.clear()
+    host.app.dispatcher.advance(0.1)
+    assert done == [True]
+    assert host.log.lines == []
+
+
+def test_quiesce_gives_up_after_the_timeout_and_logs_it() -> None:
+    import time as time_mod
+
+    waits: list[Any] = []
+    host = _quiesce_host(waits, set())
+    rec = _record(FIXTURE)
+    done: list[bool] = []
+    PluginLanguages(host).quiesce(rec, lambda: done.append(True), timeout=0.05)
+    time_mod.sleep(0.06)
+    host.app.dispatcher.advance(0.1)
+    assert done == [True]
+    assert host.log.lines == [
+        (
+            "toy_pack",
+            "warning",
+            "still running after 0.05 s: language servers; going on while they are stopped",
+        )
+    ]
+
+
+def test_a_plugin_without_programs_is_not_waited_for(tmp_path: Path) -> None:
+    def no_tools(obj: dict[str, Any]) -> None:
+        for k in ("lsp_servers", "debuggers", "formatters"):
+            del obj["contributes"][k]
+
+    rec = _record(_pack_copy(tmp_path, "toy_quiet", no_tools))
+    done: list[bool] = []
+    PluginLanguages(_host()).quiesce(rec, lambda: done.append(True))
+    assert done == [True]

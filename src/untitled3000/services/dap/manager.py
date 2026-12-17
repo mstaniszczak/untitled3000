@@ -108,6 +108,11 @@ class DebugManager:
         infos = self._infos
         return infos[max(infos)] if infos else None
 
+    def types_running(self) -> frozenset[str]:
+        """Any thread: the configuration types of the sessions started and not yet ended
+        (a language pack being uninstalled stops its own first, R7)."""
+        return frozenset(config.type for config, _ in list(self._launches.values()))
+
     @staticmethod
     def known_types() -> tuple[str, ...]:
         """Launch configuration ``type``\\ s with an adapter (for ``parse_launch``)."""

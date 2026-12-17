@@ -41,7 +41,7 @@ import functools
 import logging
 import os
 import time
-from collections.abc import Callable, Coroutine, Mapping, Sequence
+from collections.abc import Callable, Collection, Coroutine, Mapping, Sequence
 from pathlib import Path
 from typing import Any, cast
 
@@ -211,6 +211,7 @@ class LspManager:
         # resolved tsc program → version (() = could not be read), see _check_tsc
         self._tsc_versions: dict[str, tuple[int, ...]] = {}
         self._tasks: set[asyncio.Task[Any]] = set()
+        self._stopping: dict[str, asyncio.Future[Any]] = {}  # removed servers being stopped
         # Snapshots readable from any thread (replaced, never mutated).
         self._states: dict[str, ServerState] = {s.name: "stopped" for s in specs}
         # running server name → (spec, completion triggers, signature help triggers); replaced whole
@@ -482,10 +483,27 @@ class LspManager:
     def _submit[R](self, coro: Coroutine[Any, Any, R]) -> concurrent.futures.Future[R]:
         return self._runtime.submit(coro)
 
-    def _spawn(self, coro: Coroutine[Any, Any, Any]) -> None:
+    def _spawn(self, coro: Coroutine[Any, Any, Any]) -> asyncio.Future[Any]:
         task = asyncio.ensure_future(coro)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+        return task
+
+    def wait_stopped(
+        self, names: Collection[str], timeout: float
+    ) -> concurrent.futures.Future[bool]:
+        """Any thread: True once the servers ``names`` that the last :meth:`update_specs`
+        removed have ended (``shutdown``, then their process tree killed), False after
+        ``timeout`` (a language pack being uninstalled waits for its servers, R7)."""
+
+        async def wait() -> bool:
+            tasks = [t for n, t in self._stopping.items() if n in names and not t.done()]
+            if not tasks:
+                return True
+            _, pending = await asyncio.wait(tasks, timeout=timeout)
+            return not pending
+
+        return self._runtime.submit(wait())
 
     def _emit(self, ev: LspEvent) -> None:
         try:
@@ -782,7 +800,7 @@ class LspManager:
             if name not in new:
                 srv = self._servers.pop(name)
                 self._clear_diagnostics(srv)  # else its problems stay in the UI for good
-                self._spawn(self._stop_server(srv))
+                self._stopping[name] = self._spawn(self._stop_server(srv))
         servers: dict[str, Server] = {}
         for spec in specs:
             srv = self._servers.get(spec.name)

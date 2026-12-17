@@ -546,6 +546,7 @@ class DiffController:
             "layout": self.layout,
             "ignoreWhitespace": self.ignore_whitespace,
             "wordDiff": bool(self.host.setting("diff.word_diff", True)),
+            "minimap": bool(self.host.setting("diff.minimap", True)),
             "caps": self.caps,
             "doc": p.built.wire,
             "styles": styles,

@@ -165,6 +165,9 @@
       case "find":
         onFind(msg.action);
         break;
+      case "minimap":
+        MM.enable(msg.value !== false);
+        break;
       case "openFolds":
         openAllFolds();
         break;
@@ -303,6 +306,8 @@
     update();
     decorate();
     syncHbars();
+    MM.enable(msg.minimap !== false);
+    MM.dirty();
     if (discarded) toast(discarded === 1 ? "An unsent comment was discarded." : "Unsent comments were discarded.");
     S.stats.initMs = performance.now() - t0;
     var inits = S.stats.inits;
@@ -455,6 +460,7 @@
         marksIn(S.rendered[k]);
       });
     }
+    MM.dirty();
     openFoldsAtCaret();
   }
 
@@ -719,6 +725,7 @@
     S.nav = null;
     vbox.style.height = S.heights.total() + "px";
     vbox.setAttribute("data-mode", S.L.mode);
+    MM.dirty();
   }
 
   /** Blocks changed (threads, composers, review state): re-render what changed, keep the view. */
@@ -781,6 +788,7 @@
     applyPositions();
     keepAnchor(anchor);
     update();
+    MM.dirty();
   }
 
   function update() {
@@ -3012,6 +3020,7 @@
     resizeTimer = setTimeout(function () {
       update();
       syncHbars();
+      MM.dirty();
     }, 50);
   });
 
@@ -3025,7 +3034,121 @@
     if (anchor.line >= 0) scrollToLine(anchor.line, "top", anchor.off);
     decorate();
     syncHbars();
+    MM.dirty();
   }
+
+  // -- minimap (minimap.js) ------------------------------------------------------------------------
+  // the strip at the right edge: the whole diff scaled to the page, the line marks on top; the
+  // page's logic is in minimap.js, this only tells it about the shown lines
+  var mmRows = {}; // row -> the review assist's marks on it (made per draw)
+
+  function mmKind(l) {
+    var p = S.L.pair(l);
+    var k = 0;
+    if (p[0] >= 0 && S.rows[p[0]][K] === "-") k |= MMAP.REMOVED;
+    if (p[1] >= 0 && S.rows[p[1]][K] === "+") k |= MMAP.ADDED;
+    return k;
+  }
+
+  /** The marks of each row of an annotated hunk: sorted by their first line, cut off early. */
+  function mmPrepare() {
+    mmRows = {};
+    if (!S.marked) return;
+    Object.keys(S.ann).forEach(function (i) {
+      var a = S.ann[i];
+      var h = S.hunks[i];
+      if (!a || !h || !a.marks.length) return;
+      var by = { old: [], new: [] };
+      a.marks.forEach(function (m) {
+        by[m.side].push(m);
+      });
+      by.old.sort(byFirst);
+      by.new.sort(byFirst);
+      for (var r = h.first; r <= h.last && r < S.rows.length; r++) {
+        var found = [];
+        mmFind(found, by.old, S.rows[r][OLD]);
+        mmFind(found, by.new, S.rows[r][NEW]);
+        if (found.length) mmRows[r] = found;
+      }
+    });
+  }
+
+  function byFirst(a, b) {
+    return a.first - b.first;
+  }
+
+  function mmFind(out, list, n) {
+    if (n == null) return;
+    for (var k = 0; k < list.length && list[k].first <= n; k++) if (list[k].last >= n) out.push(list[k]);
+  }
+
+  function mmMark(l) {
+    var p = S.L.pair(l);
+    var marks = [];
+    if (p[0] >= 0 && mmRows[p[0]]) marks = marks.concat(mmRows[p[0]]);
+    if (p[1] >= 0 && p[1] !== p[0] && mmRows[p[1]]) marks = marks.concat(mmRows[p[1]]);
+    var look = R.markLook(marks);
+    return look ? { bar: look.bar, sign: look.sign } : null;
+  }
+
+  function mmColors() {
+    var cs = getComputedStyle(root);
+    function v(name, fb) {
+      return cs.getPropertyValue(name).trim() || fb;
+    }
+    var sign = { error: v("--dv-error", "#f14c4c"), warning: v("--dv-warning", "#cca700"), info: v("--dv-accent", "#4fa6ff") };
+    return {
+      added: v("--dv-added-word", "rgba(46,160,67,0.4)"),
+      removed: v("--dv-removed-word", "rgba(248,81,73,0.4)"),
+      "diag-error": sign.error,
+      "diag-warning": sign.warning,
+      "diag-info": sign.info,
+      uncovered: sign.warning,
+      "uncovered-stale": v("--dv-muted", "#8b8f97"),
+      info: sign.info,
+    };
+  }
+
+  var MMAP = window.DiffMinimap;
+  var MM = MMAP.create({
+    scroller: scroller,
+    strip: $("mm"),
+    canvas: $("mm-cv"),
+    box: $("mm-box"),
+    chunk: CHUNK,
+    n: function () {
+      return S.L ? S.L.n : 0;
+    },
+    count: function () {
+      return S.L ? S.chunks.length : 0;
+    },
+    top: function (ci) {
+      return S.heights.top(ci);
+    },
+    size: function (ci) {
+      return S.heights.h[ci];
+    },
+    offset: function () {
+      return vbox.offsetTop;
+    },
+    kind: mmKind,
+    hidden: function (l) {
+      return S.hidden[l] !== undefined;
+    },
+    mark: mmMark,
+    split: function () {
+      return !!S.L && S.L.mode === "split";
+    },
+    prepare: mmPrepare,
+    colors: mmColors,
+    onShown: function (shown) {
+      root.classList.toggle("mm-on", shown);
+      if (S.loaded) {
+        update(); // the page got narrower / wider
+        syncHbars();
+      }
+    },
+  });
 
   // -- tests / debugging ----------------------------------------------------------------------------
   window.diffview = {
@@ -3052,6 +3175,7 @@
         initMs: S.stats.initMs,
         paintMs: S.stats.paintMs,
         inits: S.stats.inits,
+        minimap: MM.state(),
         find: { open: S.find.open, matches: S.find.list.length, cur: S.find.cur, marks: vbox.querySelectorAll("mark.fm").length },
       };
     },

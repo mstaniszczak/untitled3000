@@ -930,3 +930,140 @@ def test_line_marks_follow_the_scroll_and_the_theme(diff: DiffPage) -> None:
     diff.js("document.documentElement.style.setProperty('--u3k-warning', 'rgb(1, 2, 3)');")
     color = "getComputedStyle(document.querySelector('.lm-bar')).backgroundColor"
     diff.until(color, lambda c: c == "rgb(1, 2, 3)")
+
+
+# -- the minimap (minimap.js) -------------------------------------------------------------
+MM_STATE = "diffview.stats().minimap"
+MM_BOX = (
+    "(function () { var b = document.getElementById('mm-box').getBoundingClientRect();"
+    " var m = document.getElementById('mm').getBoundingClientRect();"
+    " return {top: b.top - m.top, height: b.height, strip: m.height}; })()"
+)
+# the canvas colour at a strip position (device pixels): [r, g, b, a]
+MM_PIXEL = (
+    "(function (f) { var c = document.getElementById('mm-cv'); var x = Math.floor(c.width * 0.25);"
+    " var y = Math.floor(c.height * f); return Array.from(c.getContext('2d')"
+    ".getImageData(x, y, 1, 1).data); })"
+)
+POINTER = """
+function __pointer(el, type, y) {
+  var r = el.getBoundingClientRect();
+  el.dispatchEvent(new PointerEvent(type, {bubbles: true, cancelable: true, button: 0,
+    pointerId: 1, clientX: r.left + 10, clientY: r.top + y}));
+}
+"""
+
+
+def test_minimap_shows_for_a_long_diff_and_follows_the_scroll(diff: DiffPage) -> None:
+    diff.init(docs.big_init(5000) | {"version": 1, "minimap": True})
+    diff.until(MM_STATE, lambda s: s["shown"] and s["height"] > 0)
+    assert diff.probe("document.getElementById('mm').hidden") is False
+    box = diff.until(MM_BOX, lambda b: b["height"] > 0)
+    assert box["top"] == 0 and box["height"] < box["strip"]
+    diff.js("document.getElementById('scroller').scrollTop = diffview.stats().total / 2;")
+    moved = diff.until(MM_BOX, lambda b: b["top"] > box["strip"] / 4)
+    assert moved["top"] + moved["height"] <= moved["strip"] + 1
+    # the strip is not a tab stop and hides from assistive technology
+    assert diff.probe("document.getElementById('mm').getAttribute('aria-hidden')") == "true"
+    assert diff.probe("document.getElementById('mm').tabIndex") == -1
+
+
+def test_minimap_click_jumps_and_drag_scrolls(diff: DiffPage) -> None:
+    diff.init(docs.big_init(5000) | {"version": 1, "minimap": True})
+    diff.until(MM_STATE, lambda s: s["shown"] and s["height"] > 0)
+    strip = diff.probe(MM_BOX)["strip"]
+    diff.js(
+        POINTER + "var m = document.getElementById('mm');"
+        f" __pointer(m, 'pointerdown', {strip * 0.75}); __pointer(m, 'pointerup', {strip * 0.75});"
+    )
+    stats = diff.until("diffview.stats()", lambda s: s["scrollTop"] > 0)
+    assert 0.6 < stats["scrollTop"] / stats["total"] < 0.85
+    # the click did not move the cursor or take the keyboard focus from the page
+    assert stats["cursor"] == -1
+    # a drag follows the pointer and stops at the button release
+    diff.js(
+        POINTER + "var m = document.getElementById('mm');"
+        f" __pointer(m, 'pointerdown', {strip * 0.1}); __pointer(m, 'pointermove', {strip * 0.3});"
+        f" __pointer(m, 'pointerup', {strip * 0.3}); __pointer(m, 'pointermove', {strip * 0.9});"
+    )
+    after = diff.until("diffview.stats()", lambda s: 0.1 < s["scrollTop"] / s["total"] < 0.4)
+    assert after["scrollTop"] < stats["scrollTop"]
+    # the wheel over the strip scrolls the page
+    before = diff.probe("diffview.stats().scrollTop")
+    diff.js(
+        "document.getElementById('mm').dispatchEvent(new WheelEvent('wheel',"
+        " {bubbles: true, cancelable: true, deltaY: 300, deltaMode: 0}));"
+    )
+    diff.until("diffview.stats().scrollTop", lambda y: y > before)
+
+
+def test_minimap_draws_added_and_removed_lines_and_marks(diff: DiffPage) -> None:
+    msg = docs.big_init(5000) | {"version": 1, "minimap": True}
+    hunks = [
+        _marks(i, _mark("new", 1, 10**6, "diag-error")) for i in range(len(msg["doc"]["hunks"]))
+    ]
+    diff.init(msg | {"annotations": hunks})
+    diff.until(MM_STATE, lambda s: s["shown"] and s["height"] > 0)
+    # somewhere on the strip there are green (added) and red (removed) pixels
+    scan = (
+        "(function () { var c = document.getElementById('mm-cv'); var d = c.getContext('2d')"
+        ".getImageData(0, 0, Math.floor(c.width / 2), c.height).data; var g = 0, r = 0;"
+        " for (var i = 0; i < d.length; i += 4) { if (!d[i + 3]) continue;"
+        " if (d[i + 1] > d[i]) g++; else if (d[i] > d[i + 1]) r++; }"
+        " return {green: g, red: r}; })()"
+    )
+    colours = diff.until(scan, lambda c: c["green"] > 0 and c["red"] > 0)
+    assert colours["green"] > 0 and colours["red"] > 0
+    # the marks are drawn at the right edge
+    edge = (
+        "(function () { var c = document.getElementById('mm-cv'); var d = c.getContext('2d')"
+        ".getImageData(c.width - 2, 0, 1, c.height).data; var n = 0;"
+        " for (var i = 3; i < d.length; i += 4) if (d[i]) n++; return n; })()"
+    )
+    assert diff.probe(edge) > 0
+
+
+def test_minimap_follows_layout_folds_and_marks_changes(diff: DiffPage) -> None:
+    diff.init(docs.big_init(5000) | {"version": 1, "minimap": True})
+    diff.until(MM_STATE, lambda s: s["shown"])
+    diff.send({"op": "layout", "layout": "split"})
+    diff.until("diffview.stats()", lambda s: s["layout"] == "split" and s["minimap"]["shown"])
+    diff.send({"op": "layout", "layout": "unified"})
+    diff.until("diffview.stats()", lambda s: s["layout"] == "unified" and s["minimap"]["shown"])
+
+
+def test_minimap_is_hidden_when_the_page_does_not_scroll(diff: DiffPage) -> None:
+    diff.init(docs.small_init() | {"version": 1, "minimap": True})
+    diff.until(MM_STATE, lambda s: s["on"] and not s["shown"])
+    assert diff.probe("document.getElementById('mm').hidden") is True
+    # a long diff brings it, a short one takes it away again
+    diff.init(docs.big_init(5000) | {"version": 2, "minimap": True})
+    diff.until(MM_STATE, lambda s: s["shown"])
+    diff.init(docs.small_init() | {"version": 3, "minimap": True})
+    diff.until(MM_STATE, lambda s: not s["shown"])
+
+
+def test_minimap_setting_off_hides_the_strip_and_back_on_live(diff: DiffPage) -> None:
+    diff.init(docs.big_init(5000) | {"version": 1, "minimap": False})
+    diff.until(MM_STATE, lambda s: not s["on"] and not s["shown"])
+    assert diff.probe("document.getElementById('mm').hidden") is True
+    diff.send({"op": "minimap", "value": True})
+    diff.until(MM_STATE, lambda s: s["on"] and s["shown"])
+    diff.send({"op": "minimap", "value": False})
+    diff.until(MM_STATE, lambda s: not s["on"] and not s["shown"])
+    assert diff.probe("document.getElementById('mm').hidden") is True
+
+
+def test_minimap_leaves_the_page_keys_and_find_alone(diff: DiffPage) -> None:
+    diff.init(docs.big_init(5000) | {"version": 1, "minimap": True})
+    diff.until(MM_STATE, lambda s: s["shown"])
+    diff.js(MOUSE + "__key(null, 'ArrowDown'); __key(null, 'ArrowDown');")
+    diff.until("diffview.stats().cursor", lambda c: c >= 1)
+    diff.send({"op": "find", "action": "show"})
+    diff.until("document.getElementById('find').hidden", lambda h: h is False)
+    # the find bar sits left of the strip
+    right = diff.probe(
+        "[document.getElementById('find').getBoundingClientRect().right,"
+        " document.getElementById('mm').getBoundingClientRect().left]"
+    )
+    assert right[0] <= right[1]

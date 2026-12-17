@@ -142,7 +142,8 @@ Web views (what the preview, the terminal and plugin pages share; serving a plug
 
 Git (CLI runner, command log, status / diff / staging patches / blame / branches /
 remotes, gutter line changes, conflict markers; the UI side: repository hub, per-window
-bridge, Changes pane): [git](git.md).
+bridge, Changes pane): [git](git.md). The one runner that starts git, gh / glab and docker
+(timeout, tree kill, command log, credential redaction): [cli-runner](cli-runner.md).
 
 Debugger (DAP client, sessions, debugpy, launch.json, breakpoint store, adapter abstraction;
 the UI side: per-window bridge, breakpoint margin, debug panes, keys): [debugger](debugger.md).

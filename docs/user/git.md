@@ -93,6 +93,13 @@ review bar and *Viewed* — see [Code review → Comments in the diff](code-revi
 - **Open in Editor**: double-click a line, **Enter** or **F12** — the file opens at that line
   (a removed line goes to the nearest line of the new version; a deleted file's old version
   opens read-only).
+- **Minimap**: a diff longer than the page has a narrow strip at its right edge that shows the
+  whole diff scaled to the page: added lines green, removed red (in side-by-side view the
+  removed ones on the left half, the added ones on the right), and the review assist's marks
+  on top - a strip on the left for lines no test ran, one on the right for diagnostics. A box
+  marks the visible part: click the strip to jump there, drag to scroll, or use the wheel over
+  it. Folded hunks and collapsed files show what the page shows. A diff that fits on the page
+  has no strip. `diff.minimap` (default on) turns it off; the change applies to open tabs.
 - **Diff as Text**: *Diff: Show as Text* opens the classic unified diff in a read-only text
   tab (to copy or save it as a patch).
 - Very large files (more than `diff.max_lines` lines on a side) show only the changed parts,

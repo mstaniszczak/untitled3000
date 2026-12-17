@@ -8,6 +8,7 @@ from dataclasses import replace
 
 import pytest
 from forge_helpers import HEAD_TEXT, Scenario, run, write
+from tests.fake_forge import FakeForgeCli, rest_file
 
 from untitled3000.services.forge import (
     ChangeRequest,
@@ -19,7 +20,6 @@ from untitled3000.services.forge import (
     parse_suggestions,
     position_from_diff,
 )
-from untitled3000.services.forge.fake import FakeForgeCli, rest_file
 from untitled3000.services.forge.suggestions import apply_line_edit
 
 PATH = "src/app.py"
@@ -244,7 +244,7 @@ def test_position_for_refusals_on_github(
 def test_position_outside_hunks_allowed_on_gitlab(
     gl_fake: FakeForgeCli, gl_repo: ForgeRepo, gl_scenario: Scenario
 ) -> None:
-    from untitled3000.services.forge.fake import gl_diff
+    from tests.fake_forge import gl_diff
 
     gl_fake.rest(
         "GET",

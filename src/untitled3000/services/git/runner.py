@@ -28,7 +28,6 @@ Runs on the AsyncRuntime loop (any asyncio loop that supports subprocesses).
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 import os
 import re
@@ -51,14 +50,22 @@ from untitled3000.core.paths import wsl_parts
 from untitled3000.core.wsl import (
     WSL_EXE_ENV,
     WslMode,
-    decode_wsl_output,
     git_share_env,
     git_trust_env,
-    is_service_error,
     wsl_command,
 )
 from untitled3000.services import process
 from untitled3000.services import wsl as wsl_service
+from untitled3000.services.cli import (
+    CliNotFound,
+    CliRunner,
+    CliStartError,
+    CliTimeout,
+    Communicate,
+    Launch,
+    feed,
+    wsl_failure,
+)
 from untitled3000.services.git.commandlog import BASE_ARGS, CommandLog
 from untitled3000.services.git.errors import GitError, GitNotFound, GitTimeout
 
@@ -251,6 +258,7 @@ class GitRunner:
         self._exe: str | None = None
         self._extra_env = dict(env or {})
         self.log = CommandLog(log_size)
+        self._cli = CliRunner(self.log)
         self._version: tuple[int, ...] | None = None
         self.wsl_mode: WslMode = wsl_mode
         self._wsl_env = dict(wsl_env or {})
@@ -506,13 +514,11 @@ class GitRunner:
                 inner.update(config_env(safety[0], inner))
                 inner.update(safety[1])
             argv = wsl_command(wsl_exe, distro, linux_cwd, shown, env=inner, unset=unset)
-            full_env = {**os.environ, **WSL_EXE_ENV}
-            run_cwd: str | None = None  # the Windows cwd does not matter (--cd /)
-            rec = self.log.start(
+            launch = Launch(
                 argv,
+                None,  # the Windows cwd does not matter (--cd /)
+                {**os.environ, **WSL_EXE_ENV},
                 cwd_s,
-                write=write,
-                stdin_size=len(input or b""),
                 display=("git", *args),
                 wsl=(distro, linux_cwd),
             )
@@ -526,94 +532,50 @@ class GitRunner:
             if safety is not None:
                 full_env.update(config_env(safety[0], full_env))
                 full_env.update(safety[1])
-            run_cwd = cwd_s
-            rec = self.log.start(argv, cwd_s, write=write, stdin_size=len(input or b""))
-        t0 = time.perf_counter()
-        cut = False
+            launch = Launch(argv, cwd_s, full_env, cwd_s)
+        communicate = _progress_communicate(progress) if progress is not None else None
+
         try:
-            async with asyncio.timeout(timeout):
-                async with process.running(
-                    argv, cwd=run_cwd, env=full_env, stdin=input is not None
-                ) as proc:
-                    if progress is not None:
-                        out, err = await _communicate_progress(proc, input, progress)
-                    elif max_output is not None:
-                        out, err, cut = await _communicate_capped(proc, input, max_output)
-                    else:
-                        out, err = await proc.communicate(input)
-                    if cut:  # leaving the block kills it
-                        rc = 0
-                    else:
-                        rc = proc.returncode if proc.returncode is not None else await proc.wait()
-        except TimeoutError:
-            dur = time.perf_counter() - t0
-            self.log.finish(rec, "timeout", duration=dur)
+            res = await self._cli.run(
+                launch,
+                input=input,
+                write=write,
+                timeout=timeout,
+                max_output=None if progress is not None else max_output,
+                communicate=communicate,
+            )
+        except CliTimeout:
             raise GitTimeout(shown, timeout or 0.0) from None
-        except asyncio.CancelledError:
-            self.log.finish(rec, "cancelled", duration=time.perf_counter() - t0)
-            raise
-        except FileNotFoundError as e:
-            self.log.finish(rec, "failed", duration=time.perf_counter() - t0, stderr=str(e))
+        except CliNotFound as e:
             if distro is not None:  # wsl.exe vanished: nothing ran
-                self._fall_back(distro, f"wsl.exe failed: {e}")
+                self._fall_back(distro, f"wsl.exe failed: {e.cause}")
                 return await self._run_once(
                     args, cwd, input, write, timeout, env, progress, safety, max_output
                 )
             if not os.path.isfile(argv[0]):
                 self._exe = None
-                raise GitNotFound(argv[0]) from e
-            raise GitError(shown, -1, b"", str(e).encode()) from e
-        except OSError as e:
-            self.log.finish(rec, "failed", duration=time.perf_counter() - t0, stderr=str(e))
-            raise GitError(shown, -1, b"", str(e).encode()) from e
-        dur = time.perf_counter() - t0
-        if distro is not None and is_service_error(rc):
+                raise GitNotFound(argv[0]) from e.cause
+            raise GitError(shown, -1, b"", str(e.cause).encode()) from e.cause
+        except CliStartError as e:
+            raise GitError(shown, -1, b"", str(e.cause).encode()) from e.cause
+        if distro is not None and (reason := wsl_failure(res)) is not None:
             # WSL itself failed (distribution unregistered, service broken …): git never
             # started, so running the command with Git for Windows instead is safe.
-            lines = (decode_wsl_output(out).strip() or decode_wsl_output(err).strip()).splitlines()
-            reason = lines[0] if lines else f"wsl.exe exit code {rc:#x}"
-            self.log.finish(rec, "failed", duration=dur, returncode=rc, stderr=reason)
             self._fall_back(distro, reason, retry=True)
             return await self._run_once(
                 args, cwd, input, write, timeout, env, progress, safety, max_output
             )
-        err_text = err.decode("utf-8", "replace")
-        self.log.finish(
-            rec, "ok" if rc == 0 else "failed", duration=dur, returncode=rc, stderr=err_text
+        return GitOutput(
+            shown, res.returncode, res.stdout, res.stderr, res.duration, distro, res.cut
         )
-        return GitOutput(shown, rc, out, err, dur, distro, cut)
 
 
-async def _feed(proc: process.Process, input: bytes | None) -> None:
-    """Write ``input`` to the process and close its stdin."""
-    if proc.stdin is None:
-        return
-    with contextlib.suppress(BrokenPipeError, ConnectionResetError):
-        if input:
-            proc.stdin.write(input)
-            await proc.stdin.drain()
-        proc.stdin.close()
+def _progress_communicate(progress: ProgressCallback) -> Communicate:
+    async def communicate(proc: process.Process, data: bytes | None) -> tuple[bytes, bytes, bool]:
+        out, err = await _communicate_progress(proc, data, progress)
+        return out, err, False
 
-
-async def _communicate_capped(
-    proc: process.Process, input: bytes | None, limit: int
-) -> tuple[bytes, bytes, bool]:
-    """Like ``communicate``, but at most ``limit`` bytes of stdout: ``(stdout, stderr,
-    cut)``; cut, the process may still run (the caller ends it)."""
-    assert proc.stdout is not None and proc.stderr is not None
-    feed = asyncio.ensure_future(_feed(proc, input))
-    err = asyncio.ensure_future(proc.stderr.read())
-    buf = bytearray()
-    try:
-        while chunk := await proc.stdout.read(process.CHUNK_SIZE):
-            buf += chunk
-            if len(buf) > limit:
-                return bytes(buf[:limit]), b"", True
-        await feed
-        return bytes(buf), await err, False
-    finally:
-        for side in (feed, err):  # still running only when cut or cancelled
-            side.cancel()
+    return communicate
 
 
 async def _communicate_progress(
@@ -639,7 +601,7 @@ async def _communicate_progress(
             _handle_err_line(pending, messages, progress)
         return "".join(f"{m}\n" for m in messages).encode()
 
-    _, out, err = await asyncio.gather(_feed(proc, input), stdout.read(), read_err())
+    _, out, err = await asyncio.gather(feed(proc, input), stdout.read(), read_err())
     await proc.wait()
     return out, err
 

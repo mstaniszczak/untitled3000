@@ -15,7 +15,7 @@ from tests.ui.diffview import docs
 from untitled3000.core.paths import package_data_dir
 
 PAGE = package_data_dir() / "webview" / "diff"
-FILES = ("index.html", "diff.js", "model.js", "review.js", "diff.css")
+FILES = ("index.html", "diff.js", "model.js", "review.js", "minimap.js", "diff.css")
 
 
 def test_page_files_exist_with_lf_endings() -> None:
@@ -29,14 +29,14 @@ def test_page_files_exist_with_lf_endings() -> None:
 def test_html_loads_only_local_files_and_no_inline_script() -> None:
     html = (PAGE / "index.html").read_text(encoding="utf-8")
     refs = re.findall(r"""(?:src|href)\s*=\s*["']([^"']+)["']""", html)
-    assert set(refs) == {"diff.css", "model.js", "review.js", "diff.js"}
+    assert set(refs) == {"diff.css", "model.js", "review.js", "minimap.js", "diff.js"}
     for m in re.finditer(r"<script\b([^>]*)>(.*?)</script>", html, re.S | re.I):
         assert "src=" in m.group(1), "inline <script> (the CSP refuses it)"
         assert not m.group(2).strip()
     assert not re.search(r"\son[a-z]+\s*=", html), "inline event handler"
 
 
-@pytest.mark.parametrize("name", ["diff.js", "model.js", "review.js", "diff.css"])
+@pytest.mark.parametrize("name", ["diff.js", "model.js", "review.js", "minimap.js", "diff.css"])
 def test_no_network_and_no_eval(name: str) -> None:
     text = (PAGE / name).read_text(encoding="utf-8")
     code = re.sub(r"/\*.*?\*/", "", text, flags=re.S)  # comments may mention URLs
@@ -65,6 +65,13 @@ def test_review_js_builds_strings_only() -> None:
     text = (PAGE / "review.js").read_text(encoding="utf-8")
     code = re.sub(r"/\*.*?\*/|//[^\n]*", "", text, flags=re.S)
     assert not re.search(r"\b(document|innerHTML|outerHTML|insertAdjacentHTML)\b", code)
+
+
+def test_minimap_js_has_no_html_sink() -> None:
+    """``minimap.js`` draws on a canvas and moves a box: no HTML is built there."""
+    text = (PAGE / "minimap.js").read_text(encoding="utf-8")
+    code = re.sub(r"/\*.*?\*/|//[^\n]*", "", text, flags=re.S)
+    assert not re.search(r"\b(innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b", code)
 
 
 def _js_function(text: str, name: str) -> str:

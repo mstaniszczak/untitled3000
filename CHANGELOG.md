@@ -33,6 +33,11 @@ minor versions may still change settings, commands and the plugin API.
 - **`plugin.json`: `entry` is optional** (Plugin API 1.8.0): a plugin without it is data
   only and cannot contribute commands, activation events or backends. Language keys need
   `"min_editor_version": "0.10.0"` or newer.
+- **Minimap in diff tabs.** A diff longer than the page has a narrow strip at its right edge with
+  the whole diff scaled to the page: added lines green, removed red, the review assist's marks
+  (uncovered lines, diagnostics) on top, a box for the visible part. Click to jump, drag or use
+  the wheel to scroll. Works in unified and side-by-side view and with folded hunks. New setting
+  `diff.minimap` (default `true`, applies to open tabs at once).
 
 ### Changed
 - **Sessions remember whether you picked a tab's syntax** (new `"syntax_chosen": true` in a

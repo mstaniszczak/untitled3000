@@ -221,6 +221,7 @@
     "layout": "unified", // how a new diff tab starts: "unified" (one column, removed lines above the added ones) or "split" (old file left, new file right); Diff: Toggle Layout switches a tab
     "ignore_whitespace": false, // new diff tabs hide changes that only touch whitespace or line endings (lines and hunks cannot be staged one by one then; Diff: Toggle Ignore Whitespace)
     "word_diff": true, // highlight the changed words inside a changed line
+    "minimap": true, // a narrow strip at the right edge of a diff tab that shows the whole diff (added lines green, removed red, the review assist's marks on top) with a box for the visible part: click or drag to scroll; only there when the diff is longer than the page
     "max_lines": 50000, // a side with more lines than this shows only the changed parts (hunks) and no syntax colours
   },
 

@@ -1,5 +1,5 @@
 """GUI tests of the code review UI (ui/forge/) against the **fake** gh / glab
-(services/forge/fake.py) and real temporary git repositories — never the real CLIs, never
+(tests/fake_forge.py) and real temporary git repositories — never the real CLIs, never
 a real GitHub / GitLab repository."""
 
 from __future__ import annotations
@@ -13,8 +13,7 @@ from typing import Any
 
 import pytest
 
-from tests.ui.conftest import NO_FORGE_CLI, pump, wait_project
-from untitled3000.services.forge.fake import (
+from tests.fake_forge import (
     FakeForgeCli,
     gl_approvals,
     gl_diff,
@@ -33,6 +32,7 @@ from untitled3000.services.forge.fake import (
     review_comment_node,
     thread_node,
 )
+from tests.ui.conftest import NO_FORGE_CLI, pump, wait_project
 from untitled3000.ui.forge import decor, dialogs
 from untitled3000.ui.forge import inbox as inbox_mod
 from untitled3000.ui.main_frame import SB_GIT, SB_MESSAGE

@@ -278,7 +278,7 @@ class DockerDebugController:
         if s is None:
             return
         self._restarting = True
-        self.bridge._restarting = True  # pyright: ignore[reportPrivateUsage]  # keep the panes
+        self.bridge.life.restart_requested()  # keep the panes
         what = s.target.service if s.spec.mode == "service" else "the one-off container"
         self._console().info(f"Restarting {what}…\n")
         self.bridge._control("restart", lambda m: m.terminate())  # pyright: ignore[reportPrivateUsage]

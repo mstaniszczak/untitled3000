@@ -9,17 +9,7 @@ from pathlib import Path
 
 import pytest
 from forge_helpers import Scenario, commit_all, init_repo, run, sh, write
-
-from untitled3000.services.forge import (
-    DiffPosition,
-    ForgeException,
-    ForgeRepo,
-    ForgeService,
-    ForgeUnsupported,
-    PendingReview,
-    RepoRef,
-)
-from untitled3000.services.forge.fake import (
+from tests.fake_forge import (
     FakeForgeCli,
     gl_diff,
     gl_discussion,
@@ -29,6 +19,16 @@ from untitled3000.services.forge.fake import (
     gl_note,
     gl_position,
     gl_user,
+)
+
+from untitled3000.services.forge import (
+    DiffPosition,
+    ForgeException,
+    ForgeRepo,
+    ForgeService,
+    ForgeUnsupported,
+    PendingReview,
+    RepoRef,
 )
 from untitled3000.services.forge.gitlab import (
     line_code,

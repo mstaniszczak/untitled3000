@@ -12,17 +12,7 @@ from typing import Any
 
 import pytest
 from forge_helpers import HEAD_TEXT, Scenario, init_repo, run, sh
-
-from untitled3000.services.forge import (
-    ChangeRequest,
-    Comment,
-    ForgeException,
-    ForgeRepo,
-    ForgeService,
-    ReviewThread,
-    parse_suggestions,
-)
-from untitled3000.services.forge.fake import (
+from tests.fake_forge import (
     FakeForgeCli,
     gl_diff,
     gl_discussion,
@@ -34,6 +24,16 @@ from untitled3000.services.forge.fake import (
     pr_node,
     rest_contents,
     viewed_files,
+)
+
+from untitled3000.services.forge import (
+    ChangeRequest,
+    Comment,
+    ForgeException,
+    ForgeRepo,
+    ForgeService,
+    ReviewThread,
+    parse_suggestions,
 )
 from untitled3000.services.forge.gitlab import parse_discussion
 from untitled3000.services.forge.provider import patch_hash

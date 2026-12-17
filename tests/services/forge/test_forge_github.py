@@ -7,6 +7,16 @@ from pathlib import Path
 
 import pytest
 from forge_helpers import Scenario, fixture, init_repo, run, sh
+from tests.fake_forge import (
+    FakeForgeCli,
+    check_run,
+    pr_node,
+    rest_comment,
+    rest_file,
+    review_comment_node,
+    status_context,
+    thread_node,
+)
 
 from untitled3000.services.forge import (
     BranchNotPushed,
@@ -16,16 +26,6 @@ from untitled3000.services.forge import (
     ForgeService,
     ForgeUnsupported,
     PendingReview,
-)
-from untitled3000.services.forge.fake import (
-    FakeForgeCli,
-    check_run,
-    pr_node,
-    rest_comment,
-    rest_file,
-    review_comment_node,
-    status_context,
-    thread_node,
 )
 from untitled3000.services.forge.github import (
     parse_pull_request,

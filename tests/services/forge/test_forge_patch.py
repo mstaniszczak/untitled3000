@@ -7,6 +7,14 @@ import hashlib
 from dataclasses import replace
 
 from forge_helpers import Scenario, run
+from tests.fake_forge import (
+    FakeForgeCli,
+    gl_diff,
+    gl_discussion,
+    gl_draft_note,
+    gl_note,
+    rest_comment,
+)
 
 from untitled3000.core.patch_lines import PatchMap, parse_patch_text
 from untitled3000.services.forge import (
@@ -18,14 +26,6 @@ from untitled3000.services.forge import (
     ReviewThread,
     place_threads,
     position_from_patch,
-)
-from untitled3000.services.forge.fake import (
-    FakeForgeCli,
-    gl_diff,
-    gl_discussion,
-    gl_draft_note,
-    gl_note,
-    rest_comment,
 )
 from untitled3000.services.forge.patch import (
     commented_text,
@@ -211,7 +211,8 @@ def test_github_threads_on_rows_by_their_text(gh_scenario: Scenario) -> None:
 def test_gitlab_threads_of_this_and_other_versions(
     gl_repo: ForgeRepo, gl_scenario: Scenario
 ) -> None:
-    from untitled3000.services.forge.fake import gl_position
+    from tests.fake_forge import gl_position
+
     from untitled3000.services.forge.gitlab import parse_discussion
 
     s = gl_scenario

@@ -34,8 +34,10 @@ The agent's review guide (``docs/dev/review-assist.md``): an endpoint opened wit
 ``guide=True`` makes the same listener serve the MCP endpoint ``/mcp/<terminal id>``
 (:mod:`~untitled3000.services.claude_bridge.mcp_http`) with one tool,
 ``submit_review_guide`` (:mod:`~untitled3000.services.review.guide_tool`) and, with a
-``questions`` store, ``answer_review_question`` (:mod:`~untitled3000.services.review.ask_tool`;
-the host hears about an answer on the GUI thread: ``BridgeHost.question_answered``, optional).
+review threads (``threads`` store): ``reply_review_thread`` and the older
+``answer_review_question`` of C6.6, which answers the question's thread
+(:mod:`~untitled3000.services.review.thread_tool`; the host hears about a reply on the GUI
+thread: ``BridgeHost.thread_replied``, optional).
 A call runs on the
 loop thread (it only reads files inside the project and fills the
 :class:`~untitled3000.services.review.guides.GuideStore`); the host hears about a kept guide
@@ -84,7 +86,7 @@ from untitled3000.services.claude_bridge import protocol as P
 from untitled3000.services.claude_bridge.hook_server import HookServer
 from untitled3000.services.claude_bridge.mcp_http import McpServer
 from untitled3000.services.claude_bridge.placement import Placement
-from untitled3000.services.review import ask_tool, guide_tool
+from untitled3000.services.review import guide_tool, thread_tool
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Collection
@@ -94,9 +96,8 @@ if TYPE_CHECKING:
     from websockets.http11 import Response as HttpResponse
     from websockets.typing import Subprotocol
 
-    from untitled3000.core.review.ask import Question
     from untitled3000.services.review.guides import GuideStore, StoredGuide
-    from untitled3000.services.review.questions import QuestionStore
+    from untitled3000.services.review.thread_store import ThreadStore
 
 log = logging.getLogger(__name__)
 
@@ -230,8 +231,8 @@ class Bridge:
         guides: GuideStore | None = None,
         guide_turns: Callable[[Path], Awaitable[Collection[str]]] | None = None,
         guide_enabled: Callable[[], bool] = lambda: True,
-        questions: QuestionStore | None = None,
         question_scope: str = "",
+        threads: ThreadStore | None = None,
     ) -> None:
         self.runtime = runtime
         self.dispatcher = dispatcher
@@ -251,10 +252,11 @@ class Bridge:
         self.guides = guides
         self.guide_turns = guide_turns
         self.guide_enabled = guide_enabled
-        #: where the questions asked about hunks wait for their answers (None: no such tool)
-        self.questions = questions
         #: the window this bridge belongs to (terminal ids are per window)
         self.question_scope = question_scope
+        #: the review threads (None: no ``reply_review_thread``; ``answer_review_question``
+        #: also answers a thread id when the question store knows none by that id)
+        self.threads = threads
         self._alive = alive
         self.endpoints: dict[str, Endpoint] = {}
         self._clients: dict[int, ClientInfo] = {}  # GUI thread copy
@@ -367,37 +369,40 @@ class Bridge:
                     scope=self.question_scope,
                 )
                 result = await guide_tool.handle(arguments, ctx)
-            elif name == ask_tool.TOOL_NAME and self.questions is not None:
-                ask_ctx = ask_tool.AskContext(
-                    self.project_root,
-                    ep.mapper.to_host,
-                    ep.cwd,
-                    tid,
-                    self.questions,
-                    scope=self.question_scope,
-                    answered=lambda question: self.dispatcher.post(
-                        lambda: self._question_answered(ep, question)
-                    ),
-                )
-                result = ask_tool.handle(arguments, ask_ctx)
+            elif name == thread_tool.TOOL_NAME and self.threads is not None:
+                result = thread_tool.handle(arguments, self._thread_ctx(ep, tid))
+            elif name == thread_tool.LEGACY_NAME and self.threads is not None:
+                result = thread_tool.handle(arguments, self._thread_ctx(ep, tid), legacy=True)
             else:
                 return "Unknown tool.", True
             return result.text, result.is_error
 
         tools = [guide_tool.definition()]
-        if self.questions is not None:
-            tools.append(ask_tool.definition())
+        if self.threads is not None:
+            tools.append(thread_tool.legacy_definition())
+            tools.append(thread_tool.definition())
         return McpServer(tools, call, version=__version__)
 
-    def _question_answered(self, ep: Endpoint, question: Question) -> None:
-        """GUI thread: a question was answered → the host."""
-        tell = getattr(self.host, "question_answered", None)
+    def _thread_ctx(self, ep: Endpoint, terminal: str) -> thread_tool.ThreadContext:
+        return thread_tool.ThreadContext(
+            self.project_root,
+            ep.mapper.to_host,
+            ep.cwd,
+            terminal,
+            self.threads,  # type: ignore[arg-type]
+            scope=self.question_scope,
+            replied=lambda thread: self.dispatcher.post(lambda: self._thread_replied(ep, thread)),
+        )
+
+    def _thread_replied(self, ep: Endpoint, thread: Any) -> None:
+        """GUI thread: a thread got the agent's reply -> the host."""
+        tell = getattr(self.host, "thread_replied", None)
         if tell is None or self.stopped or self.endpoints.get(ep.key) is not ep:
             return
         try:
-            tell(self, question)
+            tell(self, thread)
         except Exception:
-            log.exception("handling a review answer failed")
+            log.exception("handling a review thread reply failed")
 
     def _guide_received(self, ep: Endpoint, stored: StoredGuide) -> None:
         """GUI thread: a guide was kept → the host."""

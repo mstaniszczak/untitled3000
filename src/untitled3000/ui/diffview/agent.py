@@ -150,6 +150,12 @@ class AgentDiff:
         not "now" (``DiffFacts.checkpoint``)."""
         return self.checkpoint.id if self.until is None else None
 
+    @property
+    def agent_range(self) -> tuple[str, str | None]:
+        """``(checkpoint the diff starts at, turn end or None)``: what a review thread made
+        here is anchored to."""
+        return self.checkpoint.id, self.until.id if self.until is not None else None
+
     # -- texts ------------------------------------------------------------------------------
     async def _current(self) -> tuple[bytes | None, str | None]:
         """``(bytes now, buffer text)``: the open tab's text encoded, else the disk."""

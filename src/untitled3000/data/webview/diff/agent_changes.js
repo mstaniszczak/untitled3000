@@ -239,7 +239,7 @@
   // the cells of a row: path, kind, +/- lines ("…" while they are looked up), state
   function fillCells(tr, r) {
     tr.textContent = "";
-    tr.appendChild(el("td", "path", r.rel));
+    tr.appendChild(el("td", "path", r.rel + (r.threads ? "  \u00b7 " + r.threads + (r.threads === 1 ? " open thread" : " open threads") : "")));
     tr.appendChild(el("td", "k-" + r.kind, r.kind));
     var n = el("td");
     if (r.added != null) {

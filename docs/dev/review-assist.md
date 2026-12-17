@@ -723,6 +723,15 @@ in a real interactive session**.
 
 ## Ask the agent about a hunk
 
+> **Since 0.10.0 a question is a review thread** (`origin: "ask"`, see "Agent review threads"
+> below): the question store (`questions.py`), `ask_tool.py`, `Question` and `parse_answer` of
+> this section are gone. What stays: the prompt (`core/review/ask.py` `prompt_text`, the id
+> `q` + 6 hex), the `answer_review_question` wire (schema v1, now handled by
+> `thread_tool.handle(legacy=True)`: the answer is a message of the thread), the provider `ask`
+> (action + notes of ask threads on non-agent diffs) and the lifecycle of the prompt
+> (`ClaudeActions.ask_review`: the thread is created when the prompt went out; a waiting prompt
+> that is dropped takes it back). The text below describes the 0.9.x implementation.
+
 User side: [review-assist](../user/review-assist.md#ask-the-agent-about-a-hunk).
 
 | Piece | Where |
@@ -797,6 +806,253 @@ answer reaches the store and the host), `tests/ui/diffview/test_ask_channel.py` 
 through the channel, no window), `tests/ui/test_review_ask_actions.py` (which prompts keep their
 question; real `ClaudeActions` over a fake frame and terminal, no window); scenario GUI tests `tests/ui/test_review_ask_scenarios_ui.py`
 (CI).
+
+## Agent review threads (C7, 0.10.0 — design)
+
+> **Status.** Implemented: the model (`core/review/threads.py`), the store
+> (`services/review/thread_store.py`), the tools (`thread_tool.py`; `answer_review_question`
+> also answers a thread id), the agent diff UI (`ui/diffview/threads.py`, `threads_host.py`,
+> `threads_cmds.py`; prompt: `ClaudeActions.review_thread`), the count in the Agent changes
+> list (`PaneModel.threads`), commands `review.comment_lines`, `review.show_threads`,
+> `review.copy_thread_markdown`, `review.next_thread` / `review.previous_thread`. **C6.6 is
+> on the same store** (`ask_review` makes an `origin: "ask"` thread when the prompt went out;
+> `services/review/questions.py` and `ask_tool.py` are gone; `answer_review_question` is served
+> by `thread_tool.handle(legacy=True)`; `AskProvider` renders the notes of ask threads on
+> non-agent diffs, `core.review.ask.annotate_threads`). Thread files are loaded off the GUI
+> thread (`App.load_review_threads`) with the live checkpoints, when a diff tab or the Agent
+> changes list first needs them.
+> The design below replaces the in-memory question store of [Ask the agent about a hunk](#ask-the-agent-about-a-hunk) with **one store**
+> for questions and threads and generalises the tool `answer_review_question`.
+
+Goal: talk with Claude Code about its changes through comments on the diff, like review
+threads in a merge request: the user comments on lines of an agent diff, the agent answers as a
+reply in the same thread, the user replies again, resolves / reopens.
+
+### Pieces
+
+| Piece | Where (planned) |
+|---|---|
+| Model, anchoring, digests, the reply tool's parser, prompt + Markdown text (pure) | `core/review/threads.py` |
+| Store: files, index, awaiting-reply state, pruning hook | `services/review/thread_store.py` (`ThreadStore`, `App.review_threads`) |
+| The tool: definition + `handle(arguments, ThreadContext)` | `services/review/thread_tool.py` (no HTTP, answers with `guide_tool.ToolResult`) |
+| MCP: third tool of the same endpoint; `answer_review_question` keeps its name and calls the same store | `services/claude_bridge/server.py` `Bridge._mcp` (`threads=`; host hook `thread_replied`, optional) |
+| The diff page side: threads as the page's existing `threads` items and ops `comment` / `reply` / `resolve` for an agent diff | `ui/diffview/threads.py` (own file; `ui/diffview/agent.py` only wires it) |
+| Prompt box + handover | `ui/bridge/actions/actions.py` `ClaudeActions.ask_thread` (next to `ask_review`, same `with_target` / `send` / `on_delivered`) |
+| Provider `ask` (C6.6 notes) | `services/review/ask_provider.py`, reads the thread store |
+
+### The data model
+
+A **thread** is an anchor plus an ordered list of messages.
+
+```
+Thread   id          "t" + 8 hex (new threads) or "q" + 6 hex (made by C6.6); [A-Za-z0-9_.:-]{1,32}
+         origin      "comment" (C7) | "ask" (C6.6 question)
+         path        project-relative, "/" separators, spelt as on disk (as the hunk key's path)
+         scope       {"kind": "agent", "checkpoint": "cp-…", "until": "cp-…" | null}
+                     | {"kind": "file", "was": "cp-…" | null}     (any other diff / detached)
+         side        "new" | "old"      (old: a pure deletion or a comment on removed lines)
+         start, end  1-based, inclusive, on that side when created
+         lines       the text of those lines when created (at most 40 lines of 400 chars, for
+                     display); digest: of the whole text, see below
+         messages    [Message] (1..100)
+         resolved    bool, resolved_t: unix seconds | null
+         created, updated, rev
+Message  id          6 hex (random, unique in the thread)
+         author      "user" | "agent"
+         t           unix seconds
+         text        <= 3900 UTF-16 units (user: same cap), no control characters except \n \t
+         about       optional {"path", "start", "end"}: the lines an agent reply says it is
+                     about (the `alt_*` of a C6.6 answer)
+```
+
+Not persisted (memory, per process): **awaiting** = `(window scope, terminal id, since)` of the
+prompt the editor sent for a thread and not yet answered. It is what makes a call of the agent
+acceptable: the rule of C6.6 (a reply only from the terminal the prompt went to, of the same
+window and project, within 12 hours) with **up to 3 agent replies per user prompt**
+(`MAX_REPLIES`: the agent may answer, fix, then say so); the third reply clears *awaiting*,
+and the user's next message sets it again with a fresh count. An unsent or dropped prompt keeps no
+awaiting state (`on_delivered`, `_forget_question` as today); the message the user typed is
+kept only when the prompt went out. A terminal that closes clears its awaiting states
+(`drop_terminal`); the thread stays.
+
+**Digest** (a contract): `sha256("u3k-review-thread-v1\0" + n + "\0" + part(line)...)` of the
+anchor's lines (n = their count, `part(s)` = `len(utf8(s)) ":" utf8(s)` as in the hunk key),
+first 32 hex digits; at most 500 lines are digested (a longer range cannot be commented on).
+No line numbers.
+
+**Placement** in a diff of the same file (`place(thread, facts)`, pure): (1) the lines
+`start..end` of the thread's side hold the same digest → *placed* there; (2) else the block
+is searched in that side of the diff's file: the occurrence nearest to `start`, only if it is
+unique within a window of 2000 lines → *placed* (moved); (3) else *outdated*: shown at the
+stored line numbers clamped into the diff when the diff is the thread's own range, with the
+**new code next to it** (the current text of those lines, in the wire item's `current`);
+otherwise an orphan (the page's orphan block, excerpt = `lines`). A thread is offered to the
+diffs of its own range (`checkpoint` / `until`), to any agent diff of that file where step 1
+or 2 finds it, and — scope `file` (detached or from a non-agent diff) — likewise to any
+diff of the file.
+
+### The store file (a contract, version 1)
+
+One JSON file **per thread**, so two windows (or processes) never rewrite each other's threads:
+
+```
+<project>/.untitled/local/review-threads/<thread-id>.json     eligible project
+<data>/review-threads/<project-id>/<thread-id>.json            otherwise
+```
+
+Same place rules as `agent-changes` (`LocalState.store_dir(root, "review-threads", writing=…)`:
+the project folder when eligible, a failed write switches to the data folder, no link or
+junction on the way, both places are read, the copy with the larger `rev` wins).
+
+```json
+{"version": 1, "id": "t3fa81c2d", "origin": "comment", "path": "src/app.py",
+ "scope": {"kind": "agent", "checkpoint": "cp-1765…-ab12…", "until": null},
+ "side": "new", "start": 22, "end": 25, "digest": "…", "lines": ["…"],
+ "resolved": false, "resolved_t": null, "created": 1765…, "updated": 1765…, "rev": 4,
+ "messages": [{"id": "9f0a1c", "author": "user", "t": 1765…, "text": "Why three retries?"},
+              {"id": "c41e07", "author": "agent", "t": 1765…, "text": "…",
+               "about": {"path": "src/app.py", "start": 30, "end": 31}}]}
+```
+
+Written atomically (temp file + replace) on one worker thread, never on the GUI thread; a
+save reads the file again: if its `rev` is higher than the loaded one the messages are merged
+(union by message id, ordered by `t`, `resolved` from the newer `resolved_t`), then `rev`
+grows. A file that is corrupt, of another `version`, over 256 KB or nested too deep is moved
+to `<id>.json.bak` and skipped. **Everything read from a file is untrusted** (a project folder
+can arrive with someone else's `.untitled/local/`): `clean_text` + the caps above on load, the
+path must resolve inside the project, unknown fields are ignored. Nothing from a file is ever
+executed or sent anywhere except in a prompt the user sends by hand. Bounds: 300 threads per
+project (resolved first, oldest `updated` first; a 301st *open* thread is refused with a status
+message), resolved threads without a checkpoint (scope `file`) age out after 30 days.
+The files are **not signed** (decided): caps + untrusted handling are enough, the text is
+never acted on.
+
+**Migration of C6.6.** The questions are **in memory only today** (`QuestionStore`, nothing on
+disk), so there is nothing to convert on disk and no file format predates version 1. In memory
+a question becomes a thread with `origin: "ask"` (id `q…` as before, so a prompt sent by the
+previous code path is still answerable), `messages[0]` = what the reviewer typed after the
+prompt's prefill (or `(asked in the terminal)`), the hunk's changed lines as anchor and, with
+`answer_review_question`, a second message by the agent (`about` = the old `alt_*`). A question
+on a non-agent diff gets scope `file`. Differences the user sees: a question now **persists** with its project until resolved (no 12-hour
+expiry of the *note*; only the ability to answer expires) and can be followed up.
+
+### Pruning
+
+`AgentChangesService.prune` reports the dropped checkpoint ids to the store
+(`ThreadStore.checkpoints_pruned(root, ids)`, called from the same place the service
+deletes the files): a **resolved** thread whose `checkpoint` or `until` is in the set is
+deleted; an **open** one stays: its scope becomes `{"kind": "file", "was": "<checkpoint>"}`
+and it is placed by its lines' content from then on (outdated when they changed). A
+checkpoint dropped while the editor was closed is found at load (`checkpoint` no longer in the
+store) and treated the same.
+
+### The tool `reply_review_thread` (schema v1, a contract)
+
+`reply_review_thread(thread_id: string <= 32 chars [A-Za-z0-9_.:-], text: string, path?: string,
+start?: int >= 1, end?: int)`. `path`, `start`, `end`: as in `answer_review_question` (the lines
+the reply is about; `path` needs `start`, `end` defaults to it; `path` must resolve inside the
+project, WSL mapping included).
+
+* `text` is cleaned (`clean_text`, multiline) and cut at 3900 UTF-16 units (the model is told
+  when it was shortened); empty → error.
+* The agent cannot resolve or reopen a thread, edit or delete a message: only add one.
+* Result: `Reply added to thread <id>.` (+ ` The text was shortened to N characters.`).
+* Errors (`isError`, short text for the model; nothing kept): bad arguments (up to 8, input
+  quoted at most 40 characters); unknown thread; thread is not awaiting a reply from this
+  terminal / window / project (also: already replied 3 times to this prompt, prompt older than 12 hours)
+  ending in "reply in the terminal instead"; thread resolved ("the user resolved this
+  thread; reply in the terminal"); thread has 100 messages.
+* `answer_review_question(question_id, answer, …)` is unchanged on the wire and in its
+  descriptions; it looks the id up in the same store and adds an agent message (`answer`
+  → `text`, `path/start/end` → `about`), under the same rules. Both tools accept both kinds
+  of ids; their descriptions tell the model which prompt names which.
+* Caps of the call: the endpoint's request cap (as the guide), 3900 units per text.
+
+The host hears about a reply on the GUI thread (`BridgeHost.thread_replied(bridge, thread)`,
+optional, as `question_answered`) → `registry.changed("threads")` → the page's `threads`
+message and the pane's counts. Scope: the store's awaiting key is
+`(Bridge.question_scope, root key, terminal)` — the per-window scope of questions and guides.
+
+### The prompt the editor sends
+
+Opened by *Comment* on the page's *Reply* (a thread with the agent as addressee) or by the
+Agent changes list; target terminal chosen as for the other Claude actions (`with_target`).
+The prompt box is prefilled with the block below and the cursor at its end; the reviewer
+types the message after `My message:` (the typed part becomes the thread's user message; an
+unchanged prefill is not sent; if the thread id was deleted from the text the prompt is sent
+but the reply cannot be linked: status message, nothing awaiting). The thread is **created
+when the prompt went out** (`on_delivered`), as questions are.
+
+```
+Review thread t3fa81c2d about a change in src/app.py lines 22-25
+(checkpoint at 14:02, `agent` diff). Reply with the `reply_review_thread` tool
+(thread_id: t3fa81c2d) so the reply shows in the editor's diff view, and say it here
+briefly as well.
+Thread so far:
+[you, 14:05] Why three retries?
+[claude, 14:06] …
+My message:
+```
+
+The new first thread has no "Thread so far". The lines are named with the `@path#L22-25`
+reference the other prompts already carry (`send` adds it). **Size cap** (`MAX_PROMPT_CONTEXT`,
+6000 characters): the thread so far is built newest first until the cap, messages cut at 1200
+characters each; the first message is always kept; omitted ones are replaced by a line
+`[… N earlier messages omitted]`. The history of the user's own side is the user's text; the
+agent's earlier replies are untrusted text echoed back into the prompt, so they are cleaned
+again and fenced as quoted lines (each line prefixed `> `) — the sender label is the
+editor's, never the text's.
+
+### Markdown export
+
+*Copy Thread as Markdown* (`review.copy_thread_markdown`, entry in the thread's menu and the
+list): to the clipboard only, nothing is posted. Format:
+
+```
+**src/app.py:22-25** (checkpoint 14:02, resolved)
+
+> ```
+> <the anchor lines, at most 12>
+> ```
+
+**You** (2026-12-17 14:05): Why three retries?
+
+**Claude** (2026-12-17 14:06): …
+```
+
+User text is as typed; agent text is as stored (cleaned). Outdated threads add a line
+`(outdated: the code changed)` and the current lines.
+
+### UI (step 2, summary)
+
+* Agent diff tabs only for C7 (the page's *Comment on Line / Selection…* flow, thread blocks,
+  reply, resolve / reopen already exist for merge requests; `ui/diffview/threads.py` supplies
+  the same `threads` / `orphans` items and the ops through the controller's `init_extras`,
+  caps `comment` and `resolve`; no suggestions, no pending review, no edit / delete in v1).
+  A comment on rows spanning hunks is allowed (agent diffs have no such limit); the anchor is
+  the rows' lines on one side.
+* Every user message of an agent thread is a prompt: *Comment* / *Reply* open the prompt box
+  (above), so the user can edit what is sent; the message appears in the thread when the
+  prompt went out (as "sent"), the agent's reply when the tool call arrives.
+* A comment needs a Claude Code terminal (no local-only notes in v1): without one the
+  command is disabled and its status text says why.
+* The prompt is typed as one bracketed paste (`ui/terminal/prompts.py` `paste_payload`), so
+  the multi-line prefill reaches the terminal intact (a non-GUI test checks it).
+* A thread list per diff tab (`review.show_threads`, `review.next_thread`,
+  `review.previous_thread`) and the number of open threads per file in the Agent changes list
+  (`FileRow.threads`, from the store's index: no I/O on the GUI thread).
+* C6.6 on agent diffs: an `ask` thread shows as a thread (not also as a hunk note, to avoid
+  duplicates); on other diffs the provider `ask` keeps the note (*Asked …* / *Answer: …*,
+  `outdated` as today) read from the same store.
+* New context keys / commands / settings: none beyond the commands above (named
+  `review.*`, titles + docstrings, `gen_docs.py`); no new setting.
+
+### Tests (planned)
+
+`tests/core/test_review_threads.py` (digest, placement, prompt cap, Markdown),
+`tests/services/review/test_thread_store.py` (files, merge, bounds, pruning, awaiting rules),
+`tests/services/claude_bridge/test_mcp_endpoint.py` (real HTTP, stand-in agent: both tools
+reach the one store), scenario GUI tests `tests/ui/test_review_threads_scenarios_ui.py` (CI).
 
 ## Tests
 

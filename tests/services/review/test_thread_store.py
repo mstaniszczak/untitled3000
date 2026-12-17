@@ -439,3 +439,75 @@ def test_paths_are_not_resolved_on_the_read_path(tmp_path, root, clock, monkeypa
     monkeypatch.setattr(Path, "resolve", lambda *a, **k: (_ for _ in ()).throw(AssertionError))
     rel, found = st.for_file(root / "a.py")
     assert rel == "a.py" and len(found) == 1
+
+
+def test_a_merge_never_writes_a_file_the_loader_refuses(tmp_path, root, clock):
+    a, b = store(tmp_path, clock), store(tmp_path, clock)
+    t = thread(a)
+    a.create(root, t)
+    a.flush()
+    b.ensure_loaded(root)
+    big = "x" * 9000
+    for _ in range(20):  # ~180 KB each: fine alone, too much together
+        a.add_message(t.id, "user", big)
+        b.add_message(t.id, "user", big)
+    a.flush()
+    b.flush()
+    again = store(tmp_path, clock)
+    again.ensure_loaded(root)
+    got = again.get(t.id)
+    assert got is not None  # the thread did not vanish
+    (path,) = files(tmp_path, root)
+    assert path.stat().st_size <= S.MAX_FILE_BYTES
+
+
+def test_a_tie_with_another_resolved_state_is_merged(tmp_path, root, clock):
+    a, b = store(tmp_path, clock), store(tmp_path, clock)
+    t = thread(a)
+    a.create(root, t)
+    a.flush()
+    b.ensure_loaded(root)
+    b.set_resolved(t.id, True)
+    b.flush()
+    a.set_resolved(t.id, False)  # same rev as b's change
+    a.add_message(t.id, "user", "again")
+    a.flush()
+    again = store(tmp_path, clock)
+    again.ensure_loaded(root)
+    assert len(again.get(t.id).messages) == 2  # type: ignore[union-attr]
+
+
+def test_a_live_unanswered_question_is_not_doomed_by_a_load(tmp_path, root, clock):
+    st = store(tmp_path, clock)
+    q = thread(st, tid="q555555")
+    q.origin = "ask"
+    st.create(root, q, arm=("t1", "w1"))
+    st.flush()
+    st.ensure_loaded(root)  # loaded after the question was created in this process
+    assert st.get(q.id) is not None
+    st.flush()
+    assert len(files(tmp_path, root)) == 1
+
+
+def test_a_thread_taken_back_during_a_load_is_not_resurrected(tmp_path, root, clock):
+    st = store(tmp_path, clock)
+    t = thread(st)
+    st.create(root, t)
+    st.flush()
+    other = store(tmp_path, clock)
+    other._deleted.add(t.id)  # deleted while the file was being read
+    other.ensure_loaded(root)
+    assert other.get(t.id) is None
+
+
+def test_a_refused_create_evicts_nothing(tmp_path, root, clock, monkeypatch):
+    st = store(tmp_path, clock)
+    for _ in range(3):
+        st.create(root, thread(st))
+    done = thread(st)
+    done.resolved = True
+    st.create(root, done)
+    monkeypatch.setattr(S, "MAX_THREADS", 3)  # three open ones fill it; one resolved is spare
+    with pytest.raises(S.ThreadRefused):
+        st.create(root, thread(st))
+    assert st.get(done.id) is not None and len(st.threads(root)) == 4

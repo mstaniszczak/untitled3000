@@ -179,6 +179,8 @@ class ThreadStore:
         now = self._clock()
         doomed: list[str] = []
         saves: list[T.Thread] = []
+        with self._lock:
+            held = set(self._by_root.get(key, ())) | set(self._awaiting)
         for th in list(found.values()):
             old_resolved = (
                 th.resolved
@@ -187,7 +189,11 @@ class ThreadStore:
             )
             cps = {c for c in (th.scope.checkpoint, th.scope.until) if c}
             lost = live is not None and th.scope.kind == "agent" and bool(cps) and not cps <= live
-            if old_resolved or (lost and th.resolved) or _unanswered_ask(th):
+            if (
+                old_resolved
+                or (lost and th.resolved)
+                or (_unanswered_ask(th) and th.id not in held)
+            ):
                 doomed.append(th.id)
                 del found[th.id]
             elif lost:
@@ -202,7 +208,8 @@ class ThreadStore:
         with self._lock:
             mine = self._by_root.setdefault(key, OrderedDict())
             for th in keep:
-                mine.setdefault(th.id, th)
+                if th.id not in self._deleted:
+                    mine.setdefault(th.id, th)
             self._loaded.add(key)
         for i in doomed:
             self._delete(str(root), i)
@@ -314,15 +321,15 @@ class ThreadStore:
                     (t for t in ts.values() if t.resolved or _answered_ask(t)),
                     key=lambda t: t.updated,
                 )
+                if len(ts) - len(spare) >= MAX_THREADS:  # refuse before anything is evicted
+                    raise ThreadRefused(
+                        f"Too many open review threads ({MAX_THREADS}): resolve some first"
+                    )
                 while len(ts) >= MAX_THREADS and spare:
                     gone = spare.pop(0)
                     del ts[gone.id]
                     self._awaiting.pop(gone.id, None)
                     dropped.append(gone.id)
-                if len(ts) >= MAX_THREADS:
-                    raise ThreadRefused(
-                        f"Too many open review threads ({MAX_THREADS}): resolve some first"
-                    )
             ts[thread.id] = _copy(thread)
             self._deleted.discard(thread.id)
             if arm is not None:
@@ -555,9 +562,10 @@ class ThreadStore:
             known = {m.id for m in mine.messages}
             if on_disk is not None and (
                 on_disk.rev > mine.rev
+                or (on_disk.rev == mine.rev and on_disk.resolved != mine.resolved)
                 or any(m.id not in known and m.id not in dead for m in on_disk.messages)
             ):
-                out = _merge(mine, on_disk, dead)
+                out = _fit(_merge(mine, on_disk, dead), mine)
                 with self._lock:
                     live = self._find(mine.id)
                     if live is not None and live[1].rev <= mine.rev:
@@ -611,6 +619,18 @@ def _unanswered_ask(th: T.Thread) -> bool:
 
 def _answered_ask(th: T.Thread) -> bool:
     return th.origin == "ask" and any(m.author == "agent" for m in th.messages)
+
+
+def _fit(out: T.Thread, mine: T.Thread) -> T.Thread:
+    """``out`` (a merge) without the oldest foreign messages until a file holds it; ``mine``
+    when its own messages alone are too much: the loader would refuse a bigger file."""
+    own = {m.id for m in mine.messages}
+    while _file_size(out) > MAX_FILE_BYTES:
+        foreign = [m for m in out.messages if m.id not in own]
+        if not foreign:
+            return mine
+        out.messages = [m for m in out.messages if m is not foreign[0]]
+    return out
 
 
 def _merge(mine: T.Thread, other: T.Thread, dead: frozenset[str] = frozenset()) -> T.Thread:

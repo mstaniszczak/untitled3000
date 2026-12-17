@@ -185,6 +185,11 @@ class ProjectDockerState:
     def distro(self) -> str | None:
         return self.cli.place.distro if self.cli is not None else None
 
+    def default_service(self) -> str | None:
+        """The service a shell / test run uses without asking (``"docker": {"service"}``
+        first, see ``core.docker_pane.default_service``)."""
+        return _dp().default_service(self.project, self.containers, self.config.service)
+
     @property
     def ready(self) -> bool:
         return self.state == "ready"
@@ -426,17 +431,15 @@ class DockerController:
             from untitled3000.core.docker import (
                 compose_file_present,
                 missing_compose_files,
-                project_docker,
+                read_project_docker,
             )
-            from untitled3000.core.project import load_project_config
             from untitled3000.services.docker import configured_cli
 
             def read() -> tuple[dict[str, Any], ProjectDocker, bool, list[str]]:
-                cfg_raw, _err = load_project_config(root / ".untitled" / "project.json")
-                cfg = project_docker(cfg_raw.raw)
+                raw, cfg = read_project_docker(root)
                 present = compose_file_present(root, cfg, environ)
                 missing = missing_compose_files(root, cfg) if cfg.compose_files else []
-                return cfg_raw.raw, cfg, present, missing
+                return raw, cfg, present, missing
 
             raw, cfg, present, missing = await asyncio.to_thread(read)
             cli = configured_cli(root, project=raw, docker=docker)
@@ -803,9 +806,8 @@ class DockerController:
         from untitled3000.core.docker import (
             ContainerMapper,
             compose_file_present,
-            project_docker,
+            read_project_docker,
         )
-        from untitled3000.core.project import load_project_config
         from untitled3000.core.terminal_profiles import (
             ComposeLaunch,
             compose_command,
@@ -818,9 +820,8 @@ class DockerController:
         docker, mode_setting = self._snap_docker, self._snap_mode
 
         def read() -> tuple[dict[str, Any], ProjectDocker, bool]:
-            cfg_raw, _err = load_project_config(root / ".untitled" / "project.json")
-            cfg = project_docker(cfg_raw.raw)
-            return cfg_raw.raw, cfg, compose_file_present(root, cfg, os.environ)
+            raw, cfg = read_project_docker(root)
+            return raw, cfg, compose_file_present(root, cfg, os.environ)
 
         raw, cfg, present = await asyncio.to_thread(read)
         if not present:

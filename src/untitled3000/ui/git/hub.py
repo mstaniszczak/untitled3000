@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from untitled3000.core.async_bridge import Cancellable, run_async
+from untitled3000.core.hub_ops import ReloadGate, run_operation
 from untitled3000.ui.git.model import TreeMarks, path_key, tree_marks
 
 if TYPE_CHECKING:
@@ -72,12 +73,16 @@ class RepoState:
         self.fingerprint: tuple[Any, ...] | None = None
         self._checking = False
         self._timer: Cancellable | None = None
-        self._inflight = False
-        self._again = False
+        self.reload = ReloadGate()  # the status refresh: one at a time, one more if asked
         self.closed = False
 
     def __repr__(self) -> str:
         return f"RepoState({str(self.root)!r}, v{self.version})"
+
+    @property
+    def _inflight(self) -> bool:
+        """A status refresh is running (the name tests and ``poll`` know)."""
+        return self.reload.running
 
     @property
     def busy(self) -> str | None:
@@ -319,8 +324,7 @@ class RepoHub:
         calls within the delay coalesce, a refresh running meanwhile is followed by one more."""
         if state.closed or not self.enabled():
             return
-        if state._inflight:
-            state._again = True
+        if not state.reload.request():
             return
         d = self.debounce() if delay is None else delay
         if state._timer is not None:
@@ -340,7 +344,7 @@ class RepoHub:
         state._timer = None
         if state.closed or not self.enabled() or self.closed:
             return
-        state._inflight = True
+        state.reload.start()
         repo = state.repo
 
         root = state.root
@@ -365,7 +369,7 @@ class RepoHub:
             from untitled3000.core import startup_trace as trace
 
             trace.mark("git_first_status")
-            state._inflight = False
+            state.reload.end()
             state.last_refresh = time.monotonic()
             status, merge, marks = result
             if status != state.status or merge != state.merge:
@@ -374,16 +378,14 @@ class RepoHub:
                 state.status, state.merge = status, merge
                 state.version += 1
                 self._notify(state)
-            if state._again:
-                state._again = False
+            if state.reload.take_again():
                 self.refresh(state)
 
         def failed(exc: BaseException) -> None:
-            state._inflight = False
+            state.reload.end()
             state.last_refresh = time.monotonic()
             self._handle_error(exc, quiet=True)
-            if state._again:
-                state._again = False
+            if state.reload.take_again():
                 self.refresh(state)
 
         run_async(self.app.runtime, self.app.dispatcher, work(), on_done=done, on_error=failed)
@@ -466,14 +468,9 @@ class RepoHub:
         if not self.enabled():
             coro.close()
             return None
-        finished = False
         entry: list[RunningOp] = []
 
         def finish() -> None:
-            nonlocal finished
-            if finished:
-                return
-            finished = True
             if entry and entry[0] in state.ops:
                 state.ops.remove(entry[0])
                 if not state.ops:
@@ -483,18 +480,16 @@ class RepoHub:
             if label:
                 self._notify(state)
 
-        def done(result: T) -> None:
-            finish()
-            if on_done is not None:
-                on_done(result)
-
-        def failed(exc: BaseException) -> None:
-            finish()
-            (on_error or self.report)(exc)
-
-        fut = run_async(self.app.runtime, self.app.dispatcher, coro, on_done=done, on_error=failed)
+        fut, finish_once = run_operation(
+            self.app.runtime,
+            self.app.dispatcher,
+            coro,
+            finish=finish,
+            on_done=on_done,
+            on_error=on_error or self.report,
+        )
         if label or cancellable:
-            entry.append(RunningOp(label, fut if cancellable else None, finish))
+            entry.append(RunningOp(label, fut if cancellable else None, finish_once))
             state.ops.append(entry[0])
             state.progress = ""
         if label:

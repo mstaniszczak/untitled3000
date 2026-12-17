@@ -475,7 +475,14 @@ when it is installed and logged in (auth status, listing PRs of the project repo
 | Module | Role |
 |---|---|
 | `ui/forge/hub.py` | `ForgeHub` = `Application.forge`: one `ForgeService` (created on first use, `log=app.git.runner.log`), one `ForgeState` per git repository (keyed like the git hub's `RepoState`) |
-| `ui/forge/bridge.py` | `ForgeBridge` = `MainFrame.forge`: follows the window's repository, status bar, review threads in the editor, every operation behind the commands and the pane |
+| `ui/forge/bridge.py` | `ForgeBridge` = `MainFrame.forge`: follows the window's repository (tick), status bar, the pane and Problems entries; the rest is in mixins over `ForgeHost`. `ThreadItem`, `PatchTab`, `ReviewDoc` are re-exported |
+| `ui/forge/host.py` | `ForgeHost`: fields, the per-view records (`ThreadItem`, `PatchTab`, `ReviewDoc`), constants, cross-part method declarations (type-check only) |
+| `ui/forge/threads.py` | `ThreadsMixin`: review threads in the editor and in diff tabs (mapping, bubbles, menus, next thread) |
+| `ui/forge/comments.py` | `CommentsMixin`: replies, resolve, edit / delete, suggestions, new comments, pending reviews (`_post_with_review` is the one "ask, start a review if wanted, post" path) |
+| `ui/forge/patches.py` | `PatchesMixin`: diff tabs of a change request (open, refresh, jump to a thread) |
+| `ui/forge/requests.py` | `RequestsMixin`: open in browser, refresh, draft, checkout, merge, create |
+
+The hub's reload (`ForgeState.reload`, a `core.hub_ops.ReloadGate`) and `run()` share their skeleton with the git hub.
 | `ui/forge/pane.py` | `ReviewPane` (AUI pane `review`, right of the minimap, layer 1; caption by provider) |
 | `ui/forge/decor.py` | Scintilla painting: bubble marker, anchors, annotations with extended styles |
 | `ui/forge/dialogs.py` | every modal question (comment box, text, submit, create, merge, confirm) + `open_url`; tests monkeypatch the module |

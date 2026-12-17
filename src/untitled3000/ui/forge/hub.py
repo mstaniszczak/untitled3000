@@ -17,6 +17,7 @@ from collections.abc import Callable, Coroutine, Sequence
 from typing import TYPE_CHECKING, Any
 
 from untitled3000.core.async_bridge import run_async
+from untitled3000.core.hub_ops import ReloadGate, run_operation
 from untitled3000.ui.forge import LazyModule
 
 if TYPE_CHECKING:
@@ -61,12 +62,15 @@ class ForgeState:
         self.branch_key: tuple[str | None, str | None] | None = None  # (head, oid) loaded for
         self.version = 0  # grows when anything above changed
         self.busy: str | None = None
-        self.loading = False
+        self.reload = ReloadGate()  # the load: one at a time, one more if asked
         self.last_load = 0.0  # time.monotonic() of the last finished load
-        self._again = False
 
     def __repr__(self) -> str:
         return f"ForgeState({self.git_state.name!r}, {self.status}, v{self.version})"
+
+    @property
+    def loading(self) -> bool:
+        return self.reload.running
 
     @property
     def kind(self) -> str | None:
@@ -230,10 +234,9 @@ class ForgeHub:
                 fs.problem = model.Problem("disabled", "Code review is turned off (forge.enabled).")
                 self._notify(fs)
             return
-        if fs.loading:
-            fs._again = True
+        if not fs.reload.request():
             return
-        fs.loading = True
+        fs.reload.start()
         if fs.status == "idle":
             fs.status = "opening"
             self._notify(fs)
@@ -267,7 +270,7 @@ class ForgeHub:
 
         def done(result: tuple[Any, ...]) -> None:
             repo, cr, threads, pending, files = result
-            fs.loading = False
+            fs.reload.end()
             fs.last_load = time.monotonic()
             fs.repo = repo
             fs.status = "ok"
@@ -297,7 +300,7 @@ class ForgeHub:
             self._again_check(fs)
 
         def failed(exc: BaseException) -> None:
-            fs.loading = False
+            fs.reload.end()
             fs.last_load = time.monotonic()
             fs.branch_key = key
             problem = model.classify_error(exc)
@@ -319,8 +322,7 @@ class ForgeHub:
         run_async(self.app.runtime, self.app.dispatcher, work(), on_done=done, on_error=failed)
 
     def _again_check(self, fs: ForgeState) -> None:
-        if fs._again:
-            fs._again = False
+        if fs.reload.take_again():
             self.load(fs)
 
     # -- operations -------------------------------------------------------------------------
@@ -352,20 +354,23 @@ class ForgeHub:
                 self.load(fs)
 
         def done(result: T) -> None:
-            finish()
             if what and self._problems is not None:
                 self._problems.operation_ok(fs.key, what, cr)
             if on_done is not None:
                 on_done(result)
 
-        def failed(exc: BaseException) -> None:
-            finish()
-            (on_error or (lambda e: self.report(fs, e, what=what, cr=cr)))(exc)
-
         if label:
             fs.busy = label
             self._notify(fs)
-        return run_async(self.app.runtime, self.app.dispatcher, coro, on_done=done, on_error=failed)
+        fut, _finish = run_operation(
+            self.app.runtime,
+            self.app.dispatcher,
+            coro,
+            finish=finish,
+            on_done=done,
+            on_error=on_error or (lambda e: self.report(fs, e, what=what, cr=cr)),
+        )
+        return fut
 
     def report(
         self,

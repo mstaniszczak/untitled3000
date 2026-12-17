@@ -28,6 +28,11 @@ class ControlMixin(BridgeHost):
     """Execution control of the debugger bridge."""
 
     # == execution control ===================================================================
+    def control(self, what: str, fut_fn: Callable[[DebugManager], Any]) -> None:
+        """Send one request to the running session (``what`` names it in an error message);
+        public for the Docker debug controller (a restart ends the session this way)."""
+        self._control(what, fut_fn)
+
     def _control(self, what: str, fut_fn: Callable[[DebugManager], Any]) -> None:
         m = self._manager
         if m is None or not self.alive:

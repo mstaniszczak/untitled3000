@@ -39,7 +39,7 @@
     ],
     "commands": [
       {"id": "hook_pack.switch_header_source", "title": "Hooky: Switch Header / Source",
-       "kind": "text"}
+       "kind": "text", "aliases": ["lsp.hooky_switch_header_source"]}
     ]
   }
 }

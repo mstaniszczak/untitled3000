@@ -677,6 +677,24 @@ def _formatter(where: str, obj: dict[str, Any], c: _Ctx) -> FormatterContributio
     )  # fmt: skip
 
 
+def parse_formatter_setting(
+    name: str, obj: Any, problems: list[str], warnings: list[str]
+) -> FormatterContribution | None:
+    """One ``format.formatters.<name>`` entry of the settings (the fields of a pack's
+    formatter except ``install_hint`` / ``trusted_only``: those come from the pack). An entry
+    without ``command`` and ``languages`` (a user's partial override of a disabled pack's
+    formatter) is None without a problem."""
+    where = f"format.formatters.{name}: "
+    if not isinstance(obj, dict):
+        problems.append(f"{where}must be an object, not {_q(obj)}")
+        return None
+    if "command" not in obj and "languages" not in obj:
+        return None
+    c = _Ctx(problems, warnings, private_env=False)
+    rest = {k: v for k, v in obj.items() if k not in ("install_hint", "trusted_only", "name")}
+    return _formatter(where, {"name": name, **rest}, c)
+
+
 # == the pack ==================================================================================
 def has_pack_keys(contrib: Mapping[str, Any]) -> bool:
     return any(k in contrib for k in CONTRIB_KEYS)

@@ -174,6 +174,13 @@ Defaults from `src/untitled3000/data/default_settings.jsonc`. Put overrides in y
 | `lsp.clangd.fallback_flags` | `[]` | *C / C++ (clangd) --- (per project: "settings" in .untitled/project.json).* compiler flags for files that are not in compile_commands.json (e.g. ["-std=c++20", "-Iinclude"]) |
 | `lsp.clangd.args` | `[]` | *C / C++ (clangd) --- (per project: "settings" in .untitled/project.json).* more clangd command-line arguments (e.g. ["--log=verbose", "-j=4"]) |
 
+## `format`
+
+| Key | Default | Description |
+|---|---|---|
+| `format.on_save` | `true` | *external formatters --- (Format: Format File, and formatting on save; language packs add theirs; see docs/user/plugins.md).* run the formatters marked "on_save" when a file of their language is saved (also per syntax: "syntax": {"toy": {"format": {"on_save": false}}}); false = never on save, Format: Format File still works |
+| `format.formatters` | `{}` | *external formatters --- (Format: Format File, and formatting on save; language packs add theirs; see docs/user/plugins.md).* your own formatters by name, merged field by field with the language packs' (e.g. {"prettier": {"command": ["prettier", "--stdin-filepath", "${file}"], "languages": ["css"], "on_save": true}} or {"toyfmt": {"on_save": false}}); fields: command, languages, title, mode ("stdin" / "temp_file"), exit_codes, cwd ("project" / "file"), env, on_save, order, timeout_ms, enabled |
+
 ## `git`
 
 | Key | Default | Description |
@@ -413,6 +420,7 @@ Defaults from `src/untitled3000/data/default_settings.jsonc`. Put overrides in y
 | `plugins.save_budget_ms` | `10000` | *save participants --- (plugins that change a file just before it is saved, e.g. a formatter; see docs/user/plugins.md).* all save participants of one save together, in milliseconds; the ones that don't get a turn in time are skipped — the file is always saved |
 | `plugins.save_close_budget_ms` | `5000` | *save participants --- (plugins that change a file just before it is saved, e.g. a formatter; see docs/user/plugins.md).* the same for saves that must finish before the editor goes on (closing a tab or the window, Save before a rename or a debug session): the editor waits at most this long, painting but not taking input |
 | `plugins.save_order` | `[]` | *save participants --- (plugins that change a file just before it is saved, e.g. a formatter; see docs/user/plugins.md).* plugin names whose save participants run first, in this order (e.g. ["isort_format", "black_format"]); the others follow in the order the plugins ask for |
+| `plugins.pack_order` | `[]` | *language packs --- (plugins that add languages, lexers, language servers, debuggers and formatters; see docs/user/plugins.md).* when two language packs claim the same language, lexer, server, debugger type or formatter, the one listed here first wins (e.g. ["php_pack"]); the others follow by plugin name |
 | `plugins.web_dev_tools` | `false` | *web views --- (plugins' own HTML pages in panes and dialogs; see docs/dev/plugins.md).* for plugin authors: plugin pages get the web view's right-click menu with "Inspect" (developer tools: console, network, elements); applies to pages created after the change |
 | `plugins.text_changed_delay_ms` | `300` | *editor events --- (plugins that follow typing; see docs/dev/plugins.md).* plugins hear "text_changed" this many milliseconds after the last edit of a tab (one event per pause in typing, not one per key); only while some plugin listens |
 

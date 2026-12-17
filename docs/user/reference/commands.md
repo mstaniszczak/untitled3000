@@ -265,6 +265,12 @@ Every feature is a named command. Run it from the command palette (**Ctrl+Shift+
 | `forge.toggle_resolved_threads` | Code Review: Show Resolved Threads |  |  | window | Show/hide resolved review threads in the editor (one line each) in this window; the default is `forge.show_resolved_threads`. |
 | `forge.unapprove` | Code Review: Revoke Approval (GitLab) |  |  | window | Take back your approval of the selected / current branch's GitLab merge request (GitHub has no un-approve). |
 
+## `format.*`
+
+| Command id | Title (palette) | Default keys | Args | Kind | Description |
+|---|---|---|---|---|---|
+| `format.format_file` | Format: Format File |  | `formatter`: str = `''` | text | Format the file with an external formatter of its language (`format.formatters`, language packs): one runs at once, several offer a list (argument `formatter`: a name). The language server's formatting is **LSP: Format Document**. |
+
 ## `git.*`
 
 | Command id | Title (palette) | Default keys | Args | Kind | Description |

@@ -46,7 +46,10 @@ def _apply(view: api.View, transform: Callable[[list[str]], list[str]]) -> None:
             edits.append((region.begin, region.end, text))
         done.append((region.begin, len(old), len(text)))
     if len(sels) == 1 and sels[0][3]:
-        view.apply_edits(edits)  # one caret: it follows the edit
+        # one caret: the whole file is the block; like the old replace, the caret goes to the
+        # block's start when the text changed and stays where it was when it did not
+        if edits:
+            view.apply_edits(edits, selections=[(edits[0][0], edits[0][0])])
         return
     # keep the processed lines selected; earlier blocks shift the later ones
     shift = 0

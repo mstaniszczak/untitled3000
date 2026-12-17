@@ -76,10 +76,17 @@ def test_one_caret_sorts_the_whole_file_in_one_call() -> None:
     assert v.calls == 1
 
 
-def test_a_caret_inside_the_replaced_block_ends_after_the_replacement() -> None:
-    # the whole file is one replaced range, so the caret goes to its end (helper rule)
+def test_one_caret_goes_to_the_start_of_the_file_as_before() -> None:
+    # the old ``view.replace`` of the whole file left Scintilla's caret at the start
     v = run("c\nb\na", [(2, 2)], sort_lines)
-    assert v.sels == [(5, 5)]
+    assert v.sels == [(0, 0)]
+
+
+def test_one_caret_stays_when_nothing_changes() -> None:
+    v = run("a\nb\nc", [(2, 2)], sort_lines)
+    assert v.text == "a\nb\nc"
+    assert v.sels == [(2, 2)]
+    assert v.calls == 0
 
 
 def test_a_selection_keeps_its_processed_lines_selected() -> None:

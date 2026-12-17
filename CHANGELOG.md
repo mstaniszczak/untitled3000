@@ -9,6 +9,9 @@ minor versions may still change settings, commands and the plugin API.
 ## [Unreleased]
 
 ### Added
+- **Theme keys `info_background` / `info_foreground`** for informational bars (the language pack
+  offer uses them; themes without them fall back to a blue default; the colour-scheme importer
+  writes them).
 - **Language packs are offered.** Opening a file no installed language handles, when a pack
   of the editor's built-in list does (`data/pack_catalogue.json`, `cpp` for now), shows a
   bar above the file: Install (confirms, then installs like *Plugins: Install from URL*) /

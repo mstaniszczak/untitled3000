@@ -108,8 +108,8 @@ class PackOfferBar(wx.Panel):
             fn()
 
     def apply_theme(self, theme: Theme) -> None:
-        self.SetBackgroundColour(colour(theme.color("conflict_background", "#5a3d12")))
-        self.label.SetForegroundColour(colour(theme.color("conflict_foreground", "#ffffff")))
+        self.SetBackgroundColour(colour(theme.color("info_background", "#1f3a5f")))
+        self.label.SetForegroundColour(colour(theme.color("info_foreground", "#ffffff")))
 
 
 class EditorPage(wx.Panel):

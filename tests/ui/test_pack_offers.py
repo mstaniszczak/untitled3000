@@ -149,12 +149,13 @@ def test_install_refused_in_the_confirmation(fx: Fx, monkeypatch: pytest.MonkeyP
     assert fx.installs == []
 
 
-def test_never_is_remembered_and_saved_then_reset(fx: Fx, tmp_path: Path) -> None:
+def test_never_is_remembered_without_saving_then_reset(fx: Fx, tmp_path: Path) -> None:
     v, page = fx.view("x.toy")
     fx.offers.consider(v)
     page.actions["Never for .toy"]()
     assert fx.offers.ignored() == ["ext:toy"]
-    assert GlobalState.load(tmp_path / "state.json").misc["pack_offer_ignored"] == ["ext:toy"]
+    assert not (tmp_path / "state.json").exists()  # written when a window closes
+    assert page.frame.messages == []
     fx.offers.offered.clear()  # a new session
     v2, page2 = fx.view("z.toy")
     fx.offers.consider(v2)
@@ -162,6 +163,23 @@ def test_never_is_remembered_and_saved_then_reset(fx: Fx, tmp_path: Path) -> Non
     assert fx.offers.reset() == 1
     fx.offers.consider(v2)
     assert page2.shown is not None
+
+
+def test_never_of_a_second_instance_says_it_is_for_this_session(fx: Fx) -> None:
+    fx.host.app.separate_instance = True
+    v, page = fx.view("x.toy")
+    fx.offers.consider(v)
+    page.actions["Never for .toy"]()
+    assert "this session only" in page.frame.messages[0]
+
+
+def test_a_background_tab_does_not_use_up_the_offer(fx: Fx) -> None:
+    bg, bg_page = fx.view("a.toy", visible=False)
+    fx.offers.consider(bg)
+    assert bg_page.shown is not None and fx.offers.offered == set()
+    v, page = fx.view("b.toy")
+    fx.offers.consider(v)
+    assert page.shown is not None and fx.offers.offered == {"ext:toy"}
 
 
 def test_a_pack_matched_by_shebang_only() -> None:
@@ -198,15 +216,6 @@ def test_a_pack_matched_by_shebang_only() -> None:
     other = Page()
     offers.consider(SimpleNamespace(buffer=buf, page=other), "#!/bin/sh")  # type: ignore[arg-type]
     assert other.shown is None
-
-
-def test_a_background_tab_does_not_use_up_the_offer(fx: Fx) -> None:
-    bg, bg_page = fx.view("a.toy", visible=False)
-    fx.offers.consider(bg)
-    assert bg_page.shown is not None and fx.offers.offered == set()
-    v, page = fx.view("b.toy")
-    fx.offers.consider(v)
-    assert page.shown is not None and fx.offers.offered == {"ext:toy"}
 
 
 def test_find_for_offers_even_with_a_syntax_and_after_never(fx: Fx) -> None:

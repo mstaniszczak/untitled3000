@@ -190,7 +190,7 @@ def reset_pack_offers(ctx: CommandContext) -> None:
     """Forget the extensions you answered "Never" to in the bar that offers a language pack
     for a file no installed language handles (and the offers made in this session), so they
     are offered again."""
-    n = _host(ctx).pack_offers.reset()
+    n = _host(ctx).pack_offers.reset(ctx.window)
     ctx.window.set_status_message(
         f"Pack offers reset ({n} ignored)" if n else "No ignored pack offers"
     )

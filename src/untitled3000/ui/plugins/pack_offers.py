@@ -131,7 +131,7 @@ class PackOffers:
             ("Not now", lambda: None),
         ]
         if not forced:
-            actions.append((f"Never for {offer.label}", lambda: self.never(offer)))
+            actions.append((f"Never for {offer.label}", lambda: self.never(frame, offer)))
         self._show_bar(
             page,
             f"{pack.display_name} support is available as a plugin: {pack.description}",
@@ -150,28 +150,30 @@ class PackOffers:
 
         page.show_pack_offer(text, [(label, closing(fn)) for label, fn in actions])
 
-    def never(self, offer: PackOffer) -> None:
-        """Remember "Never" for the offer's target (the app state, saved at once)."""
+    def never(self, frame: MainFrame, offer: PackOffer) -> None:
+        """Remember "Never" for the offer's target. It goes into the app state, which is
+        written when a window closes (never from this click); a second editor instance does
+        not own that state, so there it holds for this session only — the status bar says so."""
         app = self.host.app
         app.state.misc[pack_offer.STATE_KEY] = pack_offer.add_ignored(self.ignored(), offer.target)
-        if not getattr(app, "separate_instance", False):
-            try:
-                app.state.save(app.paths.state_file)
-            except OSError as e:
-                log.warning("could not save global state: %s", e)
+        self._session_note(frame)
 
-    def reset(self) -> int:
+    def reset(self, frame: MainFrame | None = None) -> int:
         """Forget every "Never" and the offers of this session; returns how many "Never"s."""
         app = self.host.app
         n = len(self.ignored())
         app.state.misc.pop(pack_offer.STATE_KEY, None)
         self.offered.clear()
-        if not getattr(app, "separate_instance", False):
-            try:
-                app.state.save(app.paths.state_file)
-            except OSError as e:
-                log.warning("could not save global state: %s", e)
+        if frame is not None:
+            self._session_note(frame)
         return n
+
+    def _session_note(self, frame: MainFrame) -> None:
+        if getattr(self.host.app, "separate_instance", False):
+            frame.set_status_message(
+                "This answer holds for this session only (another editor window keeps the "
+                "saved settings)"
+            )
 
     @staticmethod
     def _first_line(view: EditorView) -> str:

@@ -52,6 +52,8 @@ _TOP_KEYS = {
     "activation",
     "contributes",
     "requires",
+    "requires_packs",
+    "recommends_packs",
     "env",
     "web",
     "backends",
@@ -201,6 +203,9 @@ class Manifest:
     tree_views: tuple[TreeViewContribution, ...] = ()  # declared tree views (API 1.3.0)
     menus: tuple[ContextMenuEntry, ...] = ()  # context menu entries (API 1.3.0)
     requires: tuple[str, ...] = ()  # PEP 508 requirements (core/plugin_env.py)
+    # language packs this one needs / suggests (plugin names; API 1.8.0, language-packs.md)
+    requires_packs: tuple[str, ...] = ()
+    recommends_packs: tuple[str, ...] = ()
     env: EnvKind = "plugin"  # where they come from: a private venv, or the project's
     web_wasm: bool = False  # "web": {"wasm": true} — its pages may compile WebAssembly
     backends: tuple[BackendContribution, ...] = ()  # out-of-process backends (API 1.2.0)
@@ -375,6 +380,11 @@ def parse_manifest(obj: Any, *, source: str = MANIFEST_FILE, builtin: bool = Fal
             problems.append(f"tree_views: {_q(t.id)} is the id of a pane too (one id each)")
     menus = _context_menus(contrib.get("menus", {}), problems, warnings)
     requires = _requires(obj.get("requires", []), problems)
+    requires_packs = _pack_names(obj, "requires_packs", name, problems)
+    recommends_packs = _pack_names(obj, "recommends_packs", name, problems)
+    both = set(requires_packs) & set(recommends_packs)
+    if both:
+        warnings.append(f"{_q(sorted(both)[0])} is in requires_packs and recommends_packs")
     env = obj.get("env", "plugin")
     if env not in ENV_KINDS:
         problems.append(f'"env": {_q(env)} must be "plugin" or "project"')
@@ -453,6 +463,8 @@ def parse_manifest(obj: Any, *, source: str = MANIFEST_FILE, builtin: bool = Fal
         tree_views=tuple(tree_views),
         menus=tuple(menus),
         requires=tuple(requires),
+        requires_packs=tuple(requires_packs),
+        recommends_packs=tuple(x for x in recommends_packs if x not in both),
         env=env,
         web_wasm=web_wasm,
         backends=tuple(backends),
@@ -642,6 +654,28 @@ def _context_menus(raw: Any, problems: list[str], warnings: list[str]) -> list[C
             when = _when(e, where, problems)
             if command:
                 out.append(ContextMenuEntry(location, command, caption, args, when, group))
+    return out
+
+
+def _pack_names(
+    obj: Mapping[str, Any], key: str, own: str | None, problems: list[str]
+) -> list[str]:
+    """``requires_packs`` / ``recommends_packs``: plugin names, each once, not its own."""
+    raw = obj.get(key, [])
+    if not isinstance(raw, list):
+        problems.append(f'"{key}" must be a list of plugin names, not {_q(raw)}')
+        return []
+    out: list[str] = []
+    for i, item in enumerate(raw):
+        where = f"{key}[{i}]: "
+        if not isinstance(item, str) or not NAME_RE.match(item):
+            problems.append(f"{where}{_q(item)} is not a plugin name")
+        elif item == own:
+            problems.append(f"{where}a plugin cannot need itself")
+        elif item in out:
+            problems.append(f"{where}{_q(item)} is listed twice")
+        else:
+            out.append(item)
     return out
 
 

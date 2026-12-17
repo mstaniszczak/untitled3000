@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "packs": [
+    {
+      "name": "cpp",
+      "display_name": "C / C++",
+      "description": "C and C++: highlighting, clangd, debugging and clang-format.",
+      "url": "https://github.com/mstaniszczak/untitled3000-plugins#cpp",
+      "languages": ["cpp"],
+      "extensions": ["c", "cc", "cpp", "cxx", "h", "hh", "hpp", "hxx", "ino"],
+      "filenames": [],
+      "shebangs": []
+    }
+  ]
+}

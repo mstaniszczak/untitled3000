@@ -44,9 +44,9 @@ def sort_lines(ctx: CommandContext, reverse: bool = False) -> None:
   `GetTextRaw()` (bytes) when computing positions, or the helpers in `core/find.py`.
 - Change selections only via `view.set_selections([(anchor, caret), …], main)` — Scintilla's
   `SetSelection` alone keeps the other selections.
-- Edits of **several ranges** (toggle comment, change case, join lines, Replace All, `View.replace_all_text`, LSP text
-  edits via `ui/lsp/edits.apply_replacements` …) go
-  through one helper, never a hand-written sorted loop: build `(start, end, replacement)`
+- Edits of **several ranges** (toggle comment, change case, join lines, Replace All,
+  `View.replace_all_text`, LSP text edits via `ui/lsp/edits.apply_replacements` …) go through
+  one helper, never a hand-written sorted loop: build `(start, end, replacement)`
   tuples (byte offsets, the replacement text is yours — line endings are never converted) and
   call `ui/editor/apply_edits.apply_edits(view, edits, selections)`. It checks the edits with
   `core/multi_edit.plan_edits` (overlap → `OverlapError`, never a silent merge), applies them

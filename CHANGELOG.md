@@ -82,8 +82,6 @@ minor versions may still change settings, commands and the plugin API.
   `diff.minimap` (default `true`, applies to open tabs at once).
 
 ### Changed
-- LSP text edits (rename, code actions, formatting from a server) that overlap are refused
-  instead of being applied garbled; their changes reach the language servers as one batch.
 - A language server's program is looked up off the editor's event loop (every server, not
   only hooked ones); requests sent while a server is being prepared wait for it.
 - **Sessions remember whether you picked a tab's syntax** (new `"syntax_chosen": true` in a

@@ -847,9 +847,10 @@ Message  id          6 hex (random, unique in the thread)
 
 Not persisted (memory, per process): **awaiting** = `(window scope, terminal id, since)` of the
 prompt the editor sent for a thread and not yet answered. It is what makes a call of the agent
-acceptable: exactly the rule of C6.6 (a reply only from the terminal the prompt went to, of
-the same window and project, within 12 hours, once per prompt: the first reply clears
-*awaiting*, the user's next message sets it again). An unsent or dropped prompt keeps no
+acceptable: the rule of C6.6 (a reply only from the terminal the prompt went to, of the same
+window and project, within 12 hours) with **up to 3 agent replies per user prompt**
+(`MAX_REPLIES`: the agent may answer, fix, then say so); the third reply clears *awaiting*,
+and the user's next message sets it again with a fresh count. An unsent or dropped prompt keeps no
 awaiting state (`on_delivered`, `_forget_question` as today); the message the user typed is
 kept only when the prompt went out. A terminal that closes clears its awaiting states
 (`drop_terminal`); the thread stays.
@@ -903,16 +904,16 @@ path must resolve inside the project, unknown fields are ignored. Nothing from a
 executed or sent anywhere except in a prompt the user sends by hand. Bounds: 300 threads per
 project (resolved first, oldest `updated` first; a 301st *open* thread is refused with a status
 message), resolved threads without a checkpoint (scope `file`) age out after 30 days.
-Question: sign the files like the checkpoints (`agent-changes`)? Proposed: no, caps + untrusted
-handling are enough, the text is never acted on.
+The files are **not signed** (decided): caps + untrusted handling are enough, the text is
+never acted on.
 
 **Migration of C6.6.** The questions are **in memory only today** (`QuestionStore`, nothing on
 disk), so there is nothing to convert on disk and no file format predates version 1. In memory
 a question becomes a thread with `origin: "ask"` (id `q…` as before, so a prompt sent by the
 previous code path is still answerable), `messages[0]` = what the reviewer typed after the
 prompt's prefill (or `(asked in the terminal)`), the hunk's changed lines as anchor and, with
-`answer_review_question`, a second message by the agent (`about` = the old `alt_*`). Differences
-the user sees: a question now **persists** with its project until resolved (no 12-hour
+`answer_review_question`, a second message by the agent (`about` = the old `alt_*`). A question
+on a non-agent diff gets scope `file`. Differences the user sees: a question now **persists** with its project until resolved (no 12-hour
 expiry of the *note*; only the ability to answer expires) and can be followed up.
 
 ### Pruning
@@ -938,7 +939,7 @@ project, WSL mapping included).
 * Result: `Reply added to thread <id>.` (+ ` The text was shortened to N characters.`).
 * Errors (`isError`, short text for the model; nothing kept): bad arguments (up to 8, input
   quoted at most 40 characters); unknown thread; thread is not awaiting a reply from this
-  terminal / window / project (also: already replied to this prompt, older than 12 hours)
+  terminal / window / project (also: already replied 3 times to this prompt, prompt older than 12 hours)
   ending in "reply in the terminal instead"; thread resolved ("the user resolved this
   thread; reply in the terminal"); thread has 100 messages.
 * `answer_review_question(question_id, answer, …)` is unchanged on the wire and in its
@@ -1013,6 +1014,10 @@ User text is as typed; agent text is as stored (cleaned). Outdated threads add a
 * Every user message of an agent thread is a prompt: *Comment* / *Reply* open the prompt box
   (above), so the user can edit what is sent; the message appears in the thread when the
   prompt went out (as "sent"), the agent's reply when the tool call arrives.
+* A comment needs a Claude Code terminal (no local-only notes in v1): without one the
+  command is disabled and its status text says why.
+* The prompt is typed as one bracketed paste (`ui/terminal/prompts.py` `paste_payload`), so
+  the multi-line prefill reaches the terminal intact (a non-GUI test checks it).
 * A thread list per diff tab (`review.show_threads`, `review.next_thread`,
   `review.previous_thread`) and the number of open threads per file in the Agent changes list
   (`FileRow.threads`, from the store's index: no I/O on the GUI thread).

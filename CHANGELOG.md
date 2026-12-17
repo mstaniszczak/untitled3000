@@ -143,7 +143,7 @@ minor versions may still change settings, commands and the plugin API.
     pack.
   - The **`cpp` syntax** (C++, extensions `c cc cpp cxx h hh hpp hxx ino`, `.c` announced
     as `c` to servers) and its lexer are the pack's: without it these files open as plain
-    text (LP4's offer names the pack). The syntax id stays `cpp`, so `"syntax": {"cpp": …}`
+    text (the pack offer above the file names the pack). The syntax id stays `cpp`, so `"syntax": {"cpp": …}`
     settings, `files.associations` to `cpp` and the importers' C / C++ mappings work with
     the pack. The Windows installer still offers the editor for those extensions.
   - **Upgrading**: opening a C / C++ file without the pack shows the pack offer above it;

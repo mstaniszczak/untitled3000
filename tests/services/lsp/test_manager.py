@@ -1274,7 +1274,7 @@ def test_wait_stopped_after_a_server_was_removed(
     recorder: Recorder,
     tmp_path: Path,
 ) -> None:
-    """A language pack being uninstalled waits for its servers (R7)."""
+    """A language pack being uninstalled waits for its servers."""
     m = make_manager(fake_spec())
     m.open(doc_uri(tmp_path), "python", "x = 1\n")
     recorder.wait(ServerStateEvent, lambda e: e.state == "running", TIMEOUT)

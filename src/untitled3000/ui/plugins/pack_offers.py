@@ -1,6 +1,6 @@
 """Offering language packs (plugin API 1.8.0): the bar above a file no installed language
 handles, the command that finds a pack for the active file, the dependencies of a pack and
-the call LP3's upgrade path uses (:meth:`PackOffers.offer_named`).
+the call the editor's own upgrade paths use (:meth:`PackOffers.offer_named`).
 
 The rules (what is offered when) are pure and live in ``core/pack_offer.py``; the list of
 known packs in ``core/pack_catalogue.py``. Installing goes through the plugin manager — the

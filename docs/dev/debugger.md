@@ -365,7 +365,7 @@ in `close()` (window closing; waits up to 6 s only when a session is live). Noth
 `services/dap` is imported at startup; the session's breakpoint data is parsed only when
 first needed (`_raw` → `ProjectDebug`).
 
-**Bridge parts (R6).** `DebugBridge` is assembled from mixins that share `BridgeHost`'s
+**Bridge parts.** `DebugBridge` is assembled from mixins that share `BridgeHost`'s
 state through `self` (a pure split of the former 2000-line `bridge.py`; names imported from
 `ui.debug.bridge` keep working). Responsibilities: views and marks (`views`), breakpoints
 (`breakpoint_ops`), session start (`launch`), execution control (`control`), manager events

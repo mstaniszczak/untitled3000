@@ -1046,7 +1046,7 @@ warning:
   when a manifest is read, registration while a plugin contributes, the `lsp.servers` /
   `format.formatters` entries of the `plugins` settings layer (with the per-pack machine
   keys), conflict notes (`PluginRecord.notes`, the Plugins log), re-detection of open tabs,
-  and `quiesce()` (R7: waiting for a pack's processes before uninstall / update,
+  and `quiesce()` (waiting for a pack's processes before uninstall / update,
   `ui/plugins/manager.py`).
 - **Language servers** — `services/lsp/servers.py` (`wire_language_id`, `handles` /
   `serves_syntax` with `extends`, `resolve_command(project_dirs=…)`), the manager reads

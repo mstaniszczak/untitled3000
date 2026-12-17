@@ -267,7 +267,7 @@ def test_find_for_says_when_nothing_is_known(fx: Fx) -> None:
     assert page.shown is None and "No language pack" in msgs[0]
 
 
-def test_offer_named_for_lp3(fx: Fx) -> None:
+def test_offer_named_for_an_upgrade_path(fx: Fx) -> None:
     v, page = fx.view("x.cpp", "cpp")
     frame = SimpleNamespace(active_view=lambda: v)
     assert fx.offers.offer_named(frame, "toy", "Toy support is a pack now")  # type: ignore[arg-type]

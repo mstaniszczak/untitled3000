@@ -364,7 +364,7 @@ class PluginManagerUI:
             self._status(f"Update of {name}: already running for {name}")
             return False
         # a language pack whose programs run from its folder: off while the folder is
-        # swapped — its servers / debug sessions / formatter runs end first (R7); the old
+        # swapped — its servers / debug sessions / formatter runs end first; the old
         # version comes back when the update does not happen
         self.host._unload(rec)
         self.host.contributions.rebuild_layers()
@@ -606,7 +606,7 @@ class PluginManagerUI:
                 on_error=failed,
             )
 
-        # a language pack's servers / debug sessions / formatter runs end first (R7)
+        # a language pack's servers / debug sessions / formatter runs end first
         self.busy.add(name)
         self.host.languages.quiesce(rec, remove)
         return True

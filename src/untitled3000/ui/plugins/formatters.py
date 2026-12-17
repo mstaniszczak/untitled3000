@@ -10,7 +10,7 @@
 
 A formatter runs on the editor's asyncio loop (``services/formatting.py``); its result comes
 back through the dispatcher. :attr:`PluginFormatters.running` counts the runs per plugin, so
-an update / uninstall can wait for them (R7).
+an update / uninstall can wait for them.
 """
 
 from __future__ import annotations

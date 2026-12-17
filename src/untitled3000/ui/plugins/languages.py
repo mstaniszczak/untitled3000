@@ -177,7 +177,7 @@ class PluginLanguages:
             tree["format"] = {"formatters": formatters}
         return tree, machine
 
-    # -- before a pack's folder changes (R7) ------------------------------------------------
+    # -- before a pack's folder changes -----------------------------------------------------
     @staticmethod
     def runs_processes(rec: PluginRecord) -> bool:
         """The plugin is a language pack that starts programs (servers, debuggers,

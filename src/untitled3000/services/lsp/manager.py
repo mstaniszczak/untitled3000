@@ -540,7 +540,7 @@ class LspManager:
     ) -> concurrent.futures.Future[bool]:
         """Any thread: True once the servers ``names`` that the last :meth:`update_specs`
         removed have ended (``shutdown``, then their process tree killed), False after
-        ``timeout`` (a language pack being uninstalled waits for its servers, R7)."""
+        ``timeout`` (a language pack being uninstalled waits for its servers)."""
 
         async def wait() -> bool:
             tasks = [t for n, t in self._stopping.items() if n in names and not t.done()]

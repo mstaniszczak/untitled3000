@@ -112,7 +112,7 @@ class DebugManager:
 
     def types_running(self) -> frozenset[str]:
         """Any thread: the configuration types of the sessions started and not yet ended
-        (a language pack being uninstalled stops its own first, R7)."""
+        (a language pack being uninstalled stops its own first)."""
         return frozenset(config.type for config, _ in list(self._launches.values()))
 
     @staticmethod

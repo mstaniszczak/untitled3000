@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import Any, cast
 
 from untitled3000.core.jsonrpc import ErrorCode, ResponseError
@@ -400,6 +400,47 @@ class Requests:
             return self._pos.ui_uri(raw) if isinstance(raw, str) and raw else None
 
         return await first(servers, ask, lambda r: not r, None)
+
+    async def custom(
+        self,
+        uri: str,
+        method: str,
+        params: Mapping[str, Any] | None,
+        *,
+        server: str | None,
+        owned: Collection[str],
+        pos: T.Position | None,
+        timeout: float | None,
+    ) -> tuple[str, Any, str]:
+        """A plugin's request (``ctx.lsp.request``, API 1.8.0): ``(server, raw result,
+        position encoding)``. ``server`` None = the first of ``owned`` serving ``uri``.
+        Raises :class:`LookupError` (no such server / file), ``ResponseError``,
+        ``TimeoutError``."""
+        doc = self._doc(uri)
+        if doc is None:
+            raise LookupError("the file is not open in a language server")
+        await self._settle(self._servers_for(doc.language_id, doc.uri))
+        candidates = self._servers_for(doc.language_id, doc.uri)
+        if server is not None:
+            srv = next((s for s in candidates if s.name == server), None)
+            if srv is None:
+                raise LookupError(f"the language server {server} does not serve this file")
+        else:
+            srv = next((s for s in candidates if s.name in owned), None)
+            if srv is None:
+                raise LookupError("no language server of this plugin serves this file")
+        if method in srv.spec.disabled_features:
+            raise LookupError(f"{method} is disabled for {srv.name} (disabled_features)")
+        c = srv.client
+        if c is None or not await self._wait_ready(c) or srv.client is not c:
+            raise LookupError(f"the language server {srv.name} is not running")
+        self._flush_for(doc)
+        out: dict[str, Any] = dict(params or {})
+        out.setdefault("textDocument", {"uri": uri})
+        if pos is not None:
+            out["position"] = self._pos.from_utf8(c).pos(uri, pos)
+        raw = await c.request(method, out, timeout=timeout or self._timeout)
+        return srv.name, raw, c.encoding
 
 
 def _hover_empty(h: T.Hover) -> bool:

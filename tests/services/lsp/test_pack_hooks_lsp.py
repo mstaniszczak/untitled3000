@@ -170,3 +170,53 @@ def test_search_dirs_come_last_and_not_from_an_untrusted_project(tmp_path: Path)
         extra_dirs=[str(outside.parent)], search_path=none,
     )  # fmt: skip
     assert hit is not None and Path(hit).parent == outside.parent
+
+
+def test_a_plugins_request_reaches_its_server(hook_pack: None, tmp_path: Path) -> None:
+    from untitled3000.core.jsonrpc import ResponseError
+
+    _rec, handle = _run(tmp_path, _spec())
+    m = handle[0]
+    uri = path_to_uri(tmp_path / "a.hky")
+    try:
+        name, result, enc = m.custom_request(
+            uri, "textDocument/switchSourceHeader", owned=["hook_ls"]
+        ).result(20)
+        assert name == "hook_ls" and enc == "utf-16"
+        assert result == path_to_uri(tmp_path / "a.hkh")
+        _, echo, _ = m.custom_request(
+            uri, "hooky/echo", {"x": 1}, server="hook_ls", position={"line": 0, "character": 1}
+        ).result(20)
+        assert echo == {"x": 1, "textDocument": {"uri": uri},
+                        "position": {"line": 0, "character": 1}}  # fmt: skip
+        with pytest.raises(ResponseError) as e:
+            m.custom_request(uri, "hooky/unknown", server="hook_ls").result(20)
+        assert e.value.code == -32601
+        with pytest.raises(LookupError, match="no language server of this plugin"):
+            m.custom_request(uri, "hooky/echo", owned=["other"]).result(20)
+        with pytest.raises(LookupError, match="not open"):
+            m.custom_request(path_to_uri(tmp_path / "b.hky"), "hooky/echo").result(20)
+        assert m.running_servers("hooky", uri) == ["hook_ls"]
+    finally:
+        _stop(handle)
+
+
+@pytest.mark.parametrize(
+    ("method", "ok"),
+    [
+        ("textDocument/switchSourceHeader", True),
+        ("rust-analyzer/expandMacro", True),
+        ("workspace/executeCommand", True),
+        ("initialize", False),
+        ("shutdown", False),
+        ("$/cancelRequest", False),
+        ("textDocument/didOpen", False),
+        ("textDocument/willSaveWaitUntil", False),
+        ("workspace/didChangeConfiguration", False),
+        ("", False),
+    ],
+)
+def test_which_methods_a_plugin_may_send(method: str, ok: bool) -> None:
+    from untitled3000.ui.plugins.wx_lsp import refused_method
+
+    assert (refused_method(method) is None) is ok

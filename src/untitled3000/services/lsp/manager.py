@@ -468,6 +468,30 @@ class LspManager:
     ) -> concurrent.futures.Future[list[T.SymbolInformation | T.WorkspaceSymbol]]:
         return self._submit(self._requests.workspace_symbols(query))
 
+    def custom_request(
+        self,
+        uri: str,
+        method: str,
+        params: Mapping[str, Any] | None = None,
+        *,
+        server: str | None = None,
+        owned: Collection[str] = (),
+        position: T.Position | None = None,
+        timeout: float | None = None,
+    ) -> concurrent.futures.Future[tuple[str, Any, str]]:
+        """A plugin's request to a server of ``uri`` (``ctx.lsp.request``, API 1.8.0):
+        ``(server name, raw result, position encoding)``; ``position`` in the UI's UTF-8
+        terms. See ``Requests.custom``."""
+        return self._submit(
+            self._requests.custom(
+                uri, method, params, server=server, owned=owned, pos=position, timeout=timeout
+            )
+        )
+
+    def running_servers(self, language_id: str, uri: str) -> list[str]:
+        """Any thread: the running servers for a file, in priority order."""
+        return [n for n, (spec, _c, _s) in self._triggers.items() if spec.handles(language_id, uri)]
+
     def switch_source_header(self, uri: str) -> concurrent.futures.Future[str | None]:
         """clangd's ``textDocument/switchSourceHeader``: the URI of the header of a source
         file (or the source of a header), ``None`` if unknown. No capability announces it, so

@@ -1723,6 +1723,14 @@ class PluginContext(abc.ABC):
         (:meth:`DebugSession.on_stopped`, :meth:`DebugSession.evaluate`). See
         :class:`Debug`; added in API 1.3.0."""
 
+    # -- API 1.8: language servers
+    @property
+    @abc.abstractmethod
+    def lsp(self) -> Lsp:
+        """Requests to the **language servers** of a view's file (:class:`Lsp`): a server's
+        own extensions (``textDocument/switchSourceHeader``) or standard requests the editor
+        has no command for. Added in API 1.8.0."""
+
     # -- API 1.3: file watching
     @abc.abstractmethod
     def watch(

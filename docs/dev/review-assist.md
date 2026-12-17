@@ -800,8 +800,16 @@ question; real `ClaudeActions` over a fake frame and terminal, no window); scena
 
 ## Agent review threads (C7, 0.10.0 — design)
 
-> **Status: design only (step 1); nothing below is implemented yet.** It replaces the in-memory
-> question store of [Ask the agent about a hunk](#ask-the-agent-about-a-hunk) with **one store**
+> **Status.** Implemented: the model (`core/review/threads.py`), the store
+> (`services/review/thread_store.py`), the tools (`thread_tool.py`; `answer_review_question`
+> also answers a thread id), the agent diff UI (`ui/diffview/threads.py`, `threads_host.py`,
+> `threads_cmds.py`; prompt: `ClaudeActions.review_thread`), the count in the Agent changes
+> list (`PaneModel.threads`), commands `review.comment_lines`, `review.show_threads`,
+> `review.copy_thread_markdown`. **Not yet:** C6.6 questions still live in the in-memory
+> `QuestionStore` (the one-store move is open), next / previous thread commands, reconciling
+> thread files with the live checkpoints at load (`ensure_loaded(live_checkpoints=)` exists but
+> the tab passes None; trimming while the editor runs is handled by `checkpoints_pruned`).
+> The design below replaces the in-memory question store of [Ask the agent about a hunk](#ask-the-agent-about-a-hunk) with **one store**
 > for questions and threads and generalises the tool `answer_review_question`.
 
 Goal: talk with Claude Code about its changes through comments on the diff, like review

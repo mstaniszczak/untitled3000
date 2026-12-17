@@ -58,20 +58,22 @@ class PluginContributions:
         for name, keys in pack_machine.items():
             machine[name] = [*machine.get(name, []), *keys]
         self.host.app.keymap.set_layer("plugins", bindings)
-        self.set_aliases(claims, machine)
-        self.host.app.settings.set_layer("plugins", LayerData(general=tree))
+        aliases = self.pick_aliases(claims, machine)
+        # machine keys first (an untrusted project's alias of one is held back before any
+        # alias applies), then the aliases and the plugins layer in one notification
         self.update_machine_keys(machine)
+        self.host.app.settings.set_aliases(aliases, layers={"plugins": LayerData(general=tree)})
         self.host.languages.after_change()
         for w in self.host.app.windows:
             if w:
                 w.rebuild_menus()
 
-    def set_aliases(
+    def pick_aliases(
         self, claims: list[tuple[str, dict[str, str]]], machine: dict[str, list[str]]
-    ) -> None:
-        """Setting aliases of the plugins (API 1.8.0) into the settings; an alias of a
-        machine setting is a machine key of the plugin too (the stricter scope wins: a
-        retired editor machine key stays one in ``MACHINE_SCOPE`` anyway)."""
+    ) -> dict[str, str]:
+        """The plugins' setting aliases in force (API 1.8.0); an alias of a machine setting
+        becomes a machine key of the plugin too (added to ``machine``: the stricter scope
+        wins; a retired editor machine key stays one in ``MACHINE_SCOPE`` anyway)."""
         settings = self.host.app.settings
         aliases, warnings = pick_aliases(claims, settings.layer("default").general)
         for plugin, text in warnings:
@@ -84,7 +86,7 @@ class PluginContributions:
             ]
             if stricter:
                 machine[plugin] = [*machine[plugin], *stricter]
-        settings.set_aliases(aliases)
+        return aliases
 
     def update_machine_keys(self, machine: dict[str, list[str]]) -> None:
         """Settings the plugins declare ``"scope": "machine"``: a plugin that is gone or

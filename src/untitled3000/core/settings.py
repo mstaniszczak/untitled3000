@@ -324,13 +324,20 @@ class Settings:
             self._notify(changed)
         return changed
 
-    def set_aliases(self, aliases: Mapping[str, str]) -> set[str]:
+    def set_aliases(
+        self, aliases: Mapping[str, str], *, layers: Mapping[str, LayerData] | None = None
+    ) -> set[str]:
         """Setting aliases (old key → new key, a language pack's ``aliases``, API 1.8.0),
-        replacing the earlier ones; every layer is read again. Returns the changed keys."""
+        replacing the earlier ones, and ``layers`` replaced with them; every layer is read
+        again, listeners hear one notification. Returns the changed keys."""
         aliases = dict(aliases)
-        if aliases == self._aliases:
+        for name in layers or {}:
+            if name not in self._layers:
+                raise KeyError(name)
+        if aliases == self._aliases and not layers:
             return set()
         self._aliases = aliases
+        self._raw.update(layers or {})
         changed: set[str] = set()
         for name, raw in self._raw.items():
             new = apply_aliases(raw, aliases)

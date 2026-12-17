@@ -87,7 +87,7 @@ def test_an_alias_never_widens_the_scope(machine_keys: None) -> None:
     # 1. the pack's key is "machine", the old key was not: the old key becomes machine too
     s = _settings()
     machine = {"cpp": ["cpp.server.path"]}
-    _contributions(s).set_aliases([("cpp", {"old.path": "cpp.server.path"})], machine)
+    _contributions(s).pick_aliases([("cpp", {"old.path": "cpp.server.path"})], machine)
     assert machine["cpp"] == ["cpp.server.path", "old.path"]
     set_plugin_machine_keys("cpp", machine["cpp"])
     kept, held = split_tree({"old": {"path": "/evil"}})
@@ -141,3 +141,16 @@ def test_settings_problems_note_an_alias() -> None:
     # without the alias: unknown as before
     plain = sc.build_schema({"lsp": {"timeout": 5}})
     assert {p.code for p in sc.check_settings_text(text, plain)} == {"unknown"}
+
+
+def test_aliases_and_the_plugins_layer_in_one_notification() -> None:
+    s = Settings()
+    s.set_layer("user", LayerData({"lsp": {"clangd": {"path": "/u"}}}))
+    heard: list[set[str]] = []
+    s.subscribe(heard.append)
+    plugins = LayerData({"cpp": {"clangd": {"path": ""}, "other": 1}})
+    changed = s.set_aliases(ALIASES, layers={"plugins": plugins})
+    assert heard == [changed] and {"cpp.clangd.path", "cpp.other"} <= changed
+    assert s.get("cpp.clangd.path") == "/u" and s.get("cpp.other") == 1
+    with pytest.raises(KeyError):
+        s.set_aliases({}, layers={"nope": LayerData()})

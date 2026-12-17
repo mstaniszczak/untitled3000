@@ -19,6 +19,7 @@ from tests.services.claude_bridge.test_bridge_server import Host, env, local_tar
 
 from untitled3000.core.claude_hooks import MCP_PATH
 from untitled3000.core.paths import path_key
+from untitled3000.core.review import threads as T
 from untitled3000.core.review.ask import Question
 from untitled3000.services.claude_bridge import hook_server as HS
 from untitled3000.services.claude_bridge import mcp_http
@@ -26,6 +27,7 @@ from untitled3000.services.claude_bridge.placement import DefaultPlacer
 from untitled3000.services.claude_bridge.server import Bridge
 from untitled3000.services.review.guides import GuideStore, StoredGuide
 from untitled3000.services.review.questions import QuestionStore
+from untitled3000.services.review.thread_store import ThreadStore
 
 __all__ = ["env"]  # the fixture
 
@@ -35,12 +37,16 @@ class GuideHost(Host):
         super().__init__()
         self.received: list[StoredGuide] = []
         self.answered: list[Question] = []
+        self.replied: list[Any] = []
 
     def guide_received(self, bridge: Bridge, stored: StoredGuide) -> None:
         self.received.append(stored)
 
     def question_answered(self, bridge: Bridge, question: Question) -> None:
         self.answered.append(question)
+
+    def thread_replied(self, bridge: Bridge, thread: Any) -> None:
+        self.replied.append(thread)
 
 
 class Setup:
@@ -50,6 +56,7 @@ class Setup:
         self.on = True
         self.store = GuideStore()
         self.questions = QuestionStore()
+        self.threads = ThreadStore(None, tmp_path / "threads")
         target = local_target(tmp_path)
         self.root = target.project_root
         (self.root / "src").mkdir()
@@ -63,6 +70,7 @@ class Setup:
             guides=self.store,
             guide_enabled=lambda: self.on,
             questions=self.questions,
+            threads=self.threads,
         )
         placement = DefaultPlacer(home=tmp_path / "home", environ={}).place_now(target)
         assert placement is not None
@@ -159,7 +167,11 @@ def test_the_handshake_of_claude_code_in_its_order(mcp: Setup) -> None:
     assert status == 405 and "POST" in headers["allow"]
     # 5. tools/list, 6. tools/call
     tools = mcp.rpc("tools/list", headers=sid, id=2)["result"]["tools"]
-    assert [t["name"] for t in tools] == ["submit_review_guide", "answer_review_question"]
+    assert [t["name"] for t in tools] == [
+        "submit_review_guide",
+        "answer_review_question",
+        "reply_review_thread",
+    ]
     assert "end of a turn that changed files" in tools[0]["description"]
     assert tools[0]["inputSchema"]["type"] == "object"
     assert "question id" in tools[1]["description"]
@@ -479,3 +491,73 @@ def test_the_ask_tool_follows_the_setting_and_the_token(mcp: Setup) -> None:
     mcp.on = False
     assert mcp.send(body=msg)[0] == 404
     assert mcp.questions.questions()[0].answer is None
+
+
+# -- review threads -----------------------------------------------------------------------------
+def a_thread(mcp: Setup, terminal: str = "t1", tid: str = "tabc00001") -> T.Thread:
+    th = T.make_thread(
+        tid, "comment", "src/app.py", T.Scope("file"), "new", 5, ["l5"],
+        T.Message("m00001", "user", 1_700_000_000, "why?"),
+    )  # fmt: skip
+    mcp.threads.create(mcp.root, th)
+    mcp.threads.arm(tid, terminal)
+    return th
+
+
+def reply(mcp: Setup, arguments: object, name: str = "reply_review_thread") -> dict[str, Any]:
+    return mcp.rpc("tools/call", {"name": name, "arguments": arguments}, id=7)["result"]
+
+
+def test_a_reply_reaches_the_thread_and_the_host(mcp: Setup) -> None:
+    th = a_thread(mcp)
+    r = reply(
+        mcp, {"thread_id": th.id, "text": "Because it retries.", "path": "src/app.py", "start": 7}
+    )
+    assert r["isError"] is False
+    assert r["content"] == [{"type": "text", "text": f"Reply added to thread {th.id}."}]
+    assert wait(lambda: len(mcp.host.replied) == 1)
+    got = mcp.threads.get(th.id)
+    assert got is not None and got.messages[-1].author == "agent"
+    assert got.messages[-1].about == ("src/app.py", 7, 7)
+    assert mcp.host.replied[0].id == th.id
+
+
+def test_three_replies_then_a_readable_refusal(mcp: Setup) -> None:
+    th = a_thread(mcp)
+    for _ in range(3):
+        assert reply(mcp, {"thread_id": th.id, "text": "x"})["isError"] is False
+    r = reply(mcp, {"thread_id": th.id, "text": "x"})
+    assert r["isError"] is True and "reply in the terminal instead" in r["content"][0]["text"]
+
+
+def test_foreign_terminal_resolved_and_bad_arguments(mcp: Setup) -> None:
+    mcp.ep.targets.add("t2")
+    th = a_thread(mcp, terminal="t2")
+    assert reply(mcp, {"thread_id": th.id, "text": "x"})["isError"] is True  # path /mcp/t1
+    bad = reply(mcp, {"thread_id": th.id, "text": "x", "path": "../../etc/passwd", "start": 1})
+    assert bad["isError"] is True and "outside the project" in bad["content"][0]["text"]
+    assert reply(mcp, {"thread_id": "tnone0001", "text": "x"})["isError"] is True
+    assert mcp.host.replied == []
+
+
+def test_answer_review_question_also_answers_a_thread(mcp: Setup) -> None:
+    th = a_thread(mcp, tid="q5a5a5a")
+    r = reply(mcp, {"question_id": th.id, "answer": "Because."}, name="answer_review_question")
+    assert r["isError"] is False and "Reply added to thread q5a5a5a" in r["content"][0]["text"]
+    got = mcp.threads.get(th.id)
+    assert got is not None and got.messages[-1].text == "Because."
+
+
+def test_the_thread_tool_follows_the_setting_and_the_token(mcp: Setup) -> None:
+    th = a_thread(mcp)
+    msg = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "reply_review_thread", "arguments": {"thread_id": th.id, "text": "x"}},
+    }
+    assert mcp.send(body=msg, token="wrong")[0] == 401
+    mcp.on = False
+    assert mcp.send(body=msg)[0] == 404
+    got = mcp.threads.get(th.id)
+    assert got is not None and len(got.messages) == 1

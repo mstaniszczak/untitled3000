@@ -44,6 +44,7 @@ if TYPE_CHECKING:
     from untitled3000.services.review.guides import GuideStore
     from untitled3000.services.review.questions import QuestionStore
     from untitled3000.services.review.state_store import ReviewService
+    from untitled3000.services.review.thread_store import ThreadStore
     from untitled3000.ui.main_frame import MainFrame
 
 log = logging.getLogger(__name__)
@@ -196,6 +197,7 @@ class Application:
         self._review_state: ReviewService | None = None
         self._review_guides: GuideStore | None = None
         self._review_questions: QuestionStore | None = None
+        self._review_threads: ThreadStore | None = None
         #: the open project roots for the history's threads (made on the GUI thread)
         self._history_roots_snapshot: tuple[Path, ...] = ()
         self.recent_commands: list[str] = []
@@ -509,7 +511,15 @@ class Application:
                 local_state=self.local_state,
                 git_runner=git_runner,
             )
+            svc.on_pruned = self._checkpoints_pruned
         return svc
+
+    def _checkpoints_pruned(self, root: str, ids: set[str]) -> None:
+        """Checkpoints were dropped (writer thread): open review threads of them are detached,
+        resolved ones deleted. Threads not loaded yet are reconciled when they load."""
+        store = self._review_threads
+        if store is not None:
+            store.checkpoints_pruned(root, ids)
 
     @property
     def agent_changes_if_used(self) -> AgentChanges | None:
@@ -537,6 +547,20 @@ class Application:
             from untitled3000.services.review.questions import QuestionStore
 
             store = self._review_questions = QuestionStore()
+        return store
+
+    @property
+    def review_threads(self) -> ThreadStore:
+        """The agent review threads (``docs/dev/review-assist.md``): kept per project in
+        ``.untitled/local/review-threads/`` (or the data folder); made on first use. Dropped
+        checkpoints of the agent changes store prune it."""
+        store = self._review_threads
+        if store is None:
+            from untitled3000.services.review.thread_store import ThreadStore
+
+            store = self._review_threads = ThreadStore(
+                self.local_state, self.paths.data_dir / "review-threads"
+            )
         return store
 
     @property

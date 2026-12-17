@@ -376,6 +376,14 @@ def ask_in_active_window(app: Any, facts: Any, hunk: Any) -> None:
         ask.ask_hunk(frame, facts, hunk, diffview.active_tab(frame))
 
 
+def threads_changed(app: Any) -> None:
+    """A review thread was created, replied to or resolved (GUI thread): the open agent diff
+    tabs and the Agent changes list show them again (``ThreadStore.notify``)."""
+    store = getattr(app, "_review_threads", None)
+    if store is not None:
+        store.notify()
+
+
 def ask_changed(app: Any) -> None:
     """A question was asked or answered (GUI thread): the open diff tabs run the ask provider
     again. Does nothing before the first diff tab."""

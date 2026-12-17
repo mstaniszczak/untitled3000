@@ -368,6 +368,30 @@ def prompt_text(
     return f"{head}{mid}\nMy message: "
 
 
+@dataclass(frozen=True, slots=True)
+class ThreadPrompt:
+    """What the prompt box of a thread is about (``new``: the thread does not exist yet; it is
+    created when the prompt went out)."""
+
+    thread_id: str
+    rel: str
+    side: str
+    start: int
+    end: int
+    messages: tuple[Message, ...] = ()
+    where: str = ""
+    new: bool = True
+
+    @property
+    def span(self) -> str:
+        return str(self.start) if self.start == self.end else f"{self.start}-{self.end}"
+
+    def text(self) -> str:
+        return prompt_text(
+            self.thread_id, self.rel, self.side, self.span, self.messages, self.where
+        )
+
+
 def typed_part(prompt: str) -> str:
     """What the reviewer typed after the prefill's last ``My message:``."""
     i = prompt.rfind("My message:")

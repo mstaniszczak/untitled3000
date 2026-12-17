@@ -81,6 +81,30 @@ class ThreadStore:
         self._awaiting: dict[str, Awaiting] = {}
         self._pool: ThreadPoolExecutor | None = None
         self._pending: list[Future[None]] = []
+        self._listeners: list[Callable[[], None]] = []
+
+    # -- change notices --------------------------------------------------------------------------
+    def subscribe(self, fn: Callable[[], None]) -> Callable[[], None]:
+        """Call ``fn()`` (GUI thread, by the callers of :meth:`notify`) when threads changed;
+        returns the function that unsubscribes."""
+        with self._lock:
+            self._listeners.append(fn)
+
+        def off() -> None:
+            with self._lock:
+                if fn in self._listeners:
+                    self._listeners.remove(fn)
+
+        return off
+
+    def notify(self) -> None:
+        with self._lock:
+            fns = list(self._listeners)
+        for fn in fns:
+            try:
+                fn()
+            except Exception:
+                log.exception("review threads: a listener failed")
 
     # -- places --------------------------------------------------------------------------------
     def _write_dir(self, root: str) -> Path | None:
@@ -186,6 +210,10 @@ class ThreadStore:
                     return _copy(th)
         return None
 
+    def has(self, thread_id: str) -> bool:
+        with self._lock:
+            return self._find(thread_id) is not None
+
     def threads(self, root: str | Path, path: str | None = None) -> list[T.Thread]:
         """Copies of the project's threads (``path``: of that file only), oldest first."""
         key = path_key(str(root))
@@ -273,6 +301,35 @@ class ThreadStore:
             root = self._roots.get(key, "")
         self._save(root, snap)
         return snap
+
+    def retract_last_user(self, thread_id: str) -> bool:
+        """The prompt of the newest user message never reached the agent (a waiting prompt was
+        replaced or cancelled): remove that message, and the thread when it was its only one.
+        True when something was removed."""
+        with self._lock:
+            found = self._find(thread_id)
+            self._awaiting.pop(thread_id, None)
+            if found is None:
+                return False
+            key, th = found
+            root = self._roots.get(key, "")
+            for i in range(len(th.messages) - 1, -1, -1):
+                if th.messages[i].author == "user":
+                    del th.messages[i]
+                    break
+            else:
+                return False
+            gone = not th.messages
+            if gone:
+                del self._by_root[key][thread_id]
+            else:
+                th.rev += 1
+            snap = _copy(th)
+        if gone:
+            self._delete_files(root, thread_id)
+        else:
+            self._save(root, snap)
+        return True
 
     # -- awaiting a reply ----------------------------------------------------------------------
     def arm(self, thread_id: str, terminal: str, scope: str = "") -> None:

@@ -396,9 +396,22 @@ class ClaudeBridgeService:
             guide_enabled=self.guide_wanted,
             questions=app.review_questions,
             question_scope=ask_scope(self.frame),
+            threads=app.review_threads,
         )
 
+    def thread_replied(self, bridge: Bridge, thread: Any) -> None:
+        """BridgeHost: the agent replied in a review thread (GUI thread): the open diff tabs
+        show the reply."""
+        if self._closed or not self.frame:
+            return
+        from untitled3000.ui.review_assist import threads_changed
+
+        threads_changed(self.frame.app)
+
     def _target_removed(self, target: ClaudeTarget) -> None:
+        self.frame.app.review_threads.drop_terminal(
+            target.terminal_id, target.project_root, scope=self._scope()
+        )
         if self.frame.app.review_questions.drop_terminal(
             target.terminal_id, target.project_root, scope=self._scope()
         ):

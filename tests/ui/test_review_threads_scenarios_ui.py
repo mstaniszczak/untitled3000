@@ -92,7 +92,7 @@ def test_the_older_tool_name_answers_a_thread(sc: Scenario) -> None:
 
 
 def test_without_a_claude_code_terminal_a_comment_is_refused_with_a_reason(sc: Scenario) -> None:
-    d = changed_diff(sc)
+    changed_diff(sc)
     sc.u3k.ext.get("claude_targets").remove(sc.t.id)
     assert sc.u3k.run_command("review.comment_lines") in (True, False)
     sc.wait_said("Claude Code terminal")

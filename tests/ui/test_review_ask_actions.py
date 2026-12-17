@@ -18,8 +18,10 @@ from untitled3000.core.claude_target import (
     TargetRegistry,
     make_target,
 )
+from untitled3000.core.review import threads as T
 from untitled3000.core.review.ask import HunkSpan
 from untitled3000.services.review.questions import QuestionStore
+from untitled3000.services.review.thread_store import ThreadStore
 from untitled3000.ui.bridge.actions.actions import ClaudeActions
 
 
@@ -72,6 +74,7 @@ class Rig:
         (self.root / "src").mkdir(parents=True)
         self.path = self.root / "src" / "a.py"
         self.store = QuestionStore()
+        self.threads = ThreadStore(None, tmp_path / "threads")
         self.terminal = FakeTerminal()
         self.targets = TargetRegistry()
         self.target = make_target(self.root, "t1")
@@ -85,6 +88,7 @@ class Rig:
             app=SimpleNamespace(
                 settings=SimpleNamespace(get=lambda k, d=None: values.get(k, d)),
                 review_questions=self.store,
+                review_threads=self.threads,
             ),
             ext=SimpleNamespace(
                 has=lambda n: n in services,
@@ -99,6 +103,7 @@ class Rig:
         self.actions.frame = self.frame  # type: ignore[assignment]
         self.actions.bar = FakeBar()  # type: ignore[assignment]
         self.actions._tracked = {}
+        self.actions._tracked_threads = {}
         self.actions.confirmed = set()
         self.actions._hooked_terminal = self.actions._hooked_registry = False
         self.actions.history = None  # type: ignore[assignment]
@@ -236,3 +241,48 @@ def test_another_terminals_events_do_not_touch_the_question(rig: Rig) -> None:
     rig.send(text + "why?")
     rig.terminal.emit(PromptEvent("cancelled", "t2", "x"))
     assert rig.kept() == [qid_of(text)]
+
+
+# -- review threads (ClaudeActions.review_thread) -----------------------------------------------
+def open_thread(rig: Rig, new: bool = True) -> tuple[str, list[tuple[str, str, str]]]:
+    got: list[tuple[str, str, str]] = []
+    draft = T.ThreadPrompt("t0000abcd", "src/a.py", "new", 3, 4, (), "checkpoint at 14:02", new)
+    rig.actions.review_thread(rig.path, draft, "why?", None, lambda *a: got.append(a))
+    assert rig.bar.submit is not None, rig.said
+    return rig.bar.text, got
+
+
+def test_a_thread_prompt_is_prefilled_and_delivers_the_typed_message(rig: Rig) -> None:
+    rig.terminal.results = [SendResult("sent")]
+    text, got = open_thread(rig)
+    assert text.startswith("Review thread t0000abcd about a change in src/a.py lines 3-4")
+    assert text.endswith("My message: why?")
+    assert rig.send(text) is True
+    assert got and got[0][0] == "why?" and got[0][1] == "t1"
+    assert rig.terminal.calls and "reply_review_thread" in rig.terminal.calls[0][1]
+
+
+def test_a_thread_prompt_without_a_message_is_not_sent(rig: Rig) -> None:
+    text, got = open_thread(rig)
+    assert rig.send(text.replace("why?", "")) is False
+    assert got == [] and rig.terminal.calls == []
+
+
+def test_a_thread_prompt_without_its_id_is_sent_but_not_linked(rig: Rig) -> None:
+    rig.terminal.results = [SendResult("sent")]
+    _text, got = open_thread(rig)
+    assert rig.send("My message: hello") is True
+    assert got == [] and "cannot be linked" in rig.said[-1]
+
+
+def test_a_queued_thread_prompt_that_is_dropped_takes_its_message_back(rig: Rig) -> None:
+    rig.terminal.results = [SendResult("queued", "busy")]
+    text, _got = open_thread(rig)
+    rig.send(text)
+    th = T.make_thread(
+        "t0000abcd", "comment", "src/a.py", T.Scope("file"), "new", 3, ["x", "y"],
+        T.Message("m00001", "user", 1, "why?"),
+    )  # fmt: skip
+    rig.threads.create(rig.root, th)  # what the diff tab's callback did
+    rig.terminal.emit(PromptEvent("dropped", "t1", "replaced"))
+    assert rig.threads.get("t0000abcd") is None

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from collections.abc import Callable, Coroutine
+from typing import TYPE_CHECKING, Any
 
 import wx.stc as stc
 
@@ -55,14 +56,43 @@ class CommentsMixin(ForgeHost):
         if answer is None:
             return
 
+        self._post_with_review(
+            fs,
+            cr,
+            answer,
+            pending,
+            lambda review: repo.reply(cr, thread, answer.body, review=review),
+            label="Replying…",
+            in_review="Reply added to your review",
+            alone="Reply posted",
+        )
+
+    def _post_with_review(
+        self,
+        fs: ForgeState,
+        cr: ChangeRequest,
+        answer: Any,
+        pending: PendingReview | None,
+        send: Callable[[PendingReview | None], Coroutine[Any, Any, Comment]],
+        *,
+        label: str,
+        in_review: str,
+        alone: str,
+    ) -> None:
+        """Post what the comment dialog returned: into the viewer's pending review
+        (``answer.mode == "review"``; one is started when there is none) or on its own."""
+        repo = fs.repo
+        if repo is None:
+            return
+
         async def op() -> Comment:
             review = None
             if answer.mode == "review":
                 review = pending or await repo.start_review(cr)
-            return await repo.reply(cr, thread, answer.body, review=review)
+            return await send(review)
 
-        msg = "Reply added to your review" if answer.mode == "review" else "Reply posted"
-        self.run(fs, op(), label="Replying…", done=msg, cr=cr)
+        msg = in_review if answer.mode == "review" else alone
+        self.run(fs, op(), label=label, done=msg, cr=cr)
 
     def set_resolved(
         self, fs: ForgeState, cr: ChangeRequest, thread: ReviewThread, resolved: bool
@@ -281,14 +311,16 @@ class CommentsMixin(ForgeHost):
         if answer is None:
             return
 
-        async def op() -> Comment:
-            review = None
-            if answer.mode == "review":
-                review = pending or await repo.start_review(cr)
-            return await repo.add_comment(cr, pos, answer.body, review=review)
-
-        msg = "Comment added to your review" if answer.mode == "review" else "Comment posted"
-        self.run(fs, op(), label="Commenting…", done=msg, cr=cr)
+        self._post_with_review(
+            fs,
+            cr,
+            answer,
+            pending,
+            lambda review: repo.add_comment(cr, pos, answer.body, review=review),
+            label="Commenting…",
+            in_review="Comment added to your review",
+            alone="Comment posted",
+        )
 
     def _comment_in_patch(self, view: EditorView, tab: PatchTab) -> None:
         """A new comment on the caret's row / the selected rows of a diff tab, on the rows'
@@ -382,14 +414,16 @@ class CommentsMixin(ForgeHost):
             )
             return
 
-        async def op() -> Comment:
-            review = None
-            if answer.mode == "review":
-                review = pending or await repo.start_review(cr)
-            return await repo.add_comment(cr, pos, answer.body, review=review)
-
-        msg = "Comment added to your review" if answer.mode == "review" else "Comment posted"
-        self.run(fs, op(), label="Commenting…", done=msg, cr=cr)
+        self._post_with_review(
+            fs,
+            cr,
+            answer,
+            pending,
+            lambda review: repo.add_comment(cr, pos, answer.body, review=review),
+            label="Commenting…",
+            in_review="Comment added to your review",
+            alone="Comment posted",
+        )
 
     # -- reviews ----------------------------------------------------------------------------
     def start_review(self) -> None:

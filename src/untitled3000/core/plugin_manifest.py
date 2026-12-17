@@ -263,6 +263,9 @@ class Manifest:
         activate it on their first run (an implicit ``on_command`` event)."""
         if kind == "on_command" and any(c.id == arg for c in self.commands):
             return True
+        # a language pack's hooks (API 1.8.0) need its code for files of their languages
+        if kind == "on_syntax" and self.entry_module and arg in self.pack.hook_languages():
+            return True
         return any(
             e.kind == kind and (e.kind == "on_startup" or e.arg == arg) for e in self.activation
         )
@@ -374,6 +377,12 @@ def parse_manifest(obj: Any, *, source: str = MANIFEST_FILE, builtin: bool = Fal
             "editors would load the plugin without them)"
         )
     if entry == "":
+        for i, srv in enumerate(pack.servers):
+            if srv.hooks:
+                problems.append(f'lsp_servers[{i}]: "hooks" needs the pack\'s code: add "entry"')
+        for i, dbg in enumerate(pack.debuggers):
+            if dbg.hooks:
+                problems.append(f'debuggers[{i}]: "hooks" needs the pack\'s code: add "entry"')
         for key, present in (
             ('"contributes.commands"', bool(contrib.get("commands"))),
             ('"activation"', bool(act)),

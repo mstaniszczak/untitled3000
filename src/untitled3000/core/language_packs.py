@@ -36,6 +36,12 @@ _SHEBANG_RE = re.compile(r"^[A-Za-z0-9_.+-]{1,64}$")
 _WIRE_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.+-]{0,63}$")
 _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _PLACEHOLDER_RE = re.compile(r"\$\{([^}]*)\}")
+#: ``"module:function"`` of a hook (like ``entry``)
+HOOK_RE = re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*:[A-Za-z_]\w*$")
+SERVER_HOOKS = ("start",)
+DEBUGGER_HOOKS = ("start", "templates")
+MAX_MARKERS = 32
+MAX_STARTER_BYTES = 64 * 1024  # a debugger's starter_file
 MAX_KEYWORD_SETS = 9
 MAX_TEXT = 128  # patterns, prefixes, hints' cousins: short literal texts
 
@@ -94,6 +100,7 @@ class ServerContribution:
     install_hint: str = ""
     replaces: tuple[str, ...] = ()
     trusted_only: bool = True
+    hooks: Mapping[str, str] = field(default_factory=dict)  # call point → "module:function"
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,6 +115,9 @@ class DebuggerContribution:
     inputs: tuple[Mapping[str, str], ...] = ()
     default_arguments: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     install_hint: str = ""
+    hooks: Mapping[str, str] = field(default_factory=dict)  # call point → "module:function"
+    project_markers: tuple[str, ...] = ()  # files / globs of a project that offer templates
+    starter_file: str = ""  # JSONC configurations for a new launch.json (pack-relative)
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,6 +153,19 @@ class LanguagePack:
         return not (
             self.languages or self.lexers or self.servers or self.debuggers or self.formatters
         )
+
+    @property
+    def has_hooks(self) -> bool:
+        """Some server or debugger names a Python hook (the pack needs its code)."""
+        return any(s.hooks for s in self.servers) or any(d.hooks for d in self.debuggers)
+
+    def hook_languages(self) -> tuple[str, ...]:
+        """The languages of the servers and debuggers with hooks (they activate the pack)."""
+        out: list[str] = []
+        for x in (*self.servers, *self.debuggers):
+            if x.hooks:
+                out += [lang for lang in x.languages if lang not in out]
+        return tuple(out)
 
 
 # == helpers ===================================================================================
@@ -255,6 +278,41 @@ def _env(obj: Mapping[str, Any], where: str, c: _Ctx) -> dict[str, str]:
     return dict(v)
 
 
+def _hooks(obj: Mapping[str, Any], where: str, c: _Ctx, known: tuple[str, ...]) -> dict[str, str]:
+    """``hooks``: ``{"<call point>": "module:function"}`` (unknown call points: warnings)."""
+    v = obj.get("hooks", {})
+    if not isinstance(v, dict):
+        c.bad(f'{where}"hooks" must be an object of call points to "module:function", not {_q(v)}')
+        return {}
+    out: dict[str, str] = {}
+    for k, ref in v.items():
+        if k not in known:
+            c.warnings.append(f'{where}"hooks": unknown call point {_q(k)} ignored')
+            continue
+        if not isinstance(ref, str) or not HOOK_RE.match(ref):
+            c.bad(f'{where}"hooks": {_q(k)}: {_q(ref)} must look like "module:function"')
+            continue
+        out[k] = ref
+    return out
+
+
+def _relative_file(p: str) -> str | None:
+    """A problem text for a path that is not a plain relative path (``/`` separated, no
+    ``..``, not absolute), else None."""
+    norm = p.replace("\\", "/")
+    if (
+        not p
+        or norm.startswith("/")
+        or _absolute(p)
+        or (len(p) >= 2 and p[1] == ":")
+        or ".." in norm.split("/")
+        or "${" in p
+        or len(p) > MAX_TEXT
+    ):
+        return f"must be a path relative to the folder, without .. (at most {MAX_TEXT} characters)"
+    return None
+
+
 def _list_of_objects(
     contrib: Mapping[str, Any], key: str, c: _Ctx
 ) -> list[tuple[str, dict[str, Any]]]:
@@ -352,6 +410,7 @@ def parse_tool(
 _LANGUAGE_KEYS = {
     "id", "name", "extensions", "filenames", "patterns", "shebangs", "first_line_prefixes",
     "line_comment", "block_comment", "brackets", "word_chars", "extends", "lsp_ids",
+    "diff_ignores_indentation",
 }  # fmt: skip
 
 
@@ -446,6 +505,10 @@ def _language(where: str, obj: dict[str, Any], c: _Ctx) -> SyntaxDef | None:
             f'({{"tsx": "typescriptreact"}}), not {_q(lsp_ids)}'
         )
         lsp_ids = {}
+    indent_free = obj.get("diff_ignores_indentation")
+    if indent_free is not None and not isinstance(indent_free, bool):
+        c.bad(f'{where}"diff_ignores_indentation" must be true or false, not {_q(indent_free)}')
+        indent_free = None
     if len(c.problems) != n or lid is None:
         return None
     return SyntaxDef(
@@ -462,6 +525,7 @@ def _language(where: str, obj: dict[str, Any], c: _Ctx) -> SyntaxDef | None:
         word_chars=word,
         extends=extends,
         lsp_ids=tuple(sorted(lsp_ids.items())),
+        diff_ignores_indentation=indent_free,
     )
 
 
@@ -513,7 +577,7 @@ def _lexer(where: str, obj: dict[str, Any], c: _Ctx) -> LexerContribution | None
 # == language servers ==========================================================================
 _SERVER_KEYS = {
     "name", "command", "languages", "settings", "initialization_options", "env",
-    "disabled_features", "enabled", "install_hint", "replaces", "trusted_only",
+    "disabled_features", "enabled", "install_hint", "replaces", "trusted_only", "hooks",
 }  # fmt: skip
 
 
@@ -541,18 +605,19 @@ def _server(where: str, obj: dict[str, Any], c: _Ctx) -> ServerContribution | No
         if s in PROTECTED_SERVERS else ("is this server itself" if s == name else None),
     )  # fmt: skip
     trusted_only = _bool(obj, "trusted_only", True, where, c)
+    hooks = _hooks(obj, where, c, SERVER_HOOKS)
     if len(c.problems) != n or name is None or command is None:
         return None
     return ServerContribution(
         name, command, languages, dict(settings), obj.get("initialization_options"), env,
-        disabled, enabled, hint, replaces, trusted_only,
+        disabled, enabled, hint, replaces, trusted_only, hooks,
     )  # fmt: skip
 
 
 # == debuggers =================================================================================
 _DEBUGGER_KEYS = {
     "type", "label", "command", "transport", "languages", "adapter_id", "launch_templates",
-    "inputs", "default_arguments", "install_hint",
+    "inputs", "default_arguments", "install_hint", "hooks", "project_markers", "starter_file",
 }  # fmt: skip
 
 
@@ -573,11 +638,6 @@ def _debugger(where: str, obj: dict[str, Any], c: _Ctx) -> DebuggerContribution 
         for k, argv in command.argv.items():
             if not any("${port}" in s for s in argv):
                 c.bad(f'{where}"command": {_q(k)}: a "tcp" adapter needs ${{port}} in its command')
-    if command is not None and command.project_dirs:
-        c.warnings.append(
-            f'{where}"command": "project_dirs" is not searched for debug adapters in this '
-            "editor (API 1.8.0): the program is looked up on PATH and in the editor's bundle"
-        )
     languages = _ids(obj, "languages", where, c, required=False)
     adapter_id = _text(obj, "adapter_id", where, c)
     templates: list[dict[str, Any]] = []
@@ -630,11 +690,22 @@ def _debugger(where: str, obj: dict[str, Any], c: _Ctx) -> DebuggerContribution 
         )
         defaults = {}
     hint = _hint(obj, where, c)
+    hooks = _hooks(obj, where, c, DEBUGGER_HOOKS)
+    markers = _strings(obj, "project_markers", where, c, check=_relative_file)
+    if len(markers) > MAX_MARKERS:
+        c.bad(f'{where}"project_markers": at most {MAX_MARKERS} entries')
+    starter = obj.get("starter_file", "")
+    if not isinstance(starter, str) or (starter and _relative_file(starter)):
+        c.bad(
+            f'{where}"starter_file": {_q(starter)} must be a file of the pack (a path relative '
+            "to its folder, without ..)"
+        )
+        starter = ""
     if len(c.problems) != n or dtype is None or command is None:
         return None
     return DebuggerContribution(
         dtype, label.strip(), command, transport, languages, adapter_id or dtype,
-        tuple(templates), tuple(inputs), dict(defaults), hint,
+        tuple(templates), tuple(inputs), dict(defaults), hint, hooks, markers, starter,
     )  # fmt: skip
 
 

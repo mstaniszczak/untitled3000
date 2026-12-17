@@ -152,6 +152,7 @@ A list of language definitions. A language is what the status bar shows, what
 | `block_comment` | no | `["/*", "*/"]` (two non-empty strings) |
 | `brackets` | no | pairs highlighted by `editor.match_brackets`; each pair one of `["(", ")"]`, `["[", "]"]`, `["{", "}"]`, `["<", ">"]` (what Scintilla can match). Default: the first three |
 | `word_chars` | no | extra ASCII characters that belong to a word besides letters, digits and `_` (`"$"` for PHP variables, `"-"` for CSS): double-click selection, Ctrl+D, word search. Printable, no white space, no letters or digits. Default `""` |
+| `diff_ignores_indentation` | no | `true`: leading whitespace is layout only in this language (C-like languages, JSON, CSS), so the review's cosmetic-change check may ignore re-indented lines; `false`: indentation matters (YAML, Python-like). Not given: the language it `extends` decides, else indentation matters |
 
 Defining a language does not colour it: that is a [lexer](#contributeslexers). A language
 without a lexer is shown as plain text with its name, comment tokens and settings.

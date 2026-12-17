@@ -60,6 +60,9 @@ class TabThreadsHost:
             return
         actions.review_thread(path, draft, body, self.tab, delivered)
 
+    def load(self, root: Path, done: Callable[[], None]) -> None:
+        self.app.load_review_threads(root, done)
+
     def changed(self) -> None:
         from untitled3000.ui.review_assist import threads_changed
 

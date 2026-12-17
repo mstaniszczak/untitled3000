@@ -514,6 +514,33 @@ class Application:
             svc.on_pruned = self._checkpoints_pruned
         return svc
 
+    def load_review_threads(self, root: Path | str, done: Callable[[], None] | None = None) -> None:
+        """Read ``root``'s review thread files once, off the GUI thread, reconciled with the
+        agent changes checkpoints that exist (threads of trimmed ones are detached / dropped);
+        ``done()`` on the GUI thread. Nothing is read twice (``ThreadStore.ensure_loaded``)."""
+        import asyncio
+
+        from untitled3000.core.async_bridge import run_async
+
+        store = self.review_threads
+        changes = self.agent_changes
+        project = Path(root)
+
+        async def work() -> None:
+            live: set[str] | None = None
+            try:
+                found = {cp.id for cp in await changes.checkpoints(project)}
+                live = found or None  # no checkpoint known: do not detach anything
+            except Exception:
+                log.exception("review threads: listing the checkpoints failed")
+            await asyncio.to_thread(store.ensure_loaded, project, live)
+
+        def finished(_: object) -> None:
+            if done is not None:
+                done()
+
+        run_async(self.runtime, self.dispatcher, work(), on_done=finished)
+
     def _checkpoints_pruned(self, root: str, ids: set[str]) -> None:
         """Checkpoints were dropped (writer thread): open review threads of them are detached,
         resolved ones deleted. Threads not loaded yet are reconciled when they load."""

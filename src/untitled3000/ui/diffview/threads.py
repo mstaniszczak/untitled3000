@@ -10,7 +10,6 @@ reply (``ThreadStore.arm``). Nothing here imports wx.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import time
 from collections.abc import Callable, Sequence
@@ -42,6 +41,10 @@ class ThreadsHost(Protocol):
 
     @property
     def root(self) -> Path | None: ...
+
+    def load(self, root: Path, done: Callable[[], None]) -> None:
+        """Read the project's thread files (off the GUI thread), then ``done()``."""
+        ...
 
     def unavailable(self) -> str:
         """Why a comment cannot be sent now ("" when it can)."""
@@ -126,20 +129,8 @@ class AgentThreads:
     def load(self) -> None:
         """Read the project's thread files (once, off the GUI thread), then show them."""
         root = self.host.root
-        if root is None:
-            return
-        store = self.host.store
-
-        async def read() -> None:
-            await asyncio.to_thread(store.ensure_loaded, root)
-
-        def done(_: object) -> None:
-            self.send_threads()
-
-        def failed(exc: BaseException) -> None:
-            log.warning("review threads: loading failed: %s", exc)
-
-        self.ctl.host.run(read(), done, failed)
+        if root is not None:
+            self.host.load(root, self.send_threads)
 
     def wire_threads(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         doc, loaded, rel = self.ctl.doc, self.ctl.loaded, self.rel

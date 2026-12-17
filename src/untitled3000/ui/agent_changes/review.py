@@ -73,6 +73,7 @@ class AgentReview:
         self._marks: set[str] = set()
         self._tab_files = 0  # the number in the tab's label
         self._threads_off: Callable[[], None] | None = None
+        self._threads_loading = ""
         #: the last listing was for the label only: list again when the list is shown
         self._unscanned = False
         self._retiring = False  # hiding the pane of its own is on its way
@@ -481,8 +482,12 @@ class AgentReview:
             self._tour_guide, self.tour_index = src.id, None
         self.model.tour = tour_wire(src.guide, self.tour_index) if src is not None else None
         self.model.warn_lines, self.model.warn_files = self.turn_limits()
-        store = getattr(self.app, "_review_threads", None)  # none before the first thread
         root = self.frame.project_root
+        store = getattr(self.app, "_review_threads", None)  # none before the first thread
+        if root is not None and self._threads_loading != str(root):
+            self._threads_loading = str(root)  # the first counts: read the files, then push again
+            self.app.load_review_threads(root, self.push)
+            store = getattr(self.app, "_review_threads", None)
         self.model.threads = store.open_counts(root) if store is not None and root else {}
         if store is not None and self._threads_off is None:
             self._threads_off = store.subscribe(self.push)

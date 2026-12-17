@@ -384,6 +384,28 @@ def parse_manifest(obj: Any, *, source: str = MANIFEST_FILE, builtin: bool = Fal
                     f'{key} needs an "entry" ("module:function"): without one the plugin '
                     "has no code to run"
                 )
+        # a data-only plugin (API 1.8.0): say what cannot work without code
+        if pack.empty and not (settings or keymap or menu):
+            warnings.append(
+                'no "entry" and no language contributions: the plugin does nothing '
+                '(a misspelt "entry"?)'
+            )
+        for key, present in (
+            ('"contributes.panes"', bool(panes)),
+            ('"contributes.tree_views"', bool(tree_views)),
+            ('"contributes.menus"', bool(menus)),
+            ('"web"', "web" in obj),
+            ('"permissions"', bool(permissions)),
+        ):
+            if present:
+                warnings.append(f'{key} needs code (an "entry"): ignored without one')
+        own = f"{name}." if name else None
+        for c in (*(k.command for k in keymap), *(x.command for x in menu)):
+            if own is not None and c.startswith(own):
+                warnings.append(
+                    f'{_q(c)} would be a command of this plugin, but it has no "entry" (no '
+                    "code) to provide it"
+                )
 
     if problems:
         raise ManifestError(source, problems)

@@ -291,3 +291,29 @@ def test_a_large_language_pack_manifest_is_read_quickly(tmp_path: Path) -> None:
     took = time.perf_counter() - t0
     assert len(m.pack.languages) == 300 and len(m.pack.servers) == 300
     assert took < 2.0, f"reading a 300-language pack manifest took {took:.3f} s"
+
+
+def test_a_data_only_plugin_is_told_what_cannot_work_without_code() -> None:
+    from untitled3000.core.plugin_manifest import parse_manifest
+
+    m = parse_manifest({"name": "typo", "version": "1.0.0", "entyr": "main:activate"})
+    assert any("the plugin does nothing" in w for w in m.warnings)
+    m = parse_manifest(
+        {
+            "name": "toy",
+            "version": "1.0.0",
+            "min_editor_version": "0.10.0",
+            "web": {"wasm": True},
+            "contributes": {
+                "languages": [{"id": "toy", "name": "Toy", "extensions": ["toy"]}],
+                "panes": [{"id": "p", "title": "P"}],
+                "keymap": [{"keys": ["ctrl+alt+t"], "command": "toy.run"},
+                           {"keys": ["ctrl+alt+u"], "command": "edit.undo"}],
+            },
+        }
+    )  # fmt: skip
+    text = " | ".join(m.warnings)
+    assert "does nothing" not in text
+    assert '"contributes.panes" needs code' in text and '"web" needs code' in text
+    assert '"toy.run" would be a command of this plugin' in text
+    assert "edit.undo" not in text  # an editor command works without code

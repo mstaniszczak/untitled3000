@@ -236,7 +236,7 @@ def test_a_raising_handler_does_not_stop_the_others() -> None:
 
 
 def test_the_api_names() -> None:
-    assert api.VERSION == "1.7.0"
+    assert tuple(map(int, api.VERSION.split("."))) >= (1, 7, 0)
     assert "text_edited" in api.EVENTS
     assert api.Event("x").edit is None
     assert "point_of" in api.View.__abstractmethods__

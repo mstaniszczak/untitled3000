@@ -1,8 +1,7 @@
 # Language packs (plugin API 1.8.0)
 
-> **Status: design.** This page is the contract for API 1.8.0 (editor 0.10.0), written
-> before the code. Shapes, names and rules may still change until the release; the
-> released version of this page is the reference.
+> Plugin API **1.8.0** (editor 0.10.0). `api.VERSION` is `"1.8.0"`; a pack sets
+> `"min_editor_version": "0.10.0"` (an older value is a manifest problem).
 
 A **language pack** is a plugin whose `plugin.json` contributes languages: file detection,
 syntax highlighting, language servers, debug adapters and formatters. All of it is **data
@@ -17,7 +16,8 @@ Contents: [a minimal pack](#a-minimal-pack) · [manifest rules](#manifest-rules)
 [tool commands](#tool-commands) · [`lsp_servers`](#contributeslsp_servers) ·
 [`debuggers`](#contributesdebuggers) · [`formatters`](#contributesformatters) ·
 [precedence](#precedence) · [lifecycle](#lifecycle) · [validation](#validation) ·
-[reserved for later](#reserved-for-later) · [editor internals](#editor-internals)
+[not expressible](#not-expressible-in-180) · [reserved for later](#reserved-for-later) ·
+[editor internals](#editor-internals)
 
 ## A minimal pack
 
@@ -422,11 +422,17 @@ order; then the others by plugin name (`a` before `b`), the same on every machin
   stopped; uninstall and update wait up to 5 s for its processes (servers, adapters,
   formatters) to end before the folder is removed or replaced (a program of the pack may
   hold files open on Windows) — language servers in every open project, debug sessions,
-  formatter runs —, then kill the rest (the whole process tree) and only then touch the
-  folder; the Plugins log says so. A removal that fails loads the pack again, as before.
+  formatter runs —, the window keeps working meanwhile. A server's stop always ends by
+  killing its process tree, a debug session is asked to stop; what is still running after
+  5 s is named in the Plugins log and the folder is touched anyway. A removal that fails
+  loads the pack again, as before.
 - Lookups from other threads (detection in workers, the LSP manager's loop) read an
   immutable snapshot of each registry, swapped whole on every change.
-- **Update**: unregister the old version, register the new one, re-detect as above.
+- **Update**: a pack that starts programs is turned off first (its contributions
+  unregistered, its processes waited for as above), then the new version is swapped in
+  and registered; when the update does not happen (an error, a question answered *no*)
+  the old version is turned on again. A pack without programs is updated like any
+  plugin. Re-detection as above.
 - **Set Syntax wins**: a tab whose language the user picked with **View: Set Syntax** (its
   language differs from what detection gave) keeps it — unless that language disappears.
 - **Sessions** store the tab's language id and whether the user picked it (**View: Set
@@ -461,7 +467,10 @@ pack loads.
 - servers and adapters that run **inside WSL or a Docker container** (the editor's own
   Python debugging in containers is separate);
 - `${config:…}` (settings) in adapter arguments;
-- child debug sessions (`startDebugging`), see [debuggers](#contributesdebuggers).
+- child debug sessions (`startDebugging`), see [debuggers](#contributesdebuggers);
+- a debugger's `project_dirs`: the debug service does not know whether the folder is
+  trusted yet, so an adapter's program is looked up as for an untrusted folder (`PATH`,
+  the editor's bundle) — servers and formatters use `project_dirs` in trusted folders.
 
 ## Reserved for later
 
@@ -481,17 +490,46 @@ warning:
 
 ## Editor internals
 
-(Planned; this section becomes the code map with the implementation.)
-
-- `core/plugin_manifest.py` parses the new keys (`core/language_packs.py` holds their
-  shapes and checks).
-- Registries with an owner per entry, the winner of an id computed from the ranks (editor
-  < packs in pack order), each registration a `Disposable` kept in the plugin record:
-  languages (`core/syntax.py`: `SyntaxDef` gains `shebangs`, `first_line_prefixes`,
-  `brackets`, `word_chars`, `extends`, `lsp_ids`; `detect_syntax` gains the first line), lexers (`ui/editor/lexers.py`), debugger types
-  and templates (`services/dap/adapters.py`, `core/launch.py`), formatters.
-- Servers and formatters reach the services as the plugin host's `plugins` settings layer
-  (`ui/plugins/contributions.py`, like contributed setting defaults); their install hints,
-  `project_dirs` and `trusted_only` in a side registry read by the LSP manager and the
-  formatter run.
-- Re-detection and restyling of open tabs: one event from the host, handled per window.
+- **Parsing** — `core/plugin_manifest.py` (manifests are read with `jsonc.load(…,
+  json_first=True)`: plain `json.loads` first, the JSONC reader only when that fails) calls
+  `core/language_packs.py` (`parse_pack`: shapes, checks and messages, the `LanguagePack`
+  dataclasses; `substitute_tool` / `fill_run_variables` for placeholders;
+  `parse_formatter_setting` for `format.formatters` entries). Test vectors:
+  `tests/vectors/language_packs/parse.json`.
+- **Registries** with an owner per entry and a rank (`plugins.pack_order`, then the
+  plugin name): languages in `core/syntax.py` (`SyntaxRegistry`, `REGISTRY`; detection,
+  `family()` for `extends`, `wire_syntax()` / `SyntaxDef.lsp_id()` for `lsp_ids`),
+  everything else in `core/owned_registry.py` instances — lexers
+  (`ui/editor/lexers.PACK_LEXERS`), servers / debuggers / formatters
+  (`core/pack_tools.py`: `PACK_SERVERS`, `PACK_DEBUGGERS`, `PACK_FORMATTERS` with the
+  pack's `ToolPaths`). Each keeps an immutable snapshot swapped whole on a change, so
+  worker threads read it without locks; every registration is a `Disposable` in the
+  plugin record's contributions.
+- **Plugin host** — `ui/plugins/languages.py` (`host.languages`): the wx-only lexer checks
+  when a manifest is read, registration while a plugin contributes, the `lsp.servers` /
+  `format.formatters` entries of the `plugins` settings layer (with the per-pack machine
+  keys), conflict notes (`PluginRecord.notes`, the Plugins log), re-detection of open tabs,
+  and `quiesce()` (R7: waiting for a pack's processes before uninstall / update,
+  `ui/plugins/manager.py`).
+- **Language servers** — `services/lsp/servers.py` (`wire_language_id`, `handles` /
+  `serves_syntax` with `extends`, `resolve_command(project_dirs=…)`), the manager reads
+  `pack_tools.server_meta` for `install_hint` / `trusted_only` and offers
+  `wait_stopped()`.
+- **Debuggers** — `core/launch.py` (the raw configuration path of a pack's type:
+  `LaunchConfig.raw`, `pack_templates`, `default_configs(root, language)`,
+  `starter_text(root, language)`), `services/dap/packs.py` (`PackAdapter`, `free_port`),
+  `services/dap/adapters.py` (`AdapterServer`: a spawned TCP adapter; `get_adapter` /
+  `known_types` include the packs'), `services/dap/client.py` + `services/rpc/transport.py`
+  (`spawn_server`: stderr drained, connect only while the process lives). The breakpoint
+  margin asks `pack_debuggers_for(syntax)` (`ui/debug/bridge.py`).
+- **Formatters** — `services/formatting.py` (`run_formatter`: stdin / temp_file,
+  exit codes, timeouts), `ui/plugins/formatters.py` (`host.formatters`: which formatters a
+  language gets, the on-save save participants, *Format: Format File*),
+  `ui/commands/format_cmds.py`.
+- **Batch files** — `services/process.spawn` runs a `.cmd` / `.bat` program through
+  `cmd.exe` with `batch_line()` (`core/cmd_quote.py` for every non-plain argument) for
+  every process the editor starts.
+- **Per-syntax settings** — `core/settings.Settings._chain` reads the parent's section of a
+  language that `extends` another below its own.
+- **Sessions** — `ViewState.syntax_chosen` (`core/session.py`), `restored_syntax()`
+  (`ui/workspace.py`).

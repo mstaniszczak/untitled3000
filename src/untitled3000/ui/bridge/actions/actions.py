@@ -69,6 +69,7 @@ from untitled3000.ui.editor_menu import Entry
 if TYPE_CHECKING:
     from untitled3000.core.disposable import Disposable
     from untitled3000.core.review.ask import HunkSpan, Question
+    from untitled3000.core.review.threads import ThreadPrompt
     from untitled3000.core.symbols import Symbol
     from untitled3000.ui.editor.view import EditorView
     from untitled3000.ui.main_frame import MainFrame
@@ -98,6 +99,8 @@ class ClaudeActions:
         #: terminal id -> (the question of the last prompt of "ask the agent" sent there,
         #: whether it still waits for a busy Claude Code)
         self._tracked: dict[str, tuple[Question, bool]] = {}
+        #: terminal id -> (the thread of the last thread prompt sent there, still waiting)
+        self._tracked_threads: dict[str, tuple[str, bool]] = {}
         self.confirmed: set[str] = set()  # projects whose target was asked for once
         self._subs: list[Disposable] = []
         self._hooked_terminal = False
@@ -376,6 +379,75 @@ class ClaudeActions:
 
         self.with_target(with_target)
 
+    def review_thread(
+        self,
+        path: Path,
+        draft: ThreadPrompt,
+        body: str,
+        focus: wx.Window | None,
+        delivered: Callable[[str, str, str], None],
+    ) -> None:
+        """Open the prompt box of a review thread (``draft``: new or existing) with the
+        thread id, the lines and the thread so far, and ``body`` (the composer's text) after
+        ``My message:``. Sent like any prompt; ``delivered(typed, terminal id, window scope)``
+        is called when it went out (or waits for a busy Claude Code: if that prompt is then
+        dropped the message is taken back)."""
+        from untitled3000.core.review.threads import typed_part
+        from untitled3000.ui.review_assist import ask_scope, threads_changed
+
+        def with_target(target: ClaudeTarget) -> None:
+            text = draft.text() + body
+            scope = ActionScope(
+                "line",
+                path if draft.side == "new" else None,
+                draft.rel,
+                "",
+                draft.start - 1,
+                draft.end - 1,
+            )
+            window = ask_scope(self.frame)
+
+            def sent(result: SendResult, typed: str) -> None:
+                self._tracked_threads[target.terminal_id] = (
+                    draft.thread_id,
+                    result.status == "queued",
+                )
+                delivered(typed, target.terminal_id, window)
+                threads_changed(self.frame.app)
+
+            def submit(prompt: str) -> bool:
+                typed = typed_part(prompt)
+                if not typed:
+                    self.bar.set_info('Type your message after "My message:"', error=True)
+                    return False
+                linked = draft.thread_id in prompt
+                result = self.send(
+                    scope,
+                    target,
+                    prompt,
+                    on_delivered=(lambda r: sent(r, typed)) if linked else None,
+                )
+                if result.status == "refused":
+                    self.bar.set_info(f"Not sent: {result.reason}", error=True)
+                    return False
+                if not linked and result.status != "input":
+                    self.frame.set_status_message(
+                        "The thread id was removed from the prompt: the reply cannot be "
+                        "linked to the thread",
+                        8,
+                    )
+                return True
+
+            where = f"{draft.rel}:{draft.span}" if draft.side == "new" else f"{draft.rel} (removed)"
+            self.bar.open(
+                f"Review thread on {where} → {target_label(target)}",
+                text,
+                submit,
+                return_focus=focus,
+            )
+
+        self.with_target(with_target)
+
     def run_preset(self, view: EditorView, name: str | None = None) -> None:
         """Send the preset ``name`` about the code at the caret (no name: pick one)."""
         presets = self.presets(view)
@@ -644,6 +716,25 @@ class ClaudeActions:
         elif len(self.targets()) > 1:
             self.choose_target()
 
+    def _forget_thread(self, event: PromptEvent) -> None:
+        """A waiting thread prompt that never went out (replaced, cancelled, expired) or one
+        that failed: its message is taken back, so no thread waits for a reply nobody was asked
+        for."""
+        tracked = self._tracked_threads.get(event.terminal_id)
+        if tracked is None:
+            return
+        thread_id, waiting = tracked
+        if event.kind == "sent":
+            self._tracked_threads[event.terminal_id] = (thread_id, False)
+        elif event.kind == "failed" or (
+            waiting and event.kind in ("dropped", "cancelled", "expired")
+        ):
+            del self._tracked_threads[event.terminal_id]
+            self.frame.app.review_threads.retract_last_user(thread_id)
+            from untitled3000.ui.review_assist import threads_changed
+
+            threads_changed(self.frame.app)
+
     def _forget_question(self, event: PromptEvent) -> None:
         """A waiting prompt of "ask the agent" that never went out (replaced, cancelled,
         expired) or one that was not typed after all: its question is dropped, so the hunk
@@ -665,6 +756,7 @@ class ClaudeActions:
 
     def _prompt_event(self, event: PromptEvent) -> None:
         self._forget_question(event)
+        self._forget_thread(event)
         reg = self.registry
         target = reg.get(event.terminal_id) if reg is not None else None
         label = target_label(target) if target is not None else "Claude Code"

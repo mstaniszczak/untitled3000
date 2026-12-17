@@ -533,6 +533,8 @@ class PaneModel:
     failures: dict[str, str] = field(default_factory=lambda: {})  # path_key -> why
     #: the agent's review guide for the page (``core.review.guide.tour_wire``), None: none
     tour: dict[str, Any] | None = None
+    #: open review threads per project-relative path (``ThreadStore.open_counts``)
+    threads: dict[str, int] = field(default_factory=lambda: {})
     # -- review per turn (``core.agent_turns``) ------------------------------------------------
     #: the complete turns of ``checkpoints``, newest first
     turns: list[at.Turn] = field(default_factory=lambda: [])
@@ -680,7 +682,13 @@ class PaneModel:
             "turns": self.turn_choices(now_ms=now_ms),
             "choice": self.choice(),
             "counter": self.counter(now_ms=now_ms),
-            "rows": [r.wire(self.failures.get(path_key(r.path), "")) for r in self.rows],
+            "rows": [
+                {
+                    **r.wire(self.failures.get(path_key(r.path), "")),
+                    "threads": self.threads.get(r.rel.replace("\\", "/"), 0),
+                }
+                for r in self.rows
+            ],
             "selected": next(
                 (r.path for r in self.rows if path_key(r.path) == self.selected), None
             ),

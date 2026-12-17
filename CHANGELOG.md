@@ -9,6 +9,16 @@ minor versions may still change settings, commands and the plugin API.
 ## [Unreleased]
 
 ### Added
+- **Review threads with Claude Code.** Comment on any lines of an agent diff (Agent changes list)
+  like in a merge request: the comment goes to Claude Code as a prompt naming the thread, the
+  agent replies in the same thread through the new MCP tool `reply_review_thread` (up to three
+  replies per prompt; it cannot resolve), you reply, resolve or reopen. Threads are kept per
+  project in `.untitled/local/review-threads/` (one JSON file per thread, **format version 1**),
+  found again by their lines' content, shown *outdated* with the new code when the lines
+  changed, kept when their checkpoint is trimmed (resolved ones go with it). The Agent changes
+  list counts open threads per file. New commands `review.comment_lines`,
+  `review.show_threads` and `review.copy_thread_markdown` (the thread as Markdown on the
+  clipboard). `answer_review_question` keeps working and also answers a thread.
 - **Minimap in diff tabs.** A diff longer than the page has a narrow strip at its right edge with
   the whole diff scaled to the page: added lines green, removed red, the review assist's marks
   (uncovered lines, diagnostics) on top, a box for the visible part. Click to jump, drag or use

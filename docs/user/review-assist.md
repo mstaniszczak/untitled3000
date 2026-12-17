@@ -345,6 +345,34 @@ bar says so and nothing else happens.
 - It uses the same local MCP server as the review guide, so `review.agent_guide` (and
   `review.enabled`) must be on.
 
+## Review threads with the agent
+
+In the diff of an agent change (the *Agent changes* list: a file's diff since a checkpoint, or a
+turn) you can talk with Claude Code the way you would in a merge request: comment on any lines,
+the agent answers in the same thread, you answer back, and you resolve it when you are satisfied.
+
+* **Start a thread.** Select lines (or put the cursor on one) and use *Comment...* in the context
+  menu or *Review: Comment on Lines with the Agent...*. Type the comment; the prompt box of
+  Claude Code opens with the thread id, the file and lines and, for a reply, the thread so far.
+  Press Enter to send it. The thread appears in the diff only when the prompt went out. It
+  needs a Claude Code started by the editor's terminal; without one the command says so.
+* **The agent's reply** arrives through its `reply_review_thread` tool and shows in the thread
+  as "Claude". It may answer up to three times to one prompt (answer, fix, say so). It cannot
+  resolve a thread. If it only answers in the terminal, nothing shows in the diff.
+* **Reply, resolve, reopen** with the buttons of the thread. Your next message is a new prompt.
+* **Outdated.** When the lines changed, the thread stays where it was and says *the code
+  changed* with the lines as they are now. Threads are found again by their lines' content, so
+  they also show in other diffs of the same file (another checkpoint, a turn).
+* **Kept per project** in `.untitled/local/review-threads/` until you resolve them. When the
+  history of checkpoints is trimmed, open threads stay, resolved ones go with their checkpoint.
+* **The list.** The Agent changes list shows the number of open threads of each file; *Review:
+  Show Review Threads* lists the threads of the open diff.
+* **Export.** *Review: Copy Thread as Markdown* puts a thread on the clipboard for a merge
+  request comment or a commit message. Nothing is posted.
+
+The questions of *Ask the agent about a hunk* use the same threads: a question stays until you
+resolve it, and the agent's answer may be followed up.
+
 ## The agent's review guide
 
 When a Claude Code terminal started by the editor finishes a turn that changed files, it

@@ -97,3 +97,47 @@ def ask_agent(ctx: CommandContext) -> None:
     from untitled3000.ui.diffview import ask
 
     ask.ask_cursor_hunk(ctx.window, _tab(ctx))
+
+
+def _has_threads(ctx: CommandContext) -> bool:
+    tab = _tab(ctx)
+    return tab is not None and getattr(tab, "threads", None) is not None
+
+
+@commands.command(
+    "review.comment_lines",
+    title="Review: Comment on Lines with the Agent…",
+    is_enabled=_has_threads,
+)
+def comment_lines(ctx: CommandContext) -> None:
+    """Start a review thread on the selected lines (else the cursor line) of the active agent
+    diff tab: type the comment, then the prompt box opens with the thread id, the lines and
+    your text; when it is sent to Claude Code the thread appears in the diff and the agent
+    replies in it through its `reply_review_thread` tool. Needs `review.agent_guide` and a
+    Claude Code started by the editor's terminal."""
+    _tab(ctx).threads.comment_selection()
+
+
+@commands.command(
+    "review.show_threads", title="Review: Show Review Threads", is_enabled=_has_threads
+)
+def show_threads(ctx: CommandContext) -> None:
+    """List the review threads of the active agent diff tab (open ones first, with their
+    last message) and jump to the chosen one."""
+    from untitled3000.ui.diffview import threads_cmds
+
+    threads_cmds.show_threads(ctx.window, _tab(ctx))
+
+
+@commands.command(
+    "review.copy_thread_markdown",
+    title="Review: Copy Thread as Markdown",
+    is_enabled=_has_threads,
+)
+def copy_thread_markdown(ctx: CommandContext) -> None:
+    """Copy a review thread of the active agent diff tab (you pick it from a list) as
+    Markdown: the lines it is about and every message, ready for a merge request comment or a
+    commit message. Nothing is posted anywhere."""
+    from untitled3000.ui.diffview import threads_cmds
+
+    threads_cmds.copy_thread(ctx.window, _tab(ctx))

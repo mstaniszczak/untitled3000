@@ -243,6 +243,19 @@ class LaunchMixin(BridgeHost):
             on_error=lambda e: self.frame.show_error(f"Cannot create {path}: {e}"),
         )
 
+    def launch_config(
+        self,
+        config: LaunchConfig,
+        *,
+        variables: LaunchVariables | None = None,
+        root: Path | _Shown | None = _SHOWN,
+    ) -> bool:
+        """Start ``config`` with the project's usual start (Debug UI, save-before-start,
+        a ``"docker"`` block): the entry point for the Docker debug controller, which
+        restarts and relaunches sessions. Arguments and result as ``_launch`` (the Python
+        interpreter is picked there)."""
+        return self._launch(config, None, variables=variables, root=root)
+
     def _launch(
         self,
         config: LaunchConfig,

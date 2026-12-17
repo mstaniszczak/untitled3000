@@ -263,7 +263,7 @@ class DockerDebugController:
         block = dict(config.extra.get("docker") or {})
         block["installDebugpy"] = True
         again = dataclasses.replace(config, extra={**config.extra, "docker": block})
-        self.bridge._launch(again, None, variables=variables)  # pyright: ignore[reportPrivateUsage]
+        self.bridge.launch_config(again, variables=variables)
 
     def cancel(self) -> None:
         """Stop a container that is still starting (the debugger's Stop)."""
@@ -281,7 +281,7 @@ class DockerDebugController:
         self.bridge.life.restart_requested()  # keep the panes
         what = s.target.service if s.spec.mode == "service" else "the one-off container"
         self._console().info(f"Restarting {what}…\n")
-        self.bridge._control("restart", lambda m: m.terminate())  # pyright: ignore[reportPrivateUsage]
+        self.bridge.control("restart", lambda m: m.terminate())
 
     def session_ended(self, name: str) -> None:
         """The debugger's session ``name`` ended (detached, or the program finished)."""
@@ -313,7 +313,7 @@ class DockerDebugController:
 
     def _relaunch(self, s: _Session) -> None:
         if not self.closed:  # the session's own project, also when another one is shown
-            self.bridge._launch(s.config, None, variables=s.variables, root=s.root)  # pyright: ignore[reportPrivateUsage]
+            self.bridge.launch_config(s.config, variables=s.variables, root=s.root)
 
     def _ask_restore(self, service: str, root: Path) -> None:
         if self.closed or service not in self.debug_services(root):
@@ -396,7 +396,7 @@ class DockerDebugController:
             )
             return
         self._restart_next = True
-        bridge._launch(s.config, None, variables=s.variables, root=s.root)  # pyright: ignore[reportPrivateUsage]
+        bridge.launch_config(s.config, variables=s.variables, root=s.root)
 
     def _preferred_first(self, names: list[str]) -> list[str]:
         """``names`` with the project's service (project.json, read by ``_load``) first."""
@@ -519,7 +519,7 @@ class DockerDebugController:
             return
         config = config_from_json(entry.config, known_types=("python",))
         self._pending_notes = entry.notes
-        self.bridge._launch(config, None)  # pyright: ignore[reportPrivateUsage]
+        self.bridge.launch_config(config)
 
     def _port(self) -> int:
         from untitled3000.core.docker_debug import DEBUGPY_PORT

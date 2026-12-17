@@ -858,19 +858,24 @@ def _wkey(root: Path | None) -> str:
     return session_key(root)
 
 
-def restored_syntax(state: ViewState, associations: Mapping[str, str] | None) -> str:
+def restored_syntax(
+    state: ViewState, associations: Mapping[str, str] | None, text: str | None = None
+) -> str:
     """The syntax of a restored tab: the one the user picked (if it still exists), else
-    detected again from the file name (a language pack may have come or gone); an untitled
-    tab keeps its own."""
-    from untitled3000.core.syntax import detect_syntax, is_known
+    detected again from the file name and the first line of ``text`` (a language pack may
+    have come or gone); an untitled tab keeps its own."""
+    from untitled3000.core.syntax import detect_syntax, first_line_of, is_known
 
     if state.path is None or (state.syntax_chosen and is_known(state.syntax)):
         return state.syntax
-    return detect_syntax(state.path, associations)
+    return detect_syntax(state.path, associations, first_line_of(text))
 
 
 def restored_buffer(
-    state: ViewState, fmt: TextFormat, associations: Mapping[str, str] | None = None
+    state: ViewState,
+    fmt: TextFormat,
+    associations: Mapping[str, str] | None = None,
+    text: str | None = None,
 ) -> Buffer:
     untitled = None
     if state.path is None and state.untitled_id and state.untitled_id.isdigit():
@@ -878,7 +883,7 @@ def restored_buffer(
     buffer = Buffer(
         path=state.path,
         fmt=fmt,
-        syntax=restored_syntax(state, associations),
+        syntax=restored_syntax(state, associations, text),
         syntax_chosen=state.syntax_chosen,
         disk_mtime_ns=state.disk_mtime_ns,
         disk_size=state.disk_size,

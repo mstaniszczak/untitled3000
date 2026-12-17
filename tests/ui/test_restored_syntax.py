@@ -26,3 +26,25 @@ def test_detected_again_unless_picked() -> None:
 
 def test_an_untitled_tab_keeps_its_syntax() -> None:
     assert restored_syntax(ViewState(path=None, syntax="diff"), None) == "diff"
+
+
+def test_a_shebang_file_is_detected_from_its_restored_text() -> None:
+    php = SyntaxDef("php", "PHP", ("php",), shebangs=("php",))
+    h = REGISTRY.register(php, "php_pack")
+    try:
+        state = ViewState(path=Path("bin/console"), syntax="plain")
+        assert restored_syntax(state, None) == "plain"  # no text: the name alone
+        text = "#!/usr/bin/env php\r\n<?php\n"
+        assert restored_syntax(state, None, text) == "php"
+    finally:
+        h.dispose()
+
+
+def test_first_line_of() -> None:
+    from untitled3000.core.syntax import FIRST_LINE_CHARS, first_line_of
+
+    assert first_line_of("#!/usr/bin/env php\r\nx") == "#!/usr/bin/env php"
+    assert first_line_of(b"\xef\xbb\xbf#!/bin/sh\nx".decode("utf-8")) == "#!/bin/sh"
+    assert first_line_of(b"#!/usr/bin/php\nx") == "#!/usr/bin/php"
+    assert first_line_of(None) == "" and first_line_of("") == ""
+    assert len(first_line_of("a" * 100_000)) == FIRST_LINE_CHARS

@@ -394,6 +394,19 @@ def all_syntaxes() -> tuple[SyntaxDef, ...]:
     return REGISTRY.all()
 
 
+def first_line_of(text: str | bytes | None) -> str:
+    """The first line of a file's text (or its UTF-8 bytes), at most
+    :data:`FIRST_LINE_CHARS` characters, without its line break: what detection reads for
+    ``#!`` lines and first-line prefixes. Cheap on a large text (only its start is read)."""
+    if not text:
+        return ""
+    head = text[: FIRST_LINE_CHARS * 4]
+    if isinstance(head, bytes):
+        head = head.decode("utf-8", "replace")
+    head = head.lstrip("\ufeff")
+    return head.split("\n", 1)[0].split("\r", 1)[0][:FIRST_LINE_CHARS]
+
+
 def detect_syntax(
     path: str | PurePath | None,
     associations: Mapping[str, str] | None = None,

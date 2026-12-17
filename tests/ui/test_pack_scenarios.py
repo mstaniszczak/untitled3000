@@ -140,3 +140,37 @@ def test_uninstall_waits_for_the_server_and_removes_everything(
     assert pump(lambda: not folder.exists() and not host.manager.busy, timeout=30)
     assert view.buffer.syntax == "plain"
     assert "toy_pack" not in host.records
+
+
+def test_opening_a_shebang_file_and_restoring_it_detects_the_pack_language(
+    u3k: Any, tmp_path: Path
+) -> None:
+    """A file named only by its #! line (bin/console) gets the pack's language when it is
+    opened, when a restored tab of it is realised, and for a restored hot-exit tab."""
+    from untitled3000.core.session import ViewState
+    from untitled3000.core.syntax import REGISTRY, SyntaxDef
+    from untitled3000.core.textfile import TextFormat
+
+    h = REGISTRY.register(SyntaxDef("php", "PHP", ("php",), shebangs=("php",)), "php_pack")
+    try:
+        console = tmp_path / "bin" / "console"
+        console.parent.mkdir()
+        console.write_text("#!/usr/bin/env php\n<?php echo 1;\n", encoding="utf-8")
+        view = _open(u3k, console)
+        assert view.buffer.syntax == "php" and not view.buffer.syntax_chosen
+        assert u3k.close_view(view)
+
+        # session restore of a saved tab: a placeholder realised on demand
+        ph = u3k.lazy.add(ViewState(path=console.resolve(), display_name="console"))
+        views: list[Any] = []
+        u3k.lazy.realize(ph, views.append)
+        assert pump(lambda: bool(views), timeout=10)
+        assert views[0].buffer.syntax == "php"
+        assert u3k.close_view(views[0])
+
+        # a hot-exit tab (unsaved text in the session): detected from that text
+        state = ViewState(path=console.resolve(), display_name="console", dirty=True)
+        ph = u3k.lazy.add(state, text=("#!/usr/bin/env php\n<?php\n", TextFormat()))
+        assert ph.buffer is not None and ph.buffer.syntax == "php"
+    finally:
+        h.dispose()

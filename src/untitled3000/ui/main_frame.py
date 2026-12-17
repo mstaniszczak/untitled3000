@@ -1235,7 +1235,8 @@ class MainFrame(wx.Frame):
         if buffer is not None:
             buf = buffer
         else:
-            buf = restored_buffer(state, fmt, self.app.settings.get("files.associations") or {})
+            assoc = self.app.settings.get("files.associations") or {}
+            buf = restored_buffer(state, fmt, assoc, text)
         if place is None:
             view = self._add_view(buf)
         else:

@@ -183,6 +183,18 @@ def _text(obj: Mapping[str, Any], key: str, where: str, c: _Ctx, *, required: bo
     return v
 
 
+MAX_HINT = 200  # an install hint is one line in the status bar
+
+
+def _hint(obj: Mapping[str, Any], where: str, c: _Ctx) -> str:
+    """``install_hint``: one line of at most :data:`MAX_HINT` characters."""
+    v = _text(obj, "install_hint", where, c)
+    if len(v) > MAX_HINT or "\n" in v or "\r" in v:
+        c.bad(f'{where}"install_hint" must be one line of at most {MAX_HINT} characters')
+        return ""
+    return v
+
+
 def _bool(obj: Mapping[str, Any], key: str, default: bool, where: str, c: _Ctx) -> bool:
     v = obj.get(key, default)
     if not isinstance(v, bool):
@@ -522,7 +534,7 @@ def _server(where: str, obj: dict[str, Any], c: _Ctx) -> ServerContribution | No
     env = _env(obj, where, c)
     disabled = _strings(obj, "disabled_features", where, c)
     enabled = _bool(obj, "enabled", True, where, c)
-    hint = _text(obj, "install_hint", where, c)
+    hint = _hint(obj, where, c)
     replaces = _strings(
         obj, "replaces", where, c,
         check=lambda s: "is one of the editor's Python servers (Python is the editor's own)"
@@ -617,7 +629,7 @@ def _debugger(where: str, obj: dict[str, Any], c: _Ctx) -> DebuggerContribution 
             f"not {_q(defaults)}"
         )
         defaults = {}
-    hint = _text(obj, "install_hint", where, c)
+    hint = _hint(obj, where, c)
     if len(c.problems) != n or dtype is None or command is None:
         return None
     return DebuggerContribution(
@@ -674,7 +686,7 @@ def _formatter(where: str, obj: dict[str, Any], c: _Ctx) -> FormatterContributio
         c.bad(f'{where}"timeout_ms" must be a positive whole number, not {_q(timeout)}')
         timeout = None
     enabled = _bool(obj, "enabled", True, where, c)
-    hint = _text(obj, "install_hint", where, c)
+    hint = _hint(obj, where, c)
     trusted_only = _bool(obj, "trusted_only", True, where, c)
     if len(c.problems) != n or name is None or command is None:
         return None

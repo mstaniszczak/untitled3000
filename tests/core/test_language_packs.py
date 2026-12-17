@@ -83,3 +83,14 @@ def test_project_dirs_of_a_debugger_are_a_warning() -> None:
     pack = parse_pack(contrib, problems, warnings, private_env=False)
     assert problems == [] and len(pack.debuggers) == 1
     assert any('"project_dirs" is not searched for debug adapters' in w for w in warnings)
+
+
+def test_an_install_hint_is_one_short_line() -> None:
+    from untitled3000.core.language_packs import MAX_HINT, parse_pack
+
+    for hint, ok in (("x" * MAX_HINT, True), ("x" * (MAX_HINT + 1), False), ("a\nb", False)):
+        problems: list[str] = []
+        contrib = {"lsp_servers": [{"name": "toy_ls", "languages": ["toy"],
+                   "command": ["toy-ls"], "install_hint": hint}]}  # fmt: skip
+        parse_pack(contrib, problems, [], private_env=False)
+        assert (problems == []) is ok, problems

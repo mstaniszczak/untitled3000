@@ -289,8 +289,24 @@ stdout (`"transport": "stdio"`, the default) or over TCP (`"transport": "tcp"`, 
 adapters that only listen on a port). For TCP, at **every start** the editor picks a free
 port on `127.0.0.1`, substitutes it for `${port}` in the command, starts the process and
 connects to it, retrying while it starts up — but only while that process is alive (it
-exiting ends the attempt with its output). Either way the process belongs to the session
-and is stopped with it.
+exiting ends the attempt with its output; **Debug: Stop** ends it at once). Either way the
+process belongs to the session and is stopped with it.
+
+- **Folder.** The adapter runs in the project folder (without a project: the editor's
+  own folder); what the debuggee runs in is the adapter's business (most take a `cwd`
+  argument from the configuration).
+- **Trust.** Debuggers have no `trusted_only`: every debug start already passes the
+  editor's folder-trust gate (in an untrusted folder the editor asks to trust it before a
+  session starts), for pack types like for the editor's own.
+- **The `tcp` port.** The editor binds port 0 on `127.0.0.1`, reads the free port the
+  system gave and closes it again before the adapter starts: another program could take it
+  in that short moment (the start then fails with the adapter's output; start again).
+  `${port}` exists only in the pack's `command`: a user's `launch.json` cannot use it.
+- **`project_dirs` are not searched for debuggers in 1.8.0** (a warning when the manifest
+  is read): the adapter program is looked up on `PATH` and in the editor's bundle. Use
+  `${plugin_dir}` / `${plugin_bin}` or a program on `PATH`.
+- The type `python` is the editor's own debugger and cannot be taken by a pack (a manifest
+  problem); `lldb-dap` and `gdb` can be replaced.
 
 | Key | Required | Meaning |
 |---|---|---|
@@ -303,7 +319,7 @@ and is stopped with it.
 | `launch_templates` | no | launch configurations offered to the user (below) |
 | `inputs` | no | `launch.json`-style `[{"id", "description", "default"}]` for `${input:ID}` in the templates |
 | `default_arguments` | no | `{"launch": {…}, "attach": {…}}`: arguments sent when the configuration does not set that key (default path mappings go here, in the adapter's own format: `{"attach": {"pathMappings": {"/var/www/html": "${workspaceFolder}"}}}`) |
-| `install_hint` | no | shown when the adapter program is not found |
+| `install_hint` | no | shown when the adapter program is not found (one line, at most 200 characters, like every `install_hint`) |
 
 **What the editor sends** for a configuration of a pack's type — the VS Code model, no
 interpretation of adapter options:
@@ -460,10 +476,31 @@ language id, server name, debugger type or formatter name twice, two lexers for 
 language, two languages claiming one extension / file name are problems.
 
 The pure checks live in `core/` (no wx) and are covered by JSON test vectors under
-`tests/vectors/language_packs/` (valid and invalid manifests with the expected messages;
-detection; precedence and conflicts; placeholder substitution). The only check needing
-wx — whether a `STC_LEX_*` / style constant exists — runs in the plugin host when the
-pack loads.
+`tests/vectors/language_packs/`: `parse.json` (valid and invalid manifests with the
+expected messages), `detect.json` (file detection with packs registered),
+`precedence.json` (owners and conflicts by pack order) and `placeholders.json` (tool
+command substitution). The only check needing wx — whether a `STC_LEX_*` / style constant
+exists — is not in the pure parser: the plugin host runs it when it reads the manifest
+(`ui/plugins/languages.check`), so an unknown lexer makes the plugin *invalid* exactly like
+a parser problem.
+
+**Limits** (each a manifest problem when exceeded):
+
+| What | Limit |
+|---|---|
+| ids (`id`, `extends`, server names, debugger types, formatter names) | `[a-z][a-z0-9_-]*`, at most 64 characters |
+| `patterns` | lower-case file name globs (no `/` or `\`), at most 128 characters each |
+| `first_line_prefixes` | one line, non-empty, at most 128 characters each |
+| `shebangs` | program names `[A-Za-z0-9_.+-]`, 1 to 64 characters (`php`, `python3`, `node`) |
+| `lsp_ids` values | `[A-Za-z][A-Za-z0-9_.+-]*`, at most 64 characters (`typescriptreact`) |
+| `word_chars` | printable ASCII except letters and digits (`_` is accepted, though it is a word character anyway) |
+| `install_hint` | one line, at most 200 characters |
+| `lexers[].keywords` | at most 9 sets |
+
+A plugin without `entry` (data only) gets **warnings**, not problems, when it contributes
+nothing at all (*"the plugin does nothing"* — often a misspelt `"entry"`), when it declares
+panes, tree views, tree context menus, `"web"` or `"permissions"` (they need code), and
+when its keymap or menu names a command of its own (it has no code to provide it).
 
 ## Not expressible in 1.8.0
 
@@ -497,8 +534,8 @@ warning:
   json_first=True)`: plain `json.loads` first, the JSONC reader only when that fails) calls
   `core/language_packs.py` (`parse_pack`: shapes, checks and messages, the `LanguagePack`
   dataclasses; `substitute_tool` / `fill_run_variables` for placeholders;
-  `parse_formatter_setting` for `format.formatters` entries). Test vectors:
-  `tests/vectors/language_packs/parse.json`.
+  `parse_formatter_setting` for `format.formatters` entries; `pack_rank` for pack order).
+  Test vectors: `tests/vectors/language_packs/{parse,detect,precedence,placeholders}.json`.
 - **Registries** with an owner per entry and a rank (`plugins.pack_order`, then the
   plugin name): languages in `core/syntax.py` (`SyntaxRegistry`, `REGISTRY`; detection,
   `family()` for `extends`, `wire_syntax()` / `SyntaxDef.lsp_id()` for `lsp_ids`),

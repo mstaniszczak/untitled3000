@@ -187,8 +187,9 @@ def test_a_plugins_request_reaches_its_server(hook_pack: None, tmp_path: Path) -
         _, echo, _ = m.custom_request(
             uri, "hooky/echo", {"x": 1}, server="hook_ls", position={"line": 0, "character": 1}
         ).result(20)
-        assert echo == {"x": 1, "textDocument": {"uri": uri},
-                        "position": {"line": 0, "character": 1}}  # fmt: skip
+        assert echo == {"x": 1, "position": {"line": 0, "character": 1}}  # not textDocument/
+        _, echo, _ = m.custom_request(uri, "textDocument/hookyEcho", server="hook_ls").result(20)
+        assert echo == {"textDocument": {"uri": uri}}
         with pytest.raises(ResponseError) as e:
             m.custom_request(uri, "hooky/unknown", server="hook_ls").result(20)
         assert e.value.code == -32601
@@ -196,7 +197,7 @@ def test_a_plugins_request_reaches_its_server(hook_pack: None, tmp_path: Path) -
             m.custom_request(uri, "hooky/echo", owned=["other"]).result(20)
         with pytest.raises(LookupError, match="not open"):
             m.custom_request(path_to_uri(tmp_path / "b.hky"), "hooky/echo").result(20)
-        assert m.running_servers("hooky", uri) == ["hook_ls"]
+        assert m.running_servers("hooky", uri) == [("hook_ls", frozenset())]
     finally:
         _stop(handle)
 
@@ -261,3 +262,87 @@ def test_confine_hook_launch(tmp_path: Path) -> None:
     assert refusal is None and out["PATH"] == outside and out["X"] == inside
     assert "LD_PRELOAD" not in out and len(notes) == 2
     assert confine_hook_launch([inside], env, None, trusted=False) == (None, env, ())
+
+
+def _encoded_spec(encoding: str, **kw: Any) -> ServerSpec:
+    return ServerSpec(
+        name="hook_ls",
+        command=(sys.executable, str(PACK / "server.py"), f"--encoding={encoding}"),
+        languages=("hooky",),
+        hook="hooks:server_start",
+        **kw,
+    )
+
+
+@pytest.mark.parametrize(("encoding", "column"), [("utf-8", 6), ("utf-16", 3), ("utf-32", 2)])
+def test_a_position_reaches_the_server_in_its_encoding(
+    hook_pack: None, tmp_path: Path, encoding: str, column: int
+) -> None:
+    rt = AsyncRuntime("hook-ls").start()
+    m = LspManager(rt, tmp_path, [_encoded_spec(encoding)], Recorder(), trusted=True)
+    uri = path_to_uri(tmp_path / "a.hky")
+    m.open(uri, "hooky", "\u00e4\U0001f600x\n")  # 2 + 4 UTF-8 bytes before "x"
+    try:
+        _name, echo, enc = m.custom_request(
+            uri, "hooky/echo", server="hook_ls", position={"line": 0, "character": 6}
+        ).result(20)
+        assert enc == encoding and echo["position"] == {"line": 0, "character": column}
+    finally:
+        _stop((m, rt))
+
+
+def test_disabled_features_switch_requests_off(hook_pack: None, tmp_path: Path) -> None:
+    spec = _encoded_spec("utf-16", disabled_features=frozenset({"switch_source_header"}))
+    rt = AsyncRuntime("hook-ls").start()
+    m = LspManager(rt, tmp_path, [spec], Recorder(), trusted=True)
+    uri = path_to_uri(tmp_path / "a.hky")
+    m.open(uri, "hooky", "x\n")
+    try:
+        with pytest.raises(LookupError, match="disabled_features: switch_source_header"):
+            m.custom_request(uri, "textDocument/switchSourceHeader", server="hook_ls").result(20)
+        assert m.custom_request(uri, "hooky/echo", server="hook_ls").result(20)[0] == "hook_ls"
+        assert m.running_servers("hooky", uri) == [("hook_ls", spec.disabled_features)]
+    finally:
+        _stop((m, rt))
+
+
+def test_the_timeout_bounds_the_whole_call(hook_pack: None, tmp_path: Path) -> None:
+    rt = AsyncRuntime("hook-ls").start()
+    m = LspManager(rt, tmp_path, [_encoded_spec("utf-16")], Recorder(), trusted=True)
+    uri = path_to_uri(tmp_path / "a.hky")
+    m.open(uri, "hooky", "x\n")
+    try:
+        with pytest.raises(TimeoutError):  # 0 is no time at all, not the default
+            m.custom_request(uri, "hooky/echo", server="hook_ls", timeout=0).result(20)
+        assert m.custom_request(uri, "hooky/echo", server="hook_ls").result(20)[0] == "hook_ls"
+    finally:
+        _stop((m, rt))
+
+
+@pytest.mark.parametrize(
+    ("method", "disabled", "off"),
+    [
+        ("textDocument/switchSourceHeader", {"switch_source_header"}, "switch_source_header"),
+        ("textDocument/hover", {"hover"}, "hover"),
+        ("completionItem/resolve", {"completion"}, "completion"),
+        ("textDocument/prepareRename", {"prepare_rename"}, "prepare_rename"),
+        ("rust-analyzer/expandMacro", {"rust-analyzer/expandMacro"}, "rust-analyzer/expandMacro"),
+        ("textDocument/hover", {"completion"}, None),
+    ],
+)
+def test_method_disabled(method: str, disabled: set[str], off: str | None) -> None:
+    from untitled3000.services.lsp.capabilities import method_disabled
+
+    assert method_disabled(method, disabled) == off
+
+
+def test_ctx_lsp_is_gui_thread_only() -> None:
+    import concurrent.futures
+
+    from untitled3000.ui.plugins.wx_lsp import WxLsp
+
+    lsp = WxLsp(None)  # type: ignore[arg-type]
+    with concurrent.futures.ThreadPoolExecutor(1) as ex:
+        for call in (lambda: lsp.servers(None), lambda: lsp.request(None, "x/y")):  # type: ignore[arg-type]
+            with pytest.raises(RuntimeError, match="GUI thread only"):
+                ex.submit(call).result(5)

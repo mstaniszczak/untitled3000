@@ -584,7 +584,9 @@ def specs_from_settings(
             log.warning("lsp.servers.%s.languages: expected a list of language ids", name)
             continue
         disabled = raw.get("disabled_features") or []
-        unknown = [f for f in disabled if f not in FEATURES and f != SWITCH_SOURCE_HEADER]
+        unknown = [  # a feature name, or a request method by name ("rust-analyzer/…")
+            f for f in disabled if f not in FEATURES and f != SWITCH_SOURCE_HEADER and "/" not in f
+        ]
         if unknown:
             log.warning("lsp.servers.%s.disabled_features: unknown %s", name, unknown)
         settings = raw.get("settings") or {}

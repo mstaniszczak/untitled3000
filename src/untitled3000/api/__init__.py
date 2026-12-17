@@ -102,7 +102,7 @@ from untitled3000.api.backend import (
 )
 
 # -- API 1.8: language servers, language pack hooks
-from untitled3000.api.lsp import Lsp, LspError, LspResponse, PositionEncoding
+from untitled3000.api.lsp import Lsp, LspError, LspResponse, LspServerInfo, PositionEncoding
 from untitled3000.api.packs import (
     AdapterLaunch,
     AdapterStart,
@@ -255,6 +255,7 @@ __all__ = [
     "Lsp",
     "LspError",
     "LspResponse",
+    "LspServerInfo",
     "MarginIcon",
     "MarginMarker",
     "OsName",

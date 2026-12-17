@@ -31,10 +31,12 @@ minor versions may still change settings, commands and the plugin API.
   `api.TemplatesQuery` / `api.Templates`). Hooks run off the GUI thread within time limits;
   `api.HookError` refuses with a message. The pack is activated on demand (and when a file of
   its hooked language opens); a change to the pack's settings restarts its hooked servers.
-- **`ctx.lsp`** (Plugin API 1.8.0, `api.Lsp`, `api.LspResponse`, `api.LspError`): any
+- **`ctx.lsp`** (Plugin API 1.8.0, `api.Lsp`, `api.LspResponse`, `api.LspError`,
+  `api.LspServerInfo`): any
   plugin can send a request to a running language server of a view's file (a server's own
   extensions such as `textDocument/switchSourceHeader`); lifecycle requests, `$/` methods and
-  the editor's document notifications are refused.
+  the editor's document notifications are refused, and so is a method the server's
+  `disabled_features` switch off (by feature name or method).
 - **Language pack debuggers** (Plugin API 1.8.0): `project_markers` offer a debugger's
   templates when the project has one of those files, whatever tab is active;
   `starter_file` gives a new `launch.json` the pack's own commented configurations

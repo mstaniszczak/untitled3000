@@ -15,6 +15,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import Any, cast
 
 from untitled3000.core.jsonrpc import ErrorCode, ResponseError
+from untitled3000.services.lsp import capabilities as caps_mod
 from untitled3000.services.lsp import convert
 from untitled3000.services.lsp import types as T
 from untitled3000.services.lsp.client import LanguageClient
@@ -416,6 +417,19 @@ class Requests:
         position encoding)``. ``server`` None = the first of ``owned`` serving ``uri``.
         Raises :class:`LookupError` (no such server / file), ``ResponseError``,
         ``TimeoutError``."""
+        limit = self._timeout if timeout is None else max(0.0, timeout)
+        async with asyncio.timeout(limit):  # the whole call: settle, ready, the answer
+            return await self._custom(uri, method, params, server, owned, pos)
+
+    async def _custom(
+        self,
+        uri: str,
+        method: str,
+        params: Mapping[str, Any] | None,
+        server: str | None,
+        owned: Collection[str],
+        pos: T.Position | None,
+    ) -> tuple[str, Any, str]:
         doc = self._doc(uri)
         if doc is None:
             raise LookupError("the file is not open in a language server")
@@ -429,17 +443,19 @@ class Requests:
             srv = next((s for s in candidates if s.name in owned), None)
             if srv is None:
                 raise LookupError("no language server of this plugin serves this file")
-        if method in srv.spec.disabled_features:
-            raise LookupError(f"{method} is disabled for {srv.name} (disabled_features)")
+        off = caps_mod.method_disabled(method, srv.spec.disabled_features)
+        if off is not None:
+            raise LookupError(f"{method} is disabled for {srv.name} (disabled_features: {off})")
         c = srv.client
         if c is None or not await self._wait_ready(c) or srv.client is not c:
             raise LookupError(f"the language server {srv.name} is not running")
         self._flush_for(doc)
         out: dict[str, Any] = dict(params or {})
-        out.setdefault("textDocument", {"uri": uri})
+        if method.startswith("textDocument/"):
+            out.setdefault("textDocument", {"uri": uri})
         if pos is not None:
             out["position"] = self._pos.from_utf8(c).pos(uri, pos)
-        raw = await c.request(method, out, timeout=timeout or self._timeout)
+        raw = await c.request(method, out, timeout=None)
         return srv.name, raw, c.encoding
 
 

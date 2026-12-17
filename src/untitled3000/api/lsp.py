@@ -53,12 +53,24 @@ class LspResponse:
     position_encoding: PositionEncoding = "utf-16"
 
 
+@dataclass(frozen=True, slots=True)
+class LspServerInfo:
+    """A running language server of a file: its ``name`` and ``disabled_features`` (the
+    user's ``lsp.servers.<name>.disabled_features``: feature names such as ``"hover"`` or
+    ``"switch_source_header"``, or request methods; a request they switch off fails with
+    :class:`LspError`). Added in API 1.8.0."""
+
+    name: str
+    disabled_features: tuple[str, ...] = ()
+
+
 class Lsp(abc.ABC):
-    """The language servers of a view's file. Added in API 1.8.0."""
+    """The language servers of a view's file — GUI thread only, like the rest of the API
+    (another thread gets ``RuntimeError``). Added in API 1.8.0."""
 
     @abc.abstractmethod
-    def servers(self, view: View) -> list[str]:
-        """Names of the running servers for ``view``'s file, highest priority first."""
+    def servers(self, view: View) -> list[LspServerInfo]:
+        """The running servers for ``view``'s file, highest priority first."""
 
     @abc.abstractmethod
     def request(
@@ -75,11 +87,16 @@ class Lsp(abc.ABC):
 
         * ``server``: a server name; ``None`` = the first running server of **this plugin**
           (its own ``lsp_servers``) for the file. The server must serve the file.
-        * ``params``: a JSON object; unless it has one, ``"textDocument": {"uri": …}`` is
-          added (the file as the server knows it), and with ``position`` (a character
-          offset into ``view.text()``) a ``"position"`` in the server's encoding.
+        * ``params``: a JSON object; for a ``textDocument/…`` method
+          ``"textDocument": {"uri": …}`` is added unless it has one (the file as the server
+          knows it), and with ``position`` (a character offset into ``view.text()``) a
+          ``"position"`` in the server's encoding.
         * The view's pending changes reach the server first and a starting server is
-          waited for — all within ``timeout`` seconds (default: ``lsp.request_timeout_s``).
+          waited for — all within ``timeout`` seconds (``None``: ``lsp.request_timeout_s``;
+          ``0`` fails unless the answer is there at once).
+        * A method the server's ``disabled_features`` switch off (by feature name, e.g.
+          ``textDocument/switchSourceHeader`` by ``switch_source_header``, or by method)
+          fails with :class:`LspError`.
           A request to one of the editor's own servers goes through the same queue as the
           editor's requests.
         * Requests only: ``initialize``, ``shutdown``, ``exit``, methods starting with

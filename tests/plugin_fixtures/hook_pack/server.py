@@ -1,6 +1,7 @@
 """The hook pack's language server (stdio, LSP), for the tests: writes what it got (argv,
 the HOOK_PACK variable, initializationOptions) to the --log=PATH file, answers
-textDocument/switchSourceHeader (``.hky`` ↔ ``.hkh``) and ``hooky/echo``. No dependencies."""
+textDocument/switchSourceHeader (``.hky`` ↔ ``.hkh``) and ``hooky/echo``; positions in the
+--encoding=… it announces (default utf-16). No dependencies."""
 
 import json
 import os
@@ -9,6 +10,7 @@ import sys
 out = sys.stdout.buffer
 inp = sys.stdin.buffer
 log = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--log=")), "")
+encoding = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--encoding=")), "utf-16")
 
 
 def send(msg: dict) -> None:
@@ -42,8 +44,8 @@ while (msg := read()) is not None:
             }
             with open(log, "w", encoding="utf-8") as f:
                 json.dump(seen, f)
-        send({"id": mid, "result": {"capabilities": {"textDocumentSync": 1},
-                                    "positionEncoding": "utf-16"}})  # fmt: skip
+        caps = {"textDocumentSync": 1, "positionEncoding": encoding}
+        send({"id": mid, "result": {"capabilities": caps}})
     elif method == "shutdown":
         send({"id": mid, "result": None})
     elif method == "exit":
@@ -52,7 +54,7 @@ while (msg := read()) is not None:
         uri = params["textDocument"]["uri"]
         other = uri[:-4] + (".hkh" if uri.endswith(".hky") else ".hky")
         send({"id": mid, "result": other})
-    elif method == "hooky/echo":
+    elif method in ("hooky/echo", "textDocument/hookyEcho"):
         send({"id": mid, "result": params})
     elif mid is not None:
         send({"id": mid, "error": {"code": -32601, "message": f"unknown {method}"}})

@@ -194,7 +194,7 @@ placement="side", mode="toggle", factory, debounce_ms=300) -> PreviewProvider` (
 `tree_view(view_id, *, title=None, provider, placement=None, show_filter=False) -> TreeView`
 (1.3.0, [tree views](#tree-views-api-130)),
 `lsp -> Lsp` (1.8.0: requests to the language servers of a view's file —
-`servers(view)`, `request(view, method, params=None, *, server=None, position=None,
+`servers(view) -> list[LspServerInfo]`, `request(view, method, params=None, *, server=None, position=None,
 timeout=None) -> Pending[LspResponse]`, failures `LspError`; see
 [language server requests](language-packs.md#language-server-requests-ctxlsp)).
 Language packs' Python hooks get `ServerStart` / `ServerLaunch`, `AdapterStart` /

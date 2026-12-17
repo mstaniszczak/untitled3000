@@ -4,6 +4,7 @@ file, through the view's LSP manager (``LspManager.custom_request``)."""
 from __future__ import annotations
 
 import concurrent.futures
+import threading
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, cast
 
@@ -32,6 +33,11 @@ def refused_method(method: Any) -> str | None:
     return None
 
 
+def _gui_only(what: str) -> None:
+    if threading.current_thread() is not threading.main_thread():
+        raise RuntimeError(f"ctx.lsp.{what} is called on the GUI thread only")
+
+
 class WxLsp(api.Lsp):
     def __init__(self, rt: PluginRuntime) -> None:
         self._rt = rt
@@ -41,12 +47,16 @@ class WxLsp(api.Lsp):
         ed = getattr(view, "_ed", None)
         return cast("EditorView | None", ed) if ed else None
 
-    def servers(self, view: api.View) -> list[str]:
+    def servers(self, view: api.View) -> list[api.LspServerInfo]:
+        _gui_only("servers")
         ed = self._editor(view)
-        doc = ed.lsp_doc if ed is not None else None
+        doc = ed.lsp_doc if ed is not None and view.is_alive else None
         if doc is None:
             return []
-        return doc.manager.running_servers(doc.language, doc.uri)
+        return [
+            api.LspServerInfo(name, tuple(sorted(off)))
+            for name, off in doc.manager.running_servers(doc.language, doc.uri)
+        ]
 
     def request(
         self,
@@ -60,6 +70,7 @@ class WxLsp(api.Lsp):
     ) -> api.Pending[api.LspResponse]:
         from untitled3000.ui.plugins.host_services import PendingResult
 
+        _gui_only("request")
         why = refused_method(method)
         if why is not None:
             raise ValueError(f"ctx.lsp.request: {why}")

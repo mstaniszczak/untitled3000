@@ -489,9 +489,14 @@ class LspManager:
             )
         )
 
-    def running_servers(self, language_id: str, uri: str) -> list[str]:
-        """Any thread: the running servers for a file, in priority order."""
-        return [n for n, (spec, _c, _s) in self._triggers.items() if spec.handles(language_id, uri)]
+    def running_servers(self, language_id: str, uri: str) -> list[tuple[str, frozenset[str]]]:
+        """Any thread: the running servers for a file, in priority order, with their
+        ``disabled_features``."""
+        return [
+            (n, spec.disabled_features)
+            for n, (spec, _c, _s) in self._triggers.items()
+            if spec.handles(language_id, uri)
+        ]
 
     def switch_source_header(self, uri: str) -> concurrent.futures.Future[str | None]:
         """clangd's ``textDocument/switchSourceHeader``: the URI of the header of a source

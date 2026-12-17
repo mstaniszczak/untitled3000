@@ -816,23 +816,30 @@ def switch(c: api.CommandContext) -> None:
 
 `ctx.lsp` (`api.Lsp`):
 
-- `servers(view) -> list[str]` — the names of the running servers for the view's file, in
-  priority order.
+- `servers(view) -> list[LspServerInfo]` — the running servers for the view's file, in
+  priority order: `name` and `disabled_features` (the user's
+  `lsp.servers.<name>.disabled_features`).
 - `request(view, method, params=None, *, server=None, position=None, timeout=None) ->
   Pending[LspResponse]`:
   - `server`: a server name; `None` = the first running server **of this plugin** (its own
     `lsp_servers`) for the view's file. The server must serve that file.
-  - `params`: a JSON object. Unless it has one, the editor adds `"textDocument": {"uri":
-    …}` (the file as that server knows it); `position` (a character offset into
-    `view.text()`) adds `"position"` in the server's position encoding.
+  - `params`: a JSON object. For a `textDocument/…` method the editor adds
+    `"textDocument": {"uri": …}` unless it has one (the file as that server knows it);
+    `position` (a character offset into `view.text()`) adds `"position"` in the server's
+    position encoding.
   - Before sending, the view's pending changes are sent to the server (positions refer to
     the text you see) and the editor waits for the server to be initialized — all within
-    `timeout` (default: `lsp.request_timeout_s`).
+    `timeout` seconds (`None`: `lsp.request_timeout_s`; `0` fails unless the answer is
+    there at once).
   - Requests only, no notifications. Refused at the call (`ValueError`): `initialize`,
     `shutdown`, `exit`, anything starting with `$/`, and the document / workspace
     notifications the editor owns (`textDocument/did…`, `textDocument/will…`,
-    `workspace/did…`). A method listed in the server's `disabled_features` (methods may be
-    listed there by name: `"textDocument/switchSourceHeader"`) fails as disabled.
+    `workspace/did…`). A method the server's `disabled_features` switch off fails with
+    `LspError`: by feature name (`textDocument/hover` by `hover`,
+    `textDocument/switchSourceHeader` by `switch_source_header`, `completionItem/resolve` by
+    `completion` or `completion_resolve` …) or by the method itself
+    (`"rust-analyzer/expandMacro"` may be listed there).
+  - GUI thread only: from another thread `servers` and `request` raise `RuntimeError`.
 - `LspResponse(server, result, position_encoding)`: `result` is the server's JSON answer
   as it is (`None` for `null`); positions in it are in `position_encoding` (`"utf-8"`,
   `"utf-16"` or `"utf-32"`), URIs are the server's (`Path.from_uri` turns a `file:` URI

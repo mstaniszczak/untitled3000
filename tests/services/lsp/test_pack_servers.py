@@ -111,3 +111,26 @@ def test_pack_server_metadata_is_registered_by_name() -> None:
         assert meta.spec.trusted_only  # the default for a pack's server
     finally:
         d.dispose()
+
+
+def test_the_fixture_packs_server_publishes_problems(tmp_path: Path) -> None:
+    """tests/plugin_fixtures/toy_pack/server.py (used by the GUI scenarios) speaks LSP."""
+    from lsp_helpers import Recorder
+
+    from untitled3000.core.async_bridge import AsyncRuntime
+    from untitled3000.services.lsp.events import DiagnosticsEvent
+    from untitled3000.services.lsp.manager import LspManager
+    from untitled3000.services.lsp.uris import path_to_uri
+
+    server = Path(__file__).parents[2] / "plugin_fixtures" / "toy_pack" / "server.py"
+    spec = ServerSpec(name="toy_ls", command=(sys.executable, str(server)), languages=("toy",))
+    rt = AsyncRuntime("toy-ls").start()
+    rec = Recorder()
+    m = LspManager(rt, tmp_path, [spec], rec, trusted=True)
+    try:
+        m.open(path_to_uri(tmp_path / "a.toy"), "toy", "one error\n")
+        ev = rec.wait(DiagnosticsEvent, lambda e: len(e.diagnostics) == 1, 20)
+        assert ev.diagnostics[0]["message"] == "toy error"
+    finally:
+        m.stop().result(20)
+        rt.shutdown()

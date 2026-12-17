@@ -109,8 +109,18 @@ class SessionLifecycle:
         """The restart request failed: nothing continues this session."""
         return self._move(_RESTART_FAILED)
 
+    def relaunching(self) -> Phase:
+        """A Docker restart starts its new session itself: the old one no longer waits for it.
+
+        Same table as :meth:`restart_failed`; called before the start's setup so that an
+        exception there leaves no restart pending (as the old flag did)."""
+        return self._move(_RESTART_FAILED)
+
     def ended(self) -> Phase:
-        """The session ended (the start's answer, if still pending, was given before)."""
+        """The session ended (the start's answer, if still pending, was given before).
+
+        Every caller answers a pending start first (:meth:`start_answered`), which is why
+        STARTING / RESTARTING_STARTING never reach this event with the start unanswered."""
         return self._move(_ENDED)
 
     def _move(self, table: dict[Phase, Phase]) -> Phase:

@@ -155,7 +155,7 @@ class EditorView(stc.StyledTextCtrl):
         self.extra_marks = False  # an extra store's diagnostics painted (settings problems)
         self._dwell_owners: dict[str, int] = {}  # see acquire_dwell
         self.hover_bound = False  # mouse dwell → hover (a language server or plugin providers)
-        self.debug_doc: Any = None  # ui.debug.bridge._ViewHook (breakpoint margin, edits)
+        self.debug_doc: Any = None  # ui.debug.views.ViewHook (breakpoint margin, edits)
         self.page: Any = None  # the EditorPage holding this view (its parent may be a splitter)
         self.SetDropTarget(_EditorDropTarget(self))
         # sticky scroll (ui/editor/sticky.py): None while the setting is off or the file large

@@ -307,6 +307,7 @@ class LaunchMixin(BridgeHost):
         if no_debug:
             config = dataclasses.replace(config, extra={**config.extra, "noDebug": True})
         self.sconfig = config
+        self.life.relaunching()  # (a Docker restart starts its session here)
         self._spd, self._sroot = self._state_for(root), root
         if self._start_waiter is None:  # a plugin's configuration is not "the last used"
             self._spd.last_config = config.name
@@ -319,7 +320,7 @@ class LaunchMixin(BridgeHost):
             self._sync_store(m, self._spd.store)
             self._resync = True  # back to the shown project's breakpoints at the end
         self._reset_session(config.name)
-        self.life.begin()  # (a Docker restart starts its session here)
+        self.life.begin()
         self.panes.console.begin(f"{config.name}" + (" (without debugging)" if no_debug else ""))
         self._open_panes()
         self._update_status()

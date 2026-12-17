@@ -13,7 +13,15 @@ def at(phase: Phase) -> SessionLifecycle:
     return life
 
 
-EVENTS = ("begin", "announced", "start_answered", "restart_requested", "restart_failed", "ended")
+EVENTS = (
+    "begin",
+    "announced",
+    "start_answered",
+    "restart_requested",
+    "restart_failed",
+    "relaunching",
+    "ended",
+)
 
 
 def test_starts_idle() -> None:
@@ -99,6 +107,20 @@ def test_docker_restart_starts_the_new_session_itself() -> None:
     life.ended()
     assert life.begin() is Phase.STARTING  # _launch of the relaunch: not a restart any more
     assert not life.restarting
+
+
+def test_relaunch_drops_a_pending_restart_before_its_setup() -> None:
+    # A Docker relaunch clears the restart before its setup, as the old flag did, so a
+    # failure in that setup leaves no restart pending.
+    life = at(Phase.LIVE)
+    life.restart_requested()
+    life.ended()
+    assert life.relaunching() is Phase.IDLE
+    assert not life.restarting
+    assert at(Phase.RESTARTING).relaunching() is Phase.LIVE
+    assert at(Phase.RESTARTING_STARTING).relaunching() is Phase.STARTING
+    for phase in (Phase.IDLE, Phase.STARTING, Phase.LIVE):
+        assert at(phase).relaunching() is phase
 
 
 def test_restart_requested_without_a_session() -> None:

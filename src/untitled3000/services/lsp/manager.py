@@ -41,13 +41,14 @@ import functools
 import logging
 import os
 import time
-from collections.abc import Callable, Coroutine, Mapping, Sequence
+from collections.abc import Callable, Collection, Coroutine, Mapping, Sequence
 from pathlib import Path
 from typing import Any, cast
 
 from untitled3000.core import bundled
 from untitled3000.core.async_bridge import AsyncRuntime
 from untitled3000.core.jsonrpc import ErrorCode, ResponseError
+from untitled3000.core.pack_tools import server_meta
 from untitled3000.core.paths import normalize_path
 from untitled3000.services import process
 from untitled3000.services.lsp import capabilities as caps_mod
@@ -129,8 +130,11 @@ def _retriable(e: ResponseError) -> bool:
     )
 
 
-def missing_message(name: str, exe: str) -> str:
-    """Why a server did not start and how to fix it (status bar, details tab)."""
+def missing_message(name: str, exe: str, install_hint: str = "") -> str:
+    """Why a server did not start and how to fix it (status bar, details tab).
+    ``install_hint``: a language pack's own advice for its server."""
+    if install_hint:
+        return f"{exe} not found — {install_hint}, or set lsp.servers.{name}.command"
     stem = os.path.splitext(os.path.basename(exe))[0].lower()
     package = NPM_PACKAGES.get(stem)
     if package is not None:
@@ -207,6 +211,7 @@ class LspManager:
         # resolved tsc program → version (() = could not be read), see _check_tsc
         self._tsc_versions: dict[str, tuple[int, ...]] = {}
         self._tasks: set[asyncio.Task[Any]] = set()
+        self._stopping: dict[str, asyncio.Future[Any]] = {}  # removed servers being stopped
         # Snapshots readable from any thread (replaced, never mutated).
         self._states: dict[str, ServerState] = {s.name: "stopped" for s in specs}
         # running server name → (spec, completion triggers, signature help triggers); replaced whole
@@ -478,10 +483,27 @@ class LspManager:
     def _submit[R](self, coro: Coroutine[Any, Any, R]) -> concurrent.futures.Future[R]:
         return self._runtime.submit(coro)
 
-    def _spawn(self, coro: Coroutine[Any, Any, Any]) -> None:
+    def _spawn(self, coro: Coroutine[Any, Any, Any]) -> asyncio.Future[Any]:
         task = asyncio.ensure_future(coro)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+        return task
+
+    def wait_stopped(
+        self, names: Collection[str], timeout: float
+    ) -> concurrent.futures.Future[bool]:
+        """Any thread: True once the servers ``names`` that the last :meth:`update_specs`
+        removed have ended (``shutdown``, then their process tree killed), False after
+        ``timeout`` (a language pack being uninstalled waits for its servers, R7)."""
+
+        async def wait() -> bool:
+            tasks = [t for n, t in self._stopping.items() if n in names and not t.done()]
+            if not tasks:
+                return True
+            _, pending = await asyncio.wait(tasks, timeout=timeout)
+            return not pending
+
+        return self._runtime.submit(wait())
 
     def _emit(self, ev: LspEvent) -> None:
         try:
@@ -532,12 +554,27 @@ class LspManager:
         ):
             return
         command = effective_command(srv.spec, self.root)
+        pack = server_meta(srv.name)  # a language pack's server (API 1.8.0)
+        if pack is not None and pack.spec.trusted_only and not self._trusted:
+            srv.gave_up = True
+            self._set_state(
+                srv,
+                "missing",
+                f"{srv.name} (from the plugin {pack.plugin}) runs only in a trusted folder — "
+                "trust this folder to start it",
+            )
+            return
         argv = resolve_command(
-            command, self.root, search_path=self._search_path, trusted=self._trusted
+            command,
+            self.root,
+            search_path=self._search_path,
+            trusted=self._trusted,
+            project_dirs=pack.spec.command.project_dirs if pack is not None else (),
         )
         if argv is None:
             srv.gave_up = True
-            self._set_state(srv, "missing", missing_message(srv.name, srv.spec.command[0]))
+            hint = pack.spec.install_hint if pack is not None else ""
+            self._set_state(srv, "missing", missing_message(srv.name, srv.spec.command[0], hint))
             return
         if is_tsc(argv):
             version = self._tsc_versions.get(argv[0])
@@ -763,7 +800,13 @@ class LspManager:
             if name not in new:
                 srv = self._servers.pop(name)
                 self._clear_diagnostics(srv)  # else its problems stay in the UI for good
-                self._spawn(self._stop_server(srv))
+                task = self._spawn(self._stop_server(srv))
+                self._stopping[name] = task
+                task.add_done_callback(
+                    lambda t, n=name: (
+                        self._stopping.pop(n, None) if self._stopping.get(n) is t else None
+                    )
+                )
         servers: dict[str, Server] = {}
         for spec in specs:
             srv = self._servers.get(spec.name)

@@ -49,6 +49,14 @@ MACHINE_SCOPE: tuple[str, ...] = (
     "lsp.servers.*.command",  # a language server's command line
     "lsp.servers.*.env",  # its environment
     "lsp.servers.*.settings.python.pythonPath",  # basedpyright runs this interpreter
+    "format.formatters.*.command",  # a formatter's command line (API 1.8.0)
+    "format.formatters.*.env",  # its environment
+    "format.formatters.*.trusted_only",  # whether it runs for untrusted folders
+    "format.formatters.*.enabled",  # a project must not switch a formatter on …
+    "format.formatters.*.on_save",  # … or make it run on every save
+    "format.formatters.*.languages",  # … or point it at other files
+    "format.formatters.*.mode",  # how the text reaches it (a temp copy is a file it writes)
+    "format.formatters.*.cwd",  # the folder it runs in
     "lsp.clangd.path",  # clangd
     "lsp.clangd.args",  # clangd's arguments
     "lsp.clangd.query_driver",  # compilers clangd may run

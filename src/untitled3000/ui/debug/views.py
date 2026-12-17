@@ -191,7 +191,11 @@ class ViewsMixin(BridgeHost):
     def margin_wanted(self, view: EditorView, has_marks: bool) -> bool:
         if not self.setting("breakpoint_margin", True) or view.buffer.path is None:
             return False
-        return has_marks or view.buffer.syntax in DEBUG_SYNTAXES
+        if has_marks or view.buffer.syntax in DEBUG_SYNTAXES:
+            return True
+        from untitled3000.core.launch import pack_debuggers_for  # language packs (1.8.0)
+
+        return bool(pack_debuggers_for(view.buffer.syntax))
 
     def repaint(self, view: EditorView) -> None:
         """Markers + margin of ``view`` from the store and the execution marks."""

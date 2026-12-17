@@ -590,3 +590,15 @@ def test_the_same_text_object_is_not_encoded_or_hashed_again(
     (store.dir_for(root) / "buffers" / "b2.txt").unlink()
     store.save(s, {"b2": (equal_copy, TextFormat()), "u1": (u, TextFormat())})
     assert SessionStore(tmp_path / "sessions").load(root)[1]["b2"][0] == text
+
+
+def test_a_picked_syntax_is_remembered_and_older_files_stay_as_they_were() -> None:
+    from untitled3000.core.session import ViewState
+
+    plain = ViewState(path=Path("a.txt"), syntax="python")
+    assert "syntax_chosen" not in plain.to_json()
+    assert ViewState.from_json(plain.to_json()).syntax_chosen is False
+    picked = ViewState(path=Path("a.txt"), syntax="python", syntax_chosen=True)
+    assert picked.to_json()["syntax_chosen"] is True
+    assert ViewState.from_json(picked.to_json()).syntax_chosen is True
+    assert ViewState.from_json({"syntax": "python", "syntax_chosen": "yes"}).syntax_chosen is False

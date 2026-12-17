@@ -24,6 +24,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -33,6 +34,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from untitled3000.core import programs
+from untitled3000.core.cmd_quote import cmd_arg
 
 log = logging.getLogger(__name__)
 
@@ -66,21 +68,49 @@ async def spawn(
     """Start ``argv`` with the requested pipes (others go to ``DEVNULL``).
 
     On Windows the child is put into a job object so :func:`kill_tree` can kill its whole
-    tree instantly (``taskkill /T`` is the slow fallback, ~1.8 s).
+    tree instantly (``taskkill /T`` is the slow fallback, ~1.8 s). A program that is a batch
+    file (``.cmd`` / ``.bat``: npm and Composer shims) runs through ``cmd.exe``, which parses
+    the command line itself: every argument is quoted for it (:func:`batch_line`), so ``&``,
+    ``|``, ``%`` or quotes in an argument (a file name) never start a second command.
     """
     pipe, null = asyncio.subprocess.PIPE, asyncio.subprocess.DEVNULL
-    proc = await asyncio.create_subprocess_exec(
-        *absolute_argv(argv, env),
-        cwd=cwd,
-        env=dict(env) if env is not None else None,
-        stdin=pipe if stdin else null,
-        stdout=pipe if stdout else null,
-        stderr=pipe if stderr else null,
-        **_creation_kwargs(),  # pyright: ignore[reportArgumentType]
-    )
+    args = absolute_argv(argv, env)
+    common: dict[str, Any] = {
+        "cwd": cwd,
+        "env": dict(env) if env is not None else None,
+        "stdin": pipe if stdin else null,
+        "stdout": pipe if stdout else null,
+        "stderr": pipe if stderr else null,
+        **_creation_kwargs(),
+    }
+    if IS_WINDOWS and is_batch(args[0]):
+        # subprocess runs `%ComSpec% /c "<line>"`; cmd.exe drops exactly the outer quotes
+        proc = await asyncio.create_subprocess_shell(batch_line(args), **common)
+    else:
+        proc = await asyncio.create_subprocess_exec(*args, **common)
     if IS_WINDOWS:
         _attach_job(proc)
     return proc
+
+
+def is_batch(program: str) -> bool:
+    """A Windows batch file, run through ``cmd.exe``."""
+    return program.lower().endswith((".cmd", ".bat"))
+
+
+#: an argument made only of these reaches a batch file the same with or without quotes
+_BATCH_PLAIN = re.compile(r"[A-Za-z0-9_\-.:/\\=+,@#~\[\]{}]+")
+
+
+def batch_line(argv: Sequence[str]) -> str:
+    """The command line of a batch file for ``cmd.exe /c``: the program and every argument
+    that is not plain text quoted for ``cmd`` (``core/cmd_quote.py``) — a plain argument
+    stays bare, as ``subprocess`` writes it, so a batch file reading ``%1`` sees
+    ``--version``, not ``"--version"``. ``ValueError`` for a line break or NUL."""
+    head, *rest = argv
+    return " ".join(
+        [cmd_arg(head), *(a if _BATCH_PLAIN.fullmatch(a) else cmd_arg(a) for a in rest)]
+    )
 
 
 def absolute_argv(argv: Sequence[str], env: Mapping[str, str] | None = None) -> list[str]:

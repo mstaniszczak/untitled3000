@@ -38,7 +38,9 @@ from untitled3000.core.disposable import Disposable
 from untitled3000.core.plugin_store import InstalledPlugin, PluginStore
 from untitled3000.ui.plugins.contributions import PluginContributions
 from untitled3000.ui.plugins.event_hub import PluginEvents
+from untitled3000.ui.plugins.formatters import PluginFormatters
 from untitled3000.ui.plugins.host_commands import PluginCommands
+from untitled3000.ui.plugins.languages import PluginLanguages
 from untitled3000.ui.plugins.loader import PluginLoader
 from untitled3000.ui.plugins.log import PluginLog
 from untitled3000.ui.plugins.provider_hub import PluginProviders
@@ -87,6 +89,8 @@ class PluginHost:
         self.commands = PluginCommands(self)  # manifest stubs, ctx.commands.register
         self.contributions = PluginContributions(self)  # layers, menus, declared panes
         self.saves = PluginSaves(self)  # save participants (API 1.1.0)
+        self.languages = PluginLanguages(self)  # language packs (API 1.8.0)
+        self.formatters = PluginFormatters(self)  # format.formatters (API 1.8.0)
         self.started = False
         self._manager: PluginManagerUI | None = None
         self._envs: PluginEnvsUI | None = None
@@ -286,8 +290,8 @@ class PluginHost:
             return False
         if rec.state == "active":
             return True
-        if rec.state != "inactive" or rec.manifest is None:
-            return False
+        if rec.state != "inactive" or rec.manifest is None or rec.manifest.data_only:
+            return False  # a data-only plugin (API 1.8.0) has no code to start
         from untitled3000.api import COMMAND_ATTR  # the API loads with the first plugin
         from untitled3000.ui.plugins.wx_runtime import PluginRuntime
 

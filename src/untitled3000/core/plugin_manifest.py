@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from untitled3000.core import jsonc, semver
+from untitled3000.core import language_packs as packs
 from untitled3000.core import webview as web_rules
 from untitled3000.core import when as when_mod
 from untitled3000.core.keymap import KeymapError, normalize_key
@@ -58,7 +59,10 @@ _TOP_KEYS = {
     "$schema",
 }
 _WEB_KEYS = {"wasm"}
-_CONTRIB_KEYS = {"commands", "keymap", "settings", "menu", "panes", "tree_views", "menus"}
+_CONTRIB_KEYS = {
+    "commands", "keymap", "settings", "menu", "panes", "tree_views", "menus",
+    *packs.CONTRIB_KEYS,  # language packs (API 1.8.0, core/language_packs.py)
+}  # fmt: skip
 _PANE_KEYS = {"id", "title", "entry", "placement"}
 PANE_PLACEMENTS = ("right", "left", "bottom")
 _TREE_VIEW_KEYS = {"id", "title", "placement"}
@@ -176,7 +180,7 @@ class ActivationEvent:
 class Manifest:
     name: str
     version: str
-    entry_module: str
+    entry_module: str  # "" with entry_function "": a data-only plugin (API 1.8.0)
     entry_function: str
     display_name: str = ""
     description: str = ""
@@ -197,6 +201,8 @@ class Manifest:
     # what it asks the user for (API 1.6.0, core.plugin_permissions): granted only when
     # accepted at install / update
     permissions: tuple[str, ...] = ()
+    # languages, lexers, servers, debuggers, formatters (API 1.8.0, core/language_packs.py)
+    pack: packs.LanguagePack = field(default_factory=packs.LanguagePack)
     warnings: tuple[str, ...] = ()
 
     @property
@@ -205,7 +211,12 @@ class Manifest:
 
     @property
     def entry(self) -> str:
-        return f"{self.entry_module}:{self.entry_function}"
+        return f"{self.entry_module}:{self.entry_function}" if self.entry_module else ""
+
+    @property
+    def data_only(self) -> bool:
+        """No ``entry``: never activated, only its manifest's contributions (API 1.8.0)."""
+        return not self.entry_module
 
     def pane(self, pane_id: str) -> PaneContribution | None:
         """The pane declared as ``pane_id`` in ``contributes.panes`` (None: not declared)."""
@@ -305,8 +316,8 @@ def parse_manifest(obj: Any, *, source: str = MANIFEST_FILE, builtin: bool = Fal
     if version is not None and not semver.is_valid(version):
         problems.append(f'"version": {_q(version)} is not a semantic version (x.y.z)')
     entry = _str(obj, "entry", problems)
-    m = _ENTRY_RE.match(entry) if entry is not None else None
-    if entry is not None and m is None:
+    m = _ENTRY_RE.match(entry) if entry else None
+    if entry and m is None:
         problems.append(f'"entry": {_q(entry)} must look like "module:function"')
     min_ver = obj.get("min_editor_version", "0.0.0")
     if not isinstance(min_ver, str) or not semver.is_valid(min_ver):
@@ -352,15 +363,58 @@ def parse_manifest(obj: Any, *, source: str = MANIFEST_FILE, builtin: bool = Fal
     web_wasm = _web(obj.get("web", {}), problems, warnings)
     backends = _backends(obj.get("backends", {}), problems, warnings)
     permissions = _permissions(obj.get("permissions", []), problems)
+    private_env = bool(requires) and env == "plugin"
+    pack = packs.parse_pack(contrib, problems, warnings, private_env=private_env)
+    if packs.has_pack_keys(contrib) and semver.parse(min_ver) < semver.parse(
+        packs.MIN_EDITOR_VERSION
+    ):
+        problems.append(
+            f'"min_editor_version": {_q(min_ver)} — languages, lexers, language servers, '
+            f"debuggers and formatters need {_q(packs.MIN_EDITOR_VERSION)} or newer (older "
+            "editors would load the plugin without them)"
+        )
+    if entry == "":
+        for key, present in (
+            ('"contributes.commands"', bool(contrib.get("commands"))),
+            ('"activation"', bool(act)),
+            ('"backends"', bool(obj.get("backends"))),
+        ):
+            if present:
+                problems.append(
+                    f'{key} needs an "entry" ("module:function"): without one the plugin '
+                    "has no code to run"
+                )
+        # a data-only plugin (API 1.8.0): say what cannot work without code
+        if pack.empty and not (settings or keymap or menu):
+            warnings.append(
+                'no "entry" and no language contributions: the plugin does nothing '
+                '(a misspelt "entry"?)'
+            )
+        for key, present in (
+            ('"contributes.panes"', bool(panes)),
+            ('"contributes.tree_views"', bool(tree_views)),
+            ('"contributes.menus"', bool(menus)),
+            ('"web"', "web" in obj),
+            ('"permissions"', bool(permissions)),
+        ):
+            if present:
+                warnings.append(f'{key} needs code (an "entry"): ignored without one')
+        own = f"{name}." if name else None
+        for c in (*(k.command for k in keymap), *(x.command for x in menu)):
+            if own is not None and c.startswith(own):
+                warnings.append(
+                    f'{_q(c)} would be a command of this plugin, but it has no "entry" (no '
+                    "code) to provide it"
+                )
 
     if problems:
         raise ManifestError(source, problems)
-    assert m is not None and name is not None and version is not None
+    assert name is not None and version is not None
     return Manifest(
         name=name,
         version=version,
-        entry_module=m.group("module"),
-        entry_function=m.group("func"),
+        entry_module=m.group("module") if m else "",
+        entry_function=m.group("func") if m else "",
         display_name=_str(obj, "display_name", warnings) or "",
         description=_str(obj, "description", warnings) or "",
         author=_str(obj, "author", warnings) or "",
@@ -378,6 +432,7 @@ def parse_manifest(obj: Any, *, source: str = MANIFEST_FILE, builtin: bool = Fal
         web_wasm=web_wasm,
         backends=tuple(backends),
         permissions=tuple(permissions),
+        pack=pack,
         warnings=tuple(warnings),
     )
 
@@ -838,7 +893,7 @@ def load_manifest(plugin_dir: Path, *, builtin: bool = False) -> Manifest:
     """Read and parse ``<plugin_dir>/plugin.json`` (blocking file I/O)."""
     path = plugin_dir / MANIFEST_FILE
     try:
-        obj = jsonc.load(path)
+        obj = jsonc.load(path, json_first=True)  # usually plain JSON: fast
     except FileNotFoundError:
         raise ManifestError(str(path), [f"no {MANIFEST_FILE} in {plugin_dir}"]) from None
     except (OSError, UnicodeDecodeError, jsonc.JsoncError) as e:
@@ -847,7 +902,10 @@ def load_manifest(plugin_dir: Path, *, builtin: bool = False) -> Manifest:
 
 
 def entry_file(plugin_dir: Path, manifest: Manifest) -> Path | None:
-    """The file of the entry module (``mod.py`` or ``mod/__init__.py``), None if missing."""
+    """The file of the entry module (``mod.py`` or ``mod/__init__.py``), None if missing
+    (or the plugin has no entry: :attr:`Manifest.data_only`)."""
+    if manifest.data_only:
+        return None
     rel = Path(*manifest.entry_module.split("."))
     for candidate in (plugin_dir / rel.with_suffix(".py"), plugin_dir / rel / "__init__.py"):
         if candidate.is_file():
@@ -885,7 +943,7 @@ def validate_plugin_dir(
     why = check_compatible(manifest, editor_version)
     if why:
         problems.append(why)
-    if entry_file(plugin_dir, manifest) is None:
+    if not manifest.data_only and entry_file(plugin_dir, manifest) is None:
         problems.append(f"entry module {_q(manifest.entry_module)} not found")
     if problems:
         raise ManifestError(str(plugin_dir / MANIFEST_FILE), problems)

@@ -16,6 +16,9 @@ Resolution chain for ``get(key, syntax=s)``, lowest to highest priority:
     default  →  plugins  →  user  →  default[syntax]  →  user[syntax]  →  project  →
     project[syntax]
 
+A language pack's language that ``extends`` another (API 1.8.0) reads the parent's section
+just below its own in each layer: ``default[parent] → default[syntax] → user[parent] → …``.
+
 The ``plugins`` layer holds the setting defaults plugins contribute in their manifests
 (``contributes.settings``, set by the plugin host — never loaded from a file).
 
@@ -52,6 +55,7 @@ from untitled3000.core import jsonc
 from untitled3000.core.disposable import Disposable
 from untitled3000.core.project import exclude_patterns
 from untitled3000.core.settings_scope import split_tree
+from untitled3000.core.syntax import REGISTRY
 
 log = logging.getLogger(__name__)
 
@@ -195,14 +199,15 @@ class Settings:
         d, pl, u, p = (self._layers[n] for n in LAYERS)
         if syntax is None:
             return [d.general, pl.general, u.general, p.general]
+        ids = REGISTRY.family(syntax)[::-1]  # the parent (if any) below the syntax itself
         return [
             d.general,
             pl.general,
             u.general,
-            d.syntax.get(syntax, {}),
-            u.syntax.get(syntax, {}),
+            *(d.syntax.get(s, {}) for s in ids),
+            *(u.syntax.get(s, {}) for s in ids),
             p.general,
-            p.syntax.get(syntax, {}),
+            *(p.syntax.get(s, {}) for s in ids),
         ]
 
     def get(self, key: str, default: Any = None, *, syntax: str | None = None) -> Any:

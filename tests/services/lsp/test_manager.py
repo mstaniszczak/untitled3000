@@ -1285,3 +1285,19 @@ def test_completion_triggers_are_those_of_the_servers_for_that_file(
         frozenset(),
     )
     assert m.trigger_characters("javascript")[0] == frozenset(".")  # no file: the syntax
+
+
+def test_wait_stopped_after_a_server_was_removed(
+    make_manager: Callable[..., LspManager],
+    fake_spec: Callable[..., ServerSpec],
+    recorder: Recorder,
+    tmp_path: Path,
+) -> None:
+    """A language pack being uninstalled waits for its servers (R7)."""
+    m = make_manager(fake_spec())
+    m.open(doc_uri(tmp_path), "python", "x = 1\n")
+    recorder.wait(ServerStateEvent, lambda e: e.state == "running", TIMEOUT)
+    assert m.wait_stopped({"other"}, 5).result(TIMEOUT) is True  # nothing of it was running
+    m.update_specs([])
+    assert m.wait_stopped({"fake"}, 5).result(TIMEOUT) is True
+    assert m.server_states() == {}

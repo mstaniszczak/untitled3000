@@ -54,6 +54,7 @@ from typing import Any, Literal, TypeGuard
 
 from untitled3000.core import jsonc
 from untitled3000.core.cmd_quote import cmd_arg, cmd_segment
+from untitled3000.core.pack_tools import PACK_DEBUGGERS
 
 type Request = Literal["launch", "attach"]
 
@@ -158,6 +159,9 @@ class LaunchConfig:
     extra: Mapping[str, Any] = field(default_factory=dict)  # passed to the adapter as is
     input_defs: Mapping[str, LaunchInput] = field(default_factory=dict)
     builtin: bool = False  # one of default_configs()
+    # a language pack's type (API 1.8.0): ``extra`` holds every key (name, type, request
+    # included) except the editor's own (build, docker), sent to the adapter as written
+    raw: bool = False
     line: int | None = None  # 1-based position in launch.json (None for built-ins)
 
     __hash__ = None  # type: ignore[assignment]  # mappings inside: compare, never hash
@@ -191,6 +195,9 @@ class LaunchConfig:
 
     def summary(self) -> str:
         """One line for pickers: what runs."""
+        if self.raw:
+            what = self.extra.get("program") or self.extra.get("module") or ""
+            return f"{self.request} {what}".strip() if isinstance(what, str) else self.request
         if self.request == "attach":
             if self.port is not None:
                 return f"attach to {self.host}:{self.port}"
@@ -296,13 +303,18 @@ def parse_launch(
 
 
 def load_launch_file(
-    path: Path, *, root: Path | None = None, known_types: Sequence[str] | None = None
+    path: Path,
+    *,
+    root: Path | None = None,
+    known_types: Sequence[str] | None = None,
+    language: str | None = None,
 ) -> LaunchFile:
-    """Read ``path``; a missing file gives :func:`default_configs` (``root``: project)."""
+    """Read ``path``; a missing file gives :func:`default_configs` (``root``: project,
+    ``language``: the active tab's)."""
     try:
         text = path.read_text(encoding="utf-8-sig")
     except FileNotFoundError:
-        return LaunchFile(default_configs(root), (), str(path), False)
+        return LaunchFile(default_configs(root, language), (), str(path), False)
     except (OSError, UnicodeDecodeError) as e:
         return LaunchFile((), (LaunchError(str(e), source=str(path)),), str(path), True)
     return parse_launch(text, source=str(path), known_types=known_types)
@@ -343,6 +355,8 @@ def _config_from_json(
     request = raw.get("request", "launch")
     if request not in ("launch", "attach"):
         raise _KeyError("request", '"request" must be "launch" or "attach"')
+    if PACK_DEBUGGERS.get(typ) is not None:
+        return _pack_config(raw, name.strip(), typ, request, input_defs)
     program, module = _opt_str(raw, "program"), _opt_str(raw, "module")
     pytest = _opt_bool(raw, "pytest") or False
     django = _opt_bool(raw, "django") or False
@@ -402,6 +416,46 @@ def _config_from_json(
         port=port,
         extra=extra,
         input_defs=dict(input_defs),
+    )
+
+
+def _build(raw: dict[str, Any]) -> str | tuple[str, ...] | None:
+    build = raw.get("build")
+    if isinstance(build, list):
+        if not build or not all(isinstance(b, str) for b in build):
+            raise _KeyError("build", '"build" must be a command line or a list of strings')
+        return tuple(build)
+    if build is not None and not isinstance(build, str):
+        raise _KeyError("build", '"build" must be a command line or a list of strings')
+    return build or None
+
+
+#: keys of a pack type's configuration the editor keeps for itself
+PACK_EDITOR_KEYS = frozenset({"build", "docker"})
+
+
+def _pack_config(
+    raw: dict[str, Any],
+    name: str,
+    typ: str,
+    request: Request,
+    input_defs: Mapping[str, LaunchInput],
+) -> LaunchConfig:
+    """A configuration of a language pack's debugger type: only ``name`` / ``type`` /
+    ``request`` / ``build`` are checked; the rest goes to the adapter as written."""
+    pack = PACK_DEBUGGERS.get(typ)
+    given = pack.spec.default_arguments.get(request, {}) if pack is not None else {}
+    defaults = {k: v for k, v in given.items() if k not in PACK_EDITOR_KEYS}
+    extra = {**defaults, **{k: v for k, v in raw.items() if k not in PACK_EDITOR_KEYS}}
+    extra |= {"name": name, "type": typ, "request": request}
+    return LaunchConfig(
+        name=name,
+        type=typ,
+        request=request,
+        build=_build(raw),
+        extra=extra,
+        input_defs=dict(input_defs),
+        raw=True,
     )
 
 
@@ -549,9 +603,49 @@ def cpp_configs(root: Path | None) -> list[LaunchConfig]:
     ]
 
 
-def default_configs(root: Path | None = None) -> tuple[LaunchConfig, ...]:
+def pack_debuggers_for(language: str | None) -> list[Any]:
+    """The language packs' debuggers (``PackDebugger``) whose ``languages`` include
+    ``language`` (or the language it extends), in pack order."""
+    if not language:
+        return []
+    from untitled3000.core.syntax import REGISTRY
+
+    family = REGISTRY.family(language)
+    return [
+        o.value
+        for o in PACK_DEBUGGERS.snapshot().values()
+        if any(x in o.value.spec.languages for x in family)
+    ]
+
+
+def _pack_inputs(spec: Any) -> dict[str, LaunchInput]:
+    return {
+        i["id"]: LaunchInput(i["id"], i.get("description") or i["id"], i.get("default", ""))
+        for i in spec.inputs
+    }
+
+
+def pack_templates(language: str | None) -> list[LaunchConfig]:
+    """The launch templates of the packs' debuggers for ``language`` (built-in
+    configurations: offered when the project has no ``launch.json``)."""
+    out: list[LaunchConfig] = []
+    for pack in pack_debuggers_for(language):
+        inputs = _pack_inputs(pack.spec)
+        for tpl in pack.spec.launch_templates:
+            try:
+                cfg = config_from_json(dict(tpl), input_defs=inputs)
+            except LaunchError:
+                continue
+            out.append(replace(cfg, builtin=True))
+    return out
+
+
+def default_configs(
+    root: Path | None = None, language: str | None = None
+) -> tuple[LaunchConfig, ...]:
     """Built-in configurations used when the project has no ``launch.json`` (a C / C++
-    project, :func:`untitled3000.core.cpp.is_cpp_project`, gets :func:`cpp_configs` first)."""
+    project, :func:`untitled3000.core.cpp.is_cpp_project`, gets :func:`cpp_configs` first;
+    the language packs' templates for the active tab's ``language`` come last)."""
     from untitled3000.core.cpp import is_cpp_project
 
     out = cpp_configs(root) if root is not None and is_cpp_project(root) else []
@@ -585,6 +679,7 @@ def default_configs(root: Path | None = None) -> tuple[LaunchConfig, ...]:
             builtin=True,
         )
     )
+    out += pack_templates(language)
     return tuple(out)
 
 
@@ -617,8 +712,25 @@ _CPP_STARTER = """
     // }},"""
 
 
-def starter_text(root: Path | None = None) -> str:
-    """A commented ``launch.json`` with the default configurations (for "create file")."""
+def _pack_starter(language: str | None) -> tuple[str, str]:
+    """The packs' templates and inputs for ``language`` as ``launch.json`` text."""
+    import json
+
+    configs: list[str] = []
+    inputs: list[str] = []
+    for pack in pack_debuggers_for(language):
+        for tpl in pack.spec.launch_templates:
+            body = json.dumps(dict(tpl), indent=2, ensure_ascii=False).replace("\n", "\n    ")
+            configs.append(f"\n    {body},")
+        for i in pack.spec.inputs:
+            inputs.append(f"\n    {json.dumps(dict(i), ensure_ascii=False)},")
+    return "".join(configs), "".join(inputs)
+
+
+def starter_text(root: Path | None = None, language: str | None = None) -> str:
+    """A commented ``launch.json`` with the default configurations (for "create file");
+    the language packs' templates for the active tab's ``language`` last."""
+    pack_configs, pack_inputs = _pack_starter(language)
     django = root is not None and (root / "manage.py").is_file()
     from untitled3000.core.cpp import guess_program, is_cpp_project
 
@@ -687,10 +799,10 @@ def starter_text(root: Path | None = None) -> str:
       "type": "python",
       "request": "attach",
       "connect": {{"host": "localhost", "port": 5678}},
-    }},
+    }},{pack_configs}
   ],
   "inputs": [{cpp_inputs}
-    {{"id": "module", "description": "Module to run (python -m …)", "default": ""}},
+    {{"id": "module", "description": "Module to run (python -m …)", "default": ""}},{pack_inputs}
   ],
 }}
 """

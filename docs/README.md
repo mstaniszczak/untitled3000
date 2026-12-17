@@ -125,6 +125,8 @@
   activation, testing, publishing; the plugin host and manager
 - [Plugin backends](dev/plugin-backends.md) — a plugin's worker process: `ctx.backend`, the
   runner and its JSON-RPC protocol, restarts and stopping, WSL / Docker transports
+- [Language packs](dev/language-packs.md) — languages, lexers, language servers, debug
+  adapters and formatters contributed by a plugin's manifest (API 1.8.0; design)
 - [Packaging and installers](dev/packaging.md) — PyInstaller, the Windows installer, the
   Linux AppImage (built in WSL), the macOS .dmg; updates in place, smoke tests, portability;
   releases (changelog, `tools/release_check.py`, tags, GitHub Releases)

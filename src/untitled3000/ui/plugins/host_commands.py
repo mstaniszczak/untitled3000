@@ -46,6 +46,7 @@ class PluginCommands:
                     )
                 )
             )
+        self.host.languages.contribute(rec, group)  # language packs (API 1.8.0)
         rec.contributions = group
         rec.contributed = True
 

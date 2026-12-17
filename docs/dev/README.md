@@ -185,7 +185,9 @@ Plugins (the API `untitled3000.api`, manifests, the host: lazy activation, contr
 isolation, the Plugins log; the manager: install from git at a semver tag, update check,
 `plugins.json`; built-in plugins in `untitled3000/plugins/`): [plugins](plugins.md). A
 plugin's out-of-process worker (JSON-RPC runner, lifecycle, WSL / Docker transports):
-[plugin backends](plugin-backends.md).
+[plugin backends](plugin-backends.md). Plugins that add languages as data (detection,
+lexers, language servers, debug adapters, formatters; API 1.8.0):
+[language packs](language-packs.md).
 
 Packaging (PyInstaller spec, Windows installer, Linux AppImage, macOS .dmg, updates in
 place, `--self-test`, what is OS-specific and where; releases: changelog, tags,

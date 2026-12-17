@@ -48,9 +48,16 @@ class PluginContributions:
                 continue
             bindings += own
             deep_merge(tree, defaults)
+        # language packs (API 1.8.0): their servers / formatters as lsp.servers /
+        # format.formatters defaults, their settings and initialization options machine keys
+        pack_tree, pack_machine = self.host.languages.settings_layer()
+        deep_merge(tree, pack_tree)
+        for name, keys in pack_machine.items():
+            machine[name] = [*machine.get(name, []), *keys]
         self.host.app.keymap.set_layer("plugins", bindings)
         self.host.app.settings.set_layer("plugins", LayerData(general=tree))
         self.update_machine_keys(machine)
+        self.host.languages.after_change()
         for w in self.host.app.windows:
             if w:
                 w.rebuild_menus()

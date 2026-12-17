@@ -243,3 +243,77 @@ def test_a_name_that_is_an_editor_settings_section_is_refused(name: str) -> None
     # a built-in plugin ships with the editor: no check (none is named like a section today)
     assert parse_manifest(good(name=name), builtin=True).name == name
     assert parse_manifest(good(name="demo")).name == "demo"
+
+
+def test_manifest_is_read_as_plain_json_first_and_jsonc_still_works(tmp_path: Path) -> None:
+    from untitled3000.core import jsonc
+
+    plain = '{"name": "demo", "version": "1.0.0", "entry": "main:run"}'
+    assert jsonc.loads_json_first(plain) == jsonc.loads(plain)
+    commented = '\ufeff// c\n{"name": "demo", /* x */ "version": "1.0.0", "entry": "main:run",}'
+    assert jsonc.loads_json_first(commented) == jsonc.loads(commented)
+    assert jsonc.loads_json_first("") is None
+    with pytest.raises(jsonc.JsoncError, match="NaN is not valid JSON"):
+        jsonc.loads_json_first('{"a": NaN}')  # json.loads would accept it: refused as before
+    with pytest.raises(jsonc.JsoncError):
+        jsonc.loads_json_first("{ nope")
+    (tmp_path / "plugin.json").write_text(commented, encoding="utf-8")
+    assert load_manifest(tmp_path).name == "demo"
+
+
+def test_a_large_language_pack_manifest_is_read_quickly(tmp_path: Path) -> None:
+    """Startup reads every plugin.json: a pack with 300 languages and their tools (~200 KB)
+    must stay cheap (plain JSON first). The bound is generous: a measurement, not a bench."""
+    import json
+    import time
+
+    langs = [
+        {"id": f"lang{i}", "name": f"Language {i}", "extensions": [f"x{i}", f"y{i}"],
+         "line_comment": "#", "shebangs": [f"run{i}"]}
+        for i in range(300)
+    ]  # fmt: skip
+    servers = [
+        {"name": f"ls{i}", "command": ["${node}", f"${{plugin_dir}}/s{i}.js", "--stdio"],
+         "languages": [f"lang{i}"], "settings": {f"k{j}": j for j in range(20)}}
+        for i in range(300)
+    ]  # fmt: skip
+    obj = {
+        "name": "big_pack",
+        "version": "1.0.0",
+        "min_editor_version": "0.10.0",
+        "contributes": {"languages": langs, "lsp_servers": servers},
+    }
+    d = tmp_path / "big_pack"
+    d.mkdir()
+    (d / "plugin.json").write_text(json.dumps(obj, indent=2), encoding="utf-8")
+    t0 = time.perf_counter()
+    m = load_manifest(d)
+    took = time.perf_counter() - t0
+    assert len(m.pack.languages) == 300 and len(m.pack.servers) == 300
+    assert took < 2.0, f"reading a 300-language pack manifest took {took:.3f} s"
+
+
+def test_a_data_only_plugin_is_told_what_cannot_work_without_code() -> None:
+    from untitled3000.core.plugin_manifest import parse_manifest
+
+    m = parse_manifest({"name": "typo", "version": "1.0.0", "entyr": "main:activate"})
+    assert any("the plugin does nothing" in w for w in m.warnings)
+    m = parse_manifest(
+        {
+            "name": "toy",
+            "version": "1.0.0",
+            "min_editor_version": "0.10.0",
+            "web": {"wasm": True},
+            "contributes": {
+                "languages": [{"id": "toy", "name": "Toy", "extensions": ["toy"]}],
+                "panes": [{"id": "p", "title": "P"}],
+                "keymap": [{"keys": ["ctrl+alt+t"], "command": "toy.run"},
+                           {"keys": ["ctrl+alt+u"], "command": "edit.undo"}],
+            },
+        }
+    )  # fmt: skip
+    text = " | ".join(m.warnings)
+    assert "does nothing" not in text
+    assert '"contributes.panes" needs code' in text and '"web" needs code' in text
+    assert '"toy.run" would be a command of this plugin' in text
+    assert "edit.undo" not in text  # an editor command works without code

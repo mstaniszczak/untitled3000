@@ -296,7 +296,7 @@ __all__ = [
     "command",
 ]
 
-VERSION = "1.7.0"
+VERSION = "1.8.0"
 """API version (semver): a new major number = a breaking change for plugins."""
 
 type CommandKind = Literal["application", "window", "text"]

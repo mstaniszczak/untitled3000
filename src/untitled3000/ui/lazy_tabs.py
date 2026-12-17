@@ -184,7 +184,9 @@ class LazyTabs:
         if text is not None:
             from untitled3000.ui.workspace import restored_buffer
 
-            buffer = restored_buffer(state, text[1])
+            buffer = restored_buffer(
+                state, text[1], frame.app.settings.get("files.associations") or {}, text[0]
+            )
             # the buffer's own id from now on (session capture writes buffers by id)
             unsaved = state.dirty or bool(text[0])
             state = dataclasses.replace(state, buffer_id=buffer.session_id, dirty=unsaved)

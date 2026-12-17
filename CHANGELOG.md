@@ -9,11 +9,59 @@ minor versions may still change settings, commands and the plugin API.
 ## [Unreleased]
 
 ### Added
+- **Language packs (Plugin API 1.8.0, `api.VERSION` `"1.7.0"` -> `"1.8.0"`, additive).** A
+  plugin can add languages through `plugin.json` alone, without its code being imported:
+  `contributes.languages` (id, name, extensions, file names, patterns, `shebangs`,
+  `first_line_prefixes`, comments, brackets, word characters, `extends`, `lsp_ids`),
+  `.lexers` (a Scintilla lexer, keywords, styles from the theme's scopes),
+  `.lsp_servers`, `.debuggers` (stdio or TCP adapters, launch templates, default
+  arguments) and `.formatters`. Install, enable, disable and uninstall take effect without
+  a restart; open tabs are detected again. A pack's id may replace the editor's own (not
+  `plain` / `python`); conflicts between packs are decided by the new setting
+  `plugins.pack_order`, then by plugin name, and shown in *Manage Installed Plugins*. A
+  pack's servers and formatters run only in trusted folders by default, their `settings`
+  and `initialization_options` are machine keys. Uninstall / update of a pack waits up to
+  5 s for its programs to end. See `docs/dev/language-packs.md`.
+- **External formatters.** New command *Format: Format File* (`format.format_file`, argument
+  `formatter`) and settings `format.on_save` (default `true`, also per syntax) and
+  `format.formatters` (default `{}`; your own formatters, merged field by field with the
+  packs'). Every formatter runs only for files of a trusted folder unless your settings
+  say `"trusted_only": false`; `command`, `env`, `trusted_only`, `enabled`, `on_save`,
+  `languages`, `mode` and `cwd` of `format.formatters.*` are machine settings. A formatter
+  with `on_save` runs with the plugins' save participants (`plugins.save_order` /
+  `order`).
+- **`plugin.json`: `entry` is optional** (Plugin API 1.8.0): a plugin without it is data
+  only and cannot contribute commands, activation events or backends. Language keys need
+  `"min_editor_version": "0.10.0"` or newer.
 - **Minimap in diff tabs.** A diff longer than the page has a narrow strip at its right edge with
   the whole diff scaled to the page: added lines green, removed red, the review assist's marks
   (uncovered lines, diagnostics) on top, a box for the visible part. Click to jump, drag or use
   the wheel to scroll. Works in unified and side-by-side view and with folded hunks. New setting
   `diff.minimap` (default `true`, applies to open tabs at once).
+
+### Changed
+- **Sessions remember whether you picked a tab's syntax** (new `"syntax_chosen": true` in a
+  tab's session state, written only when true). A restored tab whose syntax was detected is
+  detected again, so a language pack installed or removed meanwhile takes effect. Sessions
+  from older versions have no such mark: every tab is detected once, so a syntax you picked
+  with *View: Set Syntax* before 0.10.0 is replaced by the detected one (pick it again).
+- Detection reads a file's first line (`#!` lines, language packs' first-line prefixes) when
+  the file is opened, restored, saved for the first time or renamed, not only by name.
+- A language server listing a language also serves the languages that `extends` it; the
+  `languageId` sent to servers comes from the language's `lsp_ids` (the editor's own
+  mapping of `.c` and the JavaScript family is unchanged). An `lsp.servers` entry without
+  `command` and `languages` (e.g. only `"enabled": false` for a disabled pack's server) is
+  ignored without a warning.
+- Plugin manifests are read as plain JSON first (much faster for large manifests); JSONC
+  still works.
+
+### Fixed
+- **Batch file programs get their arguments unchanged.** A program found as a `.cmd` /
+  `.bat` file (npm and Composer shims) runs through `cmd.exe`: an argument with `&`, `|`,
+  `%`, quotes or spaces (a file name such as `a&echo.>x&.php`) could start a second
+  command. Such arguments are now quoted for `cmd.exe` for every process the editor
+  starts (language servers, debug adapters, formatters, plugin backends); plain arguments
+  are passed as before.
 
 ## [0.9.1] - 2026-12-17
 

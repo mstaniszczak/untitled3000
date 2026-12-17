@@ -127,8 +127,25 @@ def loads(text: str, *, source: str | None = None) -> Any:
         raise JsoncError("nested too deeply", 1, 1, source) from None
 
 
-def load(path: Path) -> Any:
-    return loads(path.read_text(encoding="utf-8-sig"), source=str(path))
+def loads_json_first(text: str, *, source: str | None = None) -> Any:
+    """:func:`loads`, but plain JSON is parsed directly first (``json.loads`` is ~50 times
+    faster than stripping comments): only a text with comments, trailing commas or another
+    error goes through :func:`loads`, which gives the same result or the same error."""
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    try:
+        return json.loads(text, strict=False, parse_constant=_reject_constant)
+    except ValueError, RecursionError:  # JSONDecodeError, _BadConstant
+        return loads(text, source=source)
+
+
+def load(path: Path, *, json_first: bool = False) -> Any:
+    """Read and parse ``path`` (UTF-8, BOM allowed). ``json_first``: try plain JSON first
+    (:func:`loads_json_first`) — for large files that are usually plain JSON."""
+    text = path.read_text(encoding="utf-8-sig")
+    if json_first:
+        return loads_json_first(text, source=str(path))
+    return loads(text, source=str(path))
 
 
 def quote(value: Any) -> str:

@@ -96,7 +96,8 @@ or from another plugin (`ctx.commands.execute("hello.say_hello", {"name": "x"})`
 
 ## The manifest (`plugin.json`)
 
-JSONC (comments and trailing commas are fine). Every problem is reported at once, one per
+JSONC (comments and trailing commas are fine; a manifest is read as plain JSON first, which
+is faster). Every problem is reported at once, one per
 wrong value, with keys and values written as in JSON (`"name": "Bad Name" must be lower
 case …`, `"version" must be a string, not true`); unknown keys are warnings, so a newer
 manifest still loads in an older editor.
@@ -105,7 +106,7 @@ manifest still loads in an older editor.
 |---|---|---|
 | `name` | yes | `[a-z][a-z0-9_]*`, ≤ 64 chars; must equal the folder name; the namespace of your settings and (by convention) your command ids. Must not clash with a built-in plugin or an editor settings section (a top-level key of `default_settings.jsonc`: `editor`, `git`, `lsp`, `terminal` …): such a manifest is refused at install and an already installed plugin with that name is not loaded (it would own the editor's namespace). |
 | `version` | yes | semantic version `x.y.z` (pre-release `-rc.1` allowed) |
-| `entry` | yes | `"module:function"` — a module of the plugin folder (`main` → `main.py` or `main/__init__.py`, dotted `pkg.mod` allowed) and its activation function |
+| `entry` | yes, unless the plugin is data only | `"module:function"` — a module of the plugin folder (`main` → `main.py` or `main/__init__.py`, dotted `pkg.mod` allowed) and its activation function. Optional since API 1.8.0: a plugin without `entry` has no code (a [language pack](language-packs.md) made only of data); it then cannot contribute commands, activation events or backends |
 | `min_editor_version` | no | the oldest editor that can run it (default `0.0.0`); older editors refuse to install / load it |
 | `display_name`, `description`, `author` | no | shown in **Plugins: Manage Installed Plugins** |
 | `activation` | no | extra activation events, see below |
@@ -121,6 +122,7 @@ manifest still loads in an older editor.
 | `contributes.panes` | no | `[{id, title, entry, placement}]` — [web panes](#web-views-api-120) known before your code runs (API 1.2.0): a *View* menu entry each, `plugins.toggle_pane` starts your plugin; `entry` default `"web/index.html"`, `placement` `"right"` (default) / `"left"` / `"bottom"` |
 | `contributes.tree_views` | no | `[{id, title, placement}]` — [tree views](#tree-views-api-130) known before your code runs (API 1.3.0), like declared panes; `placement` `"left"` (default) / `"right"` / `"bottom"`; an id is a pane's or a tree view's, not both |
 | `contributes.menus` | no | `{"tree/<plugin>.<view id>": [{command, caption, args, when, group}]}` — the context menu of a [tree view](#tree-views-api-130)'s items (API 1.3.0); other menu names are warnings (ignored) |
+| `contributes.languages`, `.lexers`, `.lsp_servers`, `.debuggers`, `.formatters` | no | a **language pack** (API 1.8.0, `"min_editor_version": "0.10.0"`): file detection, syntax highlighting, language servers, debug adapters and formatters, all data — see [Language packs](language-packs.md) |
 
 Contributions are registered **from the manifest, without importing your code**: the
 palette, menus and key bindings work before the plugin ever runs.
@@ -145,7 +147,7 @@ A command listed in the manifest must be **implemented** at activation (with
 `when` win. A command registered at activation but *not* in the manifest becomes a normal
 command of yours (visible only after activation).
 
-## The API (`untitled3000.api`, `VERSION = "1.7.0"`)
+## The API (`untitled3000.api`, `VERSION = "1.8.0"`)
 
 The module docstrings are the reference; the overview. **1.1.0** (editor 0.3.0) added save
 participants (`ctx.on_will_save`, `WillSave`), `View.set_text` and `ctx.environment`

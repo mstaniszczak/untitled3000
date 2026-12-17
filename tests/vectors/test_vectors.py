@@ -461,6 +461,178 @@ def textpos_span(inp: dict[str, Any]) -> Any:
     return span.contains(_to_pos(inp["pos"]), inclusive_end=inp["inclusive_end"])
 
 
+# ------------------------------------------------------------------------------ language_packs
+
+
+def _tool(c: Any) -> dict[str, Any]:
+    return {"argv": {k: list(v) for k, v in c.argv.items()}, "project_dirs": list(c.project_dirs)}
+
+
+def _pack_registries(inp: dict[str, Any]) -> tuple[Any, Any, list[Any]]:
+    """Fresh registries with the input's packs registered (ranked by ``pack_order``)."""
+    from untitled3000.core.language_packs import pack_rank, parse_pack
+    from untitled3000.core.owned_registry import OwnedRegistry
+    from untitled3000.core.syntax import SYNTAXES, SyntaxRegistry
+
+    syntaxes = SyntaxRegistry(SYNTAXES)
+    servers: OwnedRegistry[str] = OwnedRegistry("server name")
+    handles: list[Any] = []
+    for pack in inp["packs"]:
+        problems: list[str] = []
+        parsed = parse_pack(pack["contributes"], problems, [], private_env=False)
+        assert not problems, problems
+        rank = pack_rank(pack["name"], inp.get("pack_order"))
+        handles += [syntaxes.register(d, pack["name"], rank) for d in parsed.languages]
+        handles += [servers.register(s.name, s.name, pack["name"], rank) for s in parsed.servers]
+    return syntaxes, servers, handles
+
+
+def language_packs_detect(inp: dict[str, Any]) -> Any:
+    syntaxes, _, _ = _pack_registries(inp)
+    return [
+        syntaxes.detect(f["path"], f.get("associations"), f.get("first_line")) for f in inp["files"]
+    ]
+
+
+def language_packs_precedence(inp: dict[str, Any]) -> Any:
+    syntaxes, servers, _ = _pack_registries(inp)
+    conflicts = [[c.kind, c.key, c.winner, c.loser] for c in syntaxes.conflicts()]
+    conflicts += [[c.kind, c.key, c.winner, c.loser] for c in servers.conflicts()]
+    return {
+        "owners": {i: syntaxes.owner(i) for i in inp["ids"]},
+        "names": {i: syntaxes.get(i).name if syntaxes.known(i) else None for i in inp["ids"]},
+        "servers": {n: servers.owner(n) for n in inp.get("servers", [])},
+        "conflicts": sorted(conflicts),
+    }
+
+
+def language_packs_placeholders(inp: dict[str, Any]) -> Any:
+    from untitled3000.core.language_packs import (
+        ToolPaths,
+        ToolUnavailable,
+        _Ctx,
+        fill_run_variables,
+        parse_tool,
+        substitute_tool,
+    )
+
+    problems: list[str] = []
+    from untitled3000.core.language_packs import (
+        FILE_PLACEHOLDERS,
+        PORT_PLACEHOLDER,
+        TOOL_PLACEHOLDERS,
+    )
+
+    allowed = TOOL_PLACEHOLDERS | FILE_PLACEHOLDERS | {PORT_PLACEHOLDER}
+    cmd = parse_tool(inp["command"], "t: ", _Ctx(problems, [], True), allowed)
+    if cmd is None:
+        return {"problems": problems}
+    try:
+        argv = substitute_tool(
+            cmd, inp["os"], ToolPaths(**inp["paths"]), keep=frozenset(inp.get("keep", []))
+        )
+    except ToolUnavailable as e:
+        return {"unavailable": str(e)}
+    if "run" in inp:
+        try:
+            argv = fill_run_variables(argv, inp["run"])
+        except ValueError as e:
+            return {"refused": str(e)}
+    return {"argv": list(argv)}
+
+
+def language_packs_parse(inp: dict[str, Any]) -> Any:
+    from untitled3000.core.plugin_manifest import ManifestError, parse_manifest
+
+    base = {"name": "p", "version": "1.0.0", "min_editor_version": "0.10.0"}
+    try:
+        m = parse_manifest({**base, **inp["manifest"]})
+    except ManifestError as e:
+        return {"problems": e.problems}
+    pk = m.pack
+    return {
+        "languages": [
+            {
+                "id": s.id,
+                "name": s.name,
+                "extensions": list(s.extensions),
+                "filenames": list(s.filenames),
+                "patterns": list(s.patterns),
+                "shebangs": list(s.shebangs),
+                "first_line_prefixes": list(s.first_line_prefixes),
+                "line_comment": s.line_comment,
+                "block_comment": list(s.block_comment) if s.block_comment else None,
+                "brackets": [list(b) for b in s.brackets],
+                "word_chars": s.word_chars,
+                "extends": s.extends,
+                "lsp_ids": dict(s.lsp_ids),
+            }
+            for s in pk.languages
+        ],
+        "lexers": [
+            {
+                "language": x.language,
+                "lexer": x.lexer,
+                "keywords": list(x.keywords),
+                "styles": dict(x.styles),
+                "properties": dict(x.properties),
+            }
+            for x in pk.lexers
+        ],
+        "servers": [
+            {
+                "name": s.name,
+                "command": _tool(s.command),
+                "languages": list(s.languages),
+                "settings": dict(s.settings),
+                "initialization_options": s.initialization_options,
+                "env": dict(s.env),
+                "disabled_features": list(s.disabled_features),
+                "enabled": s.enabled,
+                "install_hint": s.install_hint,
+                "replaces": list(s.replaces),
+                "trusted_only": s.trusted_only,
+            }
+            for s in pk.servers
+        ],
+        "debuggers": [
+            {
+                "type": d.type,
+                "label": d.label,
+                "command": _tool(d.command),
+                "transport": d.transport,
+                "languages": list(d.languages),
+                "adapter_id": d.adapter_id,
+                "launch_templates": [dict(t) for t in d.launch_templates],
+                "inputs": [dict(i) for i in d.inputs],
+                "default_arguments": {k: dict(v) for k, v in d.default_arguments.items()},
+                "install_hint": d.install_hint,
+            }
+            for d in pk.debuggers
+        ],
+        "formatters": [
+            {
+                "name": f.name,
+                "title": f.title,
+                "languages": list(f.languages),
+                "command": _tool(f.command),
+                "mode": f.mode,
+                "exit_codes": list(f.exit_codes),
+                "cwd": f.cwd,
+                "env": dict(f.env),
+                "on_save": f.on_save,
+                "order": f.order,
+                "timeout_ms": f.timeout_ms,
+                "enabled": f.enabled,
+                "install_hint": f.install_hint,
+                "trusted_only": f.trusted_only,
+            }
+            for f in pk.formatters
+        ],
+        "warnings": list(m.warnings),
+    }
+
+
 # ------------------------------------------------------------------------------ plugin_manifest
 
 
@@ -1799,6 +1971,10 @@ ADAPTERS: dict[str, Adapter] = {
     "textpos/lsp": textpos_lsp,
     "textpos/span": textpos_span,
     "plugin_manifest/parse": plugin_manifest_parse,
+    "language_packs/parse": language_packs_parse,
+    "language_packs/detect": language_packs_detect,
+    "language_packs/precedence": language_packs_precedence,
+    "language_packs/placeholders": language_packs_placeholders,
     "plugin_manifest/activation": plugin_manifest_activation,
     "plugin_manifest/compatible": plugin_manifest_compatible,
     "plugin_manifest/menu": plugin_manifest_menu,

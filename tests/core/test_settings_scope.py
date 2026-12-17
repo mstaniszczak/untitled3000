@@ -70,6 +70,8 @@ def test_the_declared_keys_exist() -> None:
     def exists(pattern: str) -> bool:
         if pattern.startswith("lsp.servers.*.settings."):  # the server's own settings
             return True
+        if pattern.startswith("format.formatters.*."):  # empty by default: the user's
+            return "format.formatters" in known
         return any(k == pattern or k.startswith(pattern + ".") for k in known)
 
     assert [p for p in MACHINE_SCOPE if not exists(p)] == []

@@ -22,7 +22,7 @@ import json
 import logging
 import time
 import weakref
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -119,6 +119,7 @@ def _view_state(
         untitled_id=None if b.path else str(b.untitled_index),
         display_name=b.display_name,
         syntax=b.syntax,
+        syntax_chosen=b.syntax_chosen,
         encoding=b.fmt.encoding,
         eol=b.fmt.eol,
         bom=b.fmt.bom,
@@ -283,7 +284,12 @@ def capture(
 
 
 def apply_view_state(view: EditorView, state: ViewState) -> None:
-    """Carets, folds and scroll for a freshly loaded view (positions are clamped)."""
+    """Carets, folds and scroll for a freshly loaded view (positions are clamped); a syntax
+    the user picked comes back too (the file was detected again when it was read)."""
+    from untitled3000.core.syntax import is_known
+
+    if state.syntax_chosen and is_known(state.syntax) and view.buffer.syntax != state.syntax:
+        view.set_syntax(state.syntax)
     n = view.GetLength()
     if state.folded_lines:
         last = min(max(state.folded_lines) + 1, view.GetLineCount() - 1)
@@ -852,14 +858,33 @@ def _wkey(root: Path | None) -> str:
     return session_key(root)
 
 
-def restored_buffer(state: ViewState, fmt: TextFormat) -> Buffer:
+def restored_syntax(
+    state: ViewState, associations: Mapping[str, str] | None, text: str | None = None
+) -> str:
+    """The syntax of a restored tab: the one the user picked (if it still exists), else
+    detected again from the file name and the first line of ``text`` (a language pack may
+    have come or gone); an untitled tab keeps its own."""
+    from untitled3000.core.syntax import detect_syntax, first_line_of, is_known
+
+    if state.path is None or (state.syntax_chosen and is_known(state.syntax)):
+        return state.syntax
+    return detect_syntax(state.path, associations, first_line_of(text))
+
+
+def restored_buffer(
+    state: ViewState,
+    fmt: TextFormat,
+    associations: Mapping[str, str] | None = None,
+    text: str | None = None,
+) -> Buffer:
     untitled = None
     if state.path is None and state.untitled_id and state.untitled_id.isdigit():
         untitled = int(state.untitled_id)
     buffer = Buffer(
         path=state.path,
         fmt=fmt,
-        syntax=state.syntax,
+        syntax=restored_syntax(state, associations, text),
+        syntax_chosen=state.syntax_chosen,
         disk_mtime_ns=state.disk_mtime_ns,
         disk_size=state.disk_size,
         untitled_index=untitled,

@@ -1,0 +1,424 @@
+{
+  "description": "File detection with language packs registered (API 1.8.0, docs/dev/language-packs.md#precedence): each pack's \"contributes\" is parsed like a manifest's and registered in pack order (input pack_order = the setting plugins.pack_order, then by plugin name) over the editor's own syntaxes; the result is the syntax id of each file (path, optional associations = files.associations, optional first_line).",
+  "cases": [
+    {
+      "id": "extension_and_core_fallback",
+      "description": "a pack's extension; the editor's own for the rest",
+      "input": {
+        "packs": [
+          {
+            "name": "toy_pack",
+            "contributes": {
+              "languages": [
+                {
+                  "id": "toy",
+                  "name": "Toy",
+                  "extensions": [
+                    "toy"
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "files": [
+          {
+            "path": "a.toy"
+          },
+          {
+            "path": "a.js"
+          },
+          {
+            "path": "a.unknownext"
+          }
+        ]
+      },
+      "expected": [
+        "toy",
+        "javascript",
+        "plain"
+      ]
+    },
+    {
+      "id": "longest_suffix_first",
+      "description": "a.blade.php: blade.php before php",
+      "input": {
+        "packs": [
+          {
+            "name": "php_pack",
+            "contributes": {
+              "languages": [
+                {
+                  "id": "php",
+                  "name": "Php",
+                  "extensions": [
+                    "php"
+                  ]
+                },
+                {
+                  "id": "blade",
+                  "name": "Blade",
+                  "extensions": [
+                    "blade.php"
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "files": [
+          {
+            "path": "views/a.blade.php"
+          },
+          {
+            "path": "a.php"
+          },
+          {
+            "path": "A.BLADE.PHP"
+          }
+        ]
+      },
+      "expected": [
+        "blade",
+        "php",
+        "blade"
+      ]
+    },
+    {
+      "id": "file_names_before_extensions",
+      "description": "an exact file name wins over an extension",
+      "input": {
+        "packs": [
+          {
+            "name": "toy_pack",
+            "contributes": {
+              "languages": [
+                {
+                  "id": "toy",
+                  "name": "Toy",
+                  "filenames": [
+                    "Toyfile.txt"
+                  ]
+                },
+                {
+                  "id": "txt2",
+                  "name": "Txt2",
+                  "extensions": [
+                    "txt"
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "files": [
+          {
+            "path": "Toyfile.txt"
+          },
+          {
+            "path": "other.txt"
+          }
+        ]
+      },
+      "expected": [
+        "toy",
+        "txt2"
+      ]
+    },
+    {
+      "id": "patterns",
+      "description": "glob patterns of the file name after extensions",
+      "input": {
+        "packs": [
+          {
+            "name": "toy_pack",
+            "contributes": {
+              "languages": [
+                {
+                  "id": "toy",
+                  "name": "Toy",
+                  "patterns": [
+                    "toyfile.*"
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "files": [
+          {
+            "path": "dir/Toyfile.local"
+          },
+          {
+            "path": "toyfile"
+          }
+        ]
+      },
+      "expected": [
+        "toy",
+        "plain"
+      ]
+    },
+    {
+      "id": "shebangs",
+      "description": "#! lines only when no name rule matched; env, version suffixes",
+      "input": {
+        "packs": [
+          {
+            "name": "php_pack",
+            "contributes": {
+              "languages": [
+                {
+                  "id": "php",
+                  "name": "Php",
+                  "extensions": [
+                    "php"
+                  ],
+                  "shebangs": [
+                    "php"
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "files": [
+          {
+            "path": "bin/console",
+            "first_line": "#!/usr/bin/env php"
+          },
+          {
+            "path": "bin/console",
+            "first_line": "#!/usr/bin/php8.3 -q"
+          },
+          {
+            "path": "bin/console",
+            "first_line": "#!/usr/bin/env -S php -d x=1"
+          },
+          {
+            "path": "bin/console",
+            "first_line": "#!/usr/bin/phpx"
+          },
+          {
+            "path": "bin/console"
+          },
+          {
+            "path": "run.py",
+            "first_line": "#!/usr/bin/env php"
+          }
+        ]
+      },
+      "expected": [
+        "php",
+        "php",
+        "php",
+        "plain",
+        "plain",
+        "python"
+      ]
+    },
+    {
+      "id": "first_line_prefixes",
+      "description": "a literal prefix of the first line, after shebangs",
+      "input": {
+        "packs": [
+          {
+            "name": "toy_pack",
+            "contributes": {
+              "languages": [
+                {
+                  "id": "toy",
+                  "name": "Toy",
+                  "first_line_prefixes": [
+                    "%toy"
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "files": [
+          {
+            "path": "notes",
+            "first_line": "%toy 1.0"
+          },
+          {
+            "path": "notes",
+            "first_line": " %toy"
+          }
+        ]
+      },
+      "expected": [
+        "toy",
+        "plain"
+      ]
+    },
+    {
+      "id": "associations_win",
+      "description": "files.associations beat every pack rule; an unknown id is ignored",
+      "input": {
+        "packs": [
+          {
+            "name": "toy_pack",
+            "contributes": {
+              "languages": [
+                {
+                  "id": "toy",
+                  "name": "Toy",
+                  "extensions": [
+                    "toy"
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "files": [
+          {
+            "path": "a.toy",
+            "associations": {
+              "*.toy": "css"
+            }
+          },
+          {
+            "path": "a.toy",
+            "associations": {
+              "*.toy": "nope"
+            }
+          },
+          {
+            "path": "a.css",
+            "associations": {
+              "*.css": "toy"
+            }
+          }
+        ]
+      },
+      "expected": [
+        "css",
+        "toy",
+        "toy"
+      ]
+    },
+    {
+      "id": "pack_replaces_core_language",
+      "description": "a pack's id of the editor's own replaces it; its extensions only",
+      "input": {
+        "packs": [
+          {
+            "name": "css_pack",
+            "contributes": {
+              "languages": [
+                {
+                  "id": "css",
+                  "name": "CSS (pack)",
+                  "extensions": [
+                    "css"
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "files": [
+          {
+            "path": "a.css"
+          },
+          {
+            "path": "a.scss"
+          }
+        ]
+      },
+      "expected": [
+        "css",
+        "plain"
+      ]
+    },
+    {
+      "id": "packs_before_core_for_an_extension",
+      "description": "two languages claim .h: the pack's",
+      "input": {
+        "packs": [
+          {
+            "name": "c_pack",
+            "contributes": {
+              "languages": [
+                {
+                  "id": "c",
+                  "name": "C",
+                  "extensions": [
+                    "c",
+                    "h"
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "files": [
+          {
+            "path": "a.h"
+          },
+          {
+            "path": "a.c"
+          },
+          {
+            "path": "a.cpp"
+          }
+        ]
+      },
+      "expected": [
+        "c",
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "id": "pack_order_for_a_shared_extension",
+      "description": "two packs claim .tpl: pack order decides",
+      "input": {
+        "pack_order": [
+          "z_pack"
+        ],
+        "packs": [
+          {
+            "name": "a_pack",
+            "contributes": {
+              "languages": [
+                {
+                  "id": "smarty",
+                  "name": "Smarty",
+                  "extensions": [
+                    "tpl"
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "name": "z_pack",
+            "contributes": {
+              "languages": [
+                {
+                  "id": "twig",
+                  "name": "Twig",
+                  "extensions": [
+                    "tpl"
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "files": [
+          {
+            "path": "x.tpl"
+          }
+        ]
+      },
+      "expected": [
+        "twig"
+      ]
+    }
+  ]
+}

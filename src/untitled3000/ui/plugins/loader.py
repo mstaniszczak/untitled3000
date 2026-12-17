@@ -81,8 +81,9 @@ class PluginLoader:
             problems.append(why)
         if m.settings and m.name in host.app.settings.layer("default").general:
             problems.append(f"its name {m.name!r} clashes with the editor's settings")
-        if entry_file(rec.path, m) is None:
+        if not m.data_only and entry_file(rec.path, m) is None:
             problems.append(f"entry module {m.entry_module!r} not found")
+        problems += host.languages.check(rec)  # what needs wx (API 1.8.0)
         for w in m.warnings:
             host.log.write(rec.name, "warning", f"plugin.json: {w}")
         if problems:

@@ -274,13 +274,19 @@ class PluginManagerUI:
         then: Callable[[str], None] | None,
         expect: tuple[str, str] | None = None,
         permissions: tuple[str, ...] | None = None,
+        restore: Callable[[], None] | None = None,
     ) -> bool:
+        """``restore``: turns the old version of a language pack back on (it was turned off
+        for the update); called when the update does not happen, also after a retry."""
         name = entry.name
+        retried = False
 
         def changed(exc: BaseException) -> bool:
+            nonlocal retried
             if isinstance(exc, PermissionsNeeded):
                 if self.ask_permissions(exc, update_from=entry.version or "?"):
                     had = entry.permissions if permissions is None else permissions
+                    retried = True
                     self._move(
                         entry,
                         to_ref,
@@ -289,6 +295,7 @@ class PluginManagerUI:
                         then=then,
                         expect=exc.expect or expect,
                         permissions=(*had, *exc.permissions),
+                        restore=restore,
                     )
                 else:
                     self._status(f"Update of {name} cancelled: its new permission was not given", 8)
@@ -297,6 +304,7 @@ class PluginManagerUI:
                 return False
             if self.ask_code_changed(name, exc):
                 accepted = (exc.ref, exc.new)
+                retried = True
                 self._move(
                     entry,
                     to_ref,
@@ -305,6 +313,7 @@ class PluginManagerUI:
                     then=then,
                     expect=accepted,
                     permissions=permissions,
+                    restore=restore,
                 )
             else:
                 self._status(f"Update of {name} cancelled: its code changed", 8)
@@ -326,10 +335,47 @@ class PluginManagerUI:
             if then is not None:
                 then(name)
 
+        def changed_or_restore(exc: BaseException) -> bool:
+            handled = changed(exc)
+            if not retried and restore is not None:
+                restore()
+            return handled
+
         coro = self.service.update(
             entry, to_ref, kind=kind, pinned=pinned, expect=expect, permissions=permissions
         )
-        return self._run(name, coro, done, f"Update of {name}", on_error=changed)
+        rec = self.host.records.get(name)
+        if rec is None or not rec.contributed or not self.host.languages.runs_processes(rec):
+            ok = self._run(name, coro, done, f"Update of {name}", on_error=changed_or_restore)
+            if not ok and restore is not None:
+                restore()
+            return ok
+        if name in self.busy:
+            coro.close()
+            self._status(f"Update of {name}: already running for {name}")
+            return False
+        # a language pack whose programs run from its folder: off while the folder is
+        # swapped — its servers / debug sessions / formatter runs end first (R7); the old
+        # version comes back when the update does not happen
+        self.host._unload(rec)
+        self.host.contributions.rebuild_layers()
+
+        def restore_old() -> None:
+            if self.host.records.get(name) is rec and not rec.contributed:
+                current = self.host.store.get(name)
+                if current is not None and current.enabled:
+                    self.host._load(rec)
+
+        restore = restore_old
+
+        def go() -> None:
+            self.busy.discard(name)
+            if not self._run(name, coro, done, f"Update of {name}", on_error=changed_or_restore):
+                restore()
+
+        self.busy.add(name)
+        self.host.languages.quiesce(rec, go)
+        return True
 
     def ask_code_changed(self, name: str, exc: CodeChanged) -> bool:
         """Ask whether to install the changed code of plugin ``name`` (GUI thread); the
@@ -541,13 +587,20 @@ class PluginManagerUI:
             self._error(f"Uninstall of {name} failed: {exc}")
             return True
 
-        return self._run(
-            name,
-            self.service.remove(name, to_trash=to_trash),
-            done,
-            f"Uninstall of {name}",
-            on_error=failed,
-        )
+        def remove() -> None:
+            self.busy.discard(name)
+            self._run(
+                name,
+                self.service.remove(name, to_trash=to_trash),
+                done,
+                f"Uninstall of {name}",
+                on_error=failed,
+            )
+
+        # a language pack's servers / debug sessions / formatter runs end first (R7)
+        self.busy.add(name)
+        self.host.languages.quiesce(rec, remove)
+        return True
 
     # -- restore -------------------------------------------------------------------------------
     def missing_on_disk(self) -> list[InstalledPlugin]:

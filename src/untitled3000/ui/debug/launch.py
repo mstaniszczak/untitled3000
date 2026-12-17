@@ -76,6 +76,8 @@ class LaunchMixin(BridgeHost):
             self.stop()
             return
         root = self.frame.project_root
+        active = self.frame.active_view()
+        language = active.buffer.syntax if active is not None else None  # packs' templates
 
         def load() -> tuple[LaunchFile, Any]:
             from untitled3000.core.launch import load_launch_file
@@ -85,10 +87,13 @@ class LaunchMixin(BridgeHost):
             if root is None:
                 from untitled3000.core.launch import LaunchFile, default_configs
 
-                return LaunchFile(default_configs(None)), None
+                return LaunchFile(default_configs(None, language)), None
             project = Project.open(root)
             lf = load_launch_file(
-                project.launch_path, root=root, known_types=DebugManager.known_types()
+                project.launch_path,
+                root=root,
+                known_types=DebugManager.known_types(),
+                language=language,
             )
             return lf, project.config.python
 
@@ -215,6 +220,8 @@ class LaunchMixin(BridgeHost):
         from untitled3000.core.project import CONFIG_DIR, LAUNCH_FILE
 
         path = root / CONFIG_DIR / LAUNCH_FILE
+        active = self.frame.active_view()
+        language = active.buffer.syntax if active is not None else None  # packs' templates
 
         def create() -> bool:
             if path.exists():
@@ -222,7 +229,7 @@ class LaunchMixin(BridgeHost):
             from untitled3000.core.launch import starter_text
 
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(starter_text(root).encode("utf-8"))
+            path.write_bytes(starter_text(root, language).encode("utf-8"))
             return True
 
         async def work() -> bool:

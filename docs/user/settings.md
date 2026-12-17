@@ -89,9 +89,10 @@ those choices only in a **trusted** folder.
   and behaves. **What needs trust** — settings of the scope *machine*: settings that name
   a program, its command line or arguments, its environment or an interpreter
   (`search.rg_path`, `git.path`, `git.trust_wsl_repositories`, `forge.gh_path`,
-  `forge.glab_path`, `docker.docker_path`, `plugins.uv_path`, `debug.lldb_dap_path`,
-  `debug.lldb_python_dir`, `debug.gdb_path`, `lsp.servers.<name>.command` / `env` /
-  `settings.python.pythonPath`, `lsp.clangd.path` / `args` / `query_driver`,
+  `forge.glab_path`, `docker.docker_path`, `plugins.uv_path`, `lsp.servers.<name>.command` /
+  `env` / `settings.python.pythonPath`, a plugin's settings it marks as machine ones (the
+  `cpp` pack's program paths; their 0.9 names `debug.lldb_dap_path`, `debug.lldb_python_dir`,
+  `debug.gdb_path`, `lsp.clangd.path` / `args` / `query_driver` stay machine ones too),
   `terminal.profiles`, `claude.config_dir`, `review.coverage_command`, `review.coverage_test_command`), safety questions a folder must not switch off
   (`terminal.confirm_multiline_paste`, `review.default_critical_paths`) and the project keys `"python"` and
   `"claude": {"config_dir"}`. Plugins can mark their own program settings the same way

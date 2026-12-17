@@ -47,9 +47,8 @@
   copied for code intelligence (refreshing the copy, disk space, the cache folder)
 - [Projects inside WSL](user/wsl.md) — opening `\\wsl.localhost\…` folders, git and `glab`
   running inside the distribution, `gh`, language servers, what is not supported yet
-- [C and C++](user/cpp.md) — clangd (`compile_commands.json`, CMake, ESP-IDF / cross
-  compilers), switch header / source (Alt+O), debugging with lldb-dap (launch, attach,
-  `build` before launch, Python 3.10 for lldb on Windows, PDB / DWARF) and gdb
+- [C and C++](user/cpp.md) — the `cpp` language pack (clangd, switch header / source,
+  lldb-dap / gdb debugging): installing it, and what changed coming from 0.9
 - [Claude Code](user/claude-code.md) — Claude Code in the terminal connected to the editor:
   it sees your selection and problems, opens files, proposes changes in diff tabs (accept /
   reject); the connection status, WSL projects, privacy (local only, a token per session)

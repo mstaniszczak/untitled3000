@@ -13,7 +13,7 @@
 11. [Code review: pull requests and merge requests](code-review.md)
 12. [Projects inside WSL](wsl.md)
 13. [Importing settings from other editors](importing-settings.md)
-14. [C and C++ (clangd, lldb-dap)](cpp.md)
+14. [C and C++ (the `cpp` language pack)](cpp.md)
 15. [Plugins](plugins.md)
 16. [Update notices and what's new](updates.md)
 17. [Claude actions: ask Claude Code about the code at the caret](claude-actions.md)

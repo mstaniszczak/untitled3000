@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -57,6 +57,7 @@ class CheckInput:
     plugin_tree: dict[str, Any]
     open_namespaces: tuple[str, ...]
     project_trusted: bool = True  # False: the project file's machine settings are ignored
+    aliases: dict[str, str] = field(default_factory=dict[str, str])  # plugins' (API 1.8.0)
 
 
 def theme_names(dirs: Iterable[Path]) -> set[str]:
@@ -81,6 +82,7 @@ def run_check(inp: CheckInput) -> dict[Path, list[sc.SettingsProblem]]:
         plugin_tree=inp.plugin_tree,
         open_namespaces=inp.open_namespaces,
         syntaxes=[s.id for s in all_syntaxes()],
+        aliases=inp.aliases,
     )
     themes = theme_names(inp.theme_dirs)
     files: list[tuple[Path, str]] = [(inp.user_file, "settings")]
@@ -193,6 +195,7 @@ class SettingsProblems:
             plugin_tree=plugin_tree,
             open_namespaces=tuple(n for n in names if n not in plugin_tree),
             project_trusted=loader.project_trusted(),
+            aliases=app.settings.aliases,
         )
 
     def _run(self) -> None:

@@ -87,6 +87,8 @@ class CommandContribution:
     description: str | None = None
     kind: CommandKind = "window"
     when: str | None = None
+    # API 1.8.0: ids of editor commands this one replaces (used while the editor has none)
+    aliases: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,6 +106,7 @@ class SettingContribution:
     description: str = ""
     scope: str = "project"  # "machine": names a program / arguments / interpreter (trusted
     # folders only, see core.settings_scope); "project": any layer may set it
+    aliases: tuple[str, ...] = ()  # API 1.8.0: retired editor keys read as this setting
 
 
 @dataclass(frozen=True, slots=True)
@@ -237,6 +240,16 @@ class Manifest:
     def machine_setting_keys(self) -> list[str]:
         """The contributed settings of scope ``"machine"``, with the plugin's namespace."""
         return [f"{self.name}.{s.key}" for s in self.settings if s.scope == "machine"]
+
+    def setting_aliases(self) -> dict[str, str]:
+        """API 1.8.0: retired editor key → the plugin's setting (with its namespace). An
+        alias inside the plugin's own namespace is never one."""
+        return {
+            a: f"{self.name}.{s.key}"
+            for s in self.settings
+            for a in s.aliases
+            if a.split(".", 1)[0] != self.name
+        }
 
     def setting_defaults(self) -> dict[str, Any]:
         """The contributed settings as a tree under the plugin's namespace. A key that is
@@ -728,8 +741,26 @@ def _commands(raw: Any, problems: list[str]) -> list[CommandContribution]:
             problems.append(f'{where}"kind": {_q(kind)} must be one of {", ".join(_KINDS)}')
             kind = "window"
         when = _when(c, where, problems)
-        out.append(CommandContribution(cid, title, desc, kind, when))
+        aliases = _aliases(c, where, _COMMAND_RE, '"area.verb_object"', problems)
+        out.append(CommandContribution(cid, title, desc, kind, when, aliases))
     return out
+
+
+def _aliases(
+    spec: Mapping[str, Any], where: str, pattern: re.Pattern[str], shape: str, problems: list[str]
+) -> tuple[str, ...]:
+    """``"aliases"`` (API 1.8.0): a list of editor ids / keys (dotted)."""
+    raw = spec.get("aliases", [])
+    if not isinstance(raw, list):
+        problems.append(f'{where}"aliases" must be a list, not {_q(raw)}')
+        return ()
+    out: list[str] = []
+    for a in raw:
+        if not isinstance(a, str) or "." not in a or not pattern.match(a):
+            problems.append(f'{where}"aliases": {_q(a)} must look like {shape}')
+        elif a not in out:
+            out.append(a)
+    return tuple(out)
 
 
 def _when(obj: Mapping[str, Any], where: str, problems: list[str]) -> str | None:
@@ -799,7 +830,8 @@ def _settings(raw: Any, problems: list[str]) -> list[SettingContribution]:
         if scope not in SETTING_SCOPES:
             problems.append(f'{where}"scope" must be "machine" or "project", not {_q(scope)}')
             scope = "project"
-        out.append(SettingContribution(key, spec["default"], desc, scope))
+        aliases = _aliases(spec, where, _SETTING_RE, '"section.key"', problems)
+        out.append(SettingContribution(key, spec["default"], desc, scope, aliases))
     # "a" and "a.b" cannot both be settings: "a" would be a value and a group at once
     keys = {c.key for c in out}
     clashes = sorted(k for k in keys if any(o.startswith(k + ".") for o in keys))

@@ -20,17 +20,7 @@ from typing import Any
 
 import pytest
 
-from tests.services.forge.forge_helpers import (
-    HEAD_TEXT,
-    Scenario,
-    init_repo,
-    isolated_git_env,
-    make_scenario,
-    sh,
-)
-from untitled3000.core.async_bridge import AsyncRuntime, ManualDispatcher, run_async
-from untitled3000.services.forge import ForgeRepo, ForgeService, LineEdit
-from untitled3000.services.forge.fake import (
+from tests.fake_forge import (
     FakeForgeCli,
     gl_diff,
     gl_discussion,
@@ -47,6 +37,16 @@ from untitled3000.services.forge.fake import (
     thread_node,
     viewed_files,
 )
+from tests.services.forge.forge_helpers import (
+    HEAD_TEXT,
+    Scenario,
+    init_repo,
+    isolated_git_env,
+    make_scenario,
+    sh,
+)
+from untitled3000.core.async_bridge import AsyncRuntime, ManualDispatcher, run_async
+from untitled3000.services.forge import ForgeRepo, ForgeService, LineEdit
 from untitled3000.services.forge.github import parse_pull_request, parse_rest_file
 from untitled3000.services.forge.gitlab import parse_diff_entry, parse_merge_request
 from untitled3000.services.forge.suggestions import apply_line_edit

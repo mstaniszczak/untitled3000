@@ -23,7 +23,6 @@ Runs on the AsyncRuntime loop (any asyncio loop that supports subprocesses).
 
 from __future__ import annotations
 
-import asyncio
 import copy
 import json
 import logging
@@ -45,12 +44,17 @@ from untitled3000.core.paths import wsl_parts
 from untitled3000.core.wsl import (
     WSL_EXE_ENV,
     WslMode,
-    decode_wsl_output,
-    is_service_error,
     wsl_command,
 )
-from untitled3000.services import process
 from untitled3000.services import wsl as wsl_service
+from untitled3000.services.cli import (
+    CliNotFound,
+    CliRunner,
+    CliStartError,
+    CliTimeout,
+    Launch,
+    wsl_failure,
+)
 from untitled3000.services.forge.errors import (
     ForgeError,
     ForgeTimeout,
@@ -257,6 +261,7 @@ class ForgeCli:
             on_notice=on_notice,
         )
         self.log = log if log is not None else CommandLog(200)
+        self._cli = CliRunner(self.log)
         self.wsl = wsl if wsl is not None else wsl_service.PROGRAMS
         self.root: str | None = None  # the repository this copy is bound to (at())
 
@@ -412,67 +417,43 @@ class ForgeCli:
             cwd_s = os.fspath(cwd) if cwd is not None else (self.root or os.getcwd())
             inner.update(await self._safety_env(cwd_s, inner))
             argv = wsl_command(wsl_exe, distro, linux_cwd, display, env=inner, unset=_DROP_ENV)
-            run_cwd: str | None = None  # the Windows cwd does not matter (--cd /)
-            env = {**os.environ, **WSL_EXE_ENV}
-            rec = self.log.start(
+            launch = Launch(
                 argv,
+                None,  # the Windows cwd does not matter (--cd /)
+                {**os.environ, **WSL_EXE_ENV},
                 cwd_s,
-                write=write,
-                stdin_size=len(input or b""),
                 display=display,
                 wsl=(distro, linux_cwd),
             )
         else:
             argv = (*self.executable_argv(), *args)
-            cwd_s = run_cwd = os.fspath(cwd) if cwd is not None else os.getcwd()
+            cwd_s = os.fspath(cwd) if cwd is not None else os.getcwd()
             env = _with_wsl_trust(
                 build_env(self.tool, self._s.extra_env), cwd_s, self.trusted_root(cwd_s)
             )
             env.update(await self._safety_env(cwd_s, env))
-            rec = self.log.start(
-                argv, cwd_s, write=write, stdin_size=len(input or b""), display=display
-            )
-        t0 = time.perf_counter()
+            launch = Launch(argv, cwd_s, env, cwd_s, display=display)
         try:
-            async with asyncio.timeout(timeout):
-                async with process.running(
-                    argv, cwd=run_cwd, env=env, stdin=input is not None
-                ) as proc:
-                    out, err = await proc.communicate(input)
-                    rc = proc.returncode if proc.returncode is not None else await proc.wait()
-        except TimeoutError:
-            self.log.finish(rec, "timeout", duration=time.perf_counter() - t0)
+            res = await self._cli.run(launch, input=input, write=write, timeout=timeout)
+        except CliTimeout:
             raise ForgeTimeout(display, timeout or 0.0, tool=self.tool) from None
-        except asyncio.CancelledError:
-            self.log.finish(rec, "cancelled", duration=time.perf_counter() - t0)
-            raise
-        except FileNotFoundError as e:
-            self.log.finish(rec, "failed", duration=time.perf_counter() - t0, stderr=str(e))
+        except CliNotFound as e:
             if distro is not None:  # wsl.exe vanished: nothing ran
-                self._fall_back(distro, f"wsl.exe failed: {e}")
+                self._fall_back(distro, f"wsl.exe failed: {e.cause}")
                 return await self.run(
                     args, cwd=cwd, input=input, write=write, timeout=timeout, ok=ok
                 )
             self._s.exe = None
-            raise ForgeToolNotFound(self.tool, argv[0]) from e
-        except OSError as e:
-            self.log.finish(rec, "failed", duration=time.perf_counter() - t0, stderr=str(e))
-            raise ForgeError(display, -1, b"", str(e), tool=self.tool) from e
-        dur = time.perf_counter() - t0
-        if distro is not None and is_service_error(rc):
+            raise ForgeToolNotFound(self.tool, argv[0]) from e.cause
+        except CliStartError as e:
+            raise ForgeError(display, -1, b"", str(e.cause), tool=self.tool) from e.cause
+        if distro is not None and (reason := wsl_failure(res)) is not None:
             # WSL itself failed: the CLI never started, the Windows one may take over
-            lines = (decode_wsl_output(out).strip() or decode_wsl_output(err).strip()).splitlines()
-            reason = lines[0] if lines else f"wsl.exe exit code {rc:#x}"
-            self.log.finish(rec, "failed", duration=dur, returncode=rc, stderr=reason)
             self._fall_back(distro, reason)
             return await self.run(args, cwd=cwd, input=input, write=write, timeout=timeout, ok=ok)
-        err_text = err.decode("utf-8", "replace")
-        self.log.finish(
-            rec, "ok" if rc == 0 else "failed", duration=dur, returncode=rc, stderr=err_text
-        )
-        if rc not in frozenset(ok):
-            raise map_error(self.tool, display, rc, out, err)
-        return CliOutput(tuple(argv), rc, out, err, dur)
+        if res.returncode not in frozenset(ok):
+            raise map_error(self.tool, display, res.returncode, res.stdout, res.stderr)
+        return CliOutput(tuple(argv), res.returncode, res.stdout, res.stderr, res.duration)
 
     async def api(
         self,

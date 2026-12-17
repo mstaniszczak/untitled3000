@@ -6,9 +6,9 @@ from __future__ import annotations
 
 import pytest
 from forge_helpers import run
+from tests.fake_forge import FakeForgeCli, gl_file, rest_contents
 
 from untitled3000.services.forge import ChangeRequest, ForgeException, ForgeRepo
-from untitled3000.services.forge.fake import FakeForgeCli, gl_file, rest_contents
 from untitled3000.services.forge.provider import decode_file_payload
 
 

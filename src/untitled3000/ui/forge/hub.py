@@ -96,7 +96,7 @@ class ForgeHub:
         self._inbox: InboxController | None = None
         self._problems: ReviewProblems | None = None
         self.refresh_requested: set[str] = set()  # states whose next good load clears entries
-        # tests: the fake gh / glab (services/forge/fake.py) instead of the real CLIs
+        # tests: the fake gh / glab (tests/fake_forge.py) instead of the real CLIs
         self.gh_argv: Sequence[str] | None = None
         self.glab_argv: Sequence[str] | None = None
         self.closed = False

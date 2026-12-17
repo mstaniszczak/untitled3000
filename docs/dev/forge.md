@@ -23,7 +23,7 @@ service it builds on. Authentication is always the CLI's own login (`gh auth log
 | `services/forge/service.py` | `ForgeService`: owns both CLIs and the command log, detects the provider, caches one `ForgeRepo` per (worktree, remote) |
 | `services/forge/reviews.py` | the review inbox (M9): `ReviewInbox` polls every logged-in host for review requests waiting for me; the "waiting" rules per host, back-off, sorting — see "Review requests waiting for me" |
 | `services/forge/config.py` | `ForgeSettings` / `settings_from(get)` for the `"forge"` settings section |
-| `services/forge/fake.py` | the fake `gh` / `glab` (stdlib-only script) + `FakeForgeCli` + API-shaped builders, for tests and UI tests |
+| `tests/fake_forge.py` (not shipped) | the fake `gh` / `glab` (stdlib-only script) + `FakeForgeCli` + API-shaped builders, for tests and UI tests |
 
 ## Threading
 
@@ -404,7 +404,7 @@ line per host).
 
 ## Testing with the fakes
 
-`services/forge/fake.py` is a **standard-library-only script**: `python -I fake.py
+`tests/fake_forge.py` is a **standard-library-only script**: `python -I fake.py
 <state.json> <args…>` behaves like `gh` / `glab` for the commands we use, answering from a
 scripted state file and appending every call (argv, stdin, parsed body / GraphQL variables,
 cwd, selected env vars) to a JSON-lines file — under a lock file, because the editor runs

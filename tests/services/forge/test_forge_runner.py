@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from forge_helpers import Scenario, fixture, run, sh
+from tests.fake_forge import FakeForgeCli
 
 from untitled3000.services.forge import (
     ForgeAuthError,
@@ -23,7 +24,6 @@ from untitled3000.services.forge import (
     NoForgeRemote,
 )
 from untitled3000.services.forge.errors import map_error, parse_json_values
-from untitled3000.services.forge.fake import FakeForgeCli
 from untitled3000.services.forge.runner import ForgeCli, parse_auth_text, parse_gh_auth_json
 from untitled3000.services.git import CommandRecord, GitRunner
 
@@ -78,7 +78,7 @@ def test_concurrent_records_are_never_lost_or_garbled(gh_fake: FakeForgeCli) -> 
     import subprocess
     import sys
 
-    from untitled3000.services.forge import fake
+    from tests import fake_forge as fake
 
     sizes = [20, 30_000, 300, 9_000]
     start = time.time() + 1.0  # all writers start together

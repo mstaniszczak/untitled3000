@@ -10,10 +10,7 @@ from typing import Any
 
 import pytest
 from forge_helpers import run
-
-from untitled3000.services.forge import ForgeSettings, settings_from
-from untitled3000.services.forge.errors import ForgeError, ForgeTimeout
-from untitled3000.services.forge.fake import (
+from tests.fake_forge import (
     FakeForgeCli,
     gl_approvals,
     gl_mr,
@@ -22,6 +19,9 @@ from untitled3000.services.forge.fake import (
     inbox_search,
     pr_node,
 )
+
+from untitled3000.services.forge import ForgeSettings, settings_from
+from untitled3000.services.forge.errors import ForgeError, ForgeTimeout
 from untitled3000.services.forge.github import parse_pull_request
 from untitled3000.services.forge.reviews import (
     GITLAB_REVALIDATE,

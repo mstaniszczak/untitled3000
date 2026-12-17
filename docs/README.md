@@ -104,6 +104,7 @@
 - [Web views](dev/webviews.md) — what the preview, the terminal and plugin pages share;
   serving a plugin's `web/` folder, the `u3k.js` bridge, CSP, keys, plugin panes and dialogs
 - [Git service and UI](dev/git.md)
+- [The command runner](dev/cli-runner.md) - one runner for git, gh / glab and docker
 - [The diff view](dev/diffview.md) — GitHub / GitLab-like diffs: the document model, the
   page <-> host protocol, the page (unified / split, virtualised, review threads)
 - [Debugger (DAP client and UI)](dev/debugger.md) — incl. C / C++ (lldb-dap, gdb, `build`)

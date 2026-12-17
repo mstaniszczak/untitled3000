@@ -7,10 +7,10 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
+from tests.fake_forge import pr_node
 
 from untitled3000.services.forge import ChangeRequest
 from untitled3000.services.forge.approval import approval_blocker
-from untitled3000.services.forge.fake import pr_node
 from untitled3000.services.forge.github import parse_pull_request
 
 

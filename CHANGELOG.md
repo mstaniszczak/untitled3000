@@ -121,6 +121,9 @@ minor versions may still change settings, commands and the plugin API.
     `debug.lldb_python_dir` and `debug.gdb_path` are gone from the defaults; the pack's
     `cpp.debug.*` read them as aliases, and they stay machine scope. C / C++ files get the
     breakpoint margin from the pack's debugger (`DEBUG_SYNTAXES` is Python only).
+  - `core/cpp.py` (compile_commands discovery, header / source pairs, project detection) and
+    `core/toolchain.py` (LLVM folders, program lookup, the Python DLL of lldb) moved into the
+    pack.
 
 ### Fixed
 - **Batch file programs get their arguments unchanged.** A program found as a `.cmd` /

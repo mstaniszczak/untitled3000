@@ -302,7 +302,6 @@ folders as `search_dirs`; it asks clangd's `textDocument/switchSourceHeader` thr
 | `tests/services/lsp/test_watched.py`, `tests/ui/test_lsp_hub_files.py`, `tests/ui/test_lsp_hub_docs.py` | watched files (events, coalescing, the hub's batching), documents shown in two views, the window for a server's edit |
 | `tests/ui/test_lsp_workspace_edit.py`, `tests/ui/test_lsp_completion_requests.py` (GUI) | applying edits in the editor; incomplete completion lists, accepting after Backspace |
 | `tests/services/lsp/test_real_servers.py` | `basedpyright-langserver --stdio` and `ruff server` from the environment, marker `lsp_integration` (`-m "not lsp_integration"` to skip) |
-| `tests/core/test_cpp.py`, `tests/core/test_toolchain.py` | compile_commands discovery, header/source pairs, LLVM / program lookup |
 
 `fake_server.py` has its own framing and position arithmetic (independent of the client);
 see its docstring for the config keys (encoding, sync kind, crash-on-start counter, …).

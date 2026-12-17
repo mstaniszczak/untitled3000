@@ -18,7 +18,6 @@ pack, see "C / C++" below). The UI ("UI side" below) builds on the `DebugManager
 | `services/dap/python.py` | interpreter lookup for the debuggee, `debuggee_env` (swap the editor's venv for the project's) |
 | `services/dap/adapters.py` | `DebugAdapter` protocol + registry by launch `type`; `PythonAdapter` (debugpy); `AdapterCommand` (process, stdio) / `AdapterSocket` (TCP); `PreparedLaunch` |
 | `services/dap/build.py` | the configuration's `"build"` command: run, stream output, stop (`run_build`) |
-| `core/toolchain.py` | `find_program`, `llvm_bin_dirs`, `pe_imports` / `python_dll_needed` / `find_dll_dir` (shared with clangd) |
 | `services/rpc/` | shared with the LSP client: `StreamTransport` (spawned process — stdout read loop, stderr drain + tail — or a connected TCP stream pair; writes, end of stream, kill / close) and `PendingRequests` (request futures, timeout / cancel hook, `fail_all`) |
 | `services/dap/client.py` | `DebugAdapterClient`: one adapter connection on a `StreamTransport` + `PendingRequests` (composition): spawn or connect with retries, `seq` requests, `cancel`, events, reverse requests, wait-for-EOF then kill on stop |
 | `services/dap/session.py` | `DebugSession`: handshake, state machine, breakpoints, execution control, inspection; `SessionInfo` snapshot |

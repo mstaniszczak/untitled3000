@@ -9,9 +9,9 @@ and files above `files.large_file_threshold_mb` are not sent to them.
 C and C++ files get **clangd** from the `cpp` language pack (see [C and C++](cpp.md)).
 
 The servers are looked up in the project's `.venv` / `venv` first, then on `PATH`, then
-among the programs **bundled with the installed editor**, then next to the editor (and in the
-folders a language pack names, e.g. the LLVM install folder for clangd). The installed editor (Windows setup and portable zip,
-AppImage, .dmg) **includes ruff and basedpyright** (and a Python for them), so Python code
+among the programs **bundled with the installed editor**, then next to the editor (and in
+the folders a language pack names, e.g. the LLVM install folder for clangd). The installed
+editor (Windows setup and portable zip, AppImage, .dmg) **includes ruff and basedpyright** (and a Python for them), so Python code
 intelligence works right after installing — a project's own servers (e.g. pinned in its
 `.venv`) or ones you installed yourself still win. basedpyright analyses your code with the
 project's `.venv` interpreter, so installed packages are known; without a venv it uses

@@ -85,8 +85,13 @@ class ServerSpec:
     initialization_options: Any = None
     settings: Mapping[str, Any] = field(default_factory=dict)  # workspace/configuration tree
     disabled_features: frozenset[str] = frozenset()
-    env: Mapping[str, str] = field(default_factory=dict)  # added to the editor's environment
+    # added to the editor's environment (None: removed — a language pack's start hook)
+    env: Mapping[str, str | None] = field(default_factory=dict)
     enabled: bool = True
+    # a language pack's "start" hook ("module:function"; API 1.8.0) and the pack's settings
+    # it reads (a change of either restarts the server)
+    hook: str = ""
+    pack_settings: Mapping[str, Any] = field(default_factory=dict)
 
     __hash__ = None  # type: ignore[assignment]  # mappings inside: compare, never hash
 
@@ -121,6 +126,10 @@ class ServerSpec:
             and self.initialization_options == other.initialization_options
             and dict(self.env) == dict(other.env)
             and self.enabled == other.enabled
+            and self.hook == other.hook
+            and dict(self.pack_settings) == dict(other.pack_settings)
+            # a hook may derive anything from the settings: a change restarts the server
+            and (not self.hook or dict(self.settings) == dict(other.settings))
         )
 
 
@@ -180,14 +189,16 @@ def resolve_command(
     tools: Path | None = None,
     trusted: bool = False,
     project_dirs: Sequence[str] = (),
+    extra_dirs: Sequence[Path] = (),
 ) -> list[str] | None:
     """``argv`` with ``argv[0]`` resolved to an absolute executable (a bundled program may
     need more than one word: ``[node, script]``), or ``None`` if not found.
 
     ``trusted``: the project folder is trusted — only then its virtual environment, the
     ``project_dirs`` (folders of the project a language pack names, searched first:
-    ``vendor/bin``) and commands relative to it are used. ``search_path`` overrides
-    ``PATH``, ``tools`` the bundle folder (tests)."""
+    ``vendor/bin``) and commands relative to it are used. ``extra_dirs``: absolute folders
+    searched last (a language pack's hook names them; those inside the project only when
+    ``trusted``). ``search_path`` overrides ``PATH``, ``tools`` the bundle folder (tests)."""
     if not argv:
         return None
     exe, rest = argv[0], list(argv[1:])
@@ -230,6 +241,43 @@ def resolve_command(
         found = toolchain.find_program(exe, extra_dirs=toolchain.llvm_bin_dirs(), search_path="")
         if found:
             return [found, *rest]
+    for d in extra_dirs:
+        if not trusted and _inside(d, root):
+            continue
+        if d.is_dir():
+            found = programs.which(exe, path=str(d))
+            if found:
+                return [found, *rest]
+    return None
+
+
+def _inside(path: Path, root: Path) -> bool:
+    try:
+        return path.resolve().is_relative_to(root.resolve())
+    except OSError:
+        return True  # cannot tell: treat it as the project's
+
+
+def find_program(
+    names: Sequence[str],
+    root: Path,
+    *,
+    trusted: bool,
+    project_dirs: Sequence[str] = (),
+    extra_dirs: Sequence[str | Path] = (),
+    search_path: str | None = None,
+) -> str | None:
+    """The absolute path of the first of ``names`` found the way :func:`resolve_command`
+    finds a server's program (a bundled program that needs an interpreter does not count),
+    then in ``extra_dirs`` — ``ServerStart.find_program`` of a language pack's hook."""
+    dirs = tuple(Path(d) for d in extra_dirs)
+    for name in names:
+        found = resolve_command(
+            [name], root, search_path=search_path, trusted=trusted,
+            project_dirs=project_dirs, extra_dirs=dirs,
+        )  # fmt: skip
+        if found is not None and len(found) == 1:
+            return found[0]
     return None
 
 

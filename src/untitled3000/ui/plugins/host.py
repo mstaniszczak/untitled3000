@@ -39,6 +39,7 @@ from untitled3000.core.plugin_store import InstalledPlugin, PluginStore
 from untitled3000.ui.plugins.contributions import PluginContributions
 from untitled3000.ui.plugins.event_hub import PluginEvents
 from untitled3000.ui.plugins.formatters import PluginFormatters
+from untitled3000.ui.plugins.hooks import PluginHooks
 from untitled3000.ui.plugins.host_commands import PluginCommands
 from untitled3000.ui.plugins.languages import PluginLanguages
 from untitled3000.ui.plugins.loader import PluginLoader
@@ -91,6 +92,7 @@ class PluginHost:
         self.saves = PluginSaves(self)  # save participants (API 1.1.0)
         self.languages = PluginLanguages(self)  # language packs (API 1.8.0)
         self.formatters = PluginFormatters(self)  # format.formatters (API 1.8.0)
+        self.hooks = PluginHooks(self)  # Python hooks of language packs (API 1.8.0)
         self.started = False
         self._manager: PluginManagerUI | None = None
         self._envs: PluginEnvsUI | None = None
@@ -331,7 +333,9 @@ class PluginHost:
             rec.error = f"{type(e).__name__}: {e}"
             self.loader.purge_modules(rec)
             self.report(rec, "activation failed", e)
+            self.hooks.activation_failed(rec)
             return False
+        self.hooks.activated(rec)  # a language pack's hooks (API 1.8.0)
         self.log.write(name, "info", f"activated {rec.version} ({reason})")
         if rec.env_spec is not None and rec.env_spec.env == "project":
             frame = self.app.active_window()
@@ -355,6 +359,7 @@ class PluginHost:
         rec.impls.clear()
         if rec.state == "active":
             rec.state = "inactive"
+        self.hooks.deactivated(rec)
         self.loader.purge_modules(rec)
         self.log.write(name, "info", "deactivated")
 

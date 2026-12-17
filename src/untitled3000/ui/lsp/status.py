@@ -123,6 +123,7 @@ def details_text(
             lines.append(f"  server:    {info}")
         if d.encoding:
             lines.append(f"  positions: {d.encoding}")
+        lines.extend(f"  note:      {n}" for n in d.notes)  # a language pack's hook
         msg = messages.get(d.name, "").strip()
         if msg and d.state == "crashed":
             lines.append(f"  last error: {msg.splitlines()[-1]}")

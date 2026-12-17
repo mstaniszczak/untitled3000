@@ -1,0 +1,172 @@
+"""A language pack's server ``start`` hook (API 1.8.0) in the LSP service: what the server
+gets (command, environment, initializationOptions), refusals and failures as the server's
+state, the trust the hook sees, and ``find_program`` / ``search_dirs``. Uses the fixture
+pack ``tests/plugin_fixtures/hook_pack`` (its hooks are published as the host would)."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from lsp_helpers import Recorder, wait_until
+
+from untitled3000.core.async_bridge import AsyncRuntime
+from untitled3000.core.language_packs import ServerContribution, ToolCommand, ToolPaths
+from untitled3000.core.pack_hooks import HOOKS
+from untitled3000.core.pack_tools import PACK_SERVERS, PackServer
+from untitled3000.core.syntax import REGISTRY, SyntaxDef
+from untitled3000.services.lsp.events import ServerStateEvent
+from untitled3000.services.lsp.manager import LspManager
+from untitled3000.services.lsp.servers import ServerSpec, find_program, resolve_command
+from untitled3000.services.lsp.uris import path_to_uri
+
+PACK = Path(__file__).parents[2] / "plugin_fixtures" / "hook_pack"
+IS_WINDOWS = sys.platform == "win32"
+
+
+def _hooks_module() -> Any:
+    spec = importlib.util.spec_from_file_location("hook_pack_hooks_lsp", PACK / "hooks.py")
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.fixture
+def hook_pack() -> Iterator[None]:
+    contribution = ServerContribution(
+        name="hook_ls",
+        command=ToolCommand({"default": (sys.executable, str(PACK / "server.py"))}),
+        languages=("hooky",),
+        trusted_only=False,
+        hooks={"start": "hooks:server_start"},
+    )
+    paths = ToolPaths("node", sys.executable, str(PACK))
+    regs = [
+        REGISTRY.register(SyntaxDef("hooky", "Hooky", ("hky", "hkh")), "hook_pack"),
+        PACK_SERVERS.register("hook_ls", PackServer("hook_pack", paths, contribution), "hook_pack"),
+    ]
+    HOOKS.publish("hook_pack", {"hooks:server_start": _hooks_module().server_start})
+    yield
+    HOOKS.forget("hook_pack")
+    for r in regs:
+        r.dispose()
+
+
+def _spec(**pack_settings: Any) -> ServerSpec:
+    return ServerSpec(
+        name="hook_ls",
+        command=(sys.executable, str(PACK / "server.py")),
+        languages=("hooky",),
+        hook="hooks:server_start",
+        pack_settings=pack_settings,
+    )
+
+
+def _run(tmp_path: Path, spec: ServerSpec, *, trusted: bool = True) -> tuple[Recorder, Any]:
+    rt = AsyncRuntime("hook-ls").start()
+    rec = Recorder()
+    m = LspManager(rt, tmp_path, [spec], rec, trusted=trusted)
+    m.open(path_to_uri(tmp_path / "a.hky"), "hooky", "x\n")
+    return rec, (m, rt)
+
+
+def _stop(handle: Any) -> None:
+    m, rt = handle
+    m.stop().result(20)
+    rt.shutdown()
+
+
+def test_the_start_hook_shapes_the_server(hook_pack: None, tmp_path: Path) -> None:
+    log = tmp_path / "seen.json"
+    rec, handle = _run(tmp_path, _spec(**{"server.flag": "x1", "server.log": str(log)}))
+    try:
+        rec.wait(ServerStateEvent, lambda e: e.state == "running", 20)
+        wait_until(log.is_file)
+        seen = json.loads(log.read_text(encoding="utf-8"))
+        assert seen["argv"][-2:] == ["--flag=x1", f"--log={log}"]
+        assert seen["env"] == "on"
+        assert seen["init"] == {"fromHook": True, "trusted": True}
+        details = handle[0].describe().result(10)
+        assert details[0].notes == (f"root: {tmp_path.name}",)
+    finally:
+        _stop(handle)
+
+
+def test_a_refusal_is_the_servers_state(hook_pack: None, tmp_path: Path) -> None:
+    rec, handle = _run(tmp_path, _spec(**{"server.flag": "refuse"}))
+    try:
+        ev = rec.wait(ServerStateEvent, lambda e: e.state == "missing", 20)
+        assert ev.message == "hook_ls: hook_ls refuses: server.flag is refuse"
+    finally:
+        _stop(handle)
+
+
+def test_an_exception_is_reported_and_the_server_not_started(
+    hook_pack: None, tmp_path: Path
+) -> None:
+    reported: list[tuple[str, str]] = []
+    HOOKS.reporter = lambda p, m, e: reported.append((p, m))
+    try:
+        rec, handle = _run(tmp_path, _spec(**{"server.flag": "boom"}))
+        try:
+            ev = rec.wait(ServerStateEvent, lambda e: e.state == "missing", 20)
+            assert "the hook start of the plugin hook_pack failed: ValueError: boom" in ev.message
+            assert reported == [("hook_pack", "hook start (hooks:server_start) failed")]
+        finally:
+            _stop(handle)
+    finally:
+        HOOKS.reporter = None
+
+
+def test_the_hook_sees_an_untrusted_folder(hook_pack: None, tmp_path: Path) -> None:
+    log = tmp_path / "seen.json"
+    rec, handle = _run(tmp_path, _spec(**{"server.log": str(log)}), trusted=False)
+    try:
+        rec.wait(ServerStateEvent, lambda e: e.state == "running", 20)
+        wait_until(log.is_file)
+        assert json.loads(log.read_text(encoding="utf-8"))["init"]["trusted"] is False
+    finally:
+        _stop(handle)
+
+
+def test_a_changed_pack_setting_restarts_a_hooked_server() -> None:
+    a, b = _spec(**{"server.flag": "1"}), _spec(**{"server.flag": "2"})
+    assert not a.same_process(b)
+    assert a.same_process(_spec(**{"server.flag": "1"}))
+    import dataclasses
+
+    plain = dataclasses.replace(a, hook="")
+    assert plain.same_process(dataclasses.replace(plain, settings={"x": 1}))
+    assert not a.same_process(dataclasses.replace(a, settings={"x": 1}))
+
+
+def _program(folder: Path, name: str) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    exe = folder / (f"{name}.exe" if IS_WINDOWS else name)
+    exe.write_bytes(b"")
+    if not IS_WINDOWS:
+        exe.chmod(0o755)
+    return exe
+
+
+def test_search_dirs_come_last_and_not_from_an_untrusted_project(tmp_path: Path) -> None:
+    none = str(tmp_path / "none")
+    outside = _program(tmp_path / "toolchain" / "bin", "demo-ls")
+    project = tmp_path / "proj"
+    inside = _program(project / "tools", "demo-tool")
+    found = resolve_command(["demo-ls"], project, search_path=none, extra_dirs=(outside.parent,))
+    assert found is not None and Path(found[0]).parent == outside.parent
+    args: dict[str, Any] = {"search_path": none, "extra_dirs": (inside.parent,)}
+    assert resolve_command(["demo-tool"], project, trusted=False, **args) is None
+    assert resolve_command(["demo-tool"], project, trusted=True, **args) is not None
+    hit = find_program(
+        ("nothing-here", "demo-ls"), project, trusted=False,
+        extra_dirs=[str(outside.parent)], search_path=none,
+    )  # fmt: skip
+    assert hit is not None and Path(hit).parent == outside.parent

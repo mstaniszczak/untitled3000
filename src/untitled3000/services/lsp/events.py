@@ -150,6 +150,7 @@ class ServerDetails:
     stderr: tuple[str, ...] = ()  # last lines the process wrote to stderr
     gave_up: bool = False  # crashed too often / command missing: not restarted
     bundled: bool = False  # the program shipped with the installed editor is used
+    notes: tuple[str, ...] = ()  # what a language pack's start hook said (API 1.8.0)
 
 
 type LspEvent = (

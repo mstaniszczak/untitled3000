@@ -1,0 +1,45 @@
+{
+  "name": "hook_pack",
+  "version": "1.0.0",
+  "display_name": "Hooky language",
+  "description": "A language pack for the tests that uses every hook and ctx.lsp.",
+  "entry": "main:activate",
+  "min_editor_version": "0.10.0",
+  "contributes": {
+    "settings": {
+      "server.flag": {"default": "", "description": "added to the server's command as --flag=…"},
+      "server.log": {"default": "", "scope": "machine", "description": "where the server writes what it got"},
+      "debug.program": {"default": "", "description": "the program the templates hook offers"}
+    },
+    "languages": [
+      {"id": "hooky", "name": "Hooky", "extensions": ["hky", "hkh"], "line_comment": "#",
+       "diff_ignores_indentation": true}
+    ],
+    "lsp_servers": [
+      {
+        "name": "hook_ls",
+        "command": ["${python}", "${plugin_dir}/server.py"],
+        "languages": ["hooky"],
+        "trusted_only": false,
+        "hooks": {"start": "hooks:server_start"}
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "hooky-dbg",
+        "label": "Hooky",
+        "command": ["${python}", "${plugin_dir}/server.py"],
+        "languages": ["hooky"],
+        "project_markers": ["hooky.toml", "src/*.hky"],
+        "starter_file": "starter.jsonc",
+        "inputs": [{"id": "program", "description": "Program to debug", "default": "app.hky"}],
+        "launch_templates": [{"name": "Hooky: Launch", "program": "${input:program}"}],
+        "hooks": {"start": "hooks:adapter_start", "templates": "hooks:templates"}
+      }
+    ],
+    "commands": [
+      {"id": "hook_pack.switch_header_source", "title": "Hooky: Switch Header / Source",
+       "kind": "text"}
+    ]
+  }
+}

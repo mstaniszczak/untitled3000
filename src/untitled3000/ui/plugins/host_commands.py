@@ -49,12 +49,13 @@ class PluginCommands:
         self.host.languages.contribute(rec, group)  # language packs (API 1.8.0)
         rec.contributions = group
         rec.contributed = True
+        self.host.hooks.contributed(rec)
 
-    @staticmethod
-    def uncontribute(rec: PluginRecord) -> None:
+    def uncontribute(self, rec: PluginRecord) -> None:
         rec.contributions.dispose()
         rec.contributions = DisposableGroup()
         rec.contributed = False
+        self.host.hooks.uncontributed(rec)
 
     def _stub(self, name: str, command_id: str) -> Callable[..., None]:
         def run_plugin_command(ctx: CommandContext, **args: Any) -> None:

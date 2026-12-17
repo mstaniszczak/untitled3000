@@ -8,6 +8,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any
 
+from untitled3000.core.pack_hooks import ServerPlan
 from untitled3000.services.lsp import types as T
 from untitled3000.services.lsp.client import LanguageClient
 from untitled3000.services.lsp.documents import Change, DocumentMirror
@@ -40,6 +41,7 @@ class Server:
     checking: bool = False  # its program is being looked up, or `tsc --version` runs
     # done when the lookup of its program (before a start) has ended: requests wait for it
     preparing: asyncio.Future[None] | None = None
+    plan: ServerPlan | None = None  # what a language pack's start hook said (last start)
     opened: set[str] = field(default_factory=set)  # doc keys opened on the current client
     raw_diagnostics: dict[str, list[T.Diagnostic]] = field(default_factory=dict)
     # id(converted diagnostic) → server original, per doc key (code action context)

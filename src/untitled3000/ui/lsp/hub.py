@@ -181,11 +181,32 @@ class LspHub:
 
         try:
             get = self.app.settings.get
-            return specs_from_settings(get("lsp.servers") or {}, clangd=get("lsp.clangd") or {})
+            specs = specs_from_settings(get("lsp.servers") or {}, clangd=get("lsp.clangd") or {})
         except Exception as e:  # bad user settings must not break the editor
             log.warning("invalid lsp.servers: %s", e)
             self.app.show_error(f"Invalid lsp.servers setting: {e}")
             return []
+        return [self._with_hook(s) for s in specs]
+
+    def _with_hook(self, spec: ServerSpec) -> ServerSpec:
+        """A language pack's server with a start hook (API 1.8.0) carries the hook and the
+        pack's settings: a change of them restarts it."""
+        from dataclasses import replace
+
+        from untitled3000.core.pack_tools import server_meta
+
+        meta = server_meta(spec.name)
+        hook = meta.spec.hooks.get("start", "") if meta is not None else ""
+        if meta is None or not hook:
+            return spec
+        plugins = getattr(self.app, "plugins", None)
+        values = plugins.hooks.settings_of(meta.plugin) if plugins is not None else {}
+        return replace(spec, hook=hook, pack_settings=values)
+
+    def _hooked_plugins(self) -> set[str]:
+        from untitled3000.core.pack_tools import PACK_SERVERS
+
+        return {o.value.plugin for o in PACK_SERVERS.snapshot().values() if o.value.spec.hooks}
 
     def handles(self, language: str, path: Path | None = None) -> bool:
         """Some enabled server is for this file (``path``: matched by the file, so a
@@ -210,7 +231,10 @@ class LspHub:
         )
 
     def settings_changed(self, keys: set[str] | frozenset[str]) -> None:
-        if not any(k == "lsp" or k.startswith("lsp.") for k in keys):
+        hooked = self._hooked_plugins()  # their settings reach their servers' start hooks
+        if not any(
+            k == "lsp" or k.startswith("lsp.") or k.split(".", 1)[0] in hooked for k in keys
+        ):
             return
         self._specs_cache = None
         for proj in self.projects.values():

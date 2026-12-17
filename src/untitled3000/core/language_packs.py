@@ -756,6 +756,14 @@ class ToolPaths:
     plugin_bin: str | None = None
 
 
+def pack_rank(name: str, pack_order: Any) -> tuple[int, str]:
+    """Where a pack stands in a conflict (smaller wins): the plugins named in the setting
+    ``plugins.pack_order`` first, in that order, then the others by plugin name. A value
+    that is not a list (or its non-string entries) is ignored."""
+    names = [n for n in pack_order if isinstance(n, str)] if isinstance(pack_order, list) else []
+    return (names.index(name), name) if name in names else (len(names), name)
+
+
 class ToolUnavailable(Exception):
     """The tool cannot run here (no argv for this OS, the pack's environment not ready)."""
 

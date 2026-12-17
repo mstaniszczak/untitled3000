@@ -468,6 +468,79 @@ def _tool(c: Any) -> dict[str, Any]:
     return {"argv": {k: list(v) for k, v in c.argv.items()}, "project_dirs": list(c.project_dirs)}
 
 
+def _pack_registries(inp: dict[str, Any]) -> tuple[Any, Any, list[Any]]:
+    """Fresh registries with the input's packs registered (ranked by ``pack_order``)."""
+    from untitled3000.core.language_packs import pack_rank, parse_pack
+    from untitled3000.core.owned_registry import OwnedRegistry
+    from untitled3000.core.syntax import SYNTAXES, SyntaxRegistry
+
+    syntaxes = SyntaxRegistry(SYNTAXES)
+    servers: OwnedRegistry[str] = OwnedRegistry("server name")
+    handles: list[Any] = []
+    for pack in inp["packs"]:
+        problems: list[str] = []
+        parsed = parse_pack(pack["contributes"], problems, [], private_env=False)
+        assert not problems, problems
+        rank = pack_rank(pack["name"], inp.get("pack_order"))
+        handles += [syntaxes.register(d, pack["name"], rank) for d in parsed.languages]
+        handles += [servers.register(s.name, s.name, pack["name"], rank) for s in parsed.servers]
+    return syntaxes, servers, handles
+
+
+def language_packs_detect(inp: dict[str, Any]) -> Any:
+    syntaxes, _, _ = _pack_registries(inp)
+    return [
+        syntaxes.detect(f["path"], f.get("associations"), f.get("first_line")) for f in inp["files"]
+    ]
+
+
+def language_packs_precedence(inp: dict[str, Any]) -> Any:
+    syntaxes, servers, _ = _pack_registries(inp)
+    conflicts = [[c.kind, c.key, c.winner, c.loser] for c in syntaxes.conflicts()]
+    conflicts += [[c.kind, c.key, c.winner, c.loser] for c in servers.conflicts()]
+    return {
+        "owners": {i: syntaxes.owner(i) for i in inp["ids"]},
+        "names": {i: syntaxes.get(i).name if syntaxes.known(i) else None for i in inp["ids"]},
+        "servers": {n: servers.owner(n) for n in inp.get("servers", [])},
+        "conflicts": sorted(conflicts),
+    }
+
+
+def language_packs_placeholders(inp: dict[str, Any]) -> Any:
+    from untitled3000.core.language_packs import (
+        ToolPaths,
+        ToolUnavailable,
+        _Ctx,
+        fill_run_variables,
+        parse_tool,
+        substitute_tool,
+    )
+
+    problems: list[str] = []
+    from untitled3000.core.language_packs import (
+        FILE_PLACEHOLDERS,
+        PORT_PLACEHOLDER,
+        TOOL_PLACEHOLDERS,
+    )
+
+    allowed = TOOL_PLACEHOLDERS | FILE_PLACEHOLDERS | {PORT_PLACEHOLDER}
+    cmd = parse_tool(inp["command"], "t: ", _Ctx(problems, [], True), allowed)
+    if cmd is None:
+        return {"problems": problems}
+    try:
+        argv = substitute_tool(
+            cmd, inp["os"], ToolPaths(**inp["paths"]), keep=frozenset(inp.get("keep", []))
+        )
+    except ToolUnavailable as e:
+        return {"unavailable": str(e)}
+    if "run" in inp:
+        try:
+            argv = fill_run_variables(argv, inp["run"])
+        except ValueError as e:
+            return {"refused": str(e)}
+    return {"argv": list(argv)}
+
+
 def language_packs_parse(inp: dict[str, Any]) -> Any:
     from untitled3000.core.plugin_manifest import ManifestError, parse_manifest
 
@@ -1899,6 +1972,9 @@ ADAPTERS: dict[str, Adapter] = {
     "textpos/span": textpos_span,
     "plugin_manifest/parse": plugin_manifest_parse,
     "language_packs/parse": language_packs_parse,
+    "language_packs/detect": language_packs_detect,
+    "language_packs/precedence": language_packs_precedence,
+    "language_packs/placeholders": language_packs_placeholders,
     "plugin_manifest/activation": plugin_manifest_activation,
     "plugin_manifest/compatible": plugin_manifest_compatible,
     "plugin_manifest/menu": plugin_manifest_menu,

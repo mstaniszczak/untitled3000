@@ -1,0 +1,290 @@
+{
+  "description": "A tool command of a language pack on one OS (API 1.8.0): its argv for that OS with ${node} / ${python} / ${plugin_dir} / ${plugin_python} / ${plugin_bin} filled in from paths (keep = run-time variables left for the run), then, with run, the run variables (${file} …, ${port}); results: argv, unavailable (no argv here / environment not ready), refused (an option-like whole argument) or problems (an invalid command).",
+  "cases": [
+    {
+      "id": "per_os_and_default",
+      "description": "the OS's argv, else default",
+      "input": {
+        "command": {
+          "windows": [
+            "${node}",
+            "w.js"
+          ],
+          "default": [
+            "${node}",
+            "d.js"
+          ]
+        },
+        "os": "linux",
+        "paths": {
+          "node": "/n/node",
+          "python": "/p/python",
+          "plugin_dir": "/plug"
+        }
+      },
+      "expected": {
+        "argv": [
+          "/n/node",
+          "d.js"
+        ]
+      }
+    },
+    {
+      "id": "windows_argv",
+      "description": "the Windows argv",
+      "input": {
+        "command": {
+          "windows": [
+            "${node}",
+            "w.js"
+          ],
+          "default": [
+            "${node}",
+            "d.js"
+          ]
+        },
+        "os": "windows",
+        "paths": {
+          "node": "C:/n/node.exe",
+          "python": "C:/p/python.exe",
+          "plugin_dir": "C:/plug"
+        }
+      },
+      "expected": {
+        "argv": [
+          "C:/n/node.exe",
+          "w.js"
+        ]
+      }
+    },
+    {
+      "id": "plugin_dir_inside_an_argument",
+      "description": "placeholders inside a longer argument",
+      "input": {
+        "command": [
+          "${python}",
+          "--script=${plugin_dir}/s.py"
+        ],
+        "os": "linux",
+        "paths": {
+          "node": "node",
+          "python": "/p/python",
+          "plugin_dir": "/plug"
+        }
+      },
+      "expected": {
+        "argv": [
+          "/p/python",
+          "--script=/plug/s.py"
+        ]
+      }
+    },
+    {
+      "id": "no_argv_for_this_os",
+      "description": "a tool for Windows only, on macOS",
+      "input": {
+        "command": {
+          "windows": [
+            "x.exe"
+          ]
+        },
+        "os": "macos",
+        "paths": {
+          "node": "node",
+          "python": "python",
+          "plugin_dir": "/plug"
+        }
+      },
+      "expected": {
+        "unavailable": "not available on macOS"
+      }
+    },
+    {
+      "id": "environment_not_ready",
+      "description": "${plugin_python} before the environment exists",
+      "input": {
+        "command": [
+          "${plugin_python}",
+          "-m",
+          "tool"
+        ],
+        "os": "linux",
+        "paths": {
+          "node": "node",
+          "python": "python",
+          "plugin_dir": "/plug"
+        }
+      },
+      "expected": {
+        "unavailable": "the pack's Python environment is not ready yet"
+      }
+    },
+    {
+      "id": "environment_ready",
+      "description": "${plugin_bin} once the environment exists",
+      "input": {
+        "command": [
+          "${plugin_bin}/tool"
+        ],
+        "os": "linux",
+        "paths": {
+          "node": "node",
+          "python": "python",
+          "plugin_dir": "/plug",
+          "plugin_python": "/env/bin/python",
+          "plugin_bin": "/env/bin"
+        }
+      },
+      "expected": {
+        "argv": [
+          "/env/bin/tool"
+        ]
+      }
+    },
+    {
+      "id": "port_kept_then_filled",
+      "description": "${port} stays for the start, then gets the free port",
+      "input": {
+        "command": [
+          "${python}",
+          "-m",
+          "adapter",
+          "--port",
+          "${port}"
+        ],
+        "os": "linux",
+        "keep": [
+          "port"
+        ],
+        "paths": {
+          "node": "node",
+          "python": "/p/python",
+          "plugin_dir": "/plug"
+        },
+        "run": {
+          "port": "50123"
+        }
+      },
+      "expected": {
+        "argv": [
+          "/p/python",
+          "-m",
+          "adapter",
+          "--port",
+          "50123"
+        ]
+      }
+    },
+    {
+      "id": "file_variables",
+      "description": "a formatter's file variables at the run",
+      "input": {
+        "command": [
+          "fmt",
+          "--stdin-filepath=${file}",
+          "${fileBasename}",
+          "${workspaceFolder}"
+        ],
+        "os": "linux",
+        "keep": [
+          "file",
+          "fileDirname",
+          "fileBasename",
+          "workspaceFolder"
+        ],
+        "paths": {
+          "node": "node",
+          "python": "python",
+          "plugin_dir": "/plug"
+        },
+        "run": {
+          "file": "/w/a b.toy",
+          "fileDirname": "/w",
+          "fileBasename": "a b.toy",
+          "workspaceFolder": "/w"
+        }
+      },
+      "expected": {
+        "argv": [
+          "fmt",
+          "--stdin-filepath=/w/a b.toy",
+          "a b.toy",
+          "/w"
+        ]
+      }
+    },
+    {
+      "id": "option_like_file_name_refused",
+      "description": "a whole argument starting with - is refused",
+      "input": {
+        "command": [
+          "fmt",
+          "${fileBasename}"
+        ],
+        "os": "linux",
+        "keep": [
+          "fileBasename"
+        ],
+        "paths": {
+          "node": "node",
+          "python": "python",
+          "plugin_dir": "/plug"
+        },
+        "run": {
+          "fileBasename": "-x.toy"
+        }
+      },
+      "expected": {
+        "refused": "the argument '-x.toy' would be read as an option"
+      }
+    },
+    {
+      "id": "option_like_inside_an_argument",
+      "description": "inside a longer argument it is fine",
+      "input": {
+        "command": [
+          "fmt",
+          "--path=${fileBasename}"
+        ],
+        "os": "linux",
+        "keep": [
+          "fileBasename"
+        ],
+        "paths": {
+          "node": "node",
+          "python": "python",
+          "plugin_dir": "/plug"
+        },
+        "run": {
+          "fileBasename": "-x.toy"
+        }
+      },
+      "expected": {
+        "argv": [
+          "fmt",
+          "--path=-x.toy"
+        ]
+      }
+    },
+    {
+      "id": "unknown_placeholder_is_a_problem",
+      "description": "only the known placeholders",
+      "input": {
+        "command": [
+          "${config:x}"
+        ],
+        "os": "linux",
+        "paths": {
+          "node": "node",
+          "python": "python",
+          "plugin_dir": "/plug"
+        }
+      },
+      "expected": {
+        "problems": [
+          "t: \"command\": \"${config:x}\": unknown placeholder \"${config:x}\" (allowed: ${file}, ${fileBasename}, ${fileDirname}, ${node}, ${plugin_bin}, ${plugin_dir}, ${plugin_python}, ${port}, ${python}, ${workspaceFolder})"
+        ]
+      }
+    }
+  ]
+}

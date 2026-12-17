@@ -24,7 +24,12 @@ from typing import TYPE_CHECKING, Any
 
 from untitled3000.core import bundled
 from untitled3000.core.disposable import DisposableGroup
-from untitled3000.core.language_packs import ToolPaths, ToolUnavailable, substitute_tool
+from untitled3000.core.language_packs import (
+    ToolPaths,
+    ToolUnavailable,
+    pack_rank,
+    substitute_tool,
+)
 from untitled3000.core.owned_registry import Rank
 from untitled3000.core.pack_tools import (
     PACK_DEBUGGERS,
@@ -70,9 +75,7 @@ class PluginLanguages:
     # -- registering ------------------------------------------------------------------------
     def rank(self, name: str) -> Rank:
         """``plugins.pack_order`` first (in that order), then by plugin name."""
-        order = self.host.app.settings.get("plugins.pack_order") or []
-        names = [n for n in order if isinstance(n, str)] if isinstance(order, list) else []
-        return (names.index(name), name) if name in names else (len(names), name)
+        return pack_rank(name, self.host.app.settings.get("plugins.pack_order"))
 
     def paths(self, rec: PluginRecord) -> ToolPaths:
         node = bundled.program("node")

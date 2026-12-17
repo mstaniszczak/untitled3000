@@ -157,7 +157,7 @@ def test_per_syntax_color_scheme_is_skipped() -> None:
         ("Python", "python"),
         ("JavaScript", "javascript"),
         ("TypeScriptReact", "javascript"),
-        ("C++", "cpp"),
+        ("C++", None),  # "cpp" is the cpp pack's: unknown without it
         ("Markdown", "markdown"),
         ("MultiMarkdown", "markdown"),
         ("Batch File", "batch"),

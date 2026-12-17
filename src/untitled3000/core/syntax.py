@@ -113,15 +113,6 @@ SYNTAXES: tuple[SyntaxDef, ...] = (
             ("tsx", "typescriptreact"),
         ),
     ),
-    SyntaxDef(
-        "cpp",
-        "C++",
-        ("c", "cc", "cpp", "cxx", "h", "hh", "hpp", "hxx", "ino"),
-        (),
-        "//",
-        ("/*", "*/"),
-        lsp_ids=(("c", "c"),),  # one C / C++ syntax: .c files are announced as C
-    ),
     SyntaxDef("shell", "Shell", ("sh", "bash", "zsh"), (".bashrc", ".profile"), "#"),
     SyntaxDef("batch", "Batch", ("bat", "cmd"), (), "REM"),
     SyntaxDef("powershell", "PowerShell", ("ps1", "psm1", "psd1"), (), "#", ("<#", "#>")),

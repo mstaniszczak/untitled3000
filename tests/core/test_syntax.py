@@ -167,17 +167,16 @@ def test_family_and_lsp_ids(registered) -> None:
 
 
 def test_the_editors_lsp_ids() -> None:
-    js, cpp = get_syntax("javascript"), get_syntax("cpp")
+    js = get_syntax("javascript")
     assert [js.lsp_id(f"a.{e}") for e in ("ts", "mts", "tsx", "jsx", "js", "mjs")] == [
         "typescript", "typescript", "typescriptreact", "javascriptreact", "javascript",
         "javascript",
     ]  # fmt: skip
-    assert (cpp.lsp_id("a.c"), cpp.lsp_id("a.cpp")) == ("c", "cpp")
+    assert not REGISTRY.known("cpp")  # C / C++ is the cpp pack's (0.10.0)
     assert REGISTRY.wire_syntax() == {
         "typescript": "javascript",
         "typescriptreact": "javascript",
         "javascriptreact": "javascript",
-        "c": "cpp",
     }
 
 

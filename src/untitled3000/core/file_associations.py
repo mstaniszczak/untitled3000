@@ -29,13 +29,19 @@ CAPABILITIES_KEY = r"Software\Untitled3000\Capabilities"
 #: them. ``.py`` and ``.js`` stay on purpose: the user may make the editor their default.
 RUN_ON_DOUBLE_CLICK = frozenset({"bat", "cmd", "ps1", "psm1", "psd1", "pyw"})
 
+#: Types the installer keeps offering although no built-in syntax has them any more: C and
+#: C++ moved to the ``cpp`` language pack in 0.10.0 (the installer cannot know which packs
+#: will be installed, and dropping them would take the editor out of *Open with* on upgrade).
+EXTRA_EXTENSIONS = frozenset({"c", "cc", "cpp", "cxx", "h", "hh", "hpp", "hxx", "ino"})
+
 
 def associated_extensions() -> tuple[str, ...]:
     """The extensions (no dot, lower case, sorted) the installer registers: every extension
-    of ``core.syntax`` except ``RUN_ON_DOUBLE_CLICK``. ``untitled3000.iss`` carries the same
-    list (``AssocExts``); ``tests/test_packaging.py`` keeps the two equal."""
+    of ``core.syntax`` except ``RUN_ON_DOUBLE_CLICK``, plus ``EXTRA_EXTENSIONS``.
+    ``untitled3000.iss`` carries the same list (``AssocExts``); ``tests/test_packaging.py``
+    keeps the two equal."""
     found = {ext.lower() for s in SYNTAXES for ext in s.extensions}
-    return tuple(sorted(found - RUN_ON_DOUBLE_CLICK))
+    return tuple(sorted((found | EXTRA_EXTENSIONS) - RUN_ON_DOUBLE_CLICK))
 
 
 #: ``ms-settings:defaultapps?registeredAppUser=`` appeared with Windows 11 22H2 (build 22621;

@@ -547,11 +547,9 @@ def test_default_settings_define_basedpyright_ruff_and_tsc() -> None:
 
 
 def test_wire_language_id() -> None:
-    assert wire_language_id("cpp", "file:///p/main.c") == "c"
-    assert wire_language_id("cpp", "file:///p/MAIN.C") == "c"
-    assert wire_language_id("cpp", "file:///p/main.cpp") == "cpp"
-    assert wire_language_id("cpp", "file:///p/x.h") == "cpp"
-    assert wire_language_id("python", "file:///p/a.c") == "python"
+    assert wire_language_id("javascript", "file:///p/MAIN.TS") == "typescript"
+    assert wire_language_id("python", "file:///p/a.ts") == "python"  # by the syntax's table
+    assert wire_language_id("cpp", "file:///p/main.c") == "cpp"  # no such syntax: kept
 
 
 @pytest.mark.parametrize(
@@ -632,5 +630,3 @@ def test_languages_match_the_syntax_id_or_the_wire_id() -> None:
     assert react.handles("javascript", tsx) and react.handles("javascript", jsx)
     assert not react.handles("javascript", ts) and not react.handles("python", ts)
     assert not ServerSpec("s", ("x",), ("typescript",), enabled=False).handles("javascript", ts)
-    c_only = ServerSpec("s", ("x",), ("c",))
-    assert c_only.handles("cpp", "file:///p/a.c") and not c_only.handles("cpp", "file:///p/a.cpp")

@@ -111,7 +111,8 @@ Files that are not Python, Python files that do not parse (a syntax error, Pytho
 template) and big Python files (over 120 000 characters — parsing them would make the
 editor stutter) get a simpler, strict rule: a hunk is cosmetic only when its lines differ
 in trailing whitespace, in line endings (CRLF / LF) and — for languages where it does not
-matter (JSON, JavaScript / TypeScript, CSS, C / C++, SQL) — in indentation. Blank lines count as lines: adding or removing one is not
+matter (JSON, JavaScript / TypeScript, CSS, SQL, and the languages of packs that say so,
+such as C / C++) — in indentation. Blank lines count as lines: adding or removing one is not
 cosmetic here. Whitespace
 *inside* a line is never ignored: it can be part of a string, a regex or a `content:`
 value, or separate two words (`/tmp /foo` is not `/tmp/foo`, `"a b"` is not `"a  b"`); in

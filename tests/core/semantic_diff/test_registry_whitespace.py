@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 import pytest
 from tests.core.semantic_diff.helpers import facts, kinds
 
@@ -18,6 +20,27 @@ from untitled3000.core.semantic_diff import (
 )
 from untitled3000.core.semantic_diff.python import PythonAnalyzer
 from untitled3000.core.semantic_diff.whitespace import line_key, same_ignoring_whitespace
+
+
+@pytest.fixture(autouse=True)
+def cpp_pack() -> Iterator[None]:
+    """C / C++ is a language pack (0.10.0): the cases below for ``a.cpp`` register its
+    language as the ``cpp`` pack declares it (``diff_ignores_indentation``)."""
+    from untitled3000.core.plugin_manifest import parse_manifest
+    from untitled3000.core.syntax import REGISTRY
+
+    manifest = parse_manifest({
+        "name": "cpp", "version": "0.1.0", "min_editor_version": "0.10.0",
+        "contributes": {"languages": [{
+            "id": "cpp", "name": "C++", "extensions": ["c", "cpp", "h"],
+            "line_comment": "//", "block_comment": ["/*", "*/"],
+            "diff_ignores_indentation": True,
+        }]},
+    })  # fmt: skip
+    regs = [REGISTRY.register(d, "cpp", (0, "cpp")) for d in manifest.pack.languages]
+    yield
+    for r in regs:
+        r.dispose()
 
 
 def test_languages() -> None:

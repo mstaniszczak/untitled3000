@@ -163,7 +163,7 @@ def test_diff_ignores_indentation_of_a_pack_language() -> None:
         assert analyzer_for("loose") is _LOOSE
         assert analyzer_for("strict_kid") is _STRICT  # its own word beats the parent's
         assert analyzer_for("js_kid") is _LOOSE  # javascript is in the editor's table
-        assert analyzer_for("cpp") is _LOOSE  # the editor's table (until C++ is a pack)
+        assert analyzer_for("cpp") is _STRICT  # C++ is the cpp pack's: unknown without it
     finally:
         for r in regs:
             r.dispose()

@@ -124,6 +124,11 @@ minor versions may still change settings, commands and the plugin API.
   - `core/cpp.py` (compile_commands discovery, header / source pairs, project detection) and
     `core/toolchain.py` (LLVM folders, program lookup, the Python DLL of lldb) moved into the
     pack.
+  - The **`cpp` syntax** (C++, extensions `c cc cpp cxx h hh hpp hxx ino`, `.c` announced
+    as `c` to servers) and its lexer are the pack's: without it these files open as plain
+    text (LP4's offer names the pack). The syntax id stays `cpp`, so `"syntax": {"cpp": …}`
+    settings, `files.associations` to `cpp` and the importers' C / C++ mappings work with
+    the pack. The Windows installer still offers the editor for those extensions.
 
 ### Fixed
 - **Batch file programs get their arguments unchanged.** A program found as a `.cmd` /

@@ -183,3 +183,32 @@ def test_the_editors_lsp_ids() -> None:
 
 def test_associations_to_an_unregistered_id_are_ignored() -> None:
     assert detect_syntax("a.toy", {"*.toy": "toy"}) == "plain"
+
+
+def test_a_language_that_extends_reads_its_parents_settings_below_its_own() -> None:
+    from untitled3000.core.semantic_diff.registry import analyzer_for
+    from untitled3000.core.settings import LayerData, Settings
+
+    d = REGISTRY.register(
+        SyntaxDef(id="typescript", name="TypeScript", extensions=("ts",), extends="javascript"),
+        "ts_pack",
+    )
+    try:
+        s = Settings()
+        s.set_layer(
+            "user",
+            LayerData(
+                general={"editor": {"tab_size": 8}},
+                syntax={
+                    "javascript": {"editor": {"tab_size": 2, "rulers": [100]}},
+                    "typescript": {"editor": {"rulers": [120]}},
+                },
+            ),
+        )
+        assert s.get("editor.tab_size", syntax="typescript") == 2  # the parent's
+        assert s.get("editor.rulers", syntax="typescript") == [120]  # its own wins
+        assert s.get("editor.tab_size", syntax="css") == 8
+        assert analyzer_for("typescript") is analyzer_for("javascript")  # INDENT_FREE
+    finally:
+        d.dispose()
+    assert analyzer_for("typescript") is not analyzer_for("javascript")

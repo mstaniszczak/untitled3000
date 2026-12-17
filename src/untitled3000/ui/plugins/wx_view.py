@@ -13,9 +13,10 @@ from untitled3000 import api
 from untitled3000.core import view_state
 from untitled3000.core.disposable import Disposable
 from untitled3000.core.document import live_view
+from untitled3000.core.multi_edit import check_edits, check_positions, length_after
 from untitled3000.core.view_scroll import SCROLL_AT, clamp_line, first_row_for
 from untitled3000.ui.plugins import decor, margins
-from untitled3000.ui.plugins.wx_positions import _int, _region, to_byte, to_bytes, to_chars
+from untitled3000.ui.plugins.wx_positions import _int, _region, to_byte, to_bytes, to_char, to_chars
 
 if TYPE_CHECKING:
     from untitled3000.ui.editor.view import EditorView
@@ -141,20 +142,23 @@ class WxView(api.View):
         from untitled3000.ui.editor.apply_edits import apply_edits
 
         ed = self.editor
-        items = [(_int("start", a), _int("end", b), t) for a, b, t in edits]
-        for a, b, t in items:
-            if not isinstance(t, str):
-                raise TypeError(f"edit text must be a str, not {type(t).__name__}")
-            if a < 0 or b < a:
-                raise ValueError(f"bad edit range {a}..{b}")
+        length = to_char(ed, ed.GetLength())
+        items = check_edits(edits, length)  # everything is checked before anything changes
+        pairs = None
+        if selections is not None:
+            if not selections:
+                raise ValueError("selections must not be empty")
+            pairs = check_positions(
+                ((r.a, r.b) if isinstance(r, api.Region) else (r[0], r[1]) for r in selections),
+                length_after(length, items),
+            )
+        if not items and pairs is None:
+            return
         flat = to_bytes(ed, [p for a, b, _ in items for p in (a, b)])
         byte_edits = [(flat[2 * i], flat[2 * i + 1], t) for i, (_, _, t) in enumerate(items)]
-        if selections is None:
+        if pairs is None:
             apply_edits(ed, byte_edits, ed.selections())  # main first
             return
-        pairs = [_region(r) for r in selections]
-        if not pairs:
-            raise ValueError("selections must not be empty")
         apply_edits(ed, byte_edits)
         after = to_bytes(ed, [p for pair in pairs for p in pair])
         ed.set_selections([(after[2 * i], after[2 * i + 1]) for i in range(len(pairs))])

@@ -634,9 +634,12 @@ class View(abc.ABC):
         (character offsets of the text as it is now, like every position of this class):
         ``[start, end)`` becomes ``text``, given as is (line endings are never converted).
 
-        The edits may come in any order but must not overlap (``ValueError``; nothing is
-        changed). Edits that only touch are fine, and so are several insertions at one
-        position: they end up in the order given.
+        The edits may come in any order but must not overlap. Be strict: an offset that is
+        not an ``int`` (a ``bool`` too) or ``text`` that is not a ``str`` raises ``TypeError``;
+        an offset below 0 or past the end of the text, ``start > end``, an overlap, or empty
+        ``selections`` raises ``ValueError``. Everything is checked first: a refused call
+        changes neither the text nor the selections. Edits that only touch are fine, and so
+        are several insertions at one position: they end up in the order given.
 
         ``selections=None``: the current selections follow the edits. A caret or an end of
         a selection that is before an edit, or at the start of a replaced range, stays

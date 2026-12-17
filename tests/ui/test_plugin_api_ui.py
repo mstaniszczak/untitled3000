@@ -220,6 +220,59 @@ def test_apply_edits_caret_inside_a_replaced_range_goes_to_its_end(rt: Any, u3k:
     assert ed.GetCurrentPos() == len("a\nb\nc!")
 
 
+@pytest.mark.parametrize(
+    ("edits", "error"),
+    [
+        ([(0.0, 1, "x")], TypeError),
+        ([(True, 1, "x")], TypeError),
+        ([(0, "1", "x")], TypeError),
+        ([(0, 1, b"x")], TypeError),
+        ([(2, 1, "x")], ValueError),
+        ([(-1, 1, "x")], ValueError),
+        ([(0, 7, "x")], ValueError),
+        ([(0, 1, "x"), (9, 9, "y")], ValueError),
+    ],
+)
+def test_apply_edits_validates_before_changing_anything(
+    rt: Any, u3k: Any, edits: list, error: type[Exception]
+) -> None:
+    ed = u3k.new_file()
+    ed.SetText("ażbcd\n")  # 6 characters
+    ed.EmptyUndoBuffer()
+    ed.set_selections([(1, 3), (4, 4)])
+    before = ed.selections()
+    with pytest.raises(error):
+        rt.view(ed).apply_edits(edits)
+    assert ed.GetText() == "ażbcd\n" and not ed.CanUndo()
+    assert ed.selections() == before
+
+
+def test_apply_edits_validates_selections_against_the_new_text(rt: Any, u3k: Any) -> None:
+    ed = u3k.new_file()
+    ed.SetText("abc")
+    ed.EmptyUndoBuffer()
+    view = rt.view(ed)
+    for bad, error in [([(0, 9)], ValueError), ([(True, 1)], TypeError), ([], ValueError)]:
+        with pytest.raises(error):
+            view.apply_edits([(0, 1, "xy")], selections=bad)
+        assert ed.GetText() == "abc" and not ed.CanUndo()
+    view.apply_edits([(0, 1, "xy")], selections=[(0, 4)])  # the new text has 4 characters
+    assert ed.GetText() == "xybc"
+
+
+def test_apply_edits_takes_a_generator_and_nothing_to_do_is_a_no_op(rt: Any, u3k: Any) -> None:
+    ed = u3k.new_file()
+    ed.SetText("abc")
+    ed.EmptyUndoBuffer()
+    ed.set_selections([(2, 1), (3, 3)])
+    view = rt.view(ed)
+    before = ed.selections()
+    view.apply_edits(iter(()))
+    assert ed.selections() == before and not ed.CanUndo()
+    view.apply_edits((a, a + 1, c.upper()) for a, c in [(0, "a"), (2, "c")])
+    assert ed.GetText() == "AbC"
+
+
 # -- undo groups -------------------------------------------------------------------------------
 def test_undo_group_spans_events_and_nests(rt: Any, u3k: Any) -> None:
     ed = u3k.new_file()

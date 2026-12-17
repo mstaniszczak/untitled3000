@@ -201,3 +201,53 @@ def test_replace_all_style_ascending_edits_match_a_str_replacement() -> None:
     old = "one\r\ntwo ł\r\nthree 😀\r\n"
     new = "one\r\nTWO ł\r\nthree 😀 !\r\nfour"
     assert apply(old, to_utf8(old, minimal_edits(old, new))) == new
+
+
+# -- the checks of the plugin API's View.apply_edits ---------------------------------------------
+
+
+def test_check_edits_accepts_good_edits_and_any_iterable() -> None:
+    from untitled3000.core.multi_edit import check_edits
+
+    assert check_edits(((0, 1, "x"), (3, 3, ""), (2, 3, "y")), 3) == [
+        (0, 1, "x"),
+        (3, 3, ""),
+        (2, 3, "y"),
+    ]
+    assert check_edits([], 0) == []
+
+
+@pytest.mark.parametrize("bad", [(1.0, 2, "x"), (True, 2, "x"), (0, "2", "x"), (None, 1, "x")])
+def test_check_edits_type_errors(bad: tuple) -> None:
+    from untitled3000.core.multi_edit import check_edits
+
+    with pytest.raises(TypeError):
+        check_edits([bad], 5)
+
+
+def test_check_edits_text_must_be_str() -> None:
+    from untitled3000.core.multi_edit import check_edits
+
+    with pytest.raises(TypeError):
+        check_edits([(0, 1, b"x")], 5)  # type: ignore[list-item]
+
+
+@pytest.mark.parametrize("bad", [(-1, 1, "x"), (3, 2, "x"), (0, 6, "x"), (6, 6, "x")])
+def test_check_edits_value_errors(bad: tuple) -> None:
+    from untitled3000.core.multi_edit import check_edits
+
+    with pytest.raises(ValueError):
+        check_edits([bad], 5)
+
+
+def test_check_positions_and_length_after() -> None:
+    from untitled3000.core.multi_edit import check_positions, length_after
+
+    assert check_positions([(0, 5), (5, 2)], 5) == [(0, 5), (5, 2)]
+    for bad in [(0, 6), (-1, 0)]:
+        with pytest.raises(ValueError):
+            check_positions([bad], 5)
+    for bad in [(True, 0), (0.5, 1)]:
+        with pytest.raises(TypeError):
+            check_positions([bad], 5)  # type: ignore[list-item]
+    assert length_after(5, [(0, 3, "ab"), (5, 5, "xyz")]) == 5 - 1 + 3

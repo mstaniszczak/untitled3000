@@ -243,6 +243,7 @@ def test_old_resolved_file_threads_age_out(tmp_path, root, clock):
     clock.t += (S.RESOLVED_FILE_DAYS + 1) * 86400
     again = store(tmp_path, clock)
     again.ensure_loaded(root)
+    again.flush()
     assert again.get(t.id) is None and files(tmp_path, root) == []
 
 
@@ -253,3 +254,188 @@ def test_copies_do_not_alias(tmp_path, root, clock):
     got = st.get(t.id)
     got.messages.clear()  # type: ignore[union-attr]
     assert len(st.get(t.id).messages) == 1  # type: ignore[union-attr]
+
+
+# -- review fixes ---------------------------------------------------------------------------------
+def test_a_retracted_message_does_not_come_back_from_the_file(tmp_path, root, clock):
+    st = store(tmp_path, clock)
+    t = thread(st)
+    st.create(root, t)
+    st.add_message(t.id, "user", "second")
+    st.flush()  # the file holds both messages
+    assert st.retract_last_user(t.id)
+    st.add_message(t.id, "user", "third")  # a later save merges with the file
+    st.flush()
+    texts = [m.text for m in st.get(t.id).messages]  # type: ignore[union-attr]
+    assert texts == ["why?", "third"]
+    again = store(tmp_path, clock)
+    again.ensure_loaded(root)
+    assert [m.text for m in again.get(t.id).messages] == ["why?", "third"]  # type: ignore[union-attr]
+
+
+def test_a_reopened_thread_is_not_resolved_again_by_the_file(tmp_path, root, clock):
+    st = store(tmp_path, clock)
+    t = thread(st)
+    st.create(root, t)
+    st.set_resolved(t.id, True)
+    st.flush()
+    st.set_resolved(t.id, False)
+    st.add_message(t.id, "user", "again")
+    st.flush()
+    again = store(tmp_path, clock)
+    again.ensure_loaded(root)
+    assert not again.get(t.id).resolved  # type: ignore[union-attr]
+
+
+def test_a_delete_after_a_queued_save_leaves_no_file(tmp_path, root, clock):
+    st = store(tmp_path, clock)
+    t = thread(st)
+    st.create(root, t)  # queued, maybe not written yet
+    st.set_resolved(t.id, True)
+    st.checkpoints_pruned(root, {"cp-1-aaaa"})  # resolved + anchored: deleted
+    st.flush()
+    assert files(tmp_path, root) == [] and st.get(t.id) is None
+
+
+def test_the_worker_gets_a_copy_not_the_live_thread(tmp_path, root, clock):
+    st = store(tmp_path, clock)
+    t = thread(st)
+    st.create(root, t)
+    t.messages.clear()  # the caller's object is not the stored one
+    st.flush()
+    assert len(st.get(t.id).messages) == 1  # type: ignore[union-attr]
+
+
+def test_a_thread_file_never_exceeds_its_size_bound(tmp_path, root, clock, monkeypatch):
+    monkeypatch.setattr(S, "MAX_FILE_BYTES", 2000)
+    st = store(tmp_path, clock)
+    t = thread(st)
+    st.create(root, t)
+    with pytest.raises(S.ThreadRefused, match="too long"):
+        for _ in range(50):
+            st.add_message(t.id, "user", "x" * 300)
+    assert len(st.get(t.id).messages) < 50  # type: ignore[union-attr]
+    big = thread(st)
+    big.messages[0].text = "y" * 5000
+    with pytest.raises(S.ThreadRefused):
+        st.create(root, big)
+
+
+def test_an_empty_live_checkpoint_list_means_unknown(tmp_path, root, clock):
+    st = store(tmp_path, clock)
+    t = thread(st)
+    st.create(root, t)
+    st.flush()
+    again = store(tmp_path, clock)
+    again.ensure_loaded(root, live_checkpoints=set())
+    assert again.get(t.id).scope.kind == "agent"  # type: ignore[union-attr]
+
+
+def test_hostile_times_in_a_file_are_capped(tmp_path, root, clock):
+    st = store(tmp_path, clock)
+    t = thread(st)
+    st.create(root, t)
+    st.flush()
+    path = files(tmp_path, root)[0]
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["messages"][0]["t"] = 1 << 62
+    data["updated"] = 1 << 62
+    path.write_text(json.dumps(data), encoding="utf-8")
+    again = store(tmp_path, clock)
+    again.ensure_loaded(root)
+    assert again.get(t.id) is None or again.get(t.id).messages[0].t < (1 << 40)  # type: ignore[union-attr]
+    md = T.to_markdown(
+        T.make_thread(
+            "t1", "comment", "a", T.Scope(), "new", 1, ["x"], T.Message("m1", "user", 1 << 62, "hi")
+        )
+    )
+    assert "?" in md  # the clock cannot format it: no exception
+
+
+def test_an_unanswered_question_goes_with_its_terminal_or_a_restart(tmp_path, root, clock):
+    st = store(tmp_path, clock)
+    q = T.make_thread(
+        "q111111", "ask", "a.py", T.Scope("file"), "new", 3, ["x"],
+        T.Message("m1", "user", 1_700_000_000, "why?"), now=1_700_000_000,
+    )  # fmt: skip
+    st.create(root, q, arm=("t1", "w1"))
+    assert st.get(q.id) is not None and st.threads(root)
+    st.drop_terminal("t1", root, scope="w1")
+    assert st.threads(root) == [] and st.get(q.id) is None  # nobody can answer it any more
+    st.flush()
+    assert files(tmp_path, root) == []
+    # asked in a run that is over: gone at load
+    st2 = store(tmp_path, clock)
+    q2 = thread(st2, tid="q222222")
+    q2.origin = "ask"
+    st2.create(root, q2, arm=("t1", ""))
+    st2.flush()
+    again = store(tmp_path, clock)
+    again.ensure_loaded(root)
+    assert again.get("q222222") is None
+
+
+def test_an_expired_awaiting_drops_the_unanswered_question(tmp_path, root, clock):
+    st = store(tmp_path, clock)
+    q = thread(st, tid="q333333")
+    q.origin = "ask"
+    st.create(root, q, arm=("t1", ""))
+    clock.t += S.MAX_AGE_S + 1
+    assert st.threads(root) == []
+
+
+def test_an_answered_question_stays_and_can_be_resolved(tmp_path, root, clock):
+    st = store(tmp_path, clock)
+    q = thread(st, tid="q444444")
+    q.origin = "ask"
+    st.create(root, q, arm=("t1", ""))
+    st.reply(root, "t1", T.Reply(q.id, "because"))
+    clock.t += S.MAX_AGE_S + 1
+    assert [t.id for t in st.threads(root)] == [q.id]
+    st.set_resolved(q.id, True)
+    assert st.open_counts(root) == {}
+
+
+def test_the_cap_evicts_answered_questions_before_refusing(tmp_path, root, clock, monkeypatch):
+    monkeypatch.setattr(S, "MAX_THREADS", 2)
+    st = store(tmp_path, clock)
+    q = thread(st, tid="q555555")
+    q.origin = "ask"
+    st.create(root, q, arm=("t1", ""))
+    st.reply(root, "t1", T.Reply(q.id, "answer"))
+    st.create(root, thread(st))
+    st.create(root, thread(st))  # over the bound: the answered question goes
+    assert st.get(q.id) is None and len(st.threads(root)) == 2
+    with pytest.raises(S.ThreadRefused):
+        st.create(root, thread(st))
+
+
+def test_resolved_agent_threads_age_out_too(tmp_path, root, clock):
+    st = store(tmp_path, clock)
+    t = thread(st)
+    st.create(root, t)
+    st.set_resolved(t.id, True)
+    st.flush()
+    clock.t += (S.RESOLVED_FILE_DAYS + 1) * 86400
+    again = store(tmp_path, clock)
+    again.ensure_loaded(root)
+    assert again.get(t.id) is None
+
+
+def test_loading_keeps_at_most_the_bound(tmp_path, root, clock, monkeypatch):
+    st = store(tmp_path, clock)
+    for _ in range(6):
+        st.create(root, thread(st))
+    st.flush()
+    monkeypatch.setattr(S, "MAX_THREADS", 4)
+    again = store(tmp_path, clock)
+    again.ensure_loaded(root)
+    assert len(again.threads(root)) == 4
+
+
+def test_paths_are_not_resolved_on_the_read_path(tmp_path, root, clock, monkeypatch):
+    st = store(tmp_path, clock)
+    st.create(root, thread(st))
+    monkeypatch.setattr(Path, "resolve", lambda *a, **k: (_ for _ in ()).throw(AssertionError))
+    rel, found = st.for_file(root / "a.py")
+    assert rel == "a.py" and len(found) == 1

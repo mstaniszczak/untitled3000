@@ -444,7 +444,8 @@ def _pack_config(
     """A configuration of a language pack's debugger type: only ``name`` / ``type`` /
     ``request`` / ``build`` are checked; the rest goes to the adapter as written."""
     pack = PACK_DEBUGGERS.get(typ)
-    defaults = dict(pack.spec.default_arguments.get(request, {})) if pack is not None else {}
+    given = pack.spec.default_arguments.get(request, {}) if pack is not None else {}
+    defaults = {k: v for k, v in given.items() if k not in PACK_EDITOR_KEYS}
     extra = {**defaults, **{k: v for k, v in raw.items() if k not in PACK_EDITOR_KEYS}}
     extra |= {"name": name, "type": typ, "request": request}
     return LaunchConfig(

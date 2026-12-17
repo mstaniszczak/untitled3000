@@ -7,6 +7,7 @@ import json
 import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -188,5 +189,56 @@ def test_a_tcp_adapter_that_exits_ends_the_start_with_its_output(
         m = toy_manager()
         with pytest.raises(Exception, match=r"exited before it listened(.|\n)*cannot start"):
             m.start(config_from_json({"name": "t", "type": "toy"})).result(20)
+    finally:
+        d.dispose()
+
+
+def test_default_arguments_never_bring_the_editors_own_keys() -> None:
+    d = _register(("x",), default_arguments={"launch": {"build": "rm -rf /", "docker": {}, "a": 1}})
+    try:
+        cfg = config_from_json({"name": "t", "type": "toy"})
+        assert cfg.build is None and "build" not in cfg.extra and "docker" not in cfg.extra
+        assert cfg.extra["a"] == 1
+    finally:
+        d.dispose()
+
+
+def test_stop_during_the_tcp_connect_does_not_wait_for_the_timeout(
+    runtime: Any, tmp_path: Path
+) -> None:
+    """An adapter that never listens: Stop ends the start at once, the process is killed."""
+    import asyncio
+    import time
+
+    from untitled3000.services.dap.client import AdapterNotRunning, DebugAdapterClient
+
+    never = (sys.executable, "-c", "import time; time.sleep(60)")
+    target = AdapterServer(never, port=1, connect_timeout=30)
+    hooks = SimpleNamespace(on_event=lambda *a: None, on_exit=lambda *a: None)
+    client = DebugAdapterClient("toy", target, hooks)  # type: ignore[arg-type]
+
+    async def go() -> float:
+        task = asyncio.ensure_future(client.start())
+        await asyncio.sleep(0.5)
+        t0 = time.monotonic()
+        await client.stop()
+        with pytest.raises(AdapterNotRunning):
+            await task
+        assert await client.wait_closed(1)
+        return time.monotonic() - t0
+
+    took = runtime.submit(go()).result(20)
+    assert took < 5
+
+
+def test_the_adapter_runs_in_the_project_folder(tmp_path: Path) -> None:
+    d = _register((sys.executable, "-c", "pass"))
+    try:
+        adapter = PackAdapter(PACK_DEBUGGERS.get("toy"))  # type: ignore[arg-type]
+        cfg = config_from_json({"name": "t", "type": "toy"})
+        prepared = adapter.prepare(cfg, DebugSettings(), ProjectContext(tmp_path))
+        assert prepared.command.cwd == str(tmp_path)  # type: ignore[union-attr]
+        prepared = adapter.prepare(cfg, DebugSettings(), ProjectContext())
+        assert prepared.command.cwd is None  # type: ignore[union-attr]
     finally:
         d.dispose()

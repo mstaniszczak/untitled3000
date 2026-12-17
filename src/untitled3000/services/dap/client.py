@@ -133,19 +133,27 @@ class DebugAdapterClient:
         self.pid = proc.pid
         target = AdapterSocket(t.host, t.port, t.connect_timeout)
         try:
-            reader, writer = await _connect(target, alive=lambda: proc.returncode is None)
+            reader, writer = await _connect(
+                target,
+                alive=lambda: proc.returncode is None,
+                stopping=lambda: self._stopping,
+                name=self.name,
+            )
         except BaseException as e:
             await self._io.kill()
             self.returncode = proc.returncode
             assert self._eof is not None
             self._eof.set()
-            if isinstance(e, OSError):
+            if isinstance(e, OSError) and not isinstance(e, AdapterNotRunning):
                 tail = "\n".join(self._io.stderr_tail)
                 raise OSError(f"{e}" + (f"\n{tail}" if tail else "")) from e
             raise
         if self._stopping:
             writer.close()
             await self._io.kill()
+            self.returncode = proc.returncode
+            assert self._eof is not None
+            self._eof.set()
             raise AdapterNotRunning(f"{self.name}: stopped while connecting")
         self._io.open_socket(reader, writer)
 
@@ -198,7 +206,14 @@ class DebugAdapterClient:
         proc = self._io.proc
         if proc is not None:
             self.returncode = proc.returncode
-        what = f"exited (code {self.returncode})" if proc is not None else "closed the connection"
+        if proc is not None and proc.returncode is not None:
+            what = f"exited (code {self.returncode})"
+        elif isinstance(self.target, AdapterServer):  # a TCP adapter we started
+            what = "closed the connection"
+        elif proc is not None:  # stdout closed, the process is not reaped yet
+            what = "exited"
+        else:
+            what = "closed the connection"
         err = AdapterNotRunning(f"{self.name}: debug adapter {what}")
         self._pending.fail_all(err)
         if self._eof is not None:
@@ -248,15 +263,22 @@ class DebugAdapterClient:
 
 
 async def _connect(
-    target: AdapterSocket, *, alive: Callable[[], bool] | None = None
+    target: AdapterSocket,
+    *,
+    alive: Callable[[], bool] | None = None,
+    stopping: Callable[[], bool] | None = None,
+    name: str = "",
 ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
     """``open_connection`` with retries for ``target.connect_timeout`` seconds; with
-    ``alive`` (the adapter process we started) only while it runs."""
+    ``alive`` (the adapter process we started) only while it runs; ``stopping``: a Stop
+    meanwhile ends the attempts at once (:class:`AdapterNotRunning`)."""
     deadline = time.monotonic() + target.connect_timeout
     while True:
         try:
             return await asyncio.open_connection(target.host, target.port, limit=1 << 20)
         except OSError as e:
+            if stopping is not None and stopping():
+                raise AdapterNotRunning(f"{name}: stopped while connecting") from e
             if alive is not None and not alive():
                 raise OSError(
                     f"the debug adapter exited before it listened on port {target.port}"

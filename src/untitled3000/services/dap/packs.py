@@ -7,7 +7,8 @@ connected to while it lives — :class:`~.adapters.AdapterServer`). The configur
 as written: every key of it (``core/launch.py`` keeps only ``build`` / ``docker``), the
 pack's ``default_arguments`` for the keys it lacks (merged when the configuration is read,
 so their ``${…}`` variables are substituted with the rest), ``noDebug`` for *Run Without
-Debugging*. No interpretation of adapter options.
+Debugging*. No interpretation of adapter options. The adapter runs in the project folder
+(the editor's own folder without a project).
 """
 
 from __future__ import annotations
@@ -74,8 +75,9 @@ class PackAdapter:
         args = dict(config.extra)
         args.update(name=config.name, type=config.type, request=config.request)
         note = f"adapter: {' '.join(resolved)}"
+        cwd = str(project.root) if project.root is not None else None  # the project folder
         if port is not None:
-            command: AdapterCommand | AdapterServer = AdapterServer(tuple(resolved), port)
+            command: AdapterCommand | AdapterServer = AdapterServer(tuple(resolved), port, cwd=cwd)
         else:
-            command = AdapterCommand(tuple(resolved))
+            command = AdapterCommand(tuple(resolved), cwd=cwd)
         return PreparedLaunch(command, config.request, args, None, (note,))

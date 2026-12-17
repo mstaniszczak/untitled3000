@@ -483,6 +483,7 @@
     "save_order": [], // plugin names whose save participants run first, in this order (e.g. ["isort_format", "black_format"]); the others follow in the order the plugins ask for
     // --- language packs --- (plugins that add languages, lexers, language servers, debuggers and formatters; see docs/user/plugins.md)
     "pack_order": [], // when two language packs claim the same language, lexer, server, debugger type or formatter, the one listed here first wins (e.g. ["php_pack"]); the others follow by plugin name
+    "offer_packs": true, // opening a file that no installed language handles, when a known language pack (the list shipped with the editor) does, shows a bar above the file: Install · Not now · Never for .ext; one bar per extension and session; false = never offer (Plugins: Find a Language Pack for This File still works)
     // --- web views --- (plugins' own HTML pages in panes and dialogs; see docs/dev/plugins.md)
     "web_dev_tools": false, // for plugin authors: plugin pages get the web view's right-click menu with "Inspect" (developer tools: console, network, elements); applies to pages created after the change
     // --- editor events --- (plugins that follow typing; see docs/dev/plugins.md)

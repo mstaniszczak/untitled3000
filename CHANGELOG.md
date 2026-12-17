@@ -9,6 +9,16 @@ minor versions may still change settings, commands and the plugin API.
 ## [Unreleased]
 
 ### Added
+- **Language packs are offered.** Opening a file no installed language handles, when a pack
+  of the editor's built-in list does (`data/pack_catalogue.json`, `cpp` for now), shows a
+  bar above the file: Install (confirms, then installs like *Plugins: Install from URL*) /
+  Not now / Never for .ext. New commands *Plugins: Find a Language Pack for This File*
+  (`plugins.find_language_pack`) and *Plugins: Reset Ignored Pack Offers*
+  (`plugins.reset_pack_offers`), the setting `plugins.offer_packs` (default true), the
+  "Never" list in the app state, and the not installed catalogue packs at the end of
+  *Manage Installed Plugins*. `plugin.json` gets `requires_packs` (the plugin stays invalid
+  until those plugins are installed and enabled) and `recommends_packs`; the missing ones
+  are offered after an install, never installed silently. See `docs/dev/language-packs.md`.
 - **Language packs (Plugin API 1.8.0, `api.VERSION` `"1.7.0"` -> `"1.8.0"`, additive).** A
   plugin can add languages through `plugin.json` alone, without its code being imported:
   `contributes.languages` (id, name, extensions, file names, patterns, `shebangs`,

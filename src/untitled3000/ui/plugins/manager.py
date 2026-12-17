@@ -180,6 +180,7 @@ class PluginManagerUI:
             else:
                 self._error(f"Installed {rec.title}, but it cannot run: {rec.error}")
             self.host.envs.ensure(rec.name)
+            self.host.pack_offers.after_install(rec)  # its required / recommended packs
             if then is not None:
                 then(result)
 

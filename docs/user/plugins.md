@@ -309,6 +309,19 @@ it), and go back to the editor's own definition when you disable or remove the p
 - A pack's file extensions are not registered with Windows / macOS / Linux: double-clicking
   such a file does not open the editor unless you set that up yourself.
 
+- **Finding a pack.** Open a file the editor has no language for and, when a pack from the
+  editor's built-in list handles it, a bar appears above the file: "C / C++ support is
+  available as a plugin" — **Install** (asks first, naming where the plugin comes from, then
+  installs it like **Plugins: Install from URL**, and the file switches to the new language),
+  **Not now**, or **Never for .ext** (that extension is not offered again). A file extension
+  is offered at most once per session. **Plugins: Find a Language Pack for This File** does
+  the same for the active file at any time, **Plugins: Reset Ignored Pack Offers** forgets
+  the "Never" answers, and the setting `plugins.offer_packs: false` turns the bars off.
+  **Plugins: Manage Installed Plugins** also lists the known packs you have not installed.
+- A plugin can **need** a pack (`requires_packs`): it stays off, with a message naming the
+  pack, until the pack is installed and enabled; after installing such a plugin the editor
+  offers the missing packs (never installs them without asking).
+
 Writing a pack: [Language packs](../dev/language-packs.md).
 
 ## Plugin panes and dialogs

@@ -1,0 +1,180 @@
+"""The pack offer flow of ``ui/plugins/pack_offers.py`` with fake collaborators (no windows):
+what is shown for which file, what each button does, "Never" and its reset."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from untitled3000.core.pack_catalogue import parse_catalogue
+from untitled3000.core.session import GlobalState
+from untitled3000.ui import dialogs
+from untitled3000.ui.plugins.pack_offers import PackOffers
+
+CAT = parse_catalogue(
+    {
+        "version": 1,
+        "packs": [
+            {
+                "name": "toy",
+                "display_name": "Toy",
+                "description": "Toy files.",
+                "url": "https://example.com/plugins#toy",
+                "extensions": ["toy"],
+            }
+        ],
+    }
+)
+
+
+class Page:
+    def __init__(self) -> None:
+        self.frame = SimpleNamespace(status="", asked=0)
+        self.shown: tuple[str, list[str]] | None = None
+        self.actions: dict[str, Any] = {}
+
+    def show_pack_offer(self, message: str, actions: list[tuple[str, Any]]) -> None:
+        self.shown = (message, [a for a, _ in actions])
+        self.actions = dict(actions)
+
+    def hide_pack_offer(self) -> None:
+        self.shown = None
+
+    def press(self, label: str) -> None:
+        self.actions[label]()
+
+
+class Fx:
+    def __init__(self, tmp_path: Path, setting: bool = True) -> None:
+        self.state = GlobalState()
+        self.installs: list[dict[str, Any]] = []
+        self.logs: list[str] = []
+        manager = SimpleNamespace(install=self._install)
+        app = SimpleNamespace(
+            state=self.state,
+            settings=SimpleNamespace(
+                get=lambda k, d=None: setting if k == "plugins.offer_packs" else d
+            ),
+            paths=SimpleNamespace(state_file=tmp_path / "state.json"),
+            separate_instance=False,
+        )
+        self.host = SimpleNamespace(app=app, records={}, store=[], manager=manager)
+        self.offers = PackOffers(self.host, CAT)  # type: ignore[arg-type]
+
+    def _install(self, url: str, **kw: Any) -> bool:
+        self.installs.append({"url": url, **kw})
+        if kw.get("then") is not None:
+            kw["then"](None)
+        return True
+
+    def view(self, name: str, syntax: str = "plain") -> tuple[Any, Page]:
+        page = Page()
+        buf = SimpleNamespace(path=Path(name), syntax=syntax)
+        return SimpleNamespace(buffer=buf, page=page, GetLine=lambda n: ""), page
+
+
+@pytest.fixture
+def fx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Fx:
+    monkeypatch.setattr(dialogs, "confirm", lambda *a, **k: True)
+    return Fx(tmp_path)
+
+
+def test_a_plain_file_gets_the_bar_once_per_extension(fx: Fx) -> None:
+    v, page = fx.view("a/x.toy")
+    fx.offers.consider(v)
+    assert page.shown is not None
+    msg, buttons = page.shown
+    assert "Toy support is available as a plugin" in msg
+    assert buttons == ["Install", "Not now", "Never for .toy"]
+    v2, page2 = fx.view("b/y.toy")
+    fx.offers.consider(v2)
+    assert page2.shown is None  # once per extension and session
+
+
+@pytest.mark.parametrize("name, syntax", [("x.txt", "plain"), ("x.toy", "python")])
+def test_no_bar_for_other_files(fx: Fx, name: str, syntax: str) -> None:
+    v, page = fx.view(name, syntax)
+    fx.offers.consider(v)
+    assert page.shown is None
+
+
+def test_setting_off_means_no_bar(tmp_path: Path) -> None:
+    f = Fx(tmp_path, setting=False)
+    v, page = f.view("x.toy")
+    f.offers.consider(v)
+    assert page.shown is None
+
+
+def test_not_now_hides_and_installs_nothing(fx: Fx) -> None:
+    v, page = fx.view("x.toy")
+    fx.offers.consider(v)
+    page.actions["Not now"]()
+    assert fx.installs == [] and fx.state.misc == {}
+
+
+def test_install_uses_the_install_from_url_path(fx: Fx) -> None:
+    v, page = fx.view("x.toy")
+    fx.offers.consider(v)
+    page.actions["Install"]()
+    (call,) = fx.installs
+    assert call["url"] == "https://example.com/plugins"
+    assert call["subdir"] == "toy"
+
+
+def test_install_refused_in_the_confirmation(fx: Fx, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(dialogs, "confirm", lambda *a, **k: False)
+    v, page = fx.view("x.toy")
+    fx.offers.consider(v)
+    page.actions["Install"]()
+    assert fx.installs == []
+
+
+def test_never_is_remembered_and_saved_then_reset(fx: Fx, tmp_path: Path) -> None:
+    v, page = fx.view("x.toy")
+    fx.offers.consider(v)
+    page.actions["Never for .toy"]()
+    assert fx.offers.ignored() == ["ext:toy"]
+    assert GlobalState.load(tmp_path / "state.json").misc["pack_offer_ignored"] == ["ext:toy"]
+    fx.offers.offered.clear()  # a new session
+    v2, page2 = fx.view("z.toy")
+    fx.offers.consider(v2)
+    assert page2.shown is None
+    assert fx.offers.reset() == 1
+    fx.offers.consider(v2)
+    assert page2.shown is not None
+
+
+def test_find_for_offers_even_with_a_syntax_and_after_never(fx: Fx) -> None:
+    v, page = fx.view("x.toy", "python")
+    fx.offers.offered.add("ext:toy")
+    fx.state.misc["pack_offer_ignored"] = ["ext:toy"]
+    frame = SimpleNamespace(
+        active_view=lambda: v, set_status_message=lambda m: setattr(fx, "status", m)
+    )
+    fx.offers.find_for(frame)  # type: ignore[arg-type]
+    assert page.shown is not None and page.shown[1] == ["Install", "Not now"]  # no Never
+
+
+def test_find_for_says_when_nothing_is_known(fx: Fx) -> None:
+    v, page = fx.view("x.txt")
+    msgs: list[str] = []
+    frame = SimpleNamespace(active_view=lambda: v, set_status_message=msgs.append)
+    fx.offers.find_for(frame)  # type: ignore[arg-type]
+    assert page.shown is None and "No language pack" in msgs[0]
+
+
+def test_offer_named_for_lp3(fx: Fx) -> None:
+    v, page = fx.view("x.cpp", "cpp")
+    frame = SimpleNamespace(active_view=lambda: v)
+    assert fx.offers.offer_named(frame, "toy", "Toy support is a pack now")  # type: ignore[arg-type]
+    assert page.shown is not None and page.shown[0] == "Toy support is a pack now"
+    assert not fx.offers.offer_named(frame, "unknown")  # type: ignore[arg-type]
+
+
+def test_available_lists_only_not_installed(fx: Fx) -> None:
+    assert [p.name for p in fx.offers.available()] == ["toy"]
+    fx.host.records["toy"] = object()
+    assert fx.offers.available() == []

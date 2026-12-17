@@ -1,0 +1,270 @@
+"""Offering language packs (plugin API 1.8.0): the bar above a file no installed language
+handles, the command that finds a pack for the active file, the dependencies of a pack and
+the call LP3's upgrade path uses (:meth:`PackOffers.offer_named`).
+
+The rules (what is offered when) are pure and live in ``core/pack_offer.py``; the list of
+known packs in ``core/pack_catalogue.py``. Installing goes through the plugin manager — the
+same code as *Plugins: Install from URL* (permissions, code check, trust) — after a
+confirmation naming the source. ``docs/dev/language-packs.md#offering-a-pack``.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
+
+from untitled3000.core import pack_offer
+from untitled3000.core.pack_catalogue import Catalogue, CataloguePack, shipped_catalogue
+from untitled3000.core.pack_offer import PackOffer
+from untitled3000.core.plugin_source import SpecError, parse_spec
+
+if TYPE_CHECKING:
+    from untitled3000.ui.editor.view import EditorView
+    from untitled3000.ui.main_frame import MainFrame
+    from untitled3000.ui.plugins.host import PluginHost
+    from untitled3000.ui.plugins.records import PluginRecord
+
+log = logging.getLogger(__name__)
+
+
+class PackOffers:
+    def __init__(self, host: PluginHost, catalogue: Catalogue | None = None) -> None:
+        self.host = host
+        self._catalogue = catalogue
+        self.offered: set[str] = set()  # targets offered in this session
+
+    # -- data ------------------------------------------------------------------------------
+    @property
+    def catalogue(self) -> Catalogue:
+        return self._catalogue if self._catalogue is not None else shipped_catalogue()
+
+    def installed(self) -> set[str]:
+        """Names of the plugins that are installed (enabled or not) or built in."""
+        return {*self.host.records, *(p.name for p in self.host.store)}
+
+    def available(self) -> list[CataloguePack]:
+        """The catalogue's packs that are not installed (the manager's list)."""
+        return self.catalogue.not_installed(self.installed())
+
+    def ignored(self) -> list[str]:
+        return pack_offer.read_ignored(self.host.app.state.misc)
+
+    # -- the offer for a file ----------------------------------------------------------------
+    def consider(self, view: EditorView) -> None:
+        """A file was opened: offer a pack if the rules say so (cheap when they do not)."""
+        path = view.buffer.path
+        if path is None or view.buffer.syntax != pack_offer.PLAIN:
+            return
+        app = self.host.app
+        offer = pack_offer.decide(
+            self.catalogue,
+            path,
+            self._first_line(view),
+            view.buffer.syntax,
+            self.installed(),
+            enabled=bool(app.settings.get(pack_offer.SETTING, True)),
+            ignored=self.ignored(),
+            offered=self.offered,
+        )
+        if offer is not None:
+            self.show(view, offer)
+
+    def find_for(self, frame: MainFrame) -> None:
+        """*Find a Language Pack for This File*: the offer for the active file, whatever its
+        syntax and the "Never" list; says so when no known pack handles it."""
+        view = frame.active_view()
+        if view is None or view.buffer.path is None:
+            frame.set_status_message("Open a file first")
+            return
+        offer = pack_offer.decide(
+            self.catalogue,
+            view.buffer.path,
+            self._first_line(view),
+            view.buffer.syntax,
+            self.installed(),
+            forced=True,
+        )
+        if offer is None:
+            frame.set_status_message(
+                f"No language pack to install is known for {view.buffer.path.name}"
+            )
+            return
+        self.show(view, offer, forced=True)
+
+    def offer_named(self, frame: MainFrame, name: str, message: str | None = None) -> bool:
+        """The same offer for the catalogue pack ``name`` (for the editor's own upgrade
+        paths, e.g. "C++ support is a pack now"): the bar above the active file, or a
+        confirmation when there is none. False: no such pack in the catalogue, or it is
+        installed already."""
+        pack = self.catalogue.get(name)
+        if pack is None or name in self.installed():
+            return False
+        text = message or f"{pack.display_name} support is available as a plugin"
+        view = frame.active_view()
+        page = getattr(view, "page", None)
+        actions: list[tuple[str, Callable[[], object]]] = [
+            ("Install", lambda: self.install(frame, pack)),
+            ("Not now", lambda: None),
+        ]
+        if page is None:
+            if self._ask_install(frame, pack, text):
+                self.install(frame, pack, confirmed=True)
+            return True
+        self._show_bar(page, text, actions)
+        return True
+
+    def show(self, view: EditorView, offer: PackOffer, *, forced: bool = False) -> None:
+        page = getattr(view, "page", None)
+        if page is None:
+            return
+        self.offered.add(offer.target)
+        frame = page.frame
+        pack = offer.pack
+        actions: list[tuple[str, Callable[[], object]]] = [
+            ("Install", lambda: self.install(frame, pack)),
+            ("Not now", lambda: None),
+        ]
+        if not forced:
+            actions.append((f"Never for {offer.label}", lambda: self.never(offer)))
+        self._show_bar(
+            page,
+            f"{pack.display_name} support is available as a plugin: {pack.description}",
+            actions,
+        )
+
+    def _show_bar(
+        self, page: Any, text: str, actions: list[tuple[str, Callable[[], object]]]
+    ) -> None:
+        def closing(fn: Callable[[], object]) -> Callable[[], None]:
+            def run() -> None:
+                page.hide_pack_offer()
+                fn()
+
+            return run
+
+        page.show_pack_offer(text, [(label, closing(fn)) for label, fn in actions])
+
+    def never(self, offer: PackOffer) -> None:
+        """Remember "Never" for the offer's target (the app state, saved at once)."""
+        app = self.host.app
+        app.state.misc[pack_offer.STATE_KEY] = pack_offer.add_ignored(self.ignored(), offer.target)
+        if not getattr(app, "separate_instance", False):
+            try:
+                app.state.save(app.paths.state_file)
+            except OSError as e:
+                log.warning("could not save global state: %s", e)
+
+    def reset(self) -> int:
+        """Forget every "Never" and the offers of this session; returns how many "Never"s."""
+        app = self.host.app
+        n = len(self.ignored())
+        app.state.misc.pop(pack_offer.STATE_KEY, None)
+        self.offered.clear()
+        if not getattr(app, "separate_instance", False):
+            try:
+                app.state.save(app.paths.state_file)
+            except OSError as e:
+                log.warning("could not save global state: %s", e)
+        return n
+
+    @staticmethod
+    def _first_line(view: EditorView) -> str:
+        try:
+            return view.GetLine(0).split("\n", 1)[0].split("\r", 1)[0][:200]
+        except Exception:
+            return ""
+
+    # -- installing --------------------------------------------------------------------------
+    def _ask_install(self, frame: MainFrame, pack: CataloguePack, text: str) -> bool:
+        from untitled3000.ui import dialogs
+
+        return dialogs.confirm(
+            frame,
+            f"{text}.\n\nInstall the plugin {pack.name} from\n{pack.url}\n\n"
+            "Plugins run with the editor's full rights — install only code you trust.",
+            action="Install",
+        )
+
+    def install(
+        self,
+        frame: MainFrame,
+        pack: CataloguePack,
+        then: Callable[[], None] | None = None,
+        *,
+        confirmed: bool = False,
+    ) -> bool:
+        """Confirm, then install ``pack`` the way *Install from URL* does; ``then`` after it
+        is installed. The open tabs are detected again by the host when the pack arrives."""
+        if not confirmed and not self._ask_install(frame, pack, f"{pack.display_name} support"):
+            return False
+        try:
+            spec = parse_spec(pack.url)
+        except SpecError as e:
+            frame.show_error(f"{pack.display_name}: {e}")
+            return False
+        return self.host.manager.install(
+            spec.url,
+            ref=spec.ref,
+            kind=spec.kind,
+            subdir=spec.subdir,
+            tag_prefix=spec.tag_prefix,
+            then=(lambda _r: then()) if then is not None else None,
+        )
+
+    # -- dependencies ------------------------------------------------------------------------
+    def after_install(self, rec: PluginRecord) -> None:
+        """A plugin was installed: offer the packs its manifest requires / recommends that are
+        missing (required ones ticked, recommended unticked); never installs silently."""
+        m = rec.manifest
+        if m is None or not (m.requires_packs or m.recommends_packs):
+            return
+        have = self.installed()
+        frame = self.host.app.active_window()
+        cat = self.catalogue
+        rows: list[tuple[CataloguePack, bool]] = []
+        for names, required in ((m.requires_packs, True), (m.recommends_packs, False)):
+            for n in names:
+                if n in have:
+                    continue
+                pack = cat.get(n)
+                if pack is None:
+                    self.host.log.write(
+                        rec.name,
+                        "warning",
+                        f"{'requires' if required else 'recommends'} the language pack "
+                        f"{n!r}, which is not installed and not in the editor's list of "
+                        "known packs: install it by hand (Plugins: Install from URL)",
+                    )
+                else:
+                    rows.append((pack, required))
+        if not rows or frame is None:
+            return
+        import wx
+
+        from untitled3000.ui import dialogs
+
+        labels = [
+            f"{p.display_name} ({'required' if req else 'recommended'}) — {p.description}"
+            for p, req in rows
+        ]
+        dlg = wx.MultiChoiceDialog(
+            dialogs.owner(frame),
+            f"{rec.title} works with these language packs. Tick the ones to install:",
+            "Language packs",
+            labels,
+        )
+        dlg.SetSelections([i for i, (_, req) in enumerate(rows) if req])
+        try:
+            if dlg.ShowModal() != wx.ID_OK:
+                return
+            chosen = [rows[i][0] for i in dlg.GetSelections()]
+        finally:
+            dlg.Destroy()
+        self._install_chain(frame, chosen)
+
+    def _install_chain(self, frame: MainFrame, packs: list[CataloguePack]) -> None:
+        if not packs:
+            return
+        first, rest = packs[0], packs[1:]
+        self.install(frame, first, then=lambda: self._install_chain(frame, rest))

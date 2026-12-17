@@ -66,6 +66,7 @@ if TYPE_CHECKING:
     from untitled3000.ui.plugins.diagnostics import PluginDiagnostics
     from untitled3000.ui.plugins.envs import PluginEnvsUI
     from untitled3000.ui.plugins.manager import PluginManagerUI
+    from untitled3000.ui.plugins.pack_offers import PackOffers
     from untitled3000.ui.plugins.watch import PluginWatches
 
 log = logging.getLogger(__name__)
@@ -96,6 +97,7 @@ class PluginHost:
         self.hooks = PluginHooks(self)  # Python hooks of language packs (API 1.8.0)
         self.started = False
         self._manager: PluginManagerUI | None = None
+        self._pack_offers: PackOffers | None = None
         self._envs: PluginEnvsUI | None = None
         self._backends: PluginBackendsUI | None = None
         self._secrets: SecretService | None = None
@@ -118,6 +120,15 @@ class PluginHost:
 
             self._manager = PluginManagerUI(self)
         return self._manager
+
+    @property
+    def pack_offers(self) -> PackOffers:
+        """Offering language packs (created on first use)."""
+        if self._pack_offers is None:
+            from untitled3000.ui.plugins.pack_offers import PackOffers
+
+            self._pack_offers = PackOffers(self)
+        return self._pack_offers
 
     @property
     def envs(self) -> PluginEnvsUI:

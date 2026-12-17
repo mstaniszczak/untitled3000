@@ -35,7 +35,15 @@ from untitled3000.ui.editor.view import EditorView
 if TYPE_CHECKING:
     from untitled3000.ui.preview import MarkdownPreview
 
-__all__ = ["ConflictBar", "EditorPage", "Layout", "MarkdownBar", "PreviewBar", "Shown"]
+__all__ = [
+    "ConflictBar",
+    "EditorPage",
+    "Layout",
+    "MarkdownBar",
+    "PackOfferBar",
+    "PreviewBar",
+    "Shown",
+]
 
 
 class ConflictBar(wx.Panel):
@@ -65,6 +73,45 @@ class ConflictBar(wx.Panel):
         self.label.SetForegroundColour(colour(theme.color("conflict_foreground", "#ffffff")))
 
 
+class PackOfferBar(wx.Panel):
+    """ "<Language> support is available as a plugin" bar: a message and a few buttons
+    (``ui/plugins/pack_offers.py``)."""
+
+    def __init__(self, parent: wx.Window) -> None:
+        super().__init__(parent)
+        self.label = wx.StaticText(self, label="")
+        self.buttons: dict[str, wx.Button] = {}
+        self._actions: dict[str, Callable[[], None]] = {}
+        self._sizer = wx.BoxSizer(wx.HORIZONTAL)
+        self._sizer.Add(self.label, 1, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, 8)
+        self.SetSizer(self._sizer)
+
+    def set(self, message: str, actions: list[tuple[str, Callable[[], None]]]) -> None:
+        """Show ``message`` with one button per ``(label, callback)``; replaces the old ones."""
+        for b in self.buttons.values():
+            self._sizer.Detach(b)
+            b.Destroy()
+        self.buttons.clear()
+        self._actions = dict(actions)
+        self.label.SetLabel(message)
+        for text, _ in actions:
+            b = wx.Button(self, label=text, style=wx.BU_EXACTFIT)
+            b.Bind(wx.EVT_BUTTON, lambda e, t=text: self.press(t))
+            self._sizer.Add(b, 0, wx.ALL, 3)
+            self.buttons[text] = b
+        self.Layout()
+
+    def press(self, label: str) -> None:
+        """What a click on the button does (tests call it too)."""
+        fn = self._actions.get(label)
+        if fn is not None:
+            fn()
+
+    def apply_theme(self, theme: Theme) -> None:
+        self.SetBackgroundColour(colour(theme.color("conflict_background", "#5a3d12")))
+        self.label.SetForegroundColour(colour(theme.color("conflict_foreground", "#ffffff")))
+
+
 class EditorPage(wx.Panel):
     def __init__(
         self,
@@ -88,6 +135,7 @@ class EditorPage(wx.Panel):
         self.splitter.Initialize(self.view)
         # built on first use: its three buttons + tooltips cost ~10-50 ms per tab
         self._conflict_bar: ConflictBar | None = None
+        self._pack_bar: PackOfferBar | None = None
         self._outer = wx.BoxSizer(wx.VERTICAL)
         self._outer.Add(self.splitter, 1, wx.EXPAND)
         self.SetSizer(self._outer)
@@ -124,6 +172,8 @@ class EditorPage(wx.Panel):
         self.view.configure(settings, theme)
         if self._conflict_bar is not None:
             self._conflict_bar.apply_theme(theme)
+        if self._pack_bar is not None:
+            self._pack_bar.apply_theme(theme)
         self.previews.sync()
         self.previews.apply_theme(theme)
         self.toolbars.sync()
@@ -150,6 +200,29 @@ class EditorPage(wx.Panel):
 
     def hide_conflict(self) -> None:
         bar = self._conflict_bar
+        if bar is not None and bar.IsShown():
+            bar.Hide()
+            self.Layout()
+
+    @property
+    def pack_bar(self) -> PackOfferBar:
+        """The "language pack available" bar above the editor (created hidden on first use)."""
+        if self._pack_bar is None:
+            bar = PackOfferBar(self)
+            bar.Hide()
+            if self._theme is not None:
+                bar.apply_theme(self._theme)
+            self._outer.Insert(0, bar, 0, wx.EXPAND)
+            self._pack_bar = bar
+        return self._pack_bar
+
+    def show_pack_offer(self, message: str, actions: list[tuple[str, Callable[[], None]]]) -> None:
+        self.pack_bar.set(message, actions)
+        self.pack_bar.Show()
+        self.Layout()
+
+    def hide_pack_offer(self) -> None:
+        bar = self._pack_bar
         if bar is not None and bar.IsShown():
             bar.Hide()
             self.Layout()

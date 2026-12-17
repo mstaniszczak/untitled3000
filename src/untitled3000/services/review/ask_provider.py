@@ -1,20 +1,20 @@
 """The annotation provider of "ask the agent" (order 50; no wx).
 
 On every hunk that changes a line it offers the action *Ask the agent* (``on_action`` hands
-the hunk to ``on_ask``, which the UI turns into the prompt box), and it puts a note on the
-hunk of each question asked about the file: "Asked — the answer will appear here" until the
-agent answers, then the answer (``core.review.ask.annotate_file``). The setting
-``review.agent_guide`` off (``enabled()``) → nothing: the tool needs the same endpoint.
+the hunk to ``on_ask``, which the UI turns into the prompt box), and on a diff that is not an
+agent diff it puts a note on the hunk of each question asked about the file (a review thread
+with ``origin == "ask"``): "Asked - the answer will appear here" until the agent answers, then
+the answer (``core.review.ask.annotate_threads``). The setting ``review.agent_guide`` off
+(``enabled()``) -> nothing: the tool needs the same endpoint.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 
-from untitled3000.core.paths import path_key
 from untitled3000.core.review.annotations import DiffFacts, HunkAnnotation, HunkFacts
-from untitled3000.core.review.ask import ACTION_ID, ORDER, PROVIDER_ID, annotate_file, hunk_span
-from untitled3000.services.review.questions import QuestionStore
+from untitled3000.core.review.ask import ACTION_ID, ORDER, PROVIDER_ID, annotate_threads, hunk_span
+from untitled3000.services.review.thread_store import ThreadStore
 
 __all__ = ["ORDER", "PROVIDER_ID", "AskProvider"]
 
@@ -25,7 +25,7 @@ type AskFn = Callable[[DiffFacts, HunkFacts], None]
 class AskProvider:
     def __init__(
         self,
-        store: QuestionStore,
+        store: ThreadStore,
         enabled: Callable[[], bool] = lambda: True,
         on_ask: AskFn | None = None,
     ) -> None:
@@ -40,10 +40,8 @@ class AskProvider:
     async def annotate(self, facts: DiffFacts) -> Sequence[HunkAnnotation]:
         if facts.worktree is None or not self.enabled():
             return []
-        annotations, remember = annotate_file(self.store.for_file(path_key(facts.worktree)), facts)
-        for (qid, alt), digest in remember.items():
-            self.store.remember(qid, digest, alt=alt)
-        return annotations
+        rel, threads = self.store.for_file(facts.worktree)
+        return annotate_threads(threads, facts, rel)
 
     async def on_action(
         self, action: str, hunk: HunkFacts, key: str | None, facts: DiffFacts

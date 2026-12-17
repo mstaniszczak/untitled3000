@@ -33,7 +33,8 @@ symbols may wait for the language server (callback, never blocking).
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -68,7 +69,7 @@ from untitled3000.ui.editor_menu import Entry
 
 if TYPE_CHECKING:
     from untitled3000.core.disposable import Disposable
-    from untitled3000.core.review.ask import HunkSpan, Question
+    from untitled3000.core.review.ask import HunkSpan
     from untitled3000.core.review.threads import ThreadPrompt
     from untitled3000.core.symbols import Symbol
     from untitled3000.ui.editor.view import EditorView
@@ -96,10 +97,8 @@ class ClaudeActions:
         sizer = frame.center.GetSizer()
         if sizer is not None:  # below the editor area and the find panel
             sizer.Add(self.bar, 0, wx.EXPAND)
-        #: terminal id -> (the question of the last prompt of "ask the agent" sent there,
+        #: terminal id -> (the thread of the last thread / question prompt sent there,
         #: whether it still waits for a busy Claude Code)
-        self._tracked: dict[str, tuple[Question, bool]] = {}
-        #: terminal id -> (the thread of the last thread prompt sent there, still waiting)
         self._tracked_threads: dict[str, tuple[str, bool]] = {}
         self.confirmed: set[str] = set()  # projects whose target was asked for once
         self._subs: list[Disposable] = []
@@ -299,14 +298,23 @@ class ClaudeActions:
 
         self.bar.open(f"{scope.summary} → {target_label(target)}", text, submit, return_focus=view)
 
-    def ask_review(self, path: Path, span: HunkSpan, digest: str, focus: wx.Window | None) -> None:
+    def ask_review(
+        self,
+        path: Path,
+        span: HunkSpan,
+        lines: Sequence[str],
+        checkpoint: str | None,
+        focus: wx.Window | None,
+    ) -> None:
         """Open the prompt box about a changed hunk of ``path`` (``span``: its changed lines,
-        ``digest``: its content) of a diff tab: prefilled with a question id the agent
-        answers through its ``answer_review_question`` tool. Sent like any prompt; the
-        question is kept when it went out (the diff then shows "Asked ..." on the hunk).
-        Without a Claude Code in the project the status bar says so."""
-        from untitled3000.core.review.ask import Question, prompt_text
-        from untitled3000.ui.review_assist import ask_changed, ask_scope
+        ``lines``: their text, ``checkpoint``: the agent checkpoint of an agent diff) of a diff
+        tab: prefilled with a question id the agent answers through its
+        ``answer_review_question`` tool. Sent like any prompt; the question is kept as a review
+        thread (``origin == "ask"``) when it went out. Without a Claude Code in the project the
+        status bar says so."""
+        from untitled3000.core.review import threads as T
+        from untitled3000.core.review.ask import prompt_text, typed_question
+        from untitled3000.ui.review_assist import ask_scope, threads_changed
 
         root = self.frame.project_root
         if root is None or not self.frame.app.settings.get("review.enabled", True):
@@ -314,8 +322,8 @@ class ClaudeActions:
 
         def with_target(target: ClaudeTarget) -> None:
             app = self.frame.app
-            store = app.review_questions
-            qid = store.new_id()
+            store = app.review_threads
+            qid = store.new_question_id()
             rel = relative_display(path, root)
             text = prompt_text(qid, rel, span)
             # a changed line of the file as it is now: the reference Claude Code attaches; a
@@ -328,35 +336,45 @@ class ClaudeActions:
                 span.start - 1,
                 span.end - 1,
             )
+            window = ask_scope(self.frame)
+            posix = rel.replace("\\", "/")
+            kept = T.Scope("agent", checkpoint) if checkpoint else T.Scope("file")
 
-            question = Question(
-                qid,
-                target.terminal_id,
-                path_key(root),
-                path_key(path),
-                rel,
-                span.side,
-                span.start,
-                span.end,
-                digest,
-                store.now(),
-                scope=ask_scope(self.frame),
-            )
-
-            def delivered(result: SendResult) -> None:
+            def delivered(result: SendResult, typed: str) -> None:
                 # kept only now that the prompt went out (or waits for a busy Claude Code:
-                # then it goes when the waiting prompt is replaced or cancelled)
-                store.add(question)
-                self._tracked[target.terminal_id] = (question, result.status == "queued")
-                ask_changed(app)
+                # then it is taken back when the waiting prompt is replaced or cancelled)
+                thread = T.make_thread(
+                    qid,
+                    "ask",
+                    posix,
+                    kept,
+                    span.side,
+                    span.start,
+                    lines,
+                    T.Message(
+                        "m" + qid[1:], "user", int(time.time()), typed or T.ASKED_IN_TERMINAL
+                    ),
+                )
+                try:
+                    store.create(root, thread)
+                except ValueError as e:
+                    self.frame.set_status_message(str(e))
+                    return
+                store.arm(qid, target.terminal_id, window)
+                self._tracked_threads[target.terminal_id] = (qid, result.status == "queued")
+                threads_changed(app)
 
             def submit(prompt: str) -> bool:
                 if prompt.strip() == text.strip():
                     self.bar.set_info("Type your question after the id first", error=True)
                     return False
                 linked = qid in prompt
+                typed = typed_question(prompt)
                 result = self.send(
-                    scope, target, prompt, on_delivered=delivered if linked else None
+                    scope,
+                    target,
+                    prompt,
+                    on_delivered=(lambda r: delivered(r, typed)) if linked else None,
                 )
                 if result.status == "refused":
                     self.bar.set_info(f"Not sent: {result.reason}", error=True)
@@ -735,27 +753,7 @@ class ClaudeActions:
 
             threads_changed(self.frame.app)
 
-    def _forget_question(self, event: PromptEvent) -> None:
-        """A waiting prompt of "ask the agent" that never went out (replaced, cancelled,
-        expired) or one that was not typed after all: its question is dropped, so the hunk
-        does not wait for an answer nobody was asked for."""
-        tracked = self._tracked.get(event.terminal_id)
-        if tracked is None:
-            return
-        question, waiting = tracked
-        if event.kind == "sent":
-            self._tracked[event.terminal_id] = (question, False)
-        elif event.kind == "failed" or (
-            waiting and event.kind in ("dropped", "cancelled", "expired")
-        ):
-            del self._tracked[event.terminal_id]
-            self.frame.app.review_questions.remove(question.id, scope=question.scope)
-            from untitled3000.ui.review_assist import ask_changed
-
-            ask_changed(self.frame.app)
-
     def _prompt_event(self, event: PromptEvent) -> None:
-        self._forget_question(event)
         self._forget_thread(event)
         reg = self.registry
         target = reg.get(event.terminal_id) if reg is not None else None

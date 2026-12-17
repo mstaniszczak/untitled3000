@@ -210,6 +210,36 @@ class ThreadStore:
                     return _copy(th)
         return None
 
+    def new_question_id(self) -> str:
+        """``q`` + 6 hex digits no thread has (the id of a question of "ask the agent")."""
+        with self._lock:
+            taken = {i for ts in self._by_root.values() for i in ts}
+        while True:
+            qid = "q" + secrets.token_hex(3)
+            if qid not in taken:
+                return qid
+
+    def for_file(self, path: Path) -> tuple[str, list[T.Thread]]:
+        """``(project-relative path, copies of the threads that belong to the file or whose
+        answers name it)`` for the file ``path`` on disk, oldest first; ``("", [])``: it is in
+        no project that has threads."""
+        with self._lock:
+            for key, ts in self._by_root.items():
+                root = self._roots.get(key)
+                if root is None:
+                    continue
+                try:
+                    rel = path.resolve().relative_to(Path(root).resolve()).as_posix()
+                except ValueError, OSError:
+                    continue
+                found = [
+                    _copy(t)
+                    for t in ts.values()
+                    if t.path == rel or any(m.about and m.about[0] == rel for m in t.messages)
+                ]
+                return rel, found
+        return "", []
+
     def has(self, thread_id: str) -> bool:
         with self._lock:
             return self._find(thread_id) is not None

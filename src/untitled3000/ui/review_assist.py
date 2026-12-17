@@ -323,7 +323,7 @@ def install_ask(app: Any, registry: ProviderRegistry) -> None:
     def ask(facts: Any, hunk: Any) -> None:  # on the runtime's loop
         app.dispatcher.post(lambda: ask_in_active_window(app, facts, hunk))
 
-    registry.register(AskProvider(app.review_questions, lambda: on[0], ask), order=ORDER)
+    registry.register(AskProvider(app.review_threads, lambda: on[0], ask), order=ORDER)
 
     def changed(keys: set[str]) -> None:
         if any(k in (ENABLED_SETTING, AGENT_GUIDE_SETTING, "review") for k in keys):
@@ -382,6 +382,7 @@ def threads_changed(app: Any) -> None:
     store = getattr(app, "_review_threads", None)
     if store is not None:
         store.notify()
+    ask_changed(app)  # the notes of the questions on the other diffs
 
 
 def ask_changed(app: Any) -> None:

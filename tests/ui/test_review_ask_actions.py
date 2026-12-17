@@ -20,7 +20,6 @@ from untitled3000.core.claude_target import (
 )
 from untitled3000.core.review import threads as T
 from untitled3000.core.review.ask import HunkSpan
-from untitled3000.services.review.questions import QuestionStore
 from untitled3000.services.review.thread_store import ThreadStore
 from untitled3000.ui.bridge.actions.actions import ClaudeActions
 
@@ -73,8 +72,7 @@ class Rig:
         self.root = tmp_path / "proj"
         (self.root / "src").mkdir(parents=True)
         self.path = self.root / "src" / "a.py"
-        self.store = QuestionStore()
-        self.threads = ThreadStore(None, tmp_path / "threads")
+        self.store = self.threads = ThreadStore(None, tmp_path / "threads")
         self.terminal = FakeTerminal()
         self.targets = TargetRegistry()
         self.target = make_target(self.root, "t1")
@@ -87,7 +85,6 @@ class Rig:
             project_root=self.root,
             app=SimpleNamespace(
                 settings=SimpleNamespace(get=lambda k, d=None: values.get(k, d)),
-                review_questions=self.store,
                 review_threads=self.threads,
             ),
             ext=SimpleNamespace(
@@ -102,7 +99,6 @@ class Rig:
         self.actions = ClaudeActions.__new__(ClaudeActions)
         self.actions.frame = self.frame  # type: ignore[assignment]
         self.actions.bar = FakeBar()  # type: ignore[assignment]
-        self.actions._tracked = {}
         self.actions._tracked_threads = {}
         self.actions.confirmed = set()
         self.actions._hooked_terminal = self.actions._hooked_registry = False
@@ -119,7 +115,7 @@ class Rig:
         return self.actions.bar  # type: ignore[return-value]
 
     def open(self) -> str:
-        self.actions.ask_review(self.path, HunkSpan("new", 3, 4), "digest", None)
+        self.actions.ask_review(self.path, HunkSpan("new", 3, 4), ["l3", "l4"], None, None)
         assert self.bar.submit is not None, self.said
         return self.bar.text
 
@@ -127,7 +123,7 @@ class Rig:
         return bool(self.bar.submit(text))
 
     def kept(self) -> list[str]:
-        return [q.id for q in self.store.questions()]
+        return [q.id for q in self.store.threads(self.root)]
 
 
 @pytest.fixture
@@ -145,9 +141,10 @@ def test_a_sent_prompt_keeps_its_question(rig: Rig) -> None:
     assert rig.kept() == []  # opening the box asks nothing
     assert rig.send(text + "why?") is True
     assert rig.kept() == [qid_of(text)]
-    q = rig.store.questions()[0]
-    assert (q.terminal, q.rel, q.start, q.end, q.side) == ("t1", "src/a.py", 3, 4, "new")
-    assert q.scope and rig.terminal.calls[0][0] == "t1" and qid_of(text) in rig.terminal.calls[0][1]
+    q = rig.store.threads(rig.root)[0]
+    assert (q.origin, q.path, q.start, q.end, q.side) == ("ask", "src/a.py", 3, 4, "new")
+    assert q.messages[0].text == "why?" and q.lines == ["l3", "l4"] and rig.store.is_awaiting(q.id)
+    assert rig.terminal.calls[0][0] == "t1" and qid_of(text) in rig.terminal.calls[0][1]
 
 
 def test_a_refused_prompt_keeps_nothing_and_the_box_stays(rig: Rig) -> None:

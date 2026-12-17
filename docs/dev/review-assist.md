@@ -723,6 +723,15 @@ in a real interactive session**.
 
 ## Ask the agent about a hunk
 
+> **Since 0.10.0 a question is a review thread** (`origin: "ask"`, see "Agent review threads"
+> below): the question store (`questions.py`), `ask_tool.py`, `Question` and `parse_answer` of
+> this section are gone. What stays: the prompt (`core/review/ask.py` `prompt_text`, the id
+> `q` + 6 hex), the `answer_review_question` wire (schema v1, now handled by
+> `thread_tool.handle(legacy=True)`: the answer is a message of the thread), the provider `ask`
+> (action + notes of ask threads on non-agent diffs) and the lifecycle of the prompt
+> (`ClaudeActions.ask_review`: the thread is created when the prompt went out; a waiting prompt
+> that is dropped takes it back). The text below describes the 0.9.x implementation.
+
 User side: [review-assist](../user/review-assist.md#ask-the-agent-about-a-hunk).
 
 | Piece | Where |
@@ -805,10 +814,13 @@ question; real `ClaudeActions` over a fake frame and terminal, no window); scena
 > also answers a thread id), the agent diff UI (`ui/diffview/threads.py`, `threads_host.py`,
 > `threads_cmds.py`; prompt: `ClaudeActions.review_thread`), the count in the Agent changes
 > list (`PaneModel.threads`), commands `review.comment_lines`, `review.show_threads`,
-> `review.copy_thread_markdown`. **Not yet:** C6.6 questions still live in the in-memory
-> `QuestionStore` (the one-store move is open), next / previous thread commands, reconciling
-> thread files with the live checkpoints at load (`ensure_loaded(live_checkpoints=)` exists but
-> the tab passes None; trimming while the editor runs is handled by `checkpoints_pruned`).
+> `review.copy_thread_markdown`, `review.next_thread` / `review.previous_thread`. **C6.6 is
+> on the same store** (`ask_review` makes an `origin: "ask"` thread when the prompt went out;
+> `services/review/questions.py` and `ask_tool.py` are gone; `answer_review_question` is served
+> by `thread_tool.handle(legacy=True)`; `AskProvider` renders the notes of ask threads on
+> non-agent diffs, `core.review.ask.annotate_threads`). Thread files are loaded off the GUI
+> thread (`App.load_review_threads`) with the live checkpoints, when a diff tab or the Agent
+> changes list first needs them.
 > The design below replaces the in-memory question store of [Ask the agent about a hunk](#ask-the-agent-about-a-hunk) with **one store**
 > for questions and threads and generalises the tool `answer_review_question`.
 

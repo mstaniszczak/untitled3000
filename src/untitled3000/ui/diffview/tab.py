@@ -91,6 +91,10 @@ class DiffTab(wx.Panel):
         self._threads_off: Callable[[], None] | None = None
         if source.kind == "agent":
             self._attach_threads()
+        elif frame.project_root is not None:  # the questions of "ask the agent" show as notes
+            from untitled3000.ui.review_assist import threads_changed
+
+            self.app.load_review_threads(frame.project_root, lambda: threads_changed(self.app))
         self.app.git.listeners.append(self._on_repo)
         self._theme = frame.ext.on_theme(self._on_theme)
         self.Bind(wx.EVT_WINDOW_DESTROY, self._on_destroy)

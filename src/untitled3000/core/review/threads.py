@@ -126,6 +126,11 @@ def lines_digest(lines: Sequence[str]) -> str:
     return h.hexdigest()[:32]
 
 
+def side_lines(text: str | None) -> list[str] | None:
+    """``text`` as lines (no line ends; None: that side does not exist)."""
+    return [x.removesuffix("\r") for x in text.split("\n")] if text is not None else None
+
+
 def excerpt(lines: Sequence[str]) -> list[str]:
     return [cut(ln, MAX_EXCERPT_CHARS) for ln in lines[:MAX_EXCERPT_LINES]]
 

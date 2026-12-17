@@ -1,6 +1,6 @@
 """The tool an agent calls to reply in a review thread (no wx, no transport).
 
-Transport-neutral like :mod:`~untitled3000.services.review.ask_tool`: :func:`definition` is the
+Transport-neutral like :mod:`~untitled3000.services.review.guide_tool`: :func:`definition` is the
 tool as MCP describes one, :func:`handle` takes the call's arguments and a
 :class:`ThreadContext`. ``answer_review_question`` of C6.6 is served by the same code for the
 ids of threads (``legacy=True``: its argument names ``question_id`` / ``answer``).
@@ -58,6 +58,45 @@ INPUT_SCHEMA: dict[str, Any] = {
 }
 
 
+LEGACY_NAME = "answer_review_question"
+LEGACY_DESCRIPTION = (
+    "Answer a question the person reviewing your work asked about a changed hunk in the "
+    "editor's diff view. Call this only when their prompt names a review question id "
+    "(question_id) and asks you to answer through this tool; pass that id and your answer "
+    "(plain text, a few sentences: what the change does and why). The answer then appears "
+    "next to the hunk, marked as yours. Optionally name another file and line range the "
+    "answer is about (path relative to the project folder; line numbers as the file is now). "
+    "Do not call it for anything else."
+)
+LEGACY_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "question_id": {
+            "type": "string",
+            "maxLength": 32,
+            "description": "The question id the prompt carried.",
+        },
+        "answer": {
+            "type": "string",
+            "description": "Your answer, in plain text (cut at about 3900 characters).",
+        },
+        "path": {
+            "type": "string",
+            "description": "File the answer is about, if not the hunk's (project-relative).",
+        },
+        "start": {"type": "integer", "minimum": 1, "description": "First line (with path)."},
+        "end": {"type": "integer", "minimum": 1, "description": "Last line."},
+    },
+    "required": ["question_id", "answer"],
+}
+
+
+def legacy_definition() -> dict[str, Any]:
+    """``answer_review_question`` (C6.6) as MCP's ``tools/list`` describes it; the wire is
+    unchanged since 0.9.0, the answer becomes a message of the question's thread."""
+    return {"name": LEGACY_NAME, "description": LEGACY_DESCRIPTION, "inputSchema": LEGACY_SCHEMA}
+
+
 def definition() -> dict[str, Any]:
     """The tool as MCP's ``tools/list`` describes it."""
     return {"name": TOOL_NAME, "description": DESCRIPTION, "inputSchema": INPUT_SCHEMA}
@@ -66,7 +105,7 @@ def definition() -> dict[str, Any]:
 @dataclass(frozen=True, slots=True)
 class ThreadContext:
     """Where a call comes from. ``root`` / ``to_host`` / ``cwd`` / ``terminal`` / ``scope``:
-    as :class:`~untitled3000.services.review.ask_tool.AskContext`; ``replied(thread)``:
+    ``scope``: the window (ids are per window); ``replied(thread)``:
     called after the reply was kept (any thread)."""
 
     root: Path
@@ -101,4 +140,6 @@ def handle(arguments: object, ctx: ThreadContext, *, legacy: bool = False) -> To
             log.exception("review reply: the receiver failed")
     log.info("review thread %s replied to by %s", thread.id, ctx.terminal)
     extra = f" It was shortened to {T.MAX_TEXT} characters." if reply.truncated else ""
+    if legacy:
+        return ToolResult(f"Answer received for question {thread.id}.{extra}")
     return ToolResult(f"Reply added to thread {thread.id}.{extra}")

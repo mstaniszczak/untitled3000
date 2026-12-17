@@ -81,8 +81,7 @@ def rows_range(doc: DiffDocument, first: int, last: int) -> tuple[str, int, list
     return side, nums[0], [t for _, t in picked]
 
 
-def side_lines(text: str | None) -> list[str] | None:
-    return [x.removesuffix("\r") for x in text.split("\n")] if text is not None else None
+side_lines = T.side_lines
 
 
 def _iso(t: int) -> str:

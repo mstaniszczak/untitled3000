@@ -42,7 +42,6 @@ if TYPE_CHECKING:
     from untitled3000.services.local_history.recorder import HistoryRecorder
     from untitled3000.services.review import ProviderRegistry
     from untitled3000.services.review.guides import GuideStore
-    from untitled3000.services.review.questions import QuestionStore
     from untitled3000.services.review.state_store import ReviewService
     from untitled3000.services.review.thread_store import ThreadStore
     from untitled3000.ui.main_frame import MainFrame
@@ -196,7 +195,6 @@ class Application:
         self._review_providers: ProviderRegistry | None = None
         self._review_state: ReviewService | None = None
         self._review_guides: GuideStore | None = None
-        self._review_questions: QuestionStore | None = None
         self._review_threads: ThreadStore | None = None
         #: the open project roots for the history's threads (made on the GUI thread)
         self._history_roots_snapshot: tuple[Path, ...] = ()
@@ -563,17 +561,6 @@ class Application:
             from untitled3000.services.review.guides import GuideStore
 
             store = self._review_guides = GuideStore()
-        return store
-
-    @property
-    def review_questions(self) -> QuestionStore:
-        """The questions asked the agent about hunks (``docs/dev/review-assist.md``), in
-        memory and bounded; made on first use."""
-        store = self._review_questions
-        if store is None:
-            from untitled3000.services.review.questions import QuestionStore
-
-            store = self._review_questions = QuestionStore()
         return store
 
     @property

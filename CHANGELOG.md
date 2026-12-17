@@ -18,7 +18,7 @@ minor versions may still change settings, commands and the plugin API.
   changed, kept when their checkpoint is trimmed (resolved ones go with it). The Agent changes
   list counts open threads per file. New commands `review.comment_lines`,
   `review.show_threads` and `review.copy_thread_markdown` (the thread as Markdown on the
-  clipboard). `answer_review_question` keeps working and also answers a thread.
+  clipboard). `answer_review_question` keeps working on the wire and answers the question's thread. **Behaviour change:** the questions of *Ask the agent about a hunk* are now review threads in the same store: they persist per project until resolved (before: in memory, 12 hours), show as threads on agent diffs and as hunk notes on other diffs. Commands `review.next_thread` / `review.previous_thread`.
 - **Minimap in diff tabs.** A diff longer than the page has a narrow strip at its right edge with
   the whole diff scaled to the page: added lines green, removed red, the review assist's marks
   (uncovered lines, diagnostics) on top, a box for the visible part. Click to jump, drag or use

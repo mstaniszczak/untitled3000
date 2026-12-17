@@ -331,17 +331,20 @@ while Claude Code is busy, `claude.auto_submit`); without a Claude Code terminal
 bar says so and nothing else happens.
 
 - The agent answers in the terminal as usual. If it calls its `answer_review_question` tool
-  (it is asked to), the answer also appears as a note next to the hunk, labelled *Agent* and
-  *local only*; until then the hunk shows "Asked - the answer will appear here; see the
-  terminal". An agent that never calls the tool leaves the answer in the terminal only.
-- A note marked *Outdated* was written for a hunk whose content changed since.
-- "Asked" appears only once the prompt went out (or waits for a busy Claude Code); a prompt that
-  is cancelled, replaced by a newer waiting one or refused leaves no note. If you delete the
+  (it is asked to), the answer is added to the question's **review thread**: on an agent diff
+  the question is a thread of the page (reply, resolve, copy as Markdown - see below), on any
+  other diff the hunk shows a note, labelled *Agent* and *local only*: "Asked - the answer will
+  appear here; see the terminal" until then. An agent that never calls the tool leaves the
+  answer in the terminal only.
+- A note marked *Outdated* was written for lines whose content changed since.
+- The question appears only once the prompt went out (or waits for a busy Claude Code); a prompt
+  that is cancelled, replaced by a newer waiting one or refused leaves nothing. If you delete the
   question id from the text, the prompt is still sent but the answer cannot be linked to the hunk.
-- The editor keeps the questions in memory only (at most 30 per terminal, for 12 hours); an
-  answer for an unknown or old question, or from another terminal, is refused and the agent is
-  told to answer in the terminal. Answers are untrusted text, shown as plain text and never
-  posted to a pull request.
+- Questions are kept per project (`.untitled/local/review-threads/`) until you resolve them; only
+  the agent's chance to answer expires (12 hours, from the terminal that was asked). An answer
+  for an unknown or old question, or from another terminal, is refused and the agent is told to
+  answer in the terminal. Answers are untrusted text, shown as plain text and never posted to a
+  pull request.
 - It uses the same local MCP server as the review guide, so `review.agent_guide` (and
   `review.enabled`) must be on.
 
@@ -370,8 +373,8 @@ the agent answers in the same thread, you answer back, and you resolve it when y
 * **Export.** *Review: Copy Thread as Markdown* puts a thread on the clipboard for a merge
   request comment or a commit message. Nothing is posted.
 
-The questions of *Ask the agent about a hunk* use the same threads: a question stays until you
-resolve it, and the agent's answer may be followed up.
+The questions of *Ask the agent about a hunk* are threads too (kept until you resolve them).
+*Review: Next Review Thread* / *Previous Review Thread* move over the open threads of a diff.
 
 ## The agent's review guide
 

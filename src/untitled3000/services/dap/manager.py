@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import dataclasses
 import functools
 import itertools
 import logging
@@ -86,6 +87,7 @@ class DebugManager:
         self._ids = itertools.count(1)
         self._sessions: dict[int, DebugSession] = {}
         self._launches: dict[int, tuple[LaunchConfig, LaunchVariables | None]] = {}
+        self._trusted: dict[int, bool] = {}  # the folder's trust as each session started
         self._starting = 0
         self._build_stops: set[asyncio.Event] = set()  # one per "build" step running
         self._breakpoints: dict[str, tuple[str, tuple[Breakpoint, ...]]] = {}
@@ -152,14 +154,20 @@ class DebugManager:
 
     # == sessions ===========================================================================
     def start(
-        self, config: LaunchConfig, variables: LaunchVariables | None = None
+        self,
+        config: LaunchConfig,
+        variables: LaunchVariables | None = None,
+        *,
+        trusted: bool = False,
     ) -> concurrent.futures.Future[int]:
         """Start ``config`` (variables substituted here). The future gives the session id
         once the handshake is done (running or stopped on entry); it raises
         :class:`~untitled3000.core.launch.LaunchError` (bad configuration, missing input,
         interpreter not found), :class:`SessionActive`, ``DapError`` (the adapter refused
-        the launch), ``TimeoutError`` or ``OSError`` (adapter not startable)."""
-        return self._submit(self._start(config, variables))
+        the launch), ``TimeoutError`` or ``OSError`` (adapter not startable). ``trusted``:
+        the project folder is trusted as the session starts (after the UI's trust gate):
+        a language pack's ``project_dirs`` are searched for its adapter only then."""
+        return self._submit(self._start(config, variables, trusted))
 
     def terminate(self, session_id: int | None = None) -> concurrent.futures.Future[None]:
         """Stop debugging (launch: end the debuggee; attach: detach). No-op without a
@@ -342,7 +350,9 @@ class DebugManager:
         for s in self._live():
             s.update_exception_filters(choices, conditions)
 
-    async def _start(self, config: LaunchConfig, variables: LaunchVariables | None) -> int:
+    async def _start(
+        self, config: LaunchConfig, variables: LaunchVariables | None, trusted: bool = False
+    ) -> int:
         if self._closed:
             raise RuntimeError("the debug manager was shut down")
         if len(self._live()) + self._starting >= self._max_sessions:
@@ -357,9 +367,8 @@ class DebugManager:
             if resolved.build:
                 await self._build(sid, resolved)
                 self._check_open(config)
-            prepared = await asyncio.to_thread(
-                adapter.prepare, resolved, self._settings, self._project
-            )
+            project = dataclasses.replace(self._project, trusted=trusted)
+            prepared = await asyncio.to_thread(adapter.prepare, resolved, self._settings, project)
             self._check_open(config)
             session = DebugSession(
                 sid,
@@ -376,6 +385,7 @@ class DebugManager:
             )
             self._sessions[sid] = session
             self._launches[sid] = (config, variables)
+            self._trusted[sid] = trusted
             self._session_changed(session)
         finally:
             self._starting -= 1
@@ -433,9 +443,10 @@ class DebugManager:
     async def _restart(self, session_id: int | None) -> int:
         s = self._session(session_id)
         config, variables = self._launches[s.id]
+        trusted = self._trusted.get(s.id, False)
         await s.terminate()
         await s.closed.wait()
-        return await self._start(config, variables)
+        return await self._start(config, variables, trusted)
 
     async def _shutdown(self) -> None:
         for stop in list(self._build_stops):  # a start still building: stop it (_check_open)
@@ -462,6 +473,7 @@ class DebugManager:
             infos.pop(session.id, None)
             self._sessions.pop(session.id, None)
             self._launches.pop(session.id, None)
+            self._trusted.pop(session.id, None)
         self._infos = infos
 
     def _find(self, session_id: int | None) -> DebugSession | None:

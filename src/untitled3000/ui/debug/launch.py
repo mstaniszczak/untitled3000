@@ -422,7 +422,9 @@ class LaunchMixin(BridgeHost):
         if not self.life.open or self.closed:
             return  # stopped while the container was starting
         self._check_mappings(config, variables)
-        fut = self.manager.start(config, variables)
+        folder = variables.workspace_folder
+        trusted = folder is not None and self.app.trust.is_trusted(Path(folder))
+        fut = self.manager.start(config, variables, trusted=trusted)
 
         def started(sid: int) -> None:
             self.life.start_answered()

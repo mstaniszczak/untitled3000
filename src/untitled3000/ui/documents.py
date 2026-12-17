@@ -395,7 +395,7 @@ class DocumentController:
             self.window.debug.attach(view)
             self.window.forge.update_view(view)
         if place is None and not preview and not missing:  # an unknown language: offer a pack
-            self.app.plugins.pack_offers.consider(view)
+            self.app.plugins.pack_offers.consider(view, first)
         return self._opened(view, then=then, focus=focus)
 
     def _opened(

@@ -18,7 +18,7 @@ No ``wx``, no I/O.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from pathlib import PurePath
 from typing import Any
@@ -58,7 +58,7 @@ def decide(
     path: str | PurePath | None,
     first_line: str | None,
     syntax_id: str,
-    installed: Collection[str],
+    installed: Collection[str] | Callable[[], Collection[str]],
     *,
     enabled: bool = True,
     ignored: Collection[str] = (),
@@ -67,8 +67,12 @@ def decide(
 ) -> PackOffer | None:
     if not forced and (not enabled or syntax_id != PLAIN):
         return None
-    for pack in catalogue.match(path, first_line):
-        if pack.name in installed:
+    matches = catalogue.match(path, first_line)  # first: nearly every file matches nothing
+    if not matches:
+        return None
+    have = installed() if callable(installed) else installed  # last: it walks the plugins
+    for pack in matches:
+        if pack.name in have:
             continue
         offer = target_of(pack, path, first_line)
         if not forced and (offer.target in ignored or offer.target in offered):

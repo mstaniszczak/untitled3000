@@ -51,19 +51,23 @@ class PackOffers:
         return pack_offer.read_ignored(self.host.app.state.misc)
 
     # -- the offer for a file ----------------------------------------------------------------
-    def consider(self, view: EditorView) -> None:
-        """A file was opened: offer a pack if the rules say so (cheap when they do not)."""
+    def consider(self, view: EditorView, first_line: str = "") -> None:
+        """A file was opened: offer a pack if the rules say so. ``first_line`` is the file's
+        first line as the opening code read it (used only when some pack matches by ``#!``).
+        Cheap on the common path: a file with a syntax returns at once; otherwise the
+        catalogue is matched before anything else is looked up."""
         path = view.buffer.path
         if path is None or view.buffer.syntax != pack_offer.PLAIN:
             return
         app = self.host.app
+        if not bool(app.settings.get(pack_offer.SETTING, True)):
+            return
         offer = pack_offer.decide(
             self.catalogue,
             path,
-            self._first_line(view),
+            first_line if self.catalogue.uses_shebangs else None,
             view.buffer.syntax,
-            self.installed(),
-            enabled=bool(app.settings.get(pack_offer.SETTING, True)),
+            self.installed,
             ignored=self.ignored(),
             offered=self.offered,
         )
@@ -82,7 +86,7 @@ class PackOffers:
             view.buffer.path,
             self._first_line(view),
             view.buffer.syntax,
-            self.installed(),
+            self.installed,
             forced=True,
         )
         if offer is None:
@@ -170,10 +174,11 @@ class PackOffers:
 
     @staticmethod
     def _first_line(view: EditorView) -> str:
-        try:
-            return view.GetLine(0).split("\n", 1)[0].split("\r", 1)[0][:200]
-        except Exception:
-            return ""
+        """The start of the file's first line (a bounded read: the line may be huge)."""
+        from untitled3000.core.syntax import first_line_of
+
+        end = min(view.GetLineEndPosition(0), 1024)
+        return first_line_of(view.GetTextRangeRaw(0, end))
 
     # -- installing --------------------------------------------------------------------------
     def _ask_install(self, frame: MainFrame, pack: CataloguePack, text: str) -> bool:

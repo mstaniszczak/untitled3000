@@ -95,6 +95,11 @@ class Catalogue:
     packs: tuple[CataloguePack, ...] = ()
     problems: tuple[str, ...] = ()
 
+    @property
+    def uses_shebangs(self) -> bool:
+        """Some pack matches by ``#!`` line: only then is a file's first line worth reading."""
+        return any(p.shebangs for p in self.packs)
+
     def get(self, name: str) -> CataloguePack | None:
         return next((p for p in self.packs if p.name == name), None)
 

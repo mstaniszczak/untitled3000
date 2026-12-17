@@ -68,3 +68,16 @@ def test_ignored_state_roundtrip() -> None:
     assert add_ignored(["a", "b"], "a") == ["b", "a"]
     big = [str(i) for i in range(MAX_IGNORED)]
     assert len(add_ignored(big, "new")) == MAX_IGNORED
+
+
+def test_installed_is_asked_last_and_only_for_a_match() -> None:
+    calls: list[int] = []
+
+    def installed() -> set[str]:
+        calls.append(1)
+        return set()
+
+    assert decide(CAT, "x.txt", None, "plain", installed) is None
+    assert calls == []  # nothing matched: the plugins were not walked
+    assert decide(CAT, "x.toy", None, "plain", installed) is not None
+    assert calls == [1]

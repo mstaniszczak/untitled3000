@@ -31,14 +31,20 @@ CAT = parse_catalogue(
 
 
 class Page:
-    def __init__(self) -> None:
-        self.frame = SimpleNamespace(status="", asked=0)
+    def __init__(self, visible: bool = True) -> None:
+        self.frame = SimpleNamespace(
+            messages=[], set_status_message=lambda m: self.frame.messages.append(m)
+        )
+        self.visible = visible
         self.shown: tuple[str, list[str]] | None = None
         self.actions: dict[str, Any] = {}
 
     def show_pack_offer(self, message: str, actions: list[tuple[str, Any]]) -> None:
         self.shown = (message, [a for a, _ in actions])
         self.actions = dict(actions)
+
+    def IsShown(self) -> bool:
+        return self.visible
 
     def hide_pack_offer(self) -> None:
         self.shown = None
@@ -61,17 +67,28 @@ class Fx:
             paths=SimpleNamespace(state_file=tmp_path / "state.json"),
             separate_instance=False,
         )
-        self.host = SimpleNamespace(app=app, records={}, store=[], manager=manager)
+        self.host = SimpleNamespace(
+            app=app,
+            records={},
+            store=[],
+            manager=manager,
+            log=SimpleNamespace(write=lambda n, lvl, m: self.logs.append(f"{n}: {m}")),
+        )
+        self.fail = False
         self.offers = PackOffers(self.host, CAT)  # type: ignore[arg-type]
 
     def _install(self, url: str, **kw: Any) -> bool:
         self.installs.append({"url": url, **kw})
+        if self.fail:
+            if kw.get("on_fail") is not None:
+                kw["on_fail"]()
+            return True
         if kw.get("then") is not None:
             kw["then"](None)
         return True
 
-    def view(self, name: str, syntax: str = "plain") -> tuple[Any, Page]:
-        page = Page()
+    def view(self, name: str, syntax: str = "plain", visible: bool = True) -> tuple[Any, Page]:
+        page = Page(visible)
         buf = SimpleNamespace(path=Path(name), syntax=syntax)
         return SimpleNamespace(buffer=buf, page=page, GetLine=lambda n: ""), page
 
@@ -147,13 +164,49 @@ def test_never_is_remembered_and_saved_then_reset(fx: Fx, tmp_path: Path) -> Non
     assert page2.shown is not None
 
 
+def test_a_pack_matched_by_shebang_only() -> None:
+    cat = parse_catalogue(
+        {
+            "version": 1,
+            "packs": [
+                {
+                    "name": "toy",
+                    "display_name": "Toy",
+                    "description": "Toy scripts.",
+                    "url": "https://example.com/p#toy",
+                    "shebangs": ["toyrun"],
+                }
+            ],
+        }
+    )
+    assert cat.uses_shebangs and not CAT.uses_shebangs
+    offers = PackOffers(
+        SimpleNamespace(
+            app=SimpleNamespace(
+                state=GlobalState(), settings=SimpleNamespace(get=lambda k, d=None: True)
+            ),
+            records={},
+            store=[],
+        ),  # type: ignore[arg-type]
+        cat,
+    )
+    page = Page()
+    buf = SimpleNamespace(path=Path("script"), syntax="plain")
+    view = SimpleNamespace(buffer=buf, page=page)
+    offers.consider(view, "#!/usr/bin/env toyrun")  # type: ignore[arg-type]
+    assert page.shown is not None and page.shown[1][-1] == "Never for these scripts"
+    other = Page()
+    offers.consider(SimpleNamespace(buffer=buf, page=other), "#!/bin/sh")  # type: ignore[arg-type]
+    assert other.shown is None
+
+
 def test_find_for_offers_even_with_a_syntax_and_after_never(fx: Fx) -> None:
     v, page = fx.view("x.toy", "python")
     fx.offers.offered.add("ext:toy")
     fx.state.misc["pack_offer_ignored"] = ["ext:toy"]
-    frame = SimpleNamespace(
-        active_view=lambda: v, set_status_message=lambda m: setattr(fx, "status", m)
-    )
+    v.GetLineEndPosition = lambda n: 0
+    v.GetTextRangeRaw = lambda a, b: b""
+    frame = SimpleNamespace(active_view=lambda: v, set_status_message=lambda m: None)
     fx.offers.find_for(frame)  # type: ignore[arg-type]
     assert page.shown is not None and page.shown[1] == ["Install", "Not now"]  # no Never
 
@@ -161,6 +214,8 @@ def test_find_for_offers_even_with_a_syntax_and_after_never(fx: Fx) -> None:
 def test_find_for_says_when_nothing_is_known(fx: Fx) -> None:
     v, page = fx.view("x.txt")
     msgs: list[str] = []
+    v.GetLineEndPosition = lambda n: 0
+    v.GetTextRangeRaw = lambda a, b: b""
     frame = SimpleNamespace(active_view=lambda: v, set_status_message=msgs.append)
     fx.offers.find_for(frame)  # type: ignore[arg-type]
     assert page.shown is None and "No language pack" in msgs[0]

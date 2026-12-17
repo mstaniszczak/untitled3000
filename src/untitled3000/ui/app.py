@@ -521,16 +521,21 @@ class Application:
         from untitled3000.core.async_bridge import run_async
 
         store = self.review_threads
-        changes = self.agent_changes
         project = Path(root)
+        if store.is_loaded(project):
+            if done is not None:
+                done()
+            return
+        changes = self.agent_changes_if_used  # a plain diff never creates the review store
 
         async def work() -> None:
             live: set[str] | None = None
-            try:
-                found = {cp.id for cp in await changes.checkpoints(project)}
-                live = found or None  # no checkpoint known: do not detach anything
-            except Exception:
-                log.exception("review threads: listing the checkpoints failed")
+            if changes is not None:
+                try:
+                    found = {cp.id for cp in await changes.checkpoints(project)}
+                    live = found or None  # no checkpoint known: do not detach anything
+                except Exception:
+                    log.exception("review threads: listing the checkpoints failed")
             await asyncio.to_thread(store.ensure_loaded, project, live)
 
         def finished(_: object) -> None:
@@ -543,8 +548,10 @@ class Application:
         """Checkpoints were dropped (writer thread): open review threads of them are detached,
         resolved ones deleted. Threads not loaded yet are reconciled when they load."""
         store = self._review_threads
-        if store is not None:
-            store.checkpoints_pruned(root, ids)
+        if store is not None and store.checkpoints_pruned(root, ids):
+            from untitled3000.ui.review_assist import threads_changed
+
+            self.dispatcher.post(lambda: threads_changed(self))
 
     @property
     def agent_changes_if_used(self) -> AgentChanges | None:

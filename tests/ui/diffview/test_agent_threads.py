@@ -205,3 +205,11 @@ def test_next_and_previous_thread_wrap_over_open_threads(rig):
     threads_cmds.goto_thread(frame, tab, -1)
     assert revealed[-1] == ("new", 5)
     assert a.id and b.id
+
+
+def test_a_hostile_time_does_not_break_the_page_wire(rig):
+    th = make(rig)
+    th.messages[0].t = 1 << 62  # a copy: the store keeps its own
+    assert UT._iso(1 << 62) is None and UT._iso(1_700_000_000) == "2023-11-14T22:13:20Z"
+    wired = rig.th._wire(rig.store.get(th.id), 3, None, None, 5, 5)  # type: ignore[arg-type]
+    assert wired["comments"][0]["time"] is not None

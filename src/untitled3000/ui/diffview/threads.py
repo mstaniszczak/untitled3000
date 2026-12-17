@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from untitled3000.core import history_ui
 from untitled3000.core.diffdoc import DiffDocument
+from untitled3000.core.paths import rel_under
 from untitled3000.core.review import threads as T
 
 if TYPE_CHECKING:
@@ -84,8 +85,12 @@ def rows_range(doc: DiffDocument, first: int, last: int) -> tuple[str, int, list
 side_lines = T.side_lines
 
 
-def _iso(t: int) -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+def _iso(t: int) -> str | None:
+    """``t`` as the page's UTC time string (None: a time the clock cannot show)."""
+    try:
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+    except OverflowError, OSError, ValueError:
+        return None
 
 
 class AgentThreads:
@@ -108,10 +113,7 @@ class AgentThreads:
         root = self.host.root
         if root is None:
             return None
-        try:
-            return self.source.file.resolve().relative_to(root.resolve()).as_posix()
-        except ValueError, OSError:
-            return None
+        return rel_under(str(self.source.file), str(root)) or None
 
     def scope(self) -> T.Scope:
         src = self.source
@@ -135,12 +137,11 @@ class AgentThreads:
         doc, loaded, rel = self.ctl.doc, self.ctl.loaded, self.rel
         if doc is None or loaded is None or rel is None or self.host.root is None:
             return [], []
-        old, new = side_lines(loaded.old_text), side_lines(loaded.new_text)
+        texts = {"old": loaded.old_text, "new": loaded.new_text}
         threads: list[dict[str, Any]] = []
         orphans: list[dict[str, Any]] = []
         for th in self.host.store.threads(self.host.root, rel):
-            lines = new if th.side == "new" else old
-            p = T.place(th, lines)
+            p = T.PLACEMENTS.place(th, texts[th.side])
             own = self._own(th)
             placed = p.kind in ("placed", "moved")
             if not placed and not (own and p.kind == "outdated"):
@@ -295,14 +296,13 @@ class AgentThreads:
                 side,
                 start,
                 lines,
-                T.Message("m" + tid[1:6], "user", int(time.time()), typed),
+                T.Message("m" + tid[1:6], "user", int(time.time()), T.clean_message(typed)),
             )
             try:
-                store.create(root, th)
+                store.create(root, th, arm=(terminal, window))
             except Exception as e:
-                self.ctl.host.status(str(e))
+                self.ctl.host.status(f"Sent, but the thread was not kept: {e}")
                 return
-            store.arm(tid, terminal, window)
             self.send_threads()
             self._changed()
 
@@ -331,9 +331,9 @@ class AgentThreads:
         def delivered(typed: str, terminal: str, window: str) -> None:
             store = self.host.store
             try:
-                store.add_message(th.id, "user", typed)
+                store.add_message(th.id, "user", T.clean_message(typed))
             except Exception as e:
-                self.ctl.host.status(str(e))
+                self.ctl.host.status(f"Sent, but the message was not kept: {e}")
                 return
             store.arm(th.id, terminal, window)
             self.send_threads()
@@ -376,10 +376,8 @@ class AgentThreads:
         if th is None:
             return None
         loaded = self.ctl.loaded
-        lines = (
-            side_lines(loaded.new_text if th.side == "new" else loaded.old_text) if loaded else None
-        )
-        p = T.place(th, lines)
+        text = (loaded.new_text if th.side == "new" else loaded.old_text) if loaded else None
+        p = T.PLACEMENTS.place(th, text)
         cur = list(p.current) if p.kind == "outdated" else None
         return T.to_markdown(th, where=self.where(), outdated=cur)
 

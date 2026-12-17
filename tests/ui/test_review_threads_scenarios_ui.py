@@ -40,7 +40,7 @@ def changed_diff(sc: Scenario) -> Any:
 def comment(sc: Scenario, d: Any, text: str) -> str:
     """Comment on the changed line through the page's own op; send the prompt; the thread id."""
     assert d.ctl.doc is not None
-    row = d.ctl.doc.hunks[0].first
+    row = next(i for i, r in enumerate(d.ctl.doc.rows) if r.kind == "+")  # a changed line
     d.ctl.ops["comment"]({"req": 1, "startRow": row, "endRow": row, "body": text})
     bar = sc.u3k.ext.get("claude_actions").bar
     assert pump(bar.IsShown, 10)
@@ -94,6 +94,6 @@ def test_the_older_tool_name_answers_a_thread(sc: Scenario) -> None:
 def test_without_a_claude_code_terminal_a_comment_is_refused_with_a_reason(sc: Scenario) -> None:
     changed_diff(sc)
     sc.u3k.ext.get("claude_targets").remove(sc.t.id)
-    assert sc.u3k.run_command("review.comment_lines") in (True, False)
+    sc.u3k.run_command("review.comment_lines")  # runs, and says why it does nothing
     sc.wait_said("Claude Code terminal")
     assert not sc.u3k.ext.get("claude_actions").bar.IsShown()

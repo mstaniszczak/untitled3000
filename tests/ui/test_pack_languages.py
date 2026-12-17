@@ -173,7 +173,9 @@ def _quiesce_host(waits: list[Any], types: set[str]) -> Any:
     debug_mgr = SimpleNamespace(types_running=lambda: frozenset(types))
     debug = SimpleNamespace(_manager=debug_mgr, stop=lambda: stopped.append("stop"))
     host.app.windows = [SimpleNamespace(debug=debug)]
-    host.formatters = SimpleNamespace(running={})
+    host.formatters = SimpleNamespace(
+        running={}, cancel=lambda name: stopped.append(f"cancel {name}")
+    )
     host.stopped = stopped
     return host
 
@@ -185,7 +187,7 @@ def test_quiesce_waits_for_servers_and_debug_sessions() -> None:
     rec = _record(FIXTURE)
     done: list[bool] = []
     PluginLanguages(host).quiesce(rec, lambda: done.append(True))
-    assert host.stopped == ["stop"]  # the pack's debug session is asked to end
+    assert host.stopped == ["stop", "cancel toy_pack"]  # debug session, formatter runs
     assert waits[0][0] == {"toy_ls"} and not done
     waits[0][1].set_result(True)
     host.app.dispatcher.advance(0.1)
@@ -211,7 +213,7 @@ def test_quiesce_gives_up_after_the_timeout_and_logs_it() -> None:
         (
             "toy_pack",
             "warning",
-            "still running after 0.05 s: language servers; going on while they are stopped",
+            "still running after 0.05 s: language servers; the folder is changed anyway",
         )
     ]
 

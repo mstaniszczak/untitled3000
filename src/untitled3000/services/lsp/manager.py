@@ -800,7 +800,13 @@ class LspManager:
             if name not in new:
                 srv = self._servers.pop(name)
                 self._clear_diagnostics(srv)  # else its problems stay in the UI for good
-                self._stopping[name] = self._spawn(self._stop_server(srv))
+                task = self._spawn(self._stop_server(srv))
+                self._stopping[name] = task
+                task.add_done_callback(
+                    lambda t, n=name: (
+                        self._stopping.pop(n, None) if self._stopping.get(n) is t else None
+                    )
+                )
         servers: dict[str, Server] = {}
         for spec in specs:
             srv = self._servers.get(spec.name)

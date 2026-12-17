@@ -186,8 +186,9 @@ class PluginLanguages:
         """Call after ``rec``'s contributions were removed (its servers left the settings):
         wait — the GUI keeps running — until the pack's language servers (every project),
         debug sessions and formatter runs have ended, at most ``timeout`` seconds; stop what
-        is left (logged in the Plugins log; servers and debug sessions end by killing their
-        process trees on their own); then ``then()`` touches the folder."""
+        is left (formatter runs are cancelled at once; servers end by killing their process
+        trees, a debug session is asked to stop; what still runs after ``timeout`` is named
+        in the Plugins log); then ``then()`` touches the folder."""
         pack = rec.manifest.pack if rec.manifest is not None else None
         if pack is None or not self.runs_processes(rec):
             then()
@@ -207,6 +208,7 @@ class PluginLanguages:
 
         for frame in debugging():
             frame.debug.stop()
+        self.host.formatters.cancel(rec.name)  # kills their process trees
         deadline = time.monotonic() + timeout
 
         def busy() -> list[str]:
@@ -228,8 +230,8 @@ class PluginLanguages:
                 self.host.log.write(
                     rec.name,
                     "warning",
-                    f"still running after {timeout:g} s: {', '.join(left)}; going on while "
-                    "they are stopped",
+                    f"still running after {timeout:g} s: {', '.join(left)}; the folder is "
+                    "changed anyway",
                 )
             then()
 

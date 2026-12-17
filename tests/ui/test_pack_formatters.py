@@ -134,3 +134,31 @@ def test_an_untrusted_project_cannot_switch_a_formatter_on_or_retarget_it() -> N
     for field in ("title", "order", "timeout_ms", "exit_codes"):
         assert not is_machine_key(f"format.formatters.toyfmt.{field}"), field
     assert not is_machine_key("format.on_save")
+
+
+def test_cancel_stops_a_running_formatter(tmp_path: Path, toy: Any) -> None:
+    """A pack being removed cancels its formatter runs (their process trees are killed)."""
+    import concurrent.futures
+    import time
+
+    from untitled3000.core.async_bridge import AsyncRuntime
+
+    slow = [sys.executable, "-c", "import time; time.sleep(60)"]
+    hub = _hub({"slow": {"command": slow, "languages": ["toy"], "timeout_ms": 60000}})
+    rt = AsyncRuntime("fmt-cancel").start()
+    hub.host.app.runtime = rt
+    try:
+        (fmt,) = hub.for_syntax("toy")
+        fut = rt.submit(hub.run(fmt, "x", tmp_path / "a.toy", tmp_path))
+        deadline = time.monotonic() + 10
+        while not hub.running and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert hub.running == {"slow": 1}
+        t0 = time.monotonic()
+        hub.cancel("slow")
+        with pytest.raises(concurrent.futures.CancelledError):
+            fut.result(10)
+        assert time.monotonic() - t0 < 5
+        assert not hub.running
+    finally:
+        rt.shutdown()

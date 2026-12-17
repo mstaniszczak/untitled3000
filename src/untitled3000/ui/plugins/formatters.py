@@ -15,6 +15,7 @@ an update / uninstall can wait for them (R7).
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 import logging
 import sys
@@ -55,6 +56,7 @@ class PluginFormatters:
     def __init__(self, host: PluginHost) -> None:
         self.host = host
         self.running: Counter[str] = Counter()  # plugin (or formatter) name → runs
+        self._tasks: dict[str, set[asyncio.Task[Any]]] = {}  # the runs, for cancel()
         self._missing: set[str] = set()  # programs reported missing this session
         self._seq = itertools.count(1 << 30)  # after every plugin participant
 
@@ -114,6 +116,9 @@ class PluginFormatters:
         timeout = fmt.timeout_ms / 1000 if fmt.timeout_ms else limits.timeout_s
         owner = self.owner(fmt)
         self.running[owner] += 1
+        task = asyncio.current_task()
+        if task is not None:
+            self._tasks.setdefault(owner, set()).add(task)
         try:
             return await run_formatter(
                 fmt,
@@ -131,6 +136,15 @@ class PluginFormatters:
             self.running[owner] -= 1
             if self.running[owner] <= 0:
                 del self.running[owner]
+            if task is not None:
+                self._tasks.get(owner, set()).discard(task)
+
+    def cancel(self, plugin: str) -> None:
+        """Cancel the running formatter runs of ``plugin`` (its pack is being removed or
+        updated): their process trees are killed, a save goes on without their result."""
+        tasks = list(self._tasks.get(plugin, ()))
+        if tasks:
+            self.host.app.runtime.call_soon(lambda: [t.cancel() for t in tasks])
 
     # -- on save ----------------------------------------------------------------------------
     def save_entries(self, syntax: str) -> list[WillSaveEntry]:

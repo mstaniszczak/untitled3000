@@ -403,7 +403,17 @@ handshake done ≈ 0.8 s, **stopped at the first breakpoint ≈ 0.95 s** after `
 | `ui/debug/model.py` | pure helpers (no wx, `tests/ui/test_debug_model.py`): `ProjectDebug` (per-project state + JSON), labels, status text, `hover_expression`, console `History`, paging `chunks` |
 | `ui/debug/icons.py` | pure RGBA rasteriser of the gutter icons (circle, ring, "=", diamond, arrows), supersampled, sized to the line height |
 | `ui/debug/gutter.py` | the breakpoint margin + markers on an `EditorView` (`define` / `paint` / `markers_on`) |
-| `ui/debug/bridge.py` | `DebugBridge`, one per window (`frame.debug`): state, manager, events, launching, inspection, hover |
+| `ui/debug/bridge.py` | `DebugBridge`, one per window (`frame.debug`): the facade — it is the class every other module uses (`frame.debug`, `ui/commands/debug_cmds.py`, `ui/plugins/debug.py`, `ui/docker_debug`, the panes); assembled from the parts below, plus the pane registration, status field, theme and `close()` |
+| `ui/debug/host.py` | `BridgeHost`: the state every part shares (session fields, per-project `ProjectDebug`, the lazily created `DebugManager`, persistence, project switch) and the cross-part method declarations; `when_done` (future → GUI thread) |
+| `ui/debug/views.py` | `ViewsMixin`: `attach` / `detach` / `reconfigured` / `saved`, file renames and deletes, `repaint*` (markers, margin, execution marks), `_on_lines_changed` (edits shift breakpoints and marks) |
+| `ui/debug/breakpoint_ops.py` | `BreakpointsMixin`: toggle / edit / enable / remove breakpoints, exception filters, the margin menu, the debounced `_send` of breakpoints to the manager |
+| `ui/debug/launch.py` | `LaunchMixin`: **session start** — `start` (launch.json, picker), `_launch` (trust, inputs, save-before-start, project binding), `start_config` (plugins), Docker hand-off, `_start_session` (**the seam where a configuration becomes an adapter**: `manager.start`), `_start_failed`, panes opened at start |
+| `ui/debug/control.py` | `ControlMixin`: continue / step / pause / stop / restart / run to line |
+| `ui/debug/events.py` | `EventsMixin`: manager events → UI (session state, stops, `_ended`, listeners) |
+| `ui/debug/frames.py` | `FramesMixin`: call stack paging, `select_frame`, revealing a frame's file or an adapter-held source |
+| `ui/debug/inspection.py` | `InspectionMixin`: scopes / variables, watches, console evaluate, completions |
+| `ui/debug/hover.py` | `HoverMixin`: the debugger value under the mouse while stopped, the mouse dwell |
+| `core/debug_lifecycle.py` | `Phase` / `SessionLifecycle`: the session lifecycle state machine (wx-free, `tests/core/test_debug_lifecycle.py`) |
 | `ui/debug/panes.py` | Variables / Watch / Call Stack / Breakpoints panes + `DebugPanes` (registration) |
 | `ui/debug/console.py` | Debug Console pane (STC output by category, input with history / completion) |
 | `ui/debug/dialogs.py` | modal dialogs (breakpoint editor, text input, confirm, launch.json problems) — tests monkeypatch them |
@@ -415,6 +425,42 @@ update); the `DebugManager` is created on the first start (`bridge.manager`), co
 in `close()` (window closing; waits up to 6 s only when a session is live). Nothing of
 `services/dap` is imported at startup; the session's breakpoint data is parsed only when
 first needed (`_raw` → `ProjectDebug`).
+
+**Bridge parts (R6).** `DebugBridge` is assembled from mixins that share `BridgeHost`'s
+state through `self` (a pure split of the former 2000-line `bridge.py`; names imported from
+`ui.debug.bridge` keep working). Responsibilities: views and marks (`views`), breakpoints
+(`breakpoint_ops`), session start (`launch`), execution control (`control`), manager events
+(`events`), frames and sources (`frames`), variables / watches / console (`inspection`),
+hover (`hover`). Calls between parts go through `self`; each is declared once in `BridgeHost`
+(`if TYPE_CHECKING`). **Seam for debug adapters** (language packs): everything before
+`LaunchMixin._start_session` is configuration (launch.json, trust, inputs, project binding,
+the Docker prepare step); `_start_session` hands the finished `LaunchConfig` +
+`LaunchVariables` to `DebugManager.start`, which looks the adapter up by the configuration's
+`type` in `services/dap/adapters.py`. A new adapter registers there and needs no change in
+the bridge.
+
+**Session lifecycle** (`core/debug_lifecycle.py`, `bridge.life`). One `Phase` replaces three
+booleans; the adapter-reported debuggee state (`sstate`: initializing / running / stopped /
+exited / terminated) stays a separate field, it is data from the adapter:
+
+```
+IDLE --begin--> STARTING --start_answered--> LIVE --ended--> IDLE
+                   |                          |
+          restart_requested           restart_requested
+                   v                          v
+        RESTARTING_STARTING --start_answered--> RESTARTING --ended--> AWAITING_RESTART
+                   `-----------------ended-----------------------------^      |
+AWAITING_RESTART --announced--> LIVE      AWAITING_RESTART --begin--> STARTING
+restart_failed: RESTARTING -> LIVE, RESTARTING_STARTING -> STARTING, AWAITING_RESTART -> IDLE
+```
+
+`open` / `starting` / `restarting` are derived from the phase; every event is defined for
+every phase (an unexpected one changes nothing). Events: `begin` (`_launch`, also a Docker
+relaunch), `announced` (the manager's new session of a restart), `start_answered` (start
+future, running / stopped / terminated), `restart_requested` / `restart_failed`,
+`ended` (`_ended`). `_gen` is not lifecycle: it counts stops / resumes / ends so answers of
+requests sent earlier (stack, scopes, variables, watches, hover) are dropped when they
+arrive late; it stays.
 
 **Per-project state.** `ProjectDebug` = `BreakpointStore` + `WatchList` + last configuration
 + panes the user closed while debugging + the exception filters seen last (shown before a
@@ -430,7 +476,7 @@ same interpreter) and breakpoints. Breakpoint statuses, the exit's `clear_status
 exception filters seen and the unmapped-files check use `session_store`. Each pending send
 remembers its store (`_unsent: path → store`) and the run-to-cursor breakpoint is
 `(store, id)` — ids start at 1 in every project. `_ended` unbinds (unless `debug.restart`
-is replacing the session: `_restarting`) and, after a switch, configures the manager for
+is replacing the session: `life.restarting`) and, after a switch, configures the manager for
 the shown project. A Docker restart relaunches with `root=` its own project
 (`_Session.root`), also for `restore` / the after-stop question.
 

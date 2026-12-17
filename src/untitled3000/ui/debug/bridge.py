@@ -473,7 +473,11 @@ class DebugBridge:
     def margin_wanted(self, view: EditorView, has_marks: bool) -> bool:
         if not self.setting("breakpoint_margin", True) or view.buffer.path is None:
             return False
-        return has_marks or view.buffer.syntax in DEBUG_SYNTAXES
+        if has_marks or view.buffer.syntax in DEBUG_SYNTAXES:
+            return True
+        from untitled3000.core.launch import pack_debuggers_for  # language packs (1.8.0)
+
+        return bool(pack_debuggers_for(view.buffer.syntax))
 
     def repaint(self, view: EditorView) -> None:
         """Markers + margin of ``view`` from the store and the execution marks."""
@@ -744,6 +748,8 @@ class DebugBridge:
             self.stop()
             return
         root = self.frame.project_root
+        active = self.frame.active_view()
+        language = active.buffer.syntax if active is not None else None  # packs' templates
 
         def load() -> tuple[LaunchFile, Any]:
             from untitled3000.core.launch import load_launch_file
@@ -753,10 +759,13 @@ class DebugBridge:
             if root is None:
                 from untitled3000.core.launch import LaunchFile, default_configs
 
-                return LaunchFile(default_configs(None)), None
+                return LaunchFile(default_configs(None, language)), None
             project = Project.open(root)
             lf = load_launch_file(
-                project.launch_path, root=root, known_types=DebugManager.known_types()
+                project.launch_path,
+                root=root,
+                known_types=DebugManager.known_types(),
+                language=language,
             )
             return lf, project.config.python
 
@@ -883,6 +892,8 @@ class DebugBridge:
         from untitled3000.core.project import CONFIG_DIR, LAUNCH_FILE
 
         path = root / CONFIG_DIR / LAUNCH_FILE
+        active = self.frame.active_view()
+        language = active.buffer.syntax if active is not None else None  # packs' templates
 
         def create() -> bool:
             if path.exists():
@@ -890,7 +901,7 @@ class DebugBridge:
             from untitled3000.core.launch import starter_text
 
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(starter_text(root).encode("utf-8"))
+            path.write_bytes(starter_text(root, language).encode("utf-8"))
             return True
 
         async def work() -> bool:

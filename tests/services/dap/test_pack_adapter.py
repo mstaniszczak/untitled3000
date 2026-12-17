@@ -1,0 +1,192 @@
+"""Debug adapters of language packs (API 1.8.0): the raw configuration path, default
+arguments, templates, stdio and TCP adapters started by the editor."""
+
+from __future__ import annotations
+
+import json
+import sys
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from dap_helpers import FAKE_ADAPTER, Recorder, read_log
+
+from untitled3000.core import jsonc
+from untitled3000.core.language_packs import DebuggerContribution, ToolCommand, ToolPaths
+from untitled3000.core.launch import (
+    LaunchVariables,
+    config_from_json,
+    default_configs,
+    parse_launch,
+    resolve,
+    starter_text,
+)
+from untitled3000.core.pack_tools import PACK_DEBUGGERS, PackDebugger
+from untitled3000.core.syntax import REGISTRY, SyntaxDef
+from untitled3000.services.dap.adapters import AdapterServer, ProjectContext, known_types
+from untitled3000.services.dap.config import DebugSettings
+from untitled3000.services.dap.events import StoppedEvent
+from untitled3000.services.dap.manager import DebugManager
+from untitled3000.services.dap.packs import PackAdapter
+
+TCP_WRAP = Path(__file__).with_name("tcp_wrap.py")
+
+
+def _register(argv: tuple[str, ...], transport: str = "stdio", **kw: Any) -> Any:
+    spec = DebuggerContribution(
+        type="toy",
+        label="Toy",
+        command=ToolCommand({"default": argv}),
+        transport=transport,  # type: ignore[arg-type]
+        languages=("toy",),
+        **kw,
+    )
+    paths = ToolPaths("node", sys.executable, str(FAKE_ADAPTER.parent))
+    return PACK_DEBUGGERS.register("toy", PackDebugger("toy_pack", paths, spec), "toy_pack")
+
+
+@pytest.fixture
+def toy_language() -> Iterator[None]:
+    d = REGISTRY.register(SyntaxDef(id="toy", name="Toy", extensions=("toy",)), "toy_pack")
+    yield
+    d.dispose()
+
+
+def test_a_pack_type_is_sent_as_written_with_default_arguments() -> None:
+    d = _register(
+        ("x",),
+        default_arguments={"attach": {"pathMappings": {"/srv": "${workspaceFolder}"}}},
+    )
+    try:
+        assert "toy" in known_types()
+        raw = {
+            "name": "Toy: attach",
+            "type": "toy",
+            "request": "attach",
+            "port": "not a number",  # not interpreted for a pack's type
+            "args": "a string",
+            "build": "make",
+            "docker": {"service": "app"},
+        }
+        cfg = config_from_json(raw)
+        assert cfg.raw and cfg.build == "make"
+        assert cfg.extra == {
+            "pathMappings": {"/srv": "${workspaceFolder}"},
+            "name": "Toy: attach",
+            "type": "toy",
+            "request": "attach",
+            "port": "not a number",
+            "args": "a string",
+        }
+        cfg = resolve(cfg, LaunchVariables(workspace_folder="/w"))
+        assert cfg.extra["pathMappings"] == {"/srv": "/w"}
+        assert cfg.summary() == "attach"
+    finally:
+        d.dispose()
+    with pytest.raises(ValueError, match="unknown debugger type 'toy'"):
+        config_from_json(raw, known_types=known_types())
+
+
+def test_templates_for_the_active_language(toy_language: None) -> None:
+    d = _register(
+        ("x",),
+        launch_templates=({"name": "Toy: Run", "type": "toy", "request": "launch",
+                           "program": "${file}", "level": "${input:level}"},),
+        inputs=({"id": "level", "description": "Level", "default": "3"},),
+    )  # fmt: skip
+    try:
+        names = [c.name for c in default_configs(None, "toy")]
+        assert names[-1] == "Toy: Run" and "Python: Current File" in names
+        assert "Toy: Run" not in [c.name for c in default_configs(None, "css")]
+        (tpl,) = [c for c in default_configs(None, "toy") if c.name == "Toy: Run"]
+        assert tpl.inputs[0].description == "Level" and tpl.inputs[0].default == "3"
+        text = starter_text(None, "toy")
+        jsonc.loads(text)  # valid
+        lf = parse_launch(text, source="launch.json", known_types=known_types())
+        assert not lf.errors and lf.configs[-1].name == "Toy: Run"
+        assert "Toy: Run" not in starter_text(None, "css")
+    finally:
+        d.dispose()
+
+
+def test_a_missing_adapter_program_names_the_hint(tmp_path: Path) -> None:
+    d = _register(("no-such-toy-dap-xyz",), install_hint="toyup add dap")
+    try:
+        cfg = config_from_json({"name": "t", "type": "toy"})
+        adapter = PackAdapter(PACK_DEBUGGERS.get("toy"))  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="toyup add dap"):
+            adapter.prepare(cfg, DebugSettings(), ProjectContext(tmp_path, None, str(tmp_path)))
+    finally:
+        d.dispose()
+
+
+@pytest.fixture
+def toy_manager(runtime: Any, recorder: Recorder, tmp_path: Path) -> Iterator[Callable[..., Any]]:
+    made: list[DebugManager] = []
+
+    def make() -> DebugManager:
+        m = DebugManager(
+            runtime,
+            recorder,
+            settings=DebugSettings(adapter_timeout_s=10, request_timeout_s=5),
+            root=tmp_path,
+        )
+        made.append(m)
+        return m
+
+    yield make
+    for m in made:
+        m.shutdown().result(15)
+
+
+def _fake_cfg(tmp_path: Path) -> Path:
+    path = tmp_path / "fake.json"
+    path.write_text(
+        json.dumps({"log": str(tmp_path / "fake.jsonl"), "stop_on_entry": True}), encoding="utf-8"
+    )
+    return path
+
+
+@pytest.mark.parametrize("transport", ["stdio", "tcp"])
+def test_a_pack_adapter_runs_a_session(
+    toy_manager: Callable[..., DebugManager],
+    recorder: Recorder,
+    tmp_path: Path,
+    transport: str,
+) -> None:
+    cfg_file = _fake_cfg(tmp_path)
+    if transport == "tcp":
+        argv = ("${python}", str(TCP_WRAP), "${port}", str(cfg_file), "0.3")
+    else:
+        argv = ("${python}", "${plugin_dir}/fake_adapter.py", str(cfg_file))
+    d = _register(argv, transport)
+    try:
+        m = toy_manager()
+        cfg = config_from_json(
+            {"name": "Toy", "type": "toy", "program": "p.toy", "stopOnEntry": True, "x": [1]}
+        )
+        m.start(cfg).result(15)
+        recorder.wait(StoppedEvent)
+        launch = next(x for x in read_log(tmp_path / "fake.jsonl") if x.get("command") == "launch")
+        args = launch["arguments"]
+        assert args["type"] == "toy" and args["program"] == "p.toy" and args["x"] == [1]
+    finally:
+        d.dispose()
+
+
+def test_a_tcp_adapter_that_exits_ends_the_start_with_its_output(
+    toy_manager: Callable[..., DebugManager], tmp_path: Path
+) -> None:
+    d = _register(("${python}", str(TCP_WRAP), "${port}", "x", "die"), "tcp")
+    try:
+        prepared = PackAdapter(PACK_DEBUGGERS.get("toy")).prepare(  # type: ignore[arg-type]
+            config_from_json({"name": "t", "type": "toy"}), DebugSettings(), ProjectContext()
+        )
+        assert isinstance(prepared.command, AdapterServer)
+        assert str(prepared.command.port) in prepared.command.argv
+        m = toy_manager()
+        with pytest.raises(Exception, match=r"exited before it listened(.|\n)*cannot start"):
+            m.start(config_from_json({"name": "t", "type": "toy"})).result(20)
+    finally:
+        d.dispose()

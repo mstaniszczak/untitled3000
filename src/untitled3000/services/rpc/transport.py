@@ -108,6 +108,24 @@ class StreamTransport[E]:
         )
         return self.proc
 
+    async def spawn_server(
+        self,
+        argv: Sequence[str],
+        *,
+        cwd: str | os.PathLike[str] | None = None,
+        env: Mapping[str, str] | None = None,
+    ) -> process.Process:
+        """Start a peer that listens on a socket (a TCP debug adapter): :attr:`proc` is set
+        (killed by :meth:`kill`), its stderr drained into the tail, its stdout ignored;
+        connect to it and :meth:`open_socket`. ``OSError`` if it cannot be started."""
+        self.proc = proc = await process.spawn(
+            argv, cwd=cwd, env=env, stdin=False, stdout=False, stderr=True
+        )
+        assert proc.stderr is not None
+        name = f"{self._task_prefix}-{self.name}-stderr"
+        self._tasks.append(asyncio.create_task(self._drain_stderr(proc.stderr), name=name))
+        return proc
+
     def open_process(self) -> None:
         """Start reading the spawned process: stdout read loop + stderr drain."""
         proc = self.proc
@@ -123,7 +141,7 @@ class StreamTransport[E]:
         """Start reading a connected stream pair (written through ``writer``)."""
         self._reader, self._writer = reader, writer
         name = f"{self._task_prefix}-{self.name}-tcp"
-        self._tasks = [asyncio.create_task(self._read_loop(reader), name=name)]
+        self._tasks = [*self._tasks, asyncio.create_task(self._read_loop(reader), name=name)]
 
     # -- writing ---------------------------------------------------------------------------
     def flush(self) -> None:

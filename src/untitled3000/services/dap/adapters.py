@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from untitled3000.core.launch import LaunchConfig, LaunchError
+from untitled3000.core.pack_tools import PACK_DEBUGGERS
 from untitled3000.services.dap.config import DebugSettings
 from untitled3000.services.dap.python import Interpreter, debuggee_env, resolve_interpreter
 
@@ -55,10 +56,24 @@ class AdapterSocket:
 
 
 @dataclass(frozen=True, slots=True)
+class AdapterServer:
+    """Start the adapter as a process that listens on ``host:port`` (a language pack's
+    ``"transport": "tcp"``) and connect to it, retrying only while that process is alive;
+    the process belongs to the session like a stdio adapter."""
+
+    argv: tuple[str, ...]
+    port: int
+    host: str = "127.0.0.1"
+    cwd: str | None = None
+    env: Mapping[str, str] | None = None
+    connect_timeout: float = 10.0
+
+
+@dataclass(frozen=True, slots=True)
 class PreparedLaunch:
     """Everything a :class:`~untitled3000.services.dap.session.DebugSession` needs."""
 
-    command: AdapterCommand | AdapterSocket
+    command: AdapterCommand | AdapterSocket | AdapterServer
     request: str  # "launch" | "attach"
     arguments: dict[str, Any]
     interpreter: Interpreter | None = None
@@ -70,6 +85,7 @@ class ProjectContext:
     root: Path | None = None
     project_python: Any = None  # project.json "python"
     search_path: str | None = None  # PATH override (tests)
+    trusted: bool = False  # the folder is trusted: a pack's project_dirs are searched
 
 
 class DebugAdapter(Protocol):
@@ -224,10 +240,17 @@ def register_adapter(adapter: DebugAdapter) -> None:
 
 
 def get_adapter(type_: str) -> DebugAdapter | None:
+    """The adapter of a configuration ``type``: a language pack's first (API 1.8.0; it
+    replaces the editor's own of that type while the pack is enabled)."""
     _load_native()
+    pack = PACK_DEBUGGERS.get(type_)
+    if pack is not None:
+        from untitled3000.services.dap.packs import PackAdapter
+
+        return PackAdapter(pack)
     return _ADAPTERS.get(type_)
 
 
 def known_types() -> tuple[str, ...]:
     _load_native()
-    return tuple(_ADAPTERS)
+    return (*_ADAPTERS, *(t for t in PACK_DEBUGGERS.snapshot() if t not in _ADAPTERS))

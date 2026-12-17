@@ -195,6 +195,7 @@ there, how paths map and the container's lifecycle around the session.
 | `core/docker_debug.py` | pure: the `"docker"` launch block (`DockerDebugSpec`), `wrap_command` / templates, the override (`override_document` → JSON), ports (`plan_port`), `propose_mappings`, `unmapped_files`, `listening` (`/proc/net/tcp`), launch.json entries (`new_entry`, `entry_jsonc`) |
 | `services/docker/debug.py` | `DockerDebugRunner` (AsyncRuntime): start a service in debug mode or a one-off container, wait for debugpy, restart, restore, remove; through `DockerCli` (so WSL projects run docker in the distribution) |
 | `ui/docker_debug/` | subsystem: `DockerDebugController` (`frame.ext.get("docker_debug")`), the `docker.*` debugging commands, dialogs, context key `docker_debug_service` |
+| `ui/debug/launch.py` / `control.py` | public entry points for the controller: `DebugBridge.launch_config(config, variables=, root=)` and `control(what, fn)`. The three docker controllers read `project.json` through `core.docker.read_project_docker(root)` and the pane picks its service with `ProjectDockerState.default_service()` |
 | `ui/debug/bridge.py` | hooks: `_launch` hands configurations with a `"docker"` block to the controller; `_check_mappings`; `restart` / `stop` / `_ended` delegate; `_reveal_frame` for `sourceReference` frames |
 | `core/jsonc_edit.append_to_list` | adds the new configuration to `.untitled/launch.json` keeping comments |
 

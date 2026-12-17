@@ -13,6 +13,7 @@ import pytest
 
 from untitled3000 import api
 from untitled3000.core.pack_hooks import (
+    MAX_RUNNING,
     HookFailure,
     PackHooks,
     check_adapter_launch,
@@ -47,7 +48,7 @@ def start(**kw: Any) -> api.ServerStart:
     return api.ServerStart(**{**base, **kw})
 
 
-def test_a_published_hook_runs_in_the_pool() -> None:
+def test_a_published_hook_runs_in_a_thread_of_its_own() -> None:
     hooks = PackHooks()
     seen: list[str] = []
 
@@ -57,7 +58,7 @@ def test_a_published_hook_runs_in_the_pool() -> None:
 
     hooks.publish("demo", {"h:f": hook})
     assert in_worker(hooks.call, "demo", "h:f", "x", point="start") == "X"
-    assert seen[0].startswith("pack-hook")
+    assert seen[0] == "pack-hook-demo"
 
 
 def test_never_on_the_main_thread() -> None:
@@ -198,3 +199,29 @@ def test_check_adapter_launch_and_templates() -> None:
         check_templates(api.Templates(configurations=[{"program": "a"}]), "demo")
     with pytest.raises(HookFailure, match="values"):
         check_templates(api.Templates(values={"a": 1}), "demo")  # type: ignore[dict-item]
+
+
+def test_a_hanging_pack_never_delays_another_packs_hooks() -> None:
+    hooks = PackHooks()
+    release = threading.Event()
+    hooks.publish("hangs", {"h:slow": lambda _a: release.wait(10)})
+    hooks.publish("fine", {"h:ok": lambda a: a})
+    try:
+        with concurrent.futures.ThreadPoolExecutor(8) as ex:
+            slow = [
+                ex.submit(hooks.call, "hangs", "h:slow", 1, point="start", limit=0.2)
+                for _ in range(6)
+            ]
+            time.sleep(0.05)  # the hanging calls hold their threads now
+            for i in range(10):
+                assert in_worker(hooks.call, "fine", "h:ok", i, point="start", limit=1) == i
+            failures = [str(f.exception(5)) for f in slow]
+        # at most MAX_RUNNING ran; the others failed at once
+        assert sum("already has" in m for m in failures) == 6 - MAX_RUNNING
+        # a reload keeps the count of the calls still hanging
+        hooks.retract("hangs")
+        hooks.publish("hangs", {"h:slow": lambda _a: release.wait(10)})
+        with pytest.raises(HookFailure, match="hooks do not answer"):
+            in_worker(hooks.call, "hangs", "h:slow", 1, point="start", limit=0.05)
+    finally:
+        release.set()

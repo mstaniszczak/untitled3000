@@ -648,8 +648,8 @@ function is reported then, in the Plugins log; such a hook fails when called).
 ### Threading, time limits, failures
 
 - A hook **never runs on the GUI thread or on the editor's asyncio loop**: the editor
-  calls it in a worker thread of a small pool of its own (4 threads, `pack-hook-*`), so a
-  slow or stuck hook cannot hold up the editor's own background work. It may read files
+  calls it in a thread of its own (`pack-hook-<plugin>`, one per call), so a slow or stuck
+  hook can hold up neither the editor's own background work nor another pack's hooks. It may read files
   and run short programs (`subprocess.run(…, timeout=…)`, e.g. `tool --version`).
 - It **must not use the plugin API's GUI objects** (`ctx`, `View`, `Window`, settings,
   commands): they are GUI-thread only. Everything a hook needs is in its argument (the
@@ -658,9 +658,11 @@ function is reported then, in the Plugins log; such a hook fails when called).
 - **Time limits**: a `start` hook has **5 s** (plus the activation wait above); a
   `templates` hook has **2 s** in all (it delays the picker). A hook past its limit is
   abandoned: its thread runs on (Python cannot stop it) and its result is ignored. At most
-  one `start` call per server runs at a time; while **two** hook calls of one pack are past
-  their limit, the editor calls no more hooks of that pack until it is reloaded (the
-  servers / debug starts report *"the plugin demo_lang's hooks do not answer"*).
+  one `start` call per server runs at a time and at most **three** hook calls of one pack
+  run at once (a fourth fails at once: *"already has 3 hook calls running"*); while **two**
+  calls of one pack are past their limit and still running, the editor calls no more hooks
+  of that pack until they end — reloading the pack does not reset this (the servers / debug
+  starts report *"the plugin demo_lang's hooks do not answer"*).
 - **Refusing on purpose**: `raise api.HookError("clangd 9 is too old: install 15 or
   newer")` — the message is shown as it is: in the server's LSP status / **Language
   Servers** tab (the server is not started, like a missing program: **LSP: Restart
@@ -960,7 +962,7 @@ warning:
 - **Hooks** — the types in `api/packs.py` (`ServerStart`, `ServerLaunch`, `AdapterStart`,
   `AdapterLaunch`, `TemplatesQuery`, `HookError`) and `api/lsp.py` (`Lsp`, `LspResponse`,
   `LspError`), standard library only; `core/pack_hooks.py` (wx-free: the resolved hooks per
-  pack, swapped whole on a change; the `pack-hook-*` thread pool, time limits, checks of the
+  pack, swapped whole on a change; a `pack-hook-<plugin>` thread per call, the per-pack running / stuck caps, time limits, checks of the
   returned values; asks the host to activate a pack through a callback the host sets);
   `ui/plugins/hooks.py` (`host.hooks`: implicit `on_syntax` activation, resolving the hooks
   after `activate`, on-demand activation on the GUI thread, the Plugins log); callers

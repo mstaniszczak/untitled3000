@@ -10,10 +10,13 @@ back when the pack stops (:meth:`PackHooks.retract`). It also keeps each pack's 
 Callers — the LSP manager, the debug adapter of a pack, the launch templates — run in
 worker threads and :meth:`PackHooks.call` a hook there: it asks the host to activate the
 pack when its hooks are not published yet (:attr:`PackHooks.activator`, which posts to the
-GUI thread) and waits for that (``activation_limit``), then runs the hook in a pool of its
-own (:data:`POOL_SIZE` threads, ``pack-hook-*``) for at most ``limit`` seconds. A hook past
-its limit keeps its thread (Python cannot stop it); while :data:`MAX_STUCK` of one pack's
-calls are past their limit, that pack's hooks are not called. Every failure is a
+GUI thread) and waits for that (``activation_limit``), then runs the hook in a thread of
+its own (``pack-hook-<plugin>``, a daemon) for at most ``limit`` seconds — one thread per
+call, so a pack whose hooks hang can never take the threads another pack's hooks need. A
+hook past its limit keeps its thread (Python cannot stop it); a pack has at most
+:data:`MAX_RUNNING` calls running and :data:`MAX_STUCK` past their limit: beyond that its
+calls fail at once. Both counts outlive :meth:`PackHooks.retract`, so a reloaded pack whose
+old calls still hang stays capped until they end. Every failure is a
 :class:`HookFailure` with the text the user sees; unexpected exceptions go to the
 :attr:`PackHooks.reporter` (the Plugins log) with their traceback.
 
@@ -45,11 +48,11 @@ from untitled3000.api.packs import (
 
 log = logging.getLogger(__name__)
 
-POOL_SIZE = 4
+MAX_RUNNING = 3  # hook calls of one pack running at once (stuck ones included)
 START_LIMIT = 5.0  # s: a server's / an adapter's start hook
 ACTIVATION_LIMIT = 10.0  # s: waiting for the pack's activation before a start hook
 TEMPLATES_LIMIT = 2.0  # s: a templates hook, activation included (it delays the picker)
-MAX_STUCK = 2  # hook calls of one pack past their limit at once: no more calls
+MAX_STUCK = 2  # hook calls of one pack past their limit and still running: no more calls
 
 type Reporter = Callable[[str, str, BaseException | None], None]
 
@@ -64,15 +67,15 @@ class HookFailure(Exception):
 
 
 class PackHooks:
-    def __init__(self, pool_size: int = POOL_SIZE) -> None:
+    def __init__(self) -> None:
         self._lock = threading.Lock()
         self._ready: dict[str, Mapping[str, Callable[..., Any]]] = {}
         self._failed: dict[str, str] = {}  # plugin → why its hooks are not available
         self._waiting: dict[str, concurrent.futures.Future[bool]] = {}
+        # per plugin, kept across retract(): calls running in their thread / past the limit
+        self._running: dict[str, int] = {}
         self._stuck: dict[str, int] = {}
         self._settings: dict[str, Mapping[str, Any]] = {}
-        self._pool_size = pool_size
-        self._pool: concurrent.futures.ThreadPoolExecutor | None = None
         #: ``activator(plugin)``: start the pack (any thread; the host posts to the GUI)
         self.activator: Callable[[str], None] | None = None
         #: ``reporter(plugin, message, exception)``: the Plugins log
@@ -103,7 +106,6 @@ class PackHooks:
         with self._lock:
             self._ready.pop(plugin, None)
             self._failed.pop(plugin, None)
-            self._stuck.pop(plugin, None)
 
     def forget(self, plugin: str) -> None:
         """``plugin`` is no longer a pack with hooks (disabled / removed): settings too."""
@@ -147,19 +149,43 @@ class PackHooks:
             raise RuntimeError("pack hooks are not called on the GUI thread")
         fn = self._resolve(plugin, ref, activation_limit)
         with self._lock:
-            if self._stuck.get(plugin, 0) >= MAX_STUCK:
-                raise HookFailure(f"the plugin {plugin}'s hooks do not answer (reload it)")
-            if self._pool is None:
-                self._pool = concurrent.futures.ThreadPoolExecutor(
-                    self._pool_size, thread_name_prefix="pack-hook"
+            stuck, running = self._stuck.get(plugin, 0), self._running.get(plugin, 0)
+            if stuck >= MAX_STUCK:
+                raise HookFailure(
+                    f"the plugin {plugin}'s hooks do not answer: {stuck} calls still running "
+                    "past their time limit (they must end, or restart the editor)"
                 )
-            fut = self._pool.submit(fn, arg)
+            if running >= MAX_RUNNING:
+                raise HookFailure(
+                    f"the plugin {plugin} already has {running} hook calls running: try again"
+                )
+            self._running[plugin] = running + 1
+        fut: concurrent.futures.Future[Any] = concurrent.futures.Future()
+        abandoned = threading.Event()
+
+        def run() -> None:
+            try:
+                fut.set_result(fn(arg))
+            except BaseException as e:  # delivered to the caller (or dropped when abandoned)
+                fut.set_exception(e)
+            finally:
+                with self._lock:
+                    self._running[plugin] -= 1
+                    if not self._running[plugin]:
+                        del self._running[plugin]
+                    if abandoned.is_set():
+                        self._stuck[plugin] -= 1
+                        if not self._stuck[plugin]:
+                            del self._stuck[plugin]
+
+        threading.Thread(target=run, name=f"pack-hook-{plugin}", daemon=True).start()
         try:
             return fut.result(timeout=limit)
         except concurrent.futures.TimeoutError:
             with self._lock:
-                self._stuck[plugin] = self._stuck.get(plugin, 0) + 1
-            fut.add_done_callback(lambda _f: self._unstuck(plugin))
+                if not fut.done():  # still running: counted until its thread ends
+                    abandoned.set()
+                    self._stuck[plugin] = self._stuck.get(plugin, 0) + 1
             raise HookFailure(
                 f"the hook {point} of the plugin {plugin} did not answer in {limit:g} s"
             ) from None
@@ -169,11 +195,6 @@ class PackHooks:
             message = f"the hook {point} of the plugin {plugin} failed: {type(e).__name__}: {e}"
             self._report(plugin, f"hook {point} ({ref}) failed", e)
             raise HookFailure(message) from None
-
-    def _unstuck(self, plugin: str) -> None:
-        with self._lock:
-            if self._stuck.get(plugin):
-                self._stuck[plugin] -= 1
 
     def _resolve(self, plugin: str, ref: str, activation_limit: float) -> Callable[..., Any]:
         ask = False

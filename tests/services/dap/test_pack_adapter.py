@@ -288,6 +288,9 @@ def test_the_start_hook_shapes_arguments_and_environment(hooked: None, tmp_path:
     env = prepared.command.env
     assert env is not None and env["HOOKY_DEBUG"] == "1" and "HOOKY_GONE" not in env
     assert "adapter hooked" in prepared.notes
+    assert not any(n.startswith("file:") for n in prepared.notes)  # no active file
+    project = ProjectContext(None, trusted=True, file=str(tmp_path / "main.hky"))
+    assert "file: main.hky" in _prepare_in_worker(cfg, project).notes  # AdapterStart.file
 
 
 def test_a_refusal_is_the_launch_error(hooked: None, tmp_path: Path) -> None:
@@ -338,4 +341,21 @@ def test_untrusted_a_hooks_adapter_inside_the_project_is_refused(tmp_path: Path)
             _prepare_in_worker(cfg, ProjectContext(tmp_path, trusted=False))
     finally:
         HOOKS.forget("toy_pack")
+        d.dispose()
+
+
+def test_a_raw_attach_summary_names_the_process() -> None:
+    d = _register(("x",))
+    try:
+        pid = config_from_json({"name": "p", "type": "toy", "request": "attach", "pid": 42})
+        assert pid.summary() == "attach to process 42"
+        by_input = config_from_json(
+            {"name": "q", "type": "toy", "request": "attach", "processId": "${input:pid}"}
+        )
+        assert by_input.summary() == "attach to process ${input:pid}"
+        bare = config_from_json({"name": "r", "type": "toy", "request": "attach"})
+        assert bare.summary() == "attach"
+        launch = config_from_json({"name": "s", "type": "toy", "program": "a", "pid": 1})
+        assert launch.summary() == "launch a"  # only an attach names the process
+    finally:
         d.dispose()

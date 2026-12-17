@@ -86,6 +86,7 @@ class ProjectContext:
     project_python: Any = None  # project.json "python"
     search_path: str | None = None  # PATH override (tests)
     trusted: bool = False  # the folder is trusted: a pack's project_dirs are searched
+    file: str | None = None  # the active tab's file as the session starts (pack hooks)
 
 
 class DebugAdapter(Protocol):

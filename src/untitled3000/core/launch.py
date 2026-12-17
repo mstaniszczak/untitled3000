@@ -196,6 +196,9 @@ class LaunchConfig:
     def summary(self) -> str:
         """One line for pickers: what runs."""
         if self.raw:
+            pid = self.extra.get("pid", self.extra.get("processId"))
+            if self.request == "attach" and isinstance(pid, int | str) and pid != "":
+                return f"attach to process {pid}"
             what = self.extra.get("program") or self.extra.get("module") or ""
             return f"{self.request} {what}".strip() if isinstance(what, str) else self.request
         if self.request == "attach":
@@ -309,13 +312,15 @@ def load_launch_file(
     known_types: Sequence[str] | None = None,
     language: str | None = None,
     trusted: bool = False,
+    file: str | None = None,
 ) -> LaunchFile:
     """Read ``path``; a missing file gives :func:`default_configs` (``root``: project,
-    ``language``: the active tab's, ``trusted``: the folder's trust)."""
+    ``language`` / ``file``: the active tab's, ``trusted``: the folder's trust)."""
     try:
         text = path.read_text(encoding="utf-8-sig")
     except FileNotFoundError:
-        return LaunchFile(default_configs(root, language, trusted=trusted), (), str(path), False)
+        configs = default_configs(root, language, trusted=trusted, file=file)
+        return LaunchFile(configs, (), str(path), False)
     except (OSError, UnicodeDecodeError) as e:
         return LaunchFile((), (LaunchError(str(e), source=str(path)),), str(path), True)
     return parse_launch(text, source=str(path), known_types=known_types)
@@ -661,7 +666,9 @@ def offered_debuggers(root: Path | None, language: str | None) -> list[Any]:
     return out
 
 
-def _templates_plan(pack: Any, root: Path | None, language: str | None, trusted: bool) -> Any:
+def _templates_plan(
+    pack: Any, root: Path | None, language: str | None, trusted: bool, file: str | None = None
+) -> Any:
     """What the debugger's ``templates`` hook (API 1.8.0) says, or an empty plan (no hook,
     a failure — logged — or called on the GUI thread)."""
     import logging
@@ -691,6 +698,7 @@ def _templates_plan(pack: Any, root: Path | None, language: str | None, trusted:
         language=language,
         trusted=trusted,
         inputs={i["id"]: i.get("default", "") for i in pack.spec.inputs},
+        file=file,
         pack_settings=HOOKS.settings(pack.plugin),
         plugin_dir=Path(pack.paths.plugin_dir),
         os=os_key(),
@@ -717,14 +725,18 @@ def _pack_inputs(spec: Any, defaults: Mapping[str, str] | None = None) -> dict[s
 
 
 def pack_templates(
-    language: str | None, root: Path | None = None, *, trusted: bool = False
+    language: str | None,
+    root: Path | None = None,
+    *,
+    trusted: bool = False,
+    file: str | None = None,
 ) -> list[LaunchConfig]:
     """The launch templates of the packs' debuggers offered for ``language`` / ``root``
     (built-in configurations: offered when the project has no ``launch.json``); a
     ``templates`` hook may give the configurations and the inputs' defaults."""
     out: list[LaunchConfig] = []
     for pack in offered_debuggers(root, language):
-        plan = _templates_plan(pack, root, language, trusted)
+        plan = _templates_plan(pack, root, language, trusted, file)
         inputs = _pack_inputs(pack.spec, plan.inputs)
         templates = (
             plan.configurations if plan.configurations is not None else pack.spec.launch_templates
@@ -740,7 +752,11 @@ def pack_templates(
 
 
 def default_configs(
-    root: Path | None = None, language: str | None = None, *, trusted: bool = False
+    root: Path | None = None,
+    language: str | None = None,
+    *,
+    trusted: bool = False,
+    file: str | None = None,
 ) -> tuple[LaunchConfig, ...]:
     """Built-in configurations used when the project has no ``launch.json`` (a C / C++
     project, :func:`untitled3000.core.cpp.is_cpp_project`, gets :func:`cpp_configs` first;
@@ -749,7 +765,7 @@ def default_configs(
     from untitled3000.core.cpp import is_cpp_project
 
     out = cpp_configs(root) if root is not None and is_cpp_project(root) else []
-    out += pack_templates(language, root, trusted=trusted)
+    out += pack_templates(language, root, trusted=trusted, file=file)
     out += [
         LaunchConfig("Python: Current File", program="${file}", builtin=True),
         LaunchConfig(
@@ -855,7 +871,7 @@ def _ends_with_comma(fragment: str) -> bool:
 
 
 def _pack_starter(
-    root: Path | None, language: str | None, trusted: bool = False
+    root: Path | None, language: str | None, trusted: bool = False, file: str | None = None
 ) -> tuple[str, str]:
     """The offered packs' configurations and inputs for a new ``launch.json``: a debugger's
     ``starter_file`` (``${value:NAME}`` filled from its templates hook, JSON-escaped) as it
@@ -863,7 +879,7 @@ def _pack_starter(
     configs: list[str] = []
     inputs: list[str] = []
     for pack in offered_debuggers(root, language):
-        plan = _templates_plan(pack, root, language, trusted)
+        plan = _templates_plan(pack, root, language, trusted, file)
         text = _starter_file(pack) if pack.spec.starter_file else None
         if text is not None:
             filled = _fill_values(text, plan.values).rstrip()
@@ -886,12 +902,16 @@ def _pack_starter(
 
 
 def starter_text(
-    root: Path | None = None, language: str | None = None, *, trusted: bool = False
+    root: Path | None = None,
+    language: str | None = None,
+    *,
+    trusted: bool = False,
+    file: str | None = None,
 ) -> str:
     """A commented ``launch.json`` with the default configurations (for "create file"):
     the language packs' offered for the project or the active tab's ``language`` first
     (after the C / C++ ones), then the editor's Python ones."""
-    pack_configs, pack_inputs = _pack_starter(root, language, trusted)
+    pack_configs, pack_inputs = _pack_starter(root, language, trusted, file)
     django = root is not None and (root / "manage.py").is_file()
     from untitled3000.core.cpp import guess_program, is_cpp_project
 

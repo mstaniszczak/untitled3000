@@ -29,7 +29,8 @@ minor versions may still change settings, commands and the plugin API.
   environment and launch / attach arguments, `api.AdapterStart` / `api.AdapterLaunch`) and
   `debuggers[].hooks.templates` (the launch templates for the project, with concrete values,
   `api.TemplatesQuery` / `api.Templates`). Hooks run off the GUI thread within time limits;
-  `api.HookError` refuses with a message. The pack is activated on demand (and when a file of
+  `api.HookError` refuses with a message. `AdapterStart.file` / `TemplatesQuery.file`: the
+  active tab's file. The pack is activated on demand (and when a file of
   its hooked language opens); a change to the pack's settings restarts its hooked servers.
 - **`ctx.lsp`** (Plugin API 1.8.0, `api.Lsp`, `api.LspResponse`, `api.LspError`,
   `api.LspServerInfo`): any

@@ -106,6 +106,10 @@ def test_the_templates_hook_gives_concrete_values(
     # nothing to say (no program): the manifest's templates, the input's own default
     cfg = next(c for c in _worker(default_configs, None, "hooky") if c.type == "hooky-dbg")
     assert cfg.extra["program"] == "${input:program}" and _default(cfg) == "a.out"
+    # TemplatesQuery.file: the active tab's file
+    configs = _worker(default_configs, None, "hooky", file=str(tmp_path / "x" / "cur.hky"))
+    cfg = next(c for c in configs if c.type == "hooky-dbg")
+    assert cfg.extra["program"] == "${workspaceFolder}/cur.hky"
 
 
 def test_on_the_gui_thread_the_hook_is_skipped(

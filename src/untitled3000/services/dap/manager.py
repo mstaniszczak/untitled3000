@@ -367,7 +367,9 @@ class DebugManager:
             if resolved.build:
                 await self._build(sid, resolved)
                 self._check_open(config)
-            project = dataclasses.replace(self._project, trusted=trusted)
+            project = dataclasses.replace(
+                self._project, trusted=trusted, file=variables.file if variables else None
+            )
             prepared = await asyncio.to_thread(adapter.prepare, resolved, self._settings, project)
             self._check_open(config)
             session = DebugSession(

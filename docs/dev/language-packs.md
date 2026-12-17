@@ -765,6 +765,7 @@ hook (its hook may derive anything from them), where a server without hooks gets
 | `root` | the project folder, `None` without a project |
 | `trusted` | the folder's trust as the session starts (see Trust) |
 | `stop_on_entry` | the user's `debug.stop_on_entry` (adapters that take `stopOnEntry` use it as the default) |
+| `file` | the active tab's file as the session starts (`None` without one): e.g. the default working folder without a project |
 
 `start.launch(**changes) -> AdapterLaunch`:
 
@@ -785,7 +786,7 @@ build it first"*.
 Called (in the worker that reads `launch.json`) only when the debugger's templates are
 offered — the active tab's language matches or a `project_markers` file exists — with
 `TemplatesQuery`: `type`, `plugin`, `plugin_dir`, `os`, `pack_settings`, `root` (`None`
-without a project), `language` (the active tab's, `None` without a tab), `trusted` (the
+without a project), `language` and `file` (the active tab's, `None` without a tab), `trusted` (the
 folder's actual trust), `inputs` (`Mapping[str, str]`: each input's `default` from the
 manifest). It returns `None` (the manifest's templates as they are) or
 `api.Templates(configurations=None, inputs={}, values={})`:

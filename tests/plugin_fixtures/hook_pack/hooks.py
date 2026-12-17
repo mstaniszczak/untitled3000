@@ -42,9 +42,8 @@ def adapter_start(start: api.AdapterStart) -> api.AdapterLaunch | None:
         args["pid"] = int(pid)
     args.setdefault("stopOnEntry", start.stop_on_entry)
     args.pop("debuggerPath", None)
-    return start.launch(
-        arguments=args, env={"HOOKY_DEBUG": "1", "HOOKY_GONE": None}, notes=["adapter hooked"]
-    )
+    notes = ["adapter hooked"] + ([f"file: {Path(start.file).name}"] if start.file else [])
+    return start.launch(arguments=args, env={"HOOKY_DEBUG": "1", "HOOKY_GONE": None}, notes=notes)
 
 
 def templates(query: api.TemplatesQuery) -> api.Templates | None:
@@ -52,6 +51,8 @@ def templates(query: api.TemplatesQuery) -> api.Templates | None:
     if not program and query.root is not None:
         found = sorted(p.name for p in Path(query.root).glob("*.hky"))
         program = found[0] if found else ""
+    if not program and query.file and query.file.endswith(".hky"):
+        program = Path(query.file).name  # the active tab's file
     if not program:
         return None
     return api.Templates(

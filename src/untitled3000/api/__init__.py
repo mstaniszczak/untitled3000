@@ -100,6 +100,20 @@ from untitled3000.api.backend import (
     BackendError,
     BackendState,
 )
+
+# -- API 1.8: language servers, language pack hooks
+from untitled3000.api.lsp import Lsp, LspError, LspResponse, PositionEncoding
+from untitled3000.api.packs import (
+    AdapterLaunch,
+    AdapterStart,
+    HookError,
+    OsName,
+    ProgramFinder,
+    ServerLaunch,
+    ServerStart,
+    Templates,
+    TemplatesQuery,
+)
 from untitled3000.api.providers import DefinitionProvider, Hover, HoverProvider, Location
 from untitled3000.core.disposable import Disposable
 
@@ -195,6 +209,8 @@ __all__ = [
     "MAX_WATCHES",
     "TREE_ICONS",
     "VERSION",
+    "AdapterLaunch",
+    "AdapterStart",
     "Backend",
     "BackendCrashed",
     "BackendEnv",
@@ -231,15 +247,21 @@ __all__ = [
     "FileFilter",
     "GroupDirection",
     "HighlightStyle",
+    "HookError",
     "Hover",
     "HoverProvider",
     "Location",
     "Logger",
+    "Lsp",
+    "LspError",
+    "LspResponse",
     "MarginIcon",
     "MarginMarker",
+    "OsName",
     "PanePlacement",
     "Pending",
     "PluginContext",
+    "PositionEncoding",
     "PreviewCondition",
     "PreviewFactory",
     "PreviewLayout",
@@ -249,6 +271,7 @@ __all__ = [
     "PreviewProvider",
     "PreviewSession",
     "PreviewShown",
+    "ProgramFinder",
     "QuickItem",
     "Region",
     "RegionMarker",
@@ -259,6 +282,8 @@ __all__ = [
     "ScrollAt",
     "Secrets",
     "SecretsError",
+    "ServerLaunch",
+    "ServerStart",
     "SettingInfo",
     "SettingInfoScope",
     "SettingLayer",
@@ -274,6 +299,8 @@ __all__ = [
     "TabGroup",
     "TabToolbar",
     "Task",
+    "Templates",
+    "TemplatesQuery",
     "TextEdit",
     "TextInput",
     "TextInputHandler",

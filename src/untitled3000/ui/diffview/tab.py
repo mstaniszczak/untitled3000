@@ -149,9 +149,7 @@ class DiffTab(wx.Panel):
 
     def _on_settings(self, changed: set[str]) -> None:
         if self and "diff.minimap" in changed:
-            self.controller.send(
-                {"op": "minimap", "value": bool(self.app.settings.get("diff.minimap", True))}
-            )
+            self.controller.set_minimap(bool(self.app.settings.get("diff.minimap", True)))
         if self and "review.enabled" in changed:
             # rebuilt without reloading: the annotations come (or go) with the new init
             self.controller.refresh(keep=True, reload=False)

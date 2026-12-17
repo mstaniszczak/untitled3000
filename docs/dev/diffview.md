@@ -774,7 +774,8 @@ while `page_focused`).
 
 Settings (`default_settings.jsonc`, with `// description`): `diff.web_view` (true),
 `diff.layout` (`"unified"`; `settings_check` choices `unified` / `split`),
-`diff.ignore_whitespace` (false), `diff.word_diff` (true), `diff.minimap` (true — the strip at the page's right edge), `diff.max_lines` (50000 — per
+`diff.ignore_whitespace` (false), `diff.word_diff` (true), `diff.minimap` (true — the strip at
+the page's right edge), `diff.max_lines` (50000 — per
 side; beyond: hunks only and no syntax colours).
 
 Theme keys (both bundled themes; a contract like every theme key): `diff_added_background`,

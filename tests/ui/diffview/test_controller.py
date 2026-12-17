@@ -372,6 +372,23 @@ def test_init_carries_the_minimap_setting(tmp_path: Path, runtime: AsyncRuntime)
     assert off.init()["minimap"] is False
 
 
+def test_minimap_setting_change_survives_a_page_reload(
+    tmp_path: Path, runtime: AsyncRuntime
+) -> None:
+    root, repo = make_repo(tmp_path)
+    write(root / "a.txt", TEXT.replace("line 3\n", "line three\n"))
+    h = Harness(runtime, sources.WorkingChanges(repo, "a.txt"))
+    h.ctl.refresh(keep=False)
+    assert h.init()["minimap"] is True
+    h.ctl.set_minimap(False)
+    assert h.ops("minimap")[-1]["value"] is False
+    h.ctl.page_ready()  # the page loaded again: the cached init is sent once more
+    assert h.ops("init")[-1]["minimap"] is False
+    h.ctl.set_minimap(True)
+    h.ctl.page_ready()
+    assert h.ops("init")[-1]["minimap"] is True
+
+
 def test_layout_ignore_whitespace_nav_and_unknown_ops(
     tmp_path: Path, runtime: AsyncRuntime
 ) -> None:

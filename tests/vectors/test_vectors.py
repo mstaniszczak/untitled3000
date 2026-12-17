@@ -461,6 +461,105 @@ def textpos_span(inp: dict[str, Any]) -> Any:
     return span.contains(_to_pos(inp["pos"]), inclusive_end=inp["inclusive_end"])
 
 
+# ------------------------------------------------------------------------------ language_packs
+
+
+def _tool(c: Any) -> dict[str, Any]:
+    return {"argv": {k: list(v) for k, v in c.argv.items()}, "project_dirs": list(c.project_dirs)}
+
+
+def language_packs_parse(inp: dict[str, Any]) -> Any:
+    from untitled3000.core.plugin_manifest import ManifestError, parse_manifest
+
+    base = {"name": "p", "version": "1.0.0", "min_editor_version": "0.10.0"}
+    try:
+        m = parse_manifest({**base, **inp["manifest"]})
+    except ManifestError as e:
+        return {"problems": e.problems}
+    pk = m.pack
+    return {
+        "languages": [
+            {
+                "id": s.id,
+                "name": s.name,
+                "extensions": list(s.extensions),
+                "filenames": list(s.filenames),
+                "patterns": list(s.patterns),
+                "shebangs": list(s.shebangs),
+                "first_line_prefixes": list(s.first_line_prefixes),
+                "line_comment": s.line_comment,
+                "block_comment": list(s.block_comment) if s.block_comment else None,
+                "brackets": [list(b) for b in s.brackets],
+                "word_chars": s.word_chars,
+                "extends": s.extends,
+                "lsp_ids": dict(s.lsp_ids),
+            }
+            for s in pk.languages
+        ],
+        "lexers": [
+            {
+                "language": x.language,
+                "lexer": x.lexer,
+                "keywords": list(x.keywords),
+                "styles": dict(x.styles),
+                "properties": dict(x.properties),
+            }
+            for x in pk.lexers
+        ],
+        "servers": [
+            {
+                "name": s.name,
+                "command": _tool(s.command),
+                "languages": list(s.languages),
+                "settings": dict(s.settings),
+                "initialization_options": s.initialization_options,
+                "env": dict(s.env),
+                "disabled_features": list(s.disabled_features),
+                "enabled": s.enabled,
+                "install_hint": s.install_hint,
+                "replaces": list(s.replaces),
+                "trusted_only": s.trusted_only,
+            }
+            for s in pk.servers
+        ],
+        "debuggers": [
+            {
+                "type": d.type,
+                "label": d.label,
+                "command": _tool(d.command),
+                "transport": d.transport,
+                "languages": list(d.languages),
+                "adapter_id": d.adapter_id,
+                "launch_templates": [dict(t) for t in d.launch_templates],
+                "inputs": [dict(i) for i in d.inputs],
+                "default_arguments": {k: dict(v) for k, v in d.default_arguments.items()},
+                "install_hint": d.install_hint,
+            }
+            for d in pk.debuggers
+        ],
+        "formatters": [
+            {
+                "name": f.name,
+                "title": f.title,
+                "languages": list(f.languages),
+                "command": _tool(f.command),
+                "mode": f.mode,
+                "exit_codes": list(f.exit_codes),
+                "cwd": f.cwd,
+                "env": dict(f.env),
+                "on_save": f.on_save,
+                "order": f.order,
+                "timeout_ms": f.timeout_ms,
+                "enabled": f.enabled,
+                "install_hint": f.install_hint,
+                "trusted_only": f.trusted_only,
+            }
+            for f in pk.formatters
+        ],
+        "warnings": list(m.warnings),
+    }
+
+
 # ------------------------------------------------------------------------------ plugin_manifest
 
 
@@ -1799,6 +1898,7 @@ ADAPTERS: dict[str, Adapter] = {
     "textpos/lsp": textpos_lsp,
     "textpos/span": textpos_span,
     "plugin_manifest/parse": plugin_manifest_parse,
+    "language_packs/parse": language_packs_parse,
     "plugin_manifest/activation": plugin_manifest_activation,
     "plugin_manifest/compatible": plugin_manifest_compatible,
     "plugin_manifest/menu": plugin_manifest_menu,

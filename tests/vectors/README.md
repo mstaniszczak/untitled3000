@@ -41,7 +41,7 @@ one aspect of it (e.g. `map`, `selection`).
 - Text is UTF-8; line ends inside strings are written as they are (`\n`, `\r\n`);
   invisible characters (BOM, U+2028, NBSP …) are written as `\u` escapes.
 - Error results are stable codes (`{"error": "crosses_hunks"}`), never messages. The one
-  exception is `plugin_manifest/parse` (and `plugin_manifest/environment`, `plugin_manifest/web`, `plugin_manifest/panes`), whose messages
+  exception is `plugin_manifest/parse` (and `plugin_manifest/environment`, `plugin_manifest/web`, `plugin_manifest/panes`, `language_packs/parse`), whose messages
   are what a plugin author reads, so they are the result.
 - `id`s are unique within a file; the pytest id is `<area>/<name>/<id>`.
 - Cases that need files (`ignore/rules`, `settings/resolve`) list them in `input`; the

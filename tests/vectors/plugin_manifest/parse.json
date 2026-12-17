@@ -334,10 +334,10 @@
       "expected": {
         "problems": [
           "\"name\": \"\" must be lower case letters, digits and _ (starting with a letter)",
-          "\"version\": \"\" is not a semantic version (x.y.z)",
-          "\"entry\": \"\" must look like \"module:function\""
+          "\"version\": \"\" is not a semantic version (x.y.z)"
         ]
-      }
+      },
+      "description": "\"entry\" is optional since API 1.8.0 (a data-only plugin)"
     },
     {
       "id": "every_problem_at_once",

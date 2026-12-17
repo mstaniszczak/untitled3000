@@ -286,8 +286,8 @@ class PluginHost:
             return False
         if rec.state == "active":
             return True
-        if rec.state != "inactive" or rec.manifest is None:
-            return False
+        if rec.state != "inactive" or rec.manifest is None or rec.manifest.data_only:
+            return False  # a data-only plugin (API 1.8.0) has no code to start
         from untitled3000.api import COMMAND_ATTR  # the API loads with the first plugin
         from untitled3000.ui.plugins.wx_runtime import PluginRuntime
 

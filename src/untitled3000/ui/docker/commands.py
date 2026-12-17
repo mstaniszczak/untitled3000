@@ -52,10 +52,9 @@ def _pick_service(
         if direct_when_single and len(names) == 1:
             then(st, names[0])
             return
-        from untitled3000.core.docker_pane import default_service
         from untitled3000.ui.palette import QuickItem
 
-        preferred = default_service(st.project, st.containers, st.config.service)
+        preferred = st.default_service()
         names.sort(key=lambda n: (n != preferred, n))
         rows = {r.name: r for r in st.rows}
         items = [QuickItem(n, rows[n].state, n) for n in names]
@@ -250,9 +249,9 @@ def run_tests(ctx: CommandContext) -> None:
     w = ctx.window
 
     def go(st: ProjectDockerState) -> None:
-        from untitled3000.core.docker_pane import default_service, parse_command
+        from untitled3000.core.docker_pane import parse_command
 
-        service = default_service(st.project, st.containers, st.config.service)
+        service = st.default_service()
         if service is None:
             w.set_status_message("Docker: the compose file has no services")
             return

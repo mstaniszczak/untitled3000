@@ -138,7 +138,7 @@ def clean_message(text: str) -> str:
 
 
 def excerpt(lines: Sequence[str]) -> list[str]:
-    return [cut(ln, MAX_EXCERPT_CHARS) for ln in lines[:MAX_EXCERPT_LINES]]
+    return [clean_text(ln, MAX_EXCERPT_CHARS) for ln in lines[:MAX_EXCERPT_LINES]]
 
 
 def make_thread(
@@ -192,7 +192,7 @@ def _prefix_matches(first: str, line: str) -> bool:
     """``line`` can be the line whose excerpt is ``first`` (excerpts are cut)."""
     if line == first:
         return True
-    return len(first) >= MAX_EXCERPT_CHARS and cut(line, MAX_EXCERPT_CHARS) == first
+    return clean_text(line, MAX_EXCERPT_CHARS) == first
 
 
 def place(thread: Thread, side_lines: Sequence[str] | None) -> Placement:
@@ -378,7 +378,7 @@ def _quoted(text: str) -> str:
 
 def thread_context(messages: Sequence[Message], limit: int = MAX_PROMPT_CONTEXT) -> str:
     """The thread so far for a prompt: newest first until ``limit`` characters, each message
-    cut at :data:`MAX_PROMPT_MESSAGE`, the first always kept, the omitted ones counted. The
+    cut at :data:`MAX_PROMPT_MESSAGE`, the first always kept, the omitted ones counted.
     Every message is quoted (``> `` on each line), so no text - the agent's, or one read from
     a thread file - can forge a label: only the editor's own lines start a message."""
     if not messages:
@@ -539,6 +539,13 @@ def _int(v: object, lo: int = 0, hi: int = 1 << 62) -> int | None:
     return v if lo <= v <= hi else None
 
 
+def _resolved_t(v: object, top: int) -> int | None:
+    """``resolved_t`` clamped to now (a time in the future must not keep the thread from
+    ageing out); None when absent or negative."""
+    t = _int(v, 0)
+    return None if t is None else min(t, top - 86400)
+
+
 def _opt_cp(v: object) -> str | None:
     return v if isinstance(v, str) and _CP.fullmatch(v) else None
 
@@ -618,7 +625,7 @@ def from_file(data: object, now: int | None = None) -> Thread | None:
         lines,
         messages,
         d.get("resolved") is True,
-        _int(d.get("resolved_t"), 0, top),
+        _resolved_t(d.get("resolved_t"), top),
         _int(d.get("created"), 0, top) or 0,
         _int(d.get("updated"), 0, top) or 0,
         _int(d.get("rev"), 1) or 1,

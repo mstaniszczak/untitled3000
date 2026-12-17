@@ -300,3 +300,32 @@ def test_hostile_times_do_not_break_the_clock_or_the_file_loader():
 def test_clean_message_cuts_and_cleans():
     got = T.clean_message("  a\x00b " + "z" * 6000)
     assert "\x00" not in got and len(got) == T.MAX_TEXT
+
+
+def test_the_prefilter_matches_a_cut_or_cleaned_first_line_after_a_reload():
+    long = "word " * 40 + "end"
+    src = ["a\tb  c", long, "tail"]
+    th = T.make_thread(
+        "t1",
+        "comment",
+        "a.py",
+        T.Scope(),
+        "new",
+        1,
+        src[:2],
+        T.Message("m1", "user", 1, "hi"),
+        now=1,
+    )
+    back = T.from_file(T.to_file(th), 10)
+    assert back is not None and back.lines == th.lines
+    moved = ["x", "y", *src]
+    assert T.place(back, moved).kind == "moved"
+
+
+def test_a_future_resolved_time_is_clamped_so_the_thread_can_age_out():
+    th = T.make_thread(
+        "t1", "comment", "a.py", T.Scope(), "new", 1, ["x"], T.Message("m1", "user", 1, "hi"), now=1
+    )
+    th.resolved, th.resolved_t = True, 1 << 50
+    back = T.from_file(T.to_file(th), 1000)
+    assert back is not None and back.resolved_t == 1000

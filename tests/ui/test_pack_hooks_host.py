@@ -125,3 +125,11 @@ def test_deactivation_takes_the_hooks_back(host: Any) -> None:
     host.hooks.activated(rec)
     host.hooks.deactivated(rec)
     assert not HOOKS.is_ready("hook_pack")
+
+
+def test_activation_retries_the_packs_servers(host: Any) -> None:
+    retried: list[list[str]] = []
+    manager = SimpleNamespace(retry_servers=retried.append)
+    host.app.lsp = SimpleNamespace(projects={"p": SimpleNamespace(manager=manager)})
+    host.hooks.activated(host.records["hook_pack"])
+    assert retried == [["hook_ls"]]

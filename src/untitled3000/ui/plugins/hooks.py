@@ -83,6 +83,17 @@ class PluginHooks:
                 continue
             found[ref] = fn
         HOOKS.publish(rec.name, found)
+        self._retry_servers(rec)
+
+    def _retry_servers(self, rec: PluginRecord) -> None:
+        """Servers of ``rec`` that failed while its hooks were missing start again."""
+        assert rec.manifest is not None
+        names = [s.name for s in rec.manifest.pack.servers if s.hooks]
+        hub = getattr(self.host.app, "lsp", None)
+        if not names or hub is None:
+            return
+        for proj in list(getattr(hub, "projects", {}).values()):
+            proj.manager.retry_servers(names)
 
     def activation_failed(self, rec: PluginRecord) -> None:
         if self.has_hooks(rec):

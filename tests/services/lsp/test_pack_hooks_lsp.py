@@ -346,3 +346,15 @@ def test_ctx_lsp_is_gui_thread_only() -> None:
         for call in (lambda: lsp.servers(None), lambda: lsp.request(None, "x/y")):  # type: ignore[arg-type]
             with pytest.raises(RuntimeError, match="GUI thread only"):
                 ex.submit(call).result(5)
+
+
+def test_a_server_retried_when_its_packs_hooks_come_back(hook_pack: None, tmp_path: Path) -> None:
+    HOOKS.fail("hook_pack", "its activation failed")
+    rec, handle = _run(tmp_path, _spec())
+    try:
+        rec.wait(ServerStateEvent, lambda e: e.state == "missing", 20)
+        HOOKS.publish("hook_pack", {"hooks:server_start": _hooks_module().server_start})
+        handle[0].retry_servers(["hook_ls"])
+        rec.wait(ServerStateEvent, lambda e: e.state == "running", 20)
+    finally:
+        _stop(handle)

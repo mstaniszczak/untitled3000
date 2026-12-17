@@ -910,6 +910,20 @@ class LspManager:
             if srv.state == "missing":
                 srv.gave_up = False
 
+    def retry_servers(self, names: Collection[str]) -> None:
+        """A language pack's hooks are there again (its activation succeeded): its servers
+        that could not start (``missing``) start again for the open files (API 1.8.0)."""
+        wanted = set(names)
+        self._post(lambda: self._retry_servers(wanted))
+
+    def _retry_servers(self, names: set[str]) -> None:
+        for srv in self._servers.values():
+            if srv.name not in names or srv.state != "missing":
+                continue
+            srv.gave_up = False
+            if any(srv.spec.handles(d.language_id, d.uri) for d in self._docs.values()):
+                self._ensure_started(srv)
+
     def _set_trusted(self, trusted: bool) -> None:
         if trusted == self._trusted:
             return

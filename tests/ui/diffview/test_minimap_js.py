@@ -166,3 +166,97 @@ def test_the_strip_is_only_there_when_the_page_scrolls() -> None:
         False,
         False,
     ]
+
+
+INFO = {
+    "diag-error": {"lane": "sign", "rank": 3},
+    "diag-warning": {"lane": "sign", "rank": 2},
+    "diag-info": {"lane": "sign", "rank": 1},
+    "uncovered": {"lane": "bar", "rank": 2},
+    "uncovered-stale": {"lane": "bar", "rank": 1},
+}
+ROW_MARKS = """
+const rows = data.rows.map(([k, o, n]) => [k, o, n]);
+return MM.rowMarks({rows, hunks: data.hunks, ann: data.ann, old: 1, new: 2, info: data.info});
+"""
+
+
+def mk(side: str, first: int, last: int, kind: str) -> dict[str, Any]:
+    return {"side": side, "first": first, "last": last, "kind": kind}
+
+
+def test_row_marks_take_the_highest_rank_per_lane_and_side() -> None:
+    # rows: context 1/1, removed 2/-, added -/2, added -/3, context 3/4
+    rows = [[" ", 1, 1], ["-", 2, None], ["+", None, 2], ["+", None, 3], [" ", 3, 4]]
+    ann = {
+        "0": {
+            "marks": [
+                mk("new", 2, 3, "uncovered"),
+                mk("new", 3, 3, "uncovered-stale"),
+                mk("new", 3, 4, "diag-warning"),
+                mk("new", 3, 3, "diag-error"),
+                mk("old", 2, 2, "diag-info"),
+            ]
+        }
+    }
+    got = run(
+        ROW_MARKS, {"rows": rows, "hunks": [{"first": 0, "last": 4}], "ann": ann, "info": INFO}
+    )
+    assert got == {
+        "1": {"bar": "", "sign": "diag-info"},
+        "2": {"bar": "uncovered", "sign": ""},
+        "3": {"bar": "uncovered", "sign": "diag-error"},
+        "4": {"bar": "", "sign": "diag-warning"},
+    }
+
+
+def test_row_marks_ignore_unknown_kinds_and_other_hunks() -> None:
+    rows = [[" ", 1, 1], [" ", 2, 2]]
+    ann = {
+        "0": {"marks": [mk("new", 1, 9, "nope")]},
+        "5": {"marks": [mk("new", 1, 9, "uncovered")]},
+    }
+    got = run(
+        ROW_MARKS, {"rows": rows, "hunks": [{"first": 0, "last": 1}], "ann": ann, "info": INFO}
+    )
+    assert got == {}
+
+
+def test_merge_mark_keeps_the_higher_rank_per_lane() -> None:
+    got = run(
+        """
+        const a = {bar: 'uncovered-stale', sign: ''};
+        const b = {bar: 'uncovered', sign: 'diag-info'};
+        return [MM.mergeMark(data, a, b), MM.mergeMark(data, null, b), MM.mergeMark(data, a, null)];
+        """,
+        INFO,
+    )
+    assert got == [
+        {"bar": "uncovered", "sign": "diag-info"},
+        {"bar": "uncovered", "sign": "diag-info"},
+        {"bar": "uncovered-stale", "sign": ""},
+    ]
+
+
+def test_row_marks_of_a_huge_diff_with_many_wide_marks_are_quick() -> None:
+    got = run(
+        """
+        const n = 50000;
+        const rows = [];
+        for (let i = 0; i < n; i++) rows.push([' ', i + 1, i + 1]);
+        const kinds = ['diag-error', 'diag-warning', 'uncovered', 'uncovered-stale'];
+        const marks = [];
+        for (let i = 0; i < 2000; i++) {
+          const first = (i * 25) % n + 1;
+          marks.push({side: i % 2 ? 'old' : 'new', first, last: i % 3 ? first + 40000 : 10 ** 6,
+                      kind: kinds[i % 4]});
+        }
+        const t0 = Date.now();
+        const out = MM.rowMarks({rows, hunks: [{first: 0, last: n - 1}], ann: {0: {marks}},
+                                 old: 1, new: 2, info: data});
+        return {rows: Object.keys(out).length, ms: Date.now() - t0};
+        """,
+        INFO,
+    )
+    assert got["rows"] > 40000
+    assert got["ms"] < 1500

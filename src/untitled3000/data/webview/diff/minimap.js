@@ -17,7 +17,8 @@
   var REMOVED = 1; // line kind bits: a removed row on the old side ...
   var ADDED = 2; // ... an added row on the new side
   var MIN_H = 1; // the least height of a drawn run (CSS px)
-  var DEBOUNCE = 120; // ms between a change and the redraw
+  var DEBOUNCE = 150; // ms of quiet before a redraw ...
+  var MAX_WAIT = 700; // ... but never later than this after the first change
 
   /**
    * What to draw. `o`: n (lines), chunk (lines per chunk), count (chunks), top(ci) / size(ci)
@@ -76,6 +77,81 @@
     return { runs: runs, marks: marks };
   }
 
+
+  /**
+   * The strip's mark of each row: `{bar, sign}` kinds (the highest rank of each lane) — what
+   * the strip draws, no tooltips. One sweep per hunk and side: the rows' numbers rise inside a
+   * hunk, so marks are activated by their first line and retired by their last, with a count
+   * per kind (no scan of all marks per row; a diagnostic over 1..1e6 costs one step per
+   * row). `a`: `{rows, hunks, ann (hunk -> {marks}), old, new (the columns of the line
+   * numbers), info (kind -> {lane, rank})}`. Returns `{row: {bar, sign}}` (rows without marks
+   * are absent).
+   */
+  function rowMarks(a) {
+    var out = {};
+    Object.keys(a.ann).forEach(function (i) {
+      var an = a.ann[i];
+      var h = a.hunks[i];
+      if (!an || !h || !an.marks || !an.marks.length) return;
+      ["old", "new"].forEach(function (side) {
+        var col = side === "old" ? a.old : a.new;
+        var list = an.marks.filter(function (m) {
+          return m.side === side && a.info[m.kind];
+        });
+        if (!list.length) return;
+        var byFirst = list.slice().sort(function (x, y) {
+          return x.first - y.first;
+        });
+        var byLast = list.slice().sort(function (x, y) {
+          return x.last - y.last;
+        });
+        var counts = {};
+        var kinds = {};
+        var up = 0;
+        var down = 0;
+        var live = 0;
+        for (var r = h.first; r <= h.last && r < a.rows.length; r++) {
+          var n = a.rows[r][col];
+          if (n == null) continue;
+          while (up < byFirst.length && byFirst[up].first <= n) {
+            var k = byFirst[up++].kind;
+            counts[k] = (counts[k] || 0) + 1;
+            kinds[k] = 1;
+            live++;
+          }
+          while (down < byLast.length && byLast[down].last < n) {
+            counts[byLast[down++].kind]--;
+            live--;
+          }
+          if (live <= 0) continue;
+          var best = { bar: "", sign: "" };
+          var rank = { bar: 0, sign: 0 };
+          for (var kind in kinds) {
+            var inf = a.info[kind];
+            if (counts[kind] > 0 && inf.rank > rank[inf.lane]) {
+              rank[inf.lane] = inf.rank;
+              best[inf.lane] = kind;
+            }
+          }
+          out[r] = mergeMark(a.info, out[r], best);
+        }
+      });
+    });
+    return out;
+  }
+
+  /** Two marks of one line (the two sides of a split pair, old and new numbers): the higher rank of each lane. */
+  function mergeMark(info, x, y) {
+    if (!x) return y;
+    if (!y) return x;
+    function pick(a, b) {
+      if (!a) return b;
+      if (!b) return a;
+      return info[b].rank > info[a].rank ? b : a;
+    }
+    return { bar: pick(x.bar, y.bar), sign: pick(x.sign, y.sign) };
+  }
+
   /** The box of the visible part in strip px (at least 6 px tall, inside the strip). */
   function boxOf(scrollTop, clientHeight, scrollHeight, height) {
     if (!(scrollHeight > 0)) return { y: 0, h: height };
@@ -101,12 +177,13 @@
    * `env`: scroller, strip (the container, `hidden` toggled), canvas, box (elements); the
    * `plan` getters (n, chunk, count, top, size, offset, kind, hidden, mark, see `plan`; chunk is a
    * value, the rest functions), prepare() (before a draw); split() (bool: removed on the left half, added on the right);
-   * colors() ({added, removed, error, warning, info, uncovered, stale, back}); onShown()
+   * focus() (give the page the keyboard focus), colors() ({added, removed, error, warning, info, uncovered, stale, back}); onShown()
    * (the strip appeared / went: the page's width changed). Returns {enable, dirty, refit}.
    */
   function create(env) {
     var on = false;
     var timer = 0;
+    var since = 0;
     var frame = 0;
     var drag = false;
     var shown = false;
@@ -124,6 +201,7 @@
     function setShown(v) {
       if (v === shown) return;
       shown = v;
+      if (!v) drag = false;
       env.strip.hidden = !v;
       if (env.onShown) env.onShown(v);
     }
@@ -208,7 +286,10 @@
         paint();
         return;
       }
-      if (!timer) timer = setTimeout(paint, DEBOUNCE);
+      var t = Date.now();
+      if (!timer) since = t;
+      clearTimeout(timer);
+      timer = setTimeout(paint, Math.max(0, Math.min(DEBOUNCE, since + MAX_WAIT - t)));
     }
 
     function enable(v) {
@@ -231,7 +312,8 @@
 
     env.strip.addEventListener("pointerdown", function (e) {
       if (e.button !== 0 || !shown) return;
-      e.preventDefault(); // no focus change, no text selection
+      e.preventDefault(); // no text selection
+      if (env.focus) env.focus(); // the page keeps the keyboard, like a click on the code
       drag = true;
       if (env.strip.setPointerCapture) {
         try {
@@ -242,8 +324,16 @@
       }
       jump(e);
     });
+    env.strip.addEventListener("mousedown", function (e) {
+      e.preventDefault(); // no focus change, no text selection (engines that send mouse events too)
+    });
     env.strip.addEventListener("pointermove", function (e) {
-      if (drag) jump(e);
+      if (!drag) return;
+      if (e.buttons === 0) drag = false; // the button was released where we saw no event
+      else jump(e);
+    });
+    env.strip.addEventListener("lostpointercapture", function () {
+      drag = false;
     });
     function end(e) {
       if (!drag) return;
@@ -283,6 +373,8 @@
     REMOVED: REMOVED,
     ADDED: ADDED,
     plan: plan,
+    rowMarks: rowMarks,
+    mergeMark: mergeMark,
     boxOf: boxOf,
     scrollFor: scrollFor,
     needed: needed,

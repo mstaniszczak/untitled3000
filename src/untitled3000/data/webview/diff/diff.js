@@ -431,6 +431,7 @@
    *  (hunk bar, notes) re-rendered. The marks on its lines are no block: see marksIn. */
   function setAnnotations(list) {
     S.ann = R.normalize(list, S.hunks.length);
+    mmRows = null;
     S.marked = false;
     var json = {};
     Object.keys(S.ann).forEach(function (i) {
@@ -1764,7 +1765,9 @@
       if (bar.scrollLeft !== S.sx[i]) bar.scrollLeft = S.sx[i];
       any = true;
     }
+    var was = hbarBox.classList.contains("on");
     hbarBox.classList.toggle("on", any);
+    if (was !== any && MM) MM.dirty(); // the scroll area got taller / shorter
   }
 
   function setSx(i, x) {
@@ -3040,7 +3043,7 @@
   // -- minimap (minimap.js) ------------------------------------------------------------------------
   // the strip at the right edge: the whole diff scaled to the page, the line marks on top; the
   // page's logic is in minimap.js, this only tells it about the shown lines
-  var mmRows = {}; // row -> the review assist's marks on it (made per draw)
+  var mmRows = null; // row -> {bar, sign} of the strip's marks; null: made at the next draw
 
   function mmKind(l) {
     var p = S.L.pair(l);
@@ -3050,56 +3053,37 @@
     return k;
   }
 
-  /** The marks of each row of an annotated hunk: sorted by their first line, cut off early. */
+  /** The marks per row, once per set of annotations (they are the same in both layouts). */
   function mmPrepare() {
-    mmRows = {};
-    if (!S.marked) return;
-    Object.keys(S.ann).forEach(function (i) {
-      var a = S.ann[i];
-      var h = S.hunks[i];
-      if (!a || !h || !a.marks.length) return;
-      var by = { old: [], new: [] };
-      a.marks.forEach(function (m) {
-        by[m.side].push(m);
-      });
-      by.old.sort(byFirst);
-      by.new.sort(byFirst);
-      for (var r = h.first; r <= h.last && r < S.rows.length; r++) {
-        var found = [];
-        mmFind(found, by.old, S.rows[r][OLD]);
-        mmFind(found, by.new, S.rows[r][NEW]);
-        if (found.length) mmRows[r] = found;
-      }
-    });
-  }
-
-  function byFirst(a, b) {
-    return a.first - b.first;
-  }
-
-  function mmFind(out, list, n) {
-    if (n == null) return;
-    for (var k = 0; k < list.length && list[k].first <= n; k++) if (list[k].last >= n) out.push(list[k]);
+    if (mmRows) return;
+    mmRows = S.marked ? MMAP.rowMarks({ rows: S.rows, hunks: S.hunks, ann: S.ann, old: OLD, new: NEW, info: R.MARKS }) : {};
   }
 
   function mmMark(l) {
     var p = S.L.pair(l);
-    var marks = [];
-    if (p[0] >= 0 && mmRows[p[0]]) marks = marks.concat(mmRows[p[0]]);
-    if (p[1] >= 0 && p[1] !== p[0] && mmRows[p[1]]) marks = marks.concat(mmRows[p[1]]);
-    var look = R.markLook(marks);
-    return look ? { bar: look.bar, sign: look.sign } : null;
+    var m = MMAP.mergeMark(R.MARKS, p[0] >= 0 ? mmRows[p[0]] : null, p[1] >= 0 && p[1] !== p[0] ? mmRows[p[1]] : null);
+    return m || null;
   }
 
+  /** A computed custom property the canvas accepts (`color-mix()` on an engine without it
+   *  would be silently ignored by `fillStyle`): else the literal fallback. */
   function mmColors() {
     var cs = getComputedStyle(root);
+    var ctx = $("mm-cv").getContext("2d");
     function v(name, fb) {
-      return cs.getPropertyValue(name).trim() || fb;
+      var val = cs.getPropertyValue(name).trim();
+      if (!val) return fb;
+      ctx.fillStyle = "#010203";
+      ctx.fillStyle = val;
+      var a = ctx.fillStyle;
+      ctx.fillStyle = "#040506";
+      ctx.fillStyle = val;
+      return a === "#010203" && ctx.fillStyle === "#040506" ? fb : val; // refused both times
     }
     var sign = { error: v("--dv-error", "#f14c4c"), warning: v("--dv-warning", "#cca700"), info: v("--dv-accent", "#4fa6ff") };
     return {
-      added: v("--dv-added-word", "rgba(46,160,67,0.4)"),
-      removed: v("--dv-removed-word", "rgba(248,81,73,0.4)"),
+      added: v("--dv-added-word", "rgba(46, 160, 67, 0.4)"),
+      removed: v("--dv-removed-word", "rgba(248, 81, 73, 0.4)"),
       "diag-error": sign.error,
       "diag-warning": sign.warning,
       "diag-info": sign.info,
@@ -3141,6 +3125,9 @@
     },
     prepare: mmPrepare,
     colors: mmColors,
+    focus: function () {
+      focusQuietly(scroller);
+    },
     onShown: function (shown) {
       root.classList.toggle("mm-on", shown);
       if (S.loaded) {

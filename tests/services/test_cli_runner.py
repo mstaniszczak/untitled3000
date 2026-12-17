@@ -147,3 +147,57 @@ def test_wsl_failure_reason() -> None:
     assert cli.wsl_failure(failed) == "no such distribution"
     assert cli.wsl_failure(cli.CliResult(WSL_SERVICE_ERROR, b"", b"", 0.1)) is not None
     assert cli.wsl_failure(cli.CliResult(1, b"", b"error", 0.1)) is None
+
+
+def test_redaction_is_fast_on_huge_input() -> None:
+    import time
+
+    big = "a" * 200_000
+    t0 = time.perf_counter()
+    cli.redact_argv(["x", big, "https://" + big])
+    log = CommandLog(2)
+    rec = log.start(["x"], ".", write=False)
+    CliRunner(log)._finish(rec, "failed", t0, stderr=big)  # pyright: ignore[reportPrivateUsage]
+    assert time.perf_counter() - t0 < 0.1
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "show token-fix:README",
+        "commit -m token: fixed it",  # a word, not a key
+        "ssh://git@github.com/o/r.git",
+        "ls-tree -r -t -z HEAD",
+        "gh pr create -t title",
+        "mypassword is long",
+        "x-token:abc",
+    ],
+)
+def test_redaction_leaves_ordinary_text(text: str) -> None:
+    if text.startswith("commit -m token: fixed"):
+        # "token:" followed by a space IS the key form: accepted trade-off, value is hidden
+        assert cli.redact(text) == "commit -m token: *** it"
+    else:
+        assert cli.redact(text) == text
+    assert cli.redact_argv(["ls-tree", "-r", "-t", "-z"]) == ("ls-tree", "-r", "-t", "-z")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "--token=abc123",
+        "--password=abc123",
+        "GH_TOKEN=abc123",
+        "DB_PASSWORD=abc123",
+        "password=abc123",
+        "GITLAB_TOKEN: abc123",
+    ],
+)
+def test_redaction_of_secret_keys(text: str) -> None:
+    out = cli.redact(text)
+    assert "abc123" not in out and out.startswith(text.split("abc123")[0])
+
+
+def test_redact_argv_tolerates_non_str_and_cuts_long() -> None:
+    out = cli.redact_argv(["a", 5, "z" * 10_000])  # type: ignore[list-item]
+    assert out[1] == "5" and len(out[2]) <= cli.MAX_ARG + 1 and out[2].endswith("…")

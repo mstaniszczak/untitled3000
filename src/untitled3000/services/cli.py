@@ -40,36 +40,51 @@ if TYPE_CHECKING:  # the log is only handed in: importing it here would loop thr
 
 REDACTED = "***"
 
-_URL_CREDENTIALS_RE = re.compile(r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*://)[^/\s@]*@")
+# Every pattern is anchored at a word boundary and bounded, and the text is cut before it
+# is searched (MAX_ARG / MAX_STDERR): a long run of word characters must stay linear.
+_URL_CREDENTIALS_RE = re.compile(
+    r"(?<![A-Za-z0-9+.-])(?P<scheme>[A-Za-z][A-Za-z0-9+.-]{0,31}://)[^/\s@:]{0,256}:[^/\s@]{0,256}@"
+)
 _SECRET_FLAG_RE = re.compile(
-    r"(?P<key>(?:--?)?(?:[A-Za-z0-9_.-]*(?:token|password|passwd|secret)[A-Za-z0-9_.-]*)[=:]\s*)"
-    r"(?P<value>\S+)",
+    r"(?<![A-Za-z0-9_.-])(?P<key>(?:--)?(?:[A-Za-z0-9]{1,24}_){0,3}"
+    r"(?:token|password|passwd|secret)[=:][ \t]{0,8})(?P<value>\S+)",
     re.IGNORECASE,
 )
 _AUTH_HEADER_RE = re.compile(
-    r"(?P<key>authorization:\s*(?:bearer|basic|token)?\s*)(?P<value>\S+)", re.IGNORECASE
+    r"(?P<key>authorization:[ \t]{0,8}(?:(?:bearer|basic|token)[ \t]{1,8})?)(?P<value>\S+)",
+    re.IGNORECASE,
 )
 _TOKEN_RE = re.compile(
     r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,})"
 )
-_SECRET_OPTIONS = frozenset({"--token", "-t", "--password", "--with-token"})
+_SECRET_OPTIONS = frozenset({"--token", "--password", "--with-token"})
+MAX_ARG = 4096  # characters of one logged argument (the rest is cut, marked "…")
+MAX_STDERR = 4000  # characters of stderr looked at (the log keeps fewer)
 
 
 def redact(text: str) -> str:
-    """``text`` with credentials replaced by ``***`` (for logs, never for running)."""
+    """``text`` with credentials replaced by ``***`` (for logs, never for running). Callers
+    cut long texts first (:func:`redact_argv`, the stderr tail)."""
     text = _URL_CREDENTIALS_RE.sub(lambda m: m.group("scheme") + REDACTED + "@", text)
     text = _AUTH_HEADER_RE.sub(lambda m: m.group("key") + REDACTED, text)
     text = _SECRET_FLAG_RE.sub(lambda m: m.group("key") + REDACTED, text)
     return _TOKEN_RE.sub(REDACTED, text)
 
 
+def _redact_arg(arg: object) -> str:
+    text = str(arg)
+    if len(text) > MAX_ARG:
+        text = text[:MAX_ARG] + "…"
+    return redact(text)
+
+
 def redact_argv(argv: Sequence[str]) -> tuple[str, ...]:
-    """:func:`redact` on every argument; the argument after ``--token`` / ``--password`` …
-    is replaced as a whole."""
+    """:func:`redact` on every argument (each cut at :data:`MAX_ARG` characters); the
+    argument after ``--token`` / ``--password`` … is replaced as a whole."""
     out: list[str] = []
     hide = False
     for a in argv:
-        out.append(REDACTED if hide else redact(a))
+        out.append(REDACTED if hide else _redact_arg(a))
         hide = a in _SECRET_OPTIONS
     return tuple(out)
 
@@ -201,7 +216,7 @@ class CliRunner:
                 state,
                 duration=time.perf_counter() - t0,
                 returncode=returncode,
-                stderr=redact(stderr),
+                stderr=redact(stderr[-MAX_STDERR:]),
             )
 
     async def run(

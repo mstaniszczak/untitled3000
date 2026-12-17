@@ -37,3 +37,11 @@ environment and the `wsl.exe` wrapping themselves and hand a ready `Launch` to
 
 Not on the runner: `DockerCli.stream` / `stream_bytes` (long-running line / byte streams,
 killed when the `async for` ends) — they use `process.running` directly.
+
+## Redaction trade-offs (log only)
+
+Redaction is a best-effort filter for what the log shows, not a security boundary: an
+unusual secret format passes, and a value after `token:` / `password=` is hidden even when
+it is only a word. Each logged argument is cut at 4096 characters and only the last 4000
+characters of stderr are searched, so the patterns stay linear on huge input. `-t` is not
+treated as a token option (it is `--title` / `--tags`).

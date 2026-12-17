@@ -56,7 +56,9 @@ class AskProvider:
     async def on_action(
         self, action: str, hunk: HunkFacts, key: str | None, facts: DiffFacts
     ) -> str | None:
-        if action == RESOLVE_ID and self.enabled() and facts.worktree is not None:
+        if action == RESOLVE_ID and self.enabled():
+            if facts.worktree is None:
+                raise ValueError("This diff has no project folder to keep questions in")
             rel, found = self.store.for_file(facts.worktree)
             done = answered_at(found, facts, rel, hunk.index)
             if not done:

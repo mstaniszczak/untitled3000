@@ -345,8 +345,9 @@ bar says so and nothing else happens.
   can answer any more - asked more than 12 hours ago, its terminal closed, or the editor
   restarted - is dropped, and "Asked" shows only while the agent can still answer. An answer
   for an unknown or old question, or from another terminal, is refused and the agent is told to
-  answer in the terminal. Answers are untrusted text, shown as plain text and never posted to a
-  pull request.
+  answer in the terminal. Each editor window keeps its own record of what you took back, so
+  another window of the same project can drop a question that is still waiting. Answers are untrusted text, shown as plain text
+  and never posted to a pull request.
 - It uses the same local MCP server as the review guide, so `review.agent_guide` (and
   `review.enabled`) must be on.
 

@@ -149,6 +149,18 @@ def test_the_resolve_action_resolves_the_answered_question(rig: Rig) -> None:
         asyncio.run(provider.on_action("resolve", f.hunks[1], None, f))
 
 
+def test_the_resolve_action_without_a_worktree_says_so(rig: Rig) -> None:
+    import asyncio
+    from dataclasses import replace
+
+    rig.start()
+    f = rig.h.channel.facts()
+    assert f is not None
+    provider = AskProvider(rig.store)
+    with pytest.raises(ValueError, match="no project folder"):
+        asyncio.run(provider.on_action("resolve", f.hunks[1], None, replace(f, worktree=None)))
+
+
 # -- the command's helper ----------------------------------------------------------------------
 class FakeActions:
     def __init__(self) -> None:

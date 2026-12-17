@@ -185,3 +185,40 @@ def test_stopping_early_with_unread_output_does_not_hang() -> None:
 
     asyncio.run(once(cancel=False))
     asyncio.run(once(cancel=True))
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="batch files are a Windows thing")
+@pytest.mark.parametrize(
+    "arg",
+    [
+        "a&echo.>marker&.php",  # injected a command before the fix
+        "a&echo injected>marker&.php",
+        "a|b.php",
+        "50%PATH%.toy",
+        'say "hi".toy',
+        "-x.php",
+        "x^y (1).toy",
+        "trailing\\",
+    ],
+)
+def test_a_batch_file_gets_every_argument_unchanged(tmp_path: Path, arg: str) -> None:
+    """npm / Composer shims are .cmd files run by cmd.exe: a file name with cmd's special
+    characters is one argument and never a second command."""
+    dump = tmp_path / "dump.py"
+    dump.write_text(
+        "import sys, pathlib\npathlib.Path(sys.argv[1]).write_text("
+        "repr(sys.argv[2:]), encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    shim = tmp_path / "tool.cmd"
+    shim.write_text(f'@"{sys.executable}" "{dump}" %*\r\n', encoding="utf-8")
+    out = tmp_path / "out.txt"
+    res = asyncio.run(process.run([str(shim), str(out), arg, "--two"], cwd=tmp_path, timeout=30))
+    assert res.returncode == 0, res.stderr
+    assert out.read_text(encoding="utf-8") == repr([arg, "--two"])
+    assert not (tmp_path / "marker").exists()
+
+
+def test_batch_detection() -> None:
+    assert process.is_batch(r"C:\p\node_modules\.bin\prettier.CMD")
+    assert process.is_batch("x.bat") and not process.is_batch("x.exe")

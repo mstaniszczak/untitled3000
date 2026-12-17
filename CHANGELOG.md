@@ -141,6 +141,10 @@ minor versions may still change settings, commands and the plugin API.
   - `core/cpp.py` (compile_commands discovery, header / source pairs, project detection) and
     `core/toolchain.py` (LLVM folders, program lookup, the Python DLL of lldb) moved into the
     pack.
+  - With them went the LLVM-folder lookup of `clang-format` for external formatters (new in
+    0.10): the pack contributes a `clang-format` formatter for `cpp`, which is found on
+    `PATH` or through `format.formatters.clang-format.command` (formatters take no search
+    folders).
   - The **`cpp` syntax** (C++, extensions `c cc cpp cxx h hh hpp hxx ino`, `.c` announced
     as `c` to servers) and its lexer are the pack's: without it these files open as plain
     text (the pack offer above the file names the pack). The syntax id stays `cpp`, so `"syntax": {"cpp": …}`

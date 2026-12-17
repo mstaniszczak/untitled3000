@@ -13,7 +13,12 @@ With it they get everything 0.9 had built in:
 - **C++: Switch Header / Source**: **Alt+O** (*Code* menu);
 - **debugging** with **lldb-dap** (or gdb 14 and newer) through the usual debugger UI
   ([Debugging](debugging.md)), with the *C++: Launch program* / *Attach to process*
-  configurations in a C / C++ project.
+  configurations in a C / C++ project;
+- a **clang-format** formatter for **Format: Format File** (new in 0.10, not on save unless
+  you turn that on). Unlike clangd it is not looked up in LLVM's install folders:
+  `clang-format` must be on `PATH`, or set `format.formatters.clang-format.command` to its
+  full path. It runs for files of trusted folders only; clangd's formatting (**LSP: Format
+  Document**) works in any folder.
 
 ## Installing it
 

@@ -4,7 +4,7 @@
     {
       "name": "cpp",
       "display_name": "C / C++",
-      "description": "C and C++: highlighting, clangd, debugging and clang-format.",
+      "description": "C and C++: highlighting, clangd, Switch Header / Source, debugging with lldb-dap or gdb, and a clang-format formatter.",
       "url": "https://github.com/mstaniszczak/untitled3000-plugins#cpp",
       "languages": ["cpp"],
       "extensions": ["c", "cc", "cpp", "cxx", "h", "hh", "hpp", "hxx", "ino"],

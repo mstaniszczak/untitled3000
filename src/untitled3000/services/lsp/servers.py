@@ -251,6 +251,54 @@ def resolve_command(
     return None
 
 
+#: variables whose value is a list of folders / files a program loads code from
+PATH_LIKE_ENV = frozenset(
+    {
+        "PATH", "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "PYTHONUSERBASE", "NODE_PATH",
+        "LD_LIBRARY_PATH", "LD_PRELOAD", "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH",
+        "DYLD_INSERT_LIBRARIES", "GEM_PATH", "GEM_HOME", "PERL5LIB", "RUBYLIB", "CLASSPATH",
+        "LUA_PATH", "LUA_CPATH",
+    }
+)  # fmt: skip
+
+
+def confine_hook_launch(
+    command: Sequence[str],
+    env: Mapping[str, str | None],
+    root: Path | None,
+    *,
+    trusted: bool,
+) -> tuple[str | None, dict[str, str | None], tuple[str, ...]]:
+    """What a language pack's start hook returned, held to an untrusted folder's rules
+    (API 1.8.0): ``(refusal, env, notes)``. In an untrusted folder an absolute program
+    inside the project is refused, and entries of path-like variables (:data:`PATH_LIKE_ENV`)
+    inside the project or relative (they would resolve in the project) are dropped, each
+    with a note. A trusted folder or no project: everything as it came."""
+    env = dict(env)
+    if trusted or root is None:
+        return None, env, ()
+    if command:
+        exe = os.path.expandvars(os.path.expanduser(command[0]))
+        if os.path.isabs(exe) and _inside(Path(exe), root):
+            return f"{command[0]} is inside the untrusted folder {root}: not started", env, ()
+    notes: list[str] = []
+    for name, value in list(env.items()):
+        if value is None or name.upper() not in PATH_LIKE_ENV:
+            continue
+        kept: list[str] = []
+        for entry in value.split(os.pathsep):
+            p = os.path.expandvars(os.path.expanduser(entry))
+            if entry and (not os.path.isabs(p) or _inside(Path(p), root)):
+                notes.append(f"{name}: {entry} dropped (inside the untrusted folder)")
+            else:
+                kept.append(entry)
+        if kept:
+            env[name] = os.pathsep.join(kept)
+        else:
+            del env[name]  # nothing left: the editor's own value
+    return None, env, tuple(notes)
+
+
 def _inside(path: Path, root: Path) -> bool:
     try:
         return path.resolve().is_relative_to(root.resolve())

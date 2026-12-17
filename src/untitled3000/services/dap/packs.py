@@ -14,6 +14,7 @@ Debugging*. No interpretation of adapter options. The adapter runs in the projec
 from __future__ import annotations
 
 import copy
+import dataclasses
 import os
 import socket
 from collections.abc import Sequence
@@ -37,7 +38,7 @@ from untitled3000.services.dap.adapters import (
 )
 from untitled3000.services.dap.config import DebugSettings
 from untitled3000.services.lsp.client import merged_env
-from untitled3000.services.lsp.servers import find_program, resolve_command
+from untitled3000.services.lsp.servers import confine_hook_launch, find_program, resolve_command
 
 
 def free_port(host: str = "127.0.0.1") -> int:
@@ -73,6 +74,12 @@ class PackAdapter:
         plan = self._hook(config, settings, project, root, tuple(argv), port, args)
         notes: list[str] = []
         if plan is not None:
+            refusal, env_changes, confined = confine_hook_launch(
+                plan.command, plan.env, project.root, trusted=project.trusted
+            )
+            if refusal is not None:
+                raise LaunchError(f"{spec.label}: {refusal}", config=config.name)
+            plan = dataclasses.replace(plan, env=env_changes, notes=(*plan.notes, *confined))
             argv, args = plan.command, plan.arguments
             args.update(name=config.name, type=config.type, request=config.request)
             notes += plan.notes

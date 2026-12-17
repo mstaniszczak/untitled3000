@@ -685,8 +685,12 @@ function is reported then, in the Plugins log; such a hook fails when called).
   program of the project or anything the project configures, and must not import or
   execute project files (reading them is fine). The editor enforces the program lookup
   rules whatever the hook returns: a relative command and `project_dirs` / `.venv` /
-  `node_modules/.bin` are not used, and `search_dirs` inside the project are skipped, in an
-  untrusted folder.
+  `node_modules/.bin` are not used, `search_dirs` inside the project are skipped, an
+  absolute program inside the project is refused (the server does not start: *"… is inside
+  the untrusted folder"*), and entries of path-like variables in the returned `env`
+  (`PATH`, `PYTHONPATH`, `LD_LIBRARY_PATH`, `LD_PRELOAD`, `NODE_PATH` …) that are inside
+  the project or relative are dropped, each with a note — in an untrusted folder. The same
+  holds for a debugger's `start` hook.
 - **Debuggers**: a debug session starts only after the folder-trust gate, so `start` hooks
   see `trusted=True` in a project. The `templates` hook runs while the picker is built —
   before that gate — and gets the folder's actual trust.

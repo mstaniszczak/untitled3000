@@ -220,3 +220,44 @@ def test_which_methods_a_plugin_may_send(method: str, ok: bool) -> None:
     from untitled3000.ui.plugins.wx_lsp import refused_method
 
     assert (refused_method(method) is None) is ok
+
+
+def test_untrusted_a_hooks_program_inside_the_project_is_refused(
+    hook_pack: None, tmp_path: Path
+) -> None:
+    rec, handle = _run(tmp_path, _spec(**{"server.flag": "inside"}), trusted=False)
+    try:
+        ev = rec.wait(ServerStateEvent, lambda e: e.state == "missing", 20)
+        assert "inside the untrusted folder" in ev.message
+    finally:
+        _stop(handle)
+
+
+def test_untrusted_path_entries_into_the_project_are_dropped(
+    hook_pack: None, tmp_path: Path
+) -> None:
+    rec, handle = _run(tmp_path, _spec(**{"server.flag": "path"}), trusted=False)
+    try:
+        rec.wait(ServerStateEvent, lambda e: e.state == "running", 20)
+        notes = handle[0].describe().result(10)[0].notes
+        assert any("PYTHONPATH" in n and "lib" in n and "dropped" in n for n in notes)
+        assert any(n.startswith("PYTHONPATH: rel dropped") for n in notes)
+    finally:
+        _stop(handle)
+
+
+def test_confine_hook_launch(tmp_path: Path) -> None:
+    import os
+
+    from untitled3000.services.lsp.servers import confine_hook_launch
+
+    inside, outside = str(tmp_path / "bin" / "x"), str(Path(sys.executable).parent)
+    refusal, _, _ = confine_hook_launch([inside], {}, tmp_path, trusted=False)
+    assert refusal is not None and "untrusted" in refusal
+    assert confine_hook_launch([inside], {}, tmp_path, trusted=True)[0] is None
+    assert confine_hook_launch(["clangd"], {}, tmp_path, trusted=False)[0] is None
+    env = {"PATH": os.pathsep.join([inside, outside]), "LD_PRELOAD": inside, "X": inside}
+    refusal, out, notes = confine_hook_launch(["clangd"], env, tmp_path, trusted=False)
+    assert refusal is None and out["PATH"] == outside and out["X"] == inside
+    assert "LD_PRELOAD" not in out and len(notes) == 2
+    assert confine_hook_launch([inside], env, None, trusted=False) == (None, env, ())

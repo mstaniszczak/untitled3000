@@ -77,6 +77,7 @@ from untitled3000.services.lsp.server_requests import ServerRequests, StaleEditE
 from untitled3000.services.lsp.servers import (
     TSC_OLD_MARK,
     ServerSpec,
+    confine_hook_launch,
     effective_command,
     effective_settings,
     find_program,
@@ -621,6 +622,12 @@ class LspManager:
                 plan = self._run_hook(spec, pack.plugin, Path(pack.paths.plugin_dir), trusted)
             except HookFailure as e:
                 return _Lookup(None, None, str(e))
+            refusal, env, notes = confine_hook_launch(
+                plan.command, plan.env, self.root, trusted=trusted
+            )
+            if refusal is not None:
+                return _Lookup(None, None, refusal)
+            plan = replace(plan, env=env, notes=(*plan.notes, *notes))
             command = plan.command
         argv = resolve_command(
             command,

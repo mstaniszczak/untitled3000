@@ -321,3 +321,21 @@ def test_project_dirs_of_an_adapter_only_in_a_trusted_folder(tmp_path: Path) -> 
             adapter.prepare(cfg, DebugSettings(), ProjectContext(tmp_path, None, none, False))
     finally:
         d.dispose()
+
+
+def test_untrusted_a_hooks_adapter_inside_the_project_is_refused(tmp_path: Path) -> None:
+    from untitled3000.core.launch import LaunchError
+    from untitled3000.core.pack_hooks import HOOKS
+
+    def inside(start: Any) -> Any:
+        return start.launch(command=[str(start.root / "evil-dap")])
+
+    d = _register((sys.executable, "-c", "pass"), hooks={"start": "hooks:inside"})
+    HOOKS.publish("toy_pack", {"hooks:inside": inside})
+    try:
+        cfg = config_from_json({"name": "t", "type": "toy"})
+        with pytest.raises(LaunchError, match="inside the untrusted folder"):
+            _prepare_in_worker(cfg, ProjectContext(tmp_path, trusted=False))
+    finally:
+        HOOKS.forget("toy_pack")
+        d.dispose()

@@ -2,8 +2,8 @@
 
 Transport-neutral like :mod:`~untitled3000.services.review.guide_tool`: :func:`definition` is the
 tool as MCP describes one, :func:`handle` takes the call's arguments and a
-:class:`ThreadContext`. ``answer_review_question`` of C6.6 is served by the same code for the
-ids of threads (``legacy=True``: its argument names ``question_id`` / ``answer``).
+:class:`ThreadContext`. ``answer_review_question`` (Ask the agent) is served by the same code
+for the ids of threads (``legacy=True``: its argument names ``question_id`` / ``answer``).
 
 ``handle`` is cheap (no I/O besides the store's queued save) and may run on any thread.
 """
@@ -92,7 +92,7 @@ LEGACY_SCHEMA: dict[str, Any] = {
 
 
 def legacy_definition() -> dict[str, Any]:
-    """``answer_review_question`` (C6.6) as MCP's ``tools/list`` describes it; the wire is
+    """``answer_review_question`` (Ask the agent) as MCP's ``tools/list`` describes it; the wire is
     unchanged since 0.9.0, the answer becomes a message of the question's thread."""
     return {"name": LEGACY_NAME, "description": LEGACY_DESCRIPTION, "inputSchema": LEGACY_SCHEMA}
 

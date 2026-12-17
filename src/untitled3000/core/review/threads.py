@@ -3,7 +3,7 @@ Markdown export and the file form (pure, no wx, no I/O).
 
 A **thread** is an anchor (a file, a side and lines of a diff, remembered by the lines'
 content) plus an ordered list of **messages** by the user and by the agent. It generalises the
-"ask the agent about a hunk" question of C6.6 (``origin == "ask"``). The design, the file format
+"ask the agent about a hunk" question (``origin == "ask"``). The design, the file format
 (version 1, a contract) and the tool's schema are in ``docs/dev/review-assist.md``.
 
 Everything that comes from the agent or from a file is **untrusted** text: it is cleaned

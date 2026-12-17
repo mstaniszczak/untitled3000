@@ -807,14 +807,14 @@ through the channel, no window), `tests/ui/test_review_ask_actions.py` (which pr
 question; real `ClaudeActions` over a fake frame and terminal, no window); scenario GUI tests `tests/ui/test_review_ask_scenarios_ui.py`
 (CI).
 
-## Agent review threads (C7, 0.10.0 — design)
+## Agent review threads (0.10.0)
 
 > **Status.** Implemented: the model (`core/review/threads.py`), the store
 > (`services/review/thread_store.py`), the tools (`thread_tool.py`; `answer_review_question`
 > also answers a thread id), the agent diff UI (`ui/diffview/threads.py`, `threads_host.py`,
 > `threads_cmds.py`; prompt: `ClaudeActions.review_thread`), the count in the Agent changes
 > list (`PaneModel.threads`), commands `review.comment_lines`, `review.show_threads`,
-> `review.copy_thread_markdown`, `review.next_thread` / `review.previous_thread`. **C6.6 is
+> `review.copy_thread_markdown`, `review.next_thread` / `review.previous_thread`. **Ask the agent is
 > on the same store** (`ask_review` makes an `origin: "ask"` thread when the prompt went out;
 > `services/review/questions.py` and `ask_tool.py` are gone; `answer_review_question` is served
 > by `thread_tool.handle(legacy=True)`; `AskProvider` renders the notes of ask threads on
@@ -838,15 +838,15 @@ reply in the same thread, the user replies again, resolves / reopens.
 | MCP: third tool of the same endpoint; `answer_review_question` keeps its name and calls the same store | `services/claude_bridge/server.py` `Bridge._mcp` (`threads=`; host hook `thread_replied`, optional) |
 | The diff page side: threads as the page's existing `threads` items and ops `comment` / `reply` / `resolve` for an agent diff | `ui/diffview/threads.py` (own file; `ui/diffview/agent.py` only wires it) |
 | Prompt box + handover | `ui/bridge/actions/actions.py` `ClaudeActions.ask_thread` (next to `ask_review`, same `with_target` / `send` / `on_delivered`) |
-| Provider `ask` (C6.6 notes) | `services/review/ask_provider.py`, reads the thread store |
+| Provider `ask` (Ask the agent notes) | `services/review/ask_provider.py`, reads the thread store |
 
 ### The data model
 
 A **thread** is an anchor plus an ordered list of messages.
 
 ```
-Thread   id          "t" + 8 hex (new threads) or "q" + 6 hex (made by C6.6); [A-Za-z0-9_.:-]{1,32}
-         origin      "comment" (C7) | "ask" (C6.6 question)
+Thread   id          "t" + 8 hex (new threads) or "q" + 6 hex (made by Ask the agent); [A-Za-z0-9_.:-]{1,32}
+         origin      "comment" (a review thread) | "ask" (an Ask the agent question)
          path        project-relative, "/" separators, spelt as on disk (as the hunk key's path)
          scope       {"kind": "agent", "checkpoint": "cp-…", "until": "cp-…" | null}
                      | {"kind": "file", "was": "cp-…" | null}     (any other diff / detached)
@@ -862,12 +862,12 @@ Message  id          6 hex (random, unique in the thread)
          t           unix seconds
          text        <= 3900 UTF-16 units (user: same cap), no control characters except \n \t
          about       optional {"path", "start", "end"}: the lines an agent reply says it is
-                     about (the `alt_*` of a C6.6 answer)
+                     about (the `alt_*` of an Ask the agent answer)
 ```
 
 Not persisted (memory, per process): **awaiting** = `(window scope, terminal id, since)` of the
 prompt the editor sent for a thread and not yet answered. It is what makes a call of the agent
-acceptable: the rule of C6.6 (a reply only from the terminal the prompt went to, of the same
+acceptable: the rule of Ask the agent (a reply only from the terminal the prompt went to, of the same
 window and project, within 12 hours) with **up to 3 agent replies per user prompt**
 (`MAX_REPLIES`: the agent may answer, fix, then say so); the third reply clears *awaiting*,
 and the user's next message sets it again with a fresh count. An unsent or dropped prompt keeps no
@@ -927,7 +927,7 @@ message), resolved threads without a checkpoint (scope `file`) age out after 30 
 The files are **not signed** (decided): caps + untrusted handling are enough, the text is
 never acted on.
 
-**Migration of C6.6.** The questions are **in memory only today** (`QuestionStore`, nothing on
+**Migration of Ask the agent.** The questions are **in memory only today** (`QuestionStore`, nothing on
 disk), so there is nothing to convert on disk and no file format predates version 1. In memory
 a question becomes a thread with `origin: "ask"` (id `q…` as before, so a prompt sent by the
 previous code path is still answerable), `messages[0]` = what the reviewer typed after the
@@ -1025,7 +1025,7 @@ User text is as typed; agent text is as stored (cleaned). Outdated threads add a
 
 ### UI (step 2, summary)
 
-* Agent diff tabs only for C7 (the page's *Comment on Line / Selection…* flow, thread blocks,
+* Agent diff tabs only for review threads (the page's *Comment on Line / Selection…* flow, thread blocks,
   reply, resolve / reopen already exist for merge requests; `ui/diffview/threads.py` supplies
   the same `threads` / `orphans` items and the ops through the controller's `init_extras`,
   caps `comment` and `resolve`; no suggestions, no pending review, no edit / delete in v1).
@@ -1041,7 +1041,7 @@ User text is as typed; agent text is as stored (cleaned). Outdated threads add a
 * A thread list per diff tab (`review.show_threads`, `review.next_thread`,
   `review.previous_thread`) and the number of open threads per file in the Agent changes list
   (`FileRow.threads`, from the store's index: no I/O on the GUI thread).
-* C6.6 on agent diffs: an `ask` thread shows as a thread (not also as a hunk note, to avoid
+* Ask the agent on agent diffs: an `ask` thread shows as a thread (not also as a hunk note, to avoid
   duplicates); on other diffs the provider `ask` keeps the note (*Asked …* / *Answer: …*,
   `outdated` as today) read from the same store.
 * New context keys / commands / settings: none beyond the commands above (named

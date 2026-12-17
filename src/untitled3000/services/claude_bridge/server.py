@@ -35,7 +35,7 @@ The agent's review guide (``docs/dev/review-assist.md``): an endpoint opened wit
 (:mod:`~untitled3000.services.claude_bridge.mcp_http`) with one tool,
 ``submit_review_guide`` (:mod:`~untitled3000.services.review.guide_tool`) and, with a
 review threads (``threads`` store): ``reply_review_thread`` and the older
-``answer_review_question`` of C6.6, which answers the question's thread
+``answer_review_question`` (Ask the agent), which answers the question's thread
 (:mod:`~untitled3000.services.review.thread_tool`; the host hears about a reply on the GUI
 thread: ``BridgeHost.thread_replied``, optional).
 A call runs on the

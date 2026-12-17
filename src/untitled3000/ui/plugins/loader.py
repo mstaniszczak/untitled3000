@@ -63,6 +63,7 @@ class PluginLoader:
     def read_manifest(self, rec: PluginRecord) -> None:
         host = self.host
         rec.state, rec.error, rec.manifest, rec.env_spec = "inactive", "", None, None
+        rec.waits_for_packs = False
         if not rec.path.is_dir():
             rec.state, rec.error = "invalid", f"folder not found: {rec.path}"
             return
@@ -86,6 +87,7 @@ class PluginLoader:
         problems += host.languages.check(rec)  # what needs wx (API 1.8.0)
         lacking = host.missing_packs(m.requires_packs)
         if lacking:
+            rec.waits_for_packs = True
             problems.append(
                 f"needs the language pack{'s' if len(lacking) > 1 else ''} "
                 f"{', '.join(lacking)}: install and enable it, then enable this one"

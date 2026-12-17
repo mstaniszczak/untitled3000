@@ -416,8 +416,8 @@ class PluginHost:
             m = rec.manifest
             if (
                 rec.state == "invalid"
+                and rec.waits_for_packs
                 and m is not None
-                and m.requires_packs
                 and not self.missing_packs(m.requires_packs)
                 and self.store.is_enabled(rec.name)
             ):

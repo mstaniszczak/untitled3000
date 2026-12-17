@@ -229,6 +229,25 @@ def test_offer_named_for_lp3(fx: Fx) -> None:
     assert not fx.offers.offer_named(frame, "unknown")  # type: ignore[arg-type]
 
 
+def test_retry_blocked_reloads_only_records_waiting_for_a_pack() -> None:
+    from untitled3000.ui.plugins.host import PluginHost
+
+    def rec(name: str, waits: bool) -> Any:
+        m = SimpleNamespace(requires_packs=("toy",))
+        return SimpleNamespace(name=name, state="invalid", waits_for_packs=waits, manifest=m)
+
+    reloaded: list[str] = []
+    host = SimpleNamespace(
+        records={"a": rec("a", True), "b": rec("b", False)},
+        missing_packs=lambda names: [],
+        store=SimpleNamespace(is_enabled=lambda n: True),
+        _unload=lambda r: None,
+        _load=lambda r: reloaded.append(r.name),
+    )
+    PluginHost.retry_blocked(host)  # type: ignore[arg-type]
+    assert reloaded == ["a"]
+
+
 def test_available_lists_only_not_installed(fx: Fx) -> None:
     assert [p.name for p in fx.offers.available()] == ["toy"]
     fx.host.records["toy"] = object()

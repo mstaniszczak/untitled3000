@@ -44,7 +44,7 @@ toy_lang/
         "id": "toy",
         "name": "Toy",
         "extensions": ["toy"],
-        "first_line": "^#!.*\\btoy\\b",
+        "shebangs": ["toy"],
         "line_comment": "#",
         "brackets": [["(", ")"], ["[", "]"]],
         "word_chars": "$"
@@ -84,7 +84,7 @@ toy_lang/
           "default": ["toyfmt", "--stdin-filepath", "${file}"],
           "project_dirs": ["tools/bin"]
         },
-        "on_save": true,
+        "on_save": false,
         "install_hint": "install toyfmt: `cargo install toyfmt`"
       }
     ]
@@ -123,8 +123,10 @@ Ids used below:
 | formatter name (`formatters[].name`) | same | global, the key of `format.formatters.<name>` |
 
 `plain` and `python` are never valid language ids of a pack: plain text and Python are
-the editor's own (Python is the one language native to the editor), so no pack replaces
-them. A pack may still add a lexer-less language with another id for Python-like files.
+the editor's own (Python is the one language native to the editor). Python is protected
+further: a pack may not claim Python's extensions (`py`, `pyw`, `pyi`) or file names
+(`SConstruct`, `SConscript`), and no pack server may be named `basedpyright` or `ruff` or
+list them in `replaces` — such a manifest is refused with a message saying so.
 
 ## `contributes.languages`
 
@@ -140,7 +142,10 @@ A list of language definitions. A language is what the status bar shows, what
 | `extensions` | no | file extensions **without** the dot, lower case (`["php", "phtml"]`); matching ignores case. An extension may have dots (`"blade.php"`, `"d.ts"`): the **longest** matching suffix wins |
 | `filenames` | no | exact file names (`["Jenkinsfile"]`), case-sensitive |
 | `patterns` | no | lower-case globs for names the above miss (`["*.php.dist", "dockerfile.*"]`), matched case-insensitively |
-| `first_line` | no | a regular expression (Python `re` syntax; keep to the common subset) searched in the file's **first line** (at most its first 256 characters) — shebangs, `<?php`, modelines. Used only when no file-name rule matched |
+| `shebangs` | no | interpreter names matched on a `#!` first line: `["php"]` matches `#!/usr/bin/php`, `#!/usr/bin/env php` and `#!/usr/bin/env -S php -d x=1` (the program's file name, a version suffix like `php8.3` included). Used only when no file-name rule matched |
+| `first_line_prefixes` | no | literal texts a file's first line starts with (`["<?php"]`, `["<?xml"]`), compared case-sensitively. Used only when no file-name rule and no shebang matched. No regular expressions anywhere in the manifest |
+| `extends` | no | the id of a language this one is split off from (`"typescript"` extends `"javascript"`, `"scss"` extends `"css"`): for **per-syntax settings** (`syntax.<parent>` applies under the language's own), **language servers** (a server listing the parent serves it too) and the editor's tables keyed by language (e.g. which languages ignore indentation in the diff review), the parent counts when the language itself is not named. One level only; the parent may be the editor's or another pack's language, never `plain` |
+| `lsp_ids` | no | extension → the `languageId` sent to language servers for such files (`{"tsx": "typescriptreact", "jsx": "javascriptreact"}`); other files are announced with the language id. The editor's JavaScript and C / C++ languages use the same mechanism (`ts` → `typescript` …, `c` → `c`) |
 | `line_comment` | no | the line comment token (`"//"`); **Toggle Comment** uses it |
 | `block_comment` | no | `["/*", "*/"]` (two non-empty strings) |
 | `brackets` | no | pairs highlighted by `editor.match_brackets`; each pair one of `["(", ")"]`, `["[", "]"]`, `["{", "}"]`, `["<", ">"]` (what Scintilla can match). Default: the first three |
@@ -157,7 +162,7 @@ Syntax highlighting with one of Scintilla's built-in lexers. One entry per langu
 |---|---|---|
 | `language` | yes | a language id: the pack's own, another pack's or one of the editor's (replacing its lexer, see [precedence](#precedence)) |
 | `lexer` | yes | the name of a Scintilla lexer constant, `STC_LEX_*` (`"STC_LEX_CPP"`, `"STC_LEX_HTML"`, `"STC_LEX_PHPSCRIPT"`, `"STC_LEX_CSS"`). Checked against the editor's Scintilla when the pack loads: an unknown name refuses the manifest |
-| `keywords` | no | list of strings, one per Scintilla keyword set (index 0 = `SetKeyWords(0, …)`); words separated by spaces. At most 9 sets |
+| `keywords` | no | list of strings, one per Scintilla keyword set (index 0 = `SetKeyWords(0, …)`); words separated by spaces; `""` leaves a set empty (to fill a later one). At most 9 sets |
 | `styles` | no | `{"STC_*" style constant name: scope}`. Scopes are theme scopes: `default`, `comment`, `docstring`, `string`, `fstring`, `number`, `keyword`, `keyword2`, `builtin`, `operator`, `identifier`, `class`, `function`, `decorator`, `preprocessor`, `regex`, `tag`, `attribute`, `heading`, `strong`, `emphasis`, `link`, `code`, `inserted`, `deleted`, `changed`, `invalid`; a dotted scope (`string.heredoc`) falls back to its parent in themes that do not know it. A style constant this editor's Scintilla does not have is skipped with a warning (wxPython builds differ) |
 | `properties` | no | Scintilla lexer properties, `{"fold": "1", "lexer.css.scss.language": "1"}` (string values) |
 
@@ -191,17 +196,21 @@ Language servers, debug adapters and formatters are programs the editor starts. 
 
 ### Placeholders
 
-Substituted in every argv string when the editor reads the pack:
+Substituted in every argv string when the editor reads the pack (except `${port}`, set
+for each debug start, and the formatters' file variables, set for each run):
 
 | Placeholder | Value |
 |---|---|
 | `${node}` | the Node.js bundled with an installed editor; running from source: `node` (looked up as below) |
+| `${python}` | the Python bundled with an installed editor; running from source: the editor's own interpreter — for a pack script that needs only the standard library (no `requires`) |
 | `${plugin_dir}` | the pack's folder (absolute) — for files the pack ships (`${plugin_dir}/server/out/main.js`) |
 | `${plugin_python}` | the Python of the pack's **private environment** (needs `requires` and `"env": "plugin"`, else the manifest is refused) |
 | `${plugin_bin}` | that environment's `Scripts` (Windows) / `bin` folder — console scripts of the packages in `requires` (`${plugin_bin}/pylsp`) |
 
 Formatters also get `${file}`, `${fileDirname}`, `${fileBasename}` and
-`${workspaceFolder}` in their arguments (see [formatters](#contributesformatters)). Any other
+`${workspaceFolder}` in their arguments (see [formatters](#contributesformatters)), and
+debuggers with `"transport": "tcp"` get `${port}` (see [debuggers](#contributesdebuggers)).
+Any other
 `${…}` refuses the manifest. While the pack's environment is still being created, tools
 that use `${plugin_python}` / `${plugin_bin}` report *"the pack's Python environment is not
 ready yet"* instead of starting.
@@ -222,6 +231,15 @@ After substitution, `argv[0]`:
 Not found → the tool's `install_hint` is shown (see each kind). A program is never looked
 up on the GUI thread.
 
+**Safety of the command line.** A program found as a `.cmd` / `.bat` file (the shims npm
+and Composer put into `node_modules/.bin` and `vendor/bin`) runs through `cmd.exe`, which
+reads its command line with its own rules: the editor quotes every argument for `cmd.exe`
+(`&`, `|`, `^`, `%`, quotes) so a file named `a&calc&.php` stays one argument. A
+substituted variable that makes up a whole argument (`${file}`, `${fileBasename}` …) must
+not start with `-` (a file named `-x.php` would be read as an option): the run is refused
+with a message — write `--stdin-filepath=${file}` or `./`-relative arguments where the tool
+allows it.
+
 ## `contributes.lsp_servers`
 
 Each entry is **a default for `lsp.servers.<name>`**: it sits in the settings between the
@@ -241,17 +259,23 @@ project`), so a user changes or disables a pack's server exactly like a built-in
 | `enabled` | no | default `true` |
 | `install_hint` | no | one line shown in the LSP status field and the **Language Servers** tab when the program is not found, instead of the generic advice: *"phpactor not found — install it with `composer global require phpactor/phpactor`"* |
 | `replaces` | no | names of other servers (the editor's or another pack's) turned off while this pack is enabled — as `lsp.servers.<that>.enabled: false` in the pack layer, so the user can turn one back on |
-| `trusted_only` | no | default `false`; `true` = never started for an untrusted folder (a server that runs project code, e.g. loads project plugins) |
+| `trusted_only` | no | default **`true`**: never started for an untrusted folder (most servers read project configuration that can run code). `false` for a server that is safe on any folder |
 
 A server with the **same name** as the editor's own (`typescript`) merges with it field by
 field (it is a settings layer: `settings` / `env` objects merge key by key). For a real
 replacement give your server **its own name** and list the editor's in `replaces`.
 
-The language id a server is told (`languageId`) is the file's language id. The editor
-announces its one JavaScript language as `typescript` / `typescriptreact` /
-`javascriptreact` by extension and `.c` files as `c`; that mapping applies only while no
-language with that id exists — a pack that defines its own `typescript` language gets
-`typescript` for its files and nothing else.
+**Trust.** For a pack's server, `lsp.servers.<name>.command`, `.env`, `.settings` and
+`.initialization_options` are *machine settings*: a project's `.untitled/project.json`
+sets them only in a trusted folder — an untrusted project cannot steer a pack's server.
+
+The language id a server is told (`languageId`) is the file's language id, or the
+language's [`lsp_ids`](#contributeslanguages) entry for the file's extension. A server
+listing a language also serves the languages that [`extends`](#contributeslanguages) it.
+
+A user's partial `lsp.servers.<name>` entry for a pack's server (e.g. only `"enabled":
+false`) is not an error while that pack is disabled: the entry is incomplete without the
+pack and is ignored quietly.
 
 The order of servers (priority for single-answer requests such as hover) is: the editor's
 own, then the packs' in [pack order](#precedence). Enabling / disabling a pack changes the
@@ -261,11 +285,12 @@ settings layer: servers start and stop for open projects at once (the same path 
 ## `contributes.debuggers`
 
 A debug adapter is a **process the editor starts** and speaks DAP with: over its stdin /
-stdout (`"transport": "stdio"`, the default) or over TCP (`"transport": "tcp"`: the
-editor picks a free port on `127.0.0.1`, substitutes it for `${port}` in the command,
-starts the process and connects to it, retrying while it starts up — for adapters such as
-js-debug's `dapDebugServer.js` that only listen on a port). Either way the process belongs
-to the session and is stopped with it.
+stdout (`"transport": "stdio"`, the default) or over TCP (`"transport": "tcp"`, for
+adapters that only listen on a port). For TCP, at **every start** the editor picks a free
+port on `127.0.0.1`, substitutes it for `${port}` in the command, starts the process and
+connects to it, retrying while it starts up — but only while that process is alive (it
+exiting ends the attempt with its output). Either way the process belongs to the session
+and is stopped with it.
 
 | Key | Required | Meaning |
 |---|---|---|
@@ -283,8 +308,9 @@ to the session and is stopped with it.
 **What the editor sends** for a configuration of a pack's type — the VS Code model, no
 interpretation of adapter options:
 
-1. `${…}` variables are substituted in every string (`${workspaceFolder}`, `${file}`,
-   `${input:ID}` … as in [launch.json](debugger.md#launchjson)); inputs are asked first;
+1. `${…}` variables are substituted in every string of the configuration **and of
+   `default_arguments`** (`${workspaceFolder}`, `${file}`, `${input:ID}` … as in
+   [launch.json](debugger.md#launchjson); not `${config:…}`); inputs are asked first;
 2. the `request` (`launch` default, or `attach`) is sent with **every key of the
    configuration** as its arguments — `name`, `type`, `request` included — except the
    editor's own keys (`build`, `docker`), plus `default_arguments[request]` for keys the
@@ -308,8 +334,9 @@ processes) are not supported in 1.8.0: the request is refused.
 
 ## `contributes.formatters`
 
-An external tool that reads the text on **stdin** and writes the formatted text on
-**stdout**. Like servers, each entry is **a default for `format.formatters.<name>`**
+An external tool that formats a file's text: by default it reads the text on **stdin** and
+writes the formatted text on **stdout** (`"mode": "stdin"`); a tool that can only format a
+file in place uses `"mode": "temp_file"`. Like servers, each entry is **a default for `format.formatters.<name>`**
 (layers `default → plugins → user → project`): a user turns one off, or its on-save run, in
 their settings.
 
@@ -319,6 +346,8 @@ their settings.
 | `title` | no | shown in the picker and messages (default: `name`) |
 | `languages` | yes | language ids it formats (non-empty) |
 | `command` | yes | a [tool command](#tool-commands); arguments may use `${file}` (the path being saved / formatted), `${fileDirname}`, `${fileBasename}`, `${workspaceFolder}` (the project folder, else the file's folder) |
+| `mode` | no | `"stdin"` (default): text on stdin, the whole new text on stdout. `"temp_file"`: the editor writes the text to a temporary copy in its own temporary folder (same file name), `${file}` is that copy, the tool changes it in place, the editor reads it back and deletes it (stdout is ignored) |
+| `exit_codes` | no | the exit codes that mean success (default `[0]`); some tools report "changed" with another code |
 | `cwd` | no | `"project"` (default: the project folder, else the file's folder) or `"file"` (the file's folder) |
 | `env` | no | `{"NAME": "value"}` added to the editor's environment |
 | `on_save` | no | runs when a file of its languages is saved (default `false`) |
@@ -328,8 +357,9 @@ their settings.
 | `install_hint` | no | shown when the program is not found |
 | `trusted_only` | no | default **`true`**: not run for files of an untrusted folder (formatters read project configuration that may be code: `prettier.config.js`, `.php-cs-fixer.php`) |
 
-The run: stdin = the buffer's text in UTF-8; exit code 0 and stdout = **the whole new text**
-(UTF-8). A non-zero exit, output that is not UTF-8, or **empty output for a non-empty file**
+The run: the buffer's text in UTF-8 (on stdin, or in the temporary copy); an exit code
+from `exit_codes` and the result (stdout, or the copy) = **the whole new text** (UTF-8).
+Another exit code, a result that is not UTF-8, or an **empty result for a non-empty file**
 is a failure (the text is left alone; the status bar shows the first line of stderr). The
 result goes through the save-participant path: line endings converted to the file's,
 applied as one minimal undo step, the user's typing meanwhile wins. A timeout kills the
@@ -349,7 +379,8 @@ Commands and settings (editor 0.10.0):
 
 ## Precedence
 
-**Pack order**: packs are ranked by plugin name (`a` before `b`), the same on every machine.
+**Pack order**: the plugins listed in the setting `plugins.pack_order` first, in that
+order; then the others by plugin name (`a` before `b`), the same on every machine.
 
 | Situation | Result |
 |---|---|
@@ -367,7 +398,8 @@ Commands and settings (editor 0.10.0):
 3. `extensions`, longest suffix first (`a.blade.php` tries `blade.php` before `php`) —
    at each length packs, then the editor's;
 4. `patterns` — packs, then the editor's;
-5. `first_line` — packs, then the editor's (only when the text is known: opening a file);
+5. `shebangs`, then `first_line_prefixes` — packs, then the editor's (only when the text is
+   known: opening a file);
 6. plain text.
 
 ## Lifecycle
@@ -389,13 +421,18 @@ Commands and settings (editor 0.10.0):
   to whatever detection finds now, or plain text); its servers stop, its debug session is
   stopped; uninstall and update wait up to 5 s for its processes (servers, adapters,
   formatters) to end before the folder is removed or replaced (a program of the pack may
-  hold files open on Windows), then kill the rest (the whole process tree) and go on; the
-  Plugins log says so.
+  hold files open on Windows) — language servers in every open project, debug sessions,
+  formatter runs —, then kill the rest (the whole process tree) and only then touch the
+  folder; the Plugins log says so. A removal that fails loads the pack again, as before.
+- Lookups from other threads (detection in workers, the LSP manager's loop) read an
+  immutable snapshot of each registry, swapped whole on every change.
 - **Update**: unregister the old version, register the new one, re-detect as above.
 - **Set Syntax wins**: a tab whose language the user picked with **View: Set Syntax** (its
   language differs from what detection gave) keeps it — unless that language disappears.
-- **Sessions** store the tab's language id; restoring a tab whose language no enabled pack
-  or the editor knows (a pack removed meanwhile) detects it again.
+- **Sessions** store the tab's language id and whether the user picked it (**View: Set
+  Syntax**). A restored tab is detected again unless the user picked its language (and that
+  language still exists), so a pack installed or removed meanwhile takes effect; sessions
+  written before 0.10.0 have no such mark: their tabs are detected once.
 - **Environment**: a pack with `requires` is usable for languages and lexers at once; its
   tools that use `${plugin_python}` / `${plugin_bin}` work once the environment is ready
   (the host reloads the pack then, as for any plugin).
@@ -419,6 +456,13 @@ detection; precedence and conflicts; placeholder substitution). The only check n
 wx — whether a `STC_LEX_*` / style constant exists — runs in the plugin host when the
 pack loads.
 
+## Not expressible in 1.8.0
+
+- servers and adapters that run **inside WSL or a Docker container** (the editor's own
+  Python debugging in containers is separate);
+- `${config:…}` (settings) in adapter arguments;
+- child debug sessions (`startDebugging`), see [debuggers](#contributesdebuggers).
+
 ## Reserved for later
 
 Names taken now so packs and editors agree later; an API 1.8.0 editor ignores them with a
@@ -433,7 +477,7 @@ warning:
 - **Pack dependencies**: top-level `requires_packs` / `recommends_packs` (lists of plugin
   names); offering a pack for a file no pack handles.
 - `contributes.snippets`, `contributes.run_configs`, `languages[].indentation`
-  (indent / dedent patterns); child debug sessions (`startDebugging`).
+  (indent / dedent patterns).
 
 ## Editor internals
 
@@ -443,8 +487,8 @@ warning:
   shapes and checks).
 - Registries with an owner per entry, the winner of an id computed from the ranks (editor
   < packs in pack order), each registration a `Disposable` kept in the plugin record:
-  languages (`core/syntax.py`: `SyntaxDef` gains `first_line`, `brackets`, `word_chars`;
-  `detect_syntax` gains the first line), lexers (`ui/editor/lexers.py`), debugger types
+  languages (`core/syntax.py`: `SyntaxDef` gains `shebangs`, `first_line_prefixes`,
+  `brackets`, `word_chars`, `extends`, `lsp_ids`; `detect_syntax` gains the first line), lexers (`ui/editor/lexers.py`), debugger types
   and templates (`services/dap/adapters.py`, `core/launch.py`), formatters.
 - Servers and formatters reach the services as the plugin host's `plugins` settings layer
   (`ui/plugins/contributions.py`, like contributed setting defaults); their install hints,

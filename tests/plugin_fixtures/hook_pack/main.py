@@ -24,6 +24,11 @@ def switch_header_source(c: api.CommandContext) -> None:
         else:
             window.status_message("no counterpart")
 
-    ctx.lsp.request(c.view, "textDocument/switchSourceHeader").then(
+    try:
+        params = {"uri": ctx.lsp.uri(c.view)}
+    except api.LspError as e:
+        window.status_message(f"switch failed: {e}")
+        return
+    ctx.lsp.request(c.view, "textDocument/switchSourceHeader", params, text_document=False).then(
         opened, lambda e: window.status_message(f"switch failed: {e}")
     )

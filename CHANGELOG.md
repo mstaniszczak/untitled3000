@@ -36,7 +36,9 @@ minor versions may still change settings, commands and the plugin API.
   plugin can send a request to a running language server of a view's file (a server's own
   extensions such as `textDocument/switchSourceHeader`); lifecycle requests, `$/` methods and
   the editor's document notifications are refused, and so is a method the server's
-  `disabled_features` switch off (by feature name or method).
+  `disabled_features` switch off (by feature name or method). `ctx.lsp.uri(view)` gives the
+  file's URI as the server sees it and `request(…, text_document=False)` sends the
+  parameters exactly as given, for requests of another shape (clangd's `{"uri": …}`).
 - **Language pack debuggers** (Plugin API 1.8.0): `project_markers` offer a debugger's
   templates when the project has one of those files, whatever tab is active;
   `starter_file` gives a new `launch.json` the pack's own commented configurations

@@ -479,13 +479,21 @@ class LspManager:
         owned: Collection[str] = (),
         position: T.Position | None = None,
         timeout: float | None = None,
+        text_document: bool = True,
     ) -> concurrent.futures.Future[tuple[str, Any, str]]:
         """A plugin's request to a server of ``uri`` (``ctx.lsp.request``, API 1.8.0):
         ``(server name, raw result, position encoding)``; ``position`` in the UI's UTF-8
         terms. See ``Requests.custom``."""
         return self._submit(
             self._requests.custom(
-                uri, method, params, server=server, owned=owned, pos=position, timeout=timeout
+                uri,
+                method,
+                params,
+                server=server,
+                owned=owned,
+                pos=position,
+                timeout=timeout,
+                text_document=text_document,
             )
         )
 

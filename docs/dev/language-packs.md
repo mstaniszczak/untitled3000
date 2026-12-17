@@ -815,7 +815,10 @@ def switch(c: api.CommandContext) -> None:
     def opened(r: api.LspResponse) -> None:
         if isinstance(r.result, str):
             c.window.open_file(Path.from_uri(r.result))
-    ctx.lsp.request(c.view, "textDocument/switchSourceHeader").then(
+    # clangd's request takes a bare TextDocumentIdentifier: {"uri": …}
+    params = {"uri": ctx.lsp.uri(c.view)}
+    ctx.lsp.request(c.view, "textDocument/switchSourceHeader", params,
+                    text_document=False).then(
         opened, lambda e: c.window.status_message(f"no counterpart: {e}"))
 ```
 
@@ -824,14 +827,21 @@ def switch(c: api.CommandContext) -> None:
 - `servers(view) -> list[LspServerInfo]` — the running servers for the view's file, in
   priority order: `name` and `disabled_features` (the user's
   `lsp.servers.<name>.disabled_features`).
-- `request(view, method, params=None, *, server=None, position=None, timeout=None) ->
-  Pending[LspResponse]`:
+- `uri(view, server=None) -> str` — the URI of the view's file as that server (`None`:
+  the file's servers) sees it, for parameters the editor does not fill in itself (clangd's
+  `textDocument/switchSourceHeader` takes `{"uri": …}`). `LspError` when the file is not
+  open in a language server or `server` does not serve it.
+- `request(view, method, params=None, *, server=None, position=None, timeout=None,
+  text_document=True) -> Pending[LspResponse]`:
   - `server`: a server name; `None` = the first running server **of this plugin** (its own
     `lsp_servers`) for the view's file. The server must serve that file.
   - `params`: a JSON object. For a `textDocument/…` method the editor adds
     `"textDocument": {"uri": …}` unless it has one (the file as that server knows it);
     `position` (a character offset into `view.text()`) adds `"position"` in the server's
     position encoding.
+  - `text_document=False`: `params` are sent exactly as given, nothing is added (methods
+    whose parameters have another shape; take the file's URI from `uri()`). `position`
+    needs `text_document=True` (else `ValueError`).
   - Before sending, the view's pending changes are sent to the server (positions refer to
     the text you see) and the editor waits for the server to be initialized — all within
     `timeout` seconds (`None`: `lsp.request_timeout_s`; `0` fails unless the answer is

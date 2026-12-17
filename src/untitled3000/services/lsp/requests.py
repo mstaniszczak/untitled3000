@@ -412,14 +412,16 @@ class Requests:
         owned: Collection[str],
         pos: T.Position | None,
         timeout: float | None,
+        text_document: bool = True,
     ) -> tuple[str, Any, str]:
         """A plugin's request (``ctx.lsp.request``, API 1.8.0): ``(server, raw result,
         position encoding)``. ``server`` None = the first of ``owned`` serving ``uri``.
+        ``text_document`` False: ``params`` are sent as they are (no ``textDocument``).
         Raises :class:`LookupError` (no such server / file), ``ResponseError``,
         ``TimeoutError``."""
         limit = self._timeout if timeout is None else max(0.0, timeout)
         async with asyncio.timeout(limit):  # the whole call: settle, ready, the answer
-            return await self._custom(uri, method, params, server, owned, pos)
+            return await self._custom(uri, method, params, server, owned, pos, text_document)
 
     async def _custom(
         self,
@@ -429,6 +431,7 @@ class Requests:
         server: str | None,
         owned: Collection[str],
         pos: T.Position | None,
+        text_document: bool = True,
     ) -> tuple[str, Any, str]:
         doc = self._doc(uri)
         if doc is None:
@@ -451,7 +454,7 @@ class Requests:
             raise LookupError(f"the language server {srv.name} is not running")
         self._flush_for(doc)
         out: dict[str, Any] = dict(params or {})
-        if method.startswith("textDocument/"):
+        if text_document and method.startswith("textDocument/"):
             out.setdefault("textDocument", {"uri": uri})
         if pos is not None:
             out["position"] = self._pos.from_utf8(c).pos(uri, pos)

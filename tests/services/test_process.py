@@ -222,3 +222,12 @@ def test_a_batch_file_gets_every_argument_unchanged(tmp_path: Path, arg: str) ->
 def test_batch_detection() -> None:
     assert process.is_batch(r"C:\p\node_modules\.bin\prettier.CMD")
     assert process.is_batch("x.bat") and not process.is_batch("x.exe")
+
+
+def test_batch_line_quotes_only_what_cmd_would_read() -> None:
+    assert process.batch_line(["C:\\p\\tsc.cmd", "--lsp", "--stdio", "--path=a/b.c"]) == (
+        '"C:\\p\\tsc.cmd" --lsp --stdio --path=a/b.c'
+    )
+    assert process.batch_line(["t.cmd", "a&b", "x y", "", "50%"]) == (
+        '"t.cmd" "a&b" "x y" "" "50"^%""'
+    )

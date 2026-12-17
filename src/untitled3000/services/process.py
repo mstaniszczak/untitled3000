@@ -24,6 +24,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -33,7 +34,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from untitled3000.core import programs
-from untitled3000.core.cmd_quote import cmd_line
+from untitled3000.core.cmd_quote import cmd_arg
 
 log = logging.getLogger(__name__)
 
@@ -97,10 +98,19 @@ def is_batch(program: str) -> bool:
     return program.lower().endswith((".cmd", ".bat"))
 
 
+#: an argument made only of these reaches a batch file the same with or without quotes
+_BATCH_PLAIN = re.compile(r"[A-Za-z0-9_\-.:/\\=+,@#~\[\]{}]+")
+
+
 def batch_line(argv: Sequence[str]) -> str:
     """The command line of a batch file for ``cmd.exe /c``: the program and every argument
-    quoted for ``cmd`` (``core/cmd_quote.py``); ``ValueError`` for a line break or NUL."""
-    return cmd_line(argv)
+    that is not plain text quoted for ``cmd`` (``core/cmd_quote.py``) — a plain argument
+    stays bare, as ``subprocess`` writes it, so a batch file reading ``%1`` sees
+    ``--version``, not ``"--version"``. ``ValueError`` for a line break or NUL."""
+    head, *rest = argv
+    return " ".join(
+        [cmd_arg(head), *(a if _BATCH_PLAIN.fullmatch(a) else cmd_arg(a) for a in rest)]
+    )
 
 
 def absolute_argv(argv: Sequence[str], env: Mapping[str, str] | None = None) -> list[str]:

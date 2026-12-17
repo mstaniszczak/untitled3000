@@ -464,8 +464,11 @@ class EditorView(stc.StyledTextCtrl):
         if self.GetMarginWidth(styling.MARGIN_NUMBERS) != width:
             self.SetMarginWidth(styling.MARGIN_NUMBERS, width)
 
-    def set_syntax(self, syntax: str) -> None:
+    def set_syntax(self, syntax: str, *, chosen: bool = True) -> None:
+        """Change the syntax; ``chosen``: picked on purpose (View: Set Syntax, a tab the
+        editor or a plugin opens with a syntax) — never re-detected; False: detection."""
         self.buffer.syntax = syntax
+        self.buffer.syntax_chosen = chosen
         self._reconfigure()
 
     # -- content ----------------------------------------------------------------------------

@@ -27,6 +27,8 @@ class Buffer:
     path: Path | None = None
     fmt: TextFormat = field(default_factory=TextFormat)
     syntax: str = "plain"
+    # the user picked the syntax (View: Set Syntax): never re-detected (restore, packs)
+    syntax_chosen: bool = False
     mixed_eol: bool = False
     disk_mtime_ns: int | None = None
     disk_size: int | None = None

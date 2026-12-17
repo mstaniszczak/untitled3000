@@ -328,9 +328,16 @@ class CppFx(Fx):
         self.later: list[Any] = []  # background looks at launch.json, run by the test
         self.offers._in_background = lambda fn, done: self.later.append((fn, done))  # type: ignore[method-assign]
 
-    def cpp_view(self, name: str, root: Path | None) -> tuple[Any, Page]:
+    def cpp_view(
+        self, name: str, root: Path | None, project: dict[str, Any] | None = None
+    ) -> tuple[Any, Page]:
+        """A tab of a window whose own project (``root``) has ``project`` as project.json."""
+        from untitled3000.core.settings import LayerData, ProjectLayer
+
         v, page = self.view(name)
         page.frame.project_root = root  # type: ignore[attr-defined]
+        own = ProjectLayer(Path("project.json"), LayerData(project or {}), [])
+        page.frame.opener = SimpleNamespace(layer_of=lambda r: own if r == root else None)  # type: ignore[attr-defined]
         return v, page
 
     def run_later(self) -> None:
@@ -407,3 +414,22 @@ def test_cpp_offer_dropped_when_the_tab_changed_meanwhile(tmp_path: Path, no_con
     v.buffer.syntax = "cpp"  # the pack arrived before the look finished
     fx.run_later()
     assert page.shown is None and "ext:cpp" not in fx.offers.offered
+
+
+def test_cpp_offer_reads_the_windows_own_project(tmp_path: Path, no_confirm: None) -> None:
+    from untitled3000.core.settings import LayerData
+
+    root = tmp_path / "proj"
+    root.mkdir()
+    # the app-wide project layer belongs to another window's project: not this one's
+    other = LayerData({"lsp": {"clangd": {"path": "/x/clangd"}}})
+    fx = CppFx(tmp_path, {"project": other})
+    v, page = fx.cpp_view("a.cpp", root)
+    fx.offers.consider(v)
+    fx.run_later()
+    assert page.shown is not None and page.shown[0].startswith("C / C++ support is available")
+    fx2 = CppFx(tmp_path)
+    v2, page2 = fx2.cpp_view("a.cpp", root, {"debug": {"gdb_path": "gdb-14"}})
+    fx2.offers.consider(v2)
+    assert fx2.later == []  # known from the settings: no look at launch.json
+    assert page2.shown is not None and page2.shown[0] == "C / C++ support is a plugin now"

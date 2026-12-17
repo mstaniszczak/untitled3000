@@ -1000,8 +1000,10 @@ Rules (`core/pack_offer.py`, pure):
   is unknown or installed.
 - **The C / C++ upgrade path** (0.10.0, `core/cpp_upgrade.py`): the automatic offer of the
   `cpp` pack says "C / C++ support is a plugin now" when the user had C / C++ configured —
-  a 0.9 setting in the user or project layer (`lsp.clangd.*`, `lsp.servers.clangd`,
-  `debug.lldb_dap_path` / `lldb_python_dir` / `gdb_path`, settings of the syntax `cpp`) or
+  a 0.9 setting (`lsp.clangd.*`, `lsp.servers.clangd`, `debug.lldb_dap_path` /
+  `lldb_python_dir` / `gdb_path`, settings of the syntax `cpp`) in the user settings or in
+  the window's own `project.json` (`ProjectOpener.layer_of`: the app-wide project layer may
+  be another window's), or
   a project `launch.json` with an `lldb-dap` / `gdb` configuration (read in a worker, at most
   1 MB; the offer waits for it and counts as made for its extension meanwhile). The same
   rules otherwise: once per extension and session, "Never", nothing installed without a

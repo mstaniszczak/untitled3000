@@ -83,16 +83,22 @@ class PackOffers:
 
     def _offer_cpp(self, view: EditorView, offer: PackOffer) -> None:
         """The C / C++ upgrade path (0.10.0, ``core/cpp_upgrade.py``): the offer says "C / C++
-        support is a plugin now" when the user had C / C++ configured, in the settings
-        (checked here) or in the project's launch.json (read in a worker first)."""
+        support is a plugin now" when the user had C / C++ configured, in the user settings or
+        the ``project.json`` of the window's own project (checked here), or in that project's
+        launch.json (read in a worker first)."""
         from untitled3000.core import cpp_upgrade
 
-        settings = self.host.app.settings
-        if cpp_upgrade.settings_use_cpp(settings.layer(n) for n in ("user", "project")):
+        page = getattr(view, "page", None)
+        frame = getattr(page, "frame", None)
+        root = getattr(frame, "project_root", None)
+        layers: list[Any] = [self.host.app.settings.layer("user")]
+        opener = getattr(frame, "opener", None)
+        own = opener.layer_of(root) if opener is not None and root is not None else None
+        if own is not None and own.data is not None:
+            layers.append(own.data)  # this window's project, not the app-wide project layer
+        if cpp_upgrade.settings_use_cpp(layers):
             self.show(view, offer, message=cpp_upgrade.MESSAGE)
             return
-        page = getattr(view, "page", None)
-        root = getattr(getattr(page, "frame", None), "project_root", None)
         if root is None:
             self.show(view, offer)
             return

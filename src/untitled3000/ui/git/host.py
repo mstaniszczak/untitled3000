@@ -50,14 +50,10 @@ TREE_COLOURS = {  # theme key → default (VS Code's git decoration colours)
 _UNSET = object()
 
 
-class GitDoc:
-    """Git state of one attached view (``EditorView.git_doc``)."""
+class GutterFields:
+    """The change gutter's part of :class:`GitDoc` (``ui/git/gutter.py``)."""
 
-    def __init__(self, state: RepoState, path: Path, rel: str) -> None:
-        self.state = state
-        self.path = path
-        self.rel = rel
-        self.handler: Callable[[stc.StyledTextEvent], None] | None = None
+    def __init__(self) -> None:
         self.base: str | None = None  # index version of the file (None: not in the index)
         self.base_key: object = _UNSET  # status fingerprint the base was loaded for
         self.base_gen = 0
@@ -74,6 +70,12 @@ class GitDoc:
         self.recompute = False
         self.edit_time = 0.0
         self.gutter_timer: Cancellable | None = None
+
+
+class BlameFields:
+    """The inline blame's part of :class:`GitDoc` (``ui/git/blame.py``)."""
+
+    def __init__(self) -> None:
         self.blame: dict[int, BlameLine] | None = None
         self.blame_range: tuple[int, int] | None = None  # lines in blame (None: all of them)
         self.blame_counter = -1
@@ -82,13 +84,32 @@ class GitDoc:
         self.blame_running = False
         self.blame_line: int | None = None  # line showing the annotation
         self.blame_stale = False  # the text changed: the annotation goes away
-        # unreviewed-hunk marks (ui/git/review_marks.py)
+
+
+class ReviewFields:
+    """The unreviewed-hunk marks' part of :class:`GitDoc` (``ui/git/review_marks.py``)."""
+
+    def __init__(self) -> None:
         self.review_key: object = None  # what the marks shown / being computed belong to
         self.review_gen = 0
         self.review_shown = False
         self.review_cache: Any = None  # HunkCache of the last git diff HEAD
         self.review_job: Any = None  # its running job (a Future)
         self.review_held = 0  # px of the plugin column kept while the tab has unsaved edits
+
+
+class GitDoc(GutterFields, BlameFields, ReviewFields):
+    """Git state of one attached view (``EditorView.git_doc``): which file, and one field
+    group per concern (gutter, blame, unreviewed-hunk marks; the attribute names are flat)."""
+
+    def __init__(self, state: RepoState, path: Path, rel: str) -> None:
+        GutterFields.__init__(self)
+        BlameFields.__init__(self)
+        ReviewFields.__init__(self)
+        self.state = state
+        self.path = path
+        self.rel = rel
+        self.handler: Callable[[stc.StyledTextEvent], None] | None = None
 
 
 async def _in_thread[T](fn: Callable[..., T], *args: Any) -> T:

@@ -8,6 +8,13 @@ minor versions may still change settings, commands and the plugin API.
 
 ## [Unreleased]
 
+### Added
+- **Minimap in diff tabs.** A diff longer than the page has a narrow strip at its right edge with
+  the whole diff scaled to the page: added lines green, removed red, the review assist's marks
+  (uncovered lines, diagnostics) on top, a box for the visible part. Click to jump, drag or use
+  the wheel to scroll. Works in unified and side-by-side view and with folded hunks. New setting
+  `diff.minimap` (default `true`, applies to open tabs at once).
+
 ## [0.9.1] - 2026-12-17
 
 ### Added

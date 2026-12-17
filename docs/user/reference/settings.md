@@ -198,6 +198,7 @@ Defaults from `src/untitled3000/data/default_settings.jsonc`. Put overrides in y
 | `diff.layout` | `"unified"` | *repository.* how a new diff tab starts: "unified" (one column, removed lines above the added ones) or "split" (old file left, new file right); Diff: Toggle Layout switches a tab |
 | `diff.ignore_whitespace` | `false` | *repository.* new diff tabs hide changes that only touch whitespace or line endings (lines and hunks cannot be staged one by one then; Diff: Toggle Ignore Whitespace) |
 | `diff.word_diff` | `true` | *repository.* highlight the changed words inside a changed line |
+| `diff.minimap` | `true` | *repository.* a narrow strip at the right edge of a diff tab that shows the whole diff (added lines green, removed red, the review assist's marks on top) with a box for the visible part: click or drag to scroll; only there when the diff is longer than the page |
 | `diff.max_lines` | `50000` | *repository.* a side with more lines than this shows only the changed parts (hunks) and no syntax colours |
 
 ## `review`

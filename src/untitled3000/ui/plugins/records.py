@@ -44,6 +44,8 @@ class PluginRecord:
     reported: bool = False  # an error was shown in the status bar already
     contributed: bool = False
     env_spec: EnvSpec | None = None  # what its Python environment is built from
+    # conflicts with other language packs (API 1.8.0): shown in Manage Installed Plugins
+    notes: list[str] = field(default_factory=list)
 
     @property
     def title(self) -> str:

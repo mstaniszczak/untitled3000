@@ -1,0 +1,63 @@
+{
+  "name": "toy_pack",
+  "version": "1.0.0",
+  "display_name": "Toy language",
+  "description": "A made-up language for the tests: detection, lexer, server, debugger, formatter.",
+  "min_editor_version": "0.10.0",
+  "contributes": {
+    "languages": [
+      {
+        "id": "toy",
+        "name": "Toy",
+        "extensions": ["toy"],
+        "shebangs": ["toy"],
+        "line_comment": "#",
+        "brackets": [["(", ")"], ["<", ">"]],
+        "word_chars": "$"
+      },
+      {
+        "id": "css",
+        "name": "CSS (toy pack)",
+        "extensions": ["css", "tcss"],
+        "block_comment": ["/*", "*/"]
+      }
+    ],
+    "lexers": [
+      {
+        "language": "toy",
+        "lexer": "STC_LEX_BASH",
+        "keywords": ["let fn if else return"],
+        "styles": {"STC_SH_WORD": "keyword", "STC_SH_COMMENTLINE": "comment"},
+        "properties": {"fold": "1"}
+      }
+    ],
+    "lsp_servers": [
+      {
+        "name": "toy_ls",
+        "command": ["${python}", "${plugin_dir}/server.py"],
+        "languages": ["toy"],
+        "settings": {"toy": {"strict": true}},
+        "install_hint": "reinstall the toy pack",
+        "replaces": ["typescript"]
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "toy",
+        "label": "Toy",
+        "command": ["${python}", "${plugin_dir}/adapter.py"],
+        "languages": ["toy"],
+        "launch_templates": [{"name": "Toy: Run File", "program": "${file}"}]
+      }
+    ],
+    "formatters": [
+      {
+        "name": "toyfmt",
+        "languages": ["toy"],
+        "command": ["${python}", "${plugin_dir}/fmt.py", "--path=${file}"],
+        "on_save": true,
+        "order": 10
+      }
+    ]
+  }
+}

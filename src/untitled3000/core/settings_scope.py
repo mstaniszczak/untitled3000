@@ -49,6 +49,8 @@ MACHINE_SCOPE: tuple[str, ...] = (
     "lsp.servers.*.command",  # a language server's command line
     "lsp.servers.*.env",  # its environment
     "lsp.servers.*.settings.python.pythonPath",  # basedpyright runs this interpreter
+    "format.formatters.*.command",  # a formatter's command line (API 1.8.0)
+    "format.formatters.*.env",  # its environment
     "lsp.clangd.path",  # clangd
     "lsp.clangd.args",  # clangd's arguments
     "lsp.clangd.query_driver",  # compilers clangd may run

@@ -300,6 +300,10 @@ def _actions(ctx: CommandContext, rec: PluginRecord) -> None:
     )
     if rec.error:
         acts.append(("Show Log", rec.error, lambda: frame.run_command("plugins.show_log")))
+    if rec.notes:  # language pack conflicts (API 1.8.0)
+        acts.append(
+            ("Conflicts", "; ".join(rec.notes), lambda: frame.run_command("plugins.show_log"))
+        )
     items = [QuickItem(t, h, fn) for t, h, fn in acts]
     frame.quick_panel().show(items, lambda it: it.payload(), placeholder=f"{rec.title}: …")
 

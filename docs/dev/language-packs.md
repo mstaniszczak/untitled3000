@@ -122,7 +122,9 @@ Ids used below:
 | debugger type (`debuggers[].type`) | same | global, the `"type"` of a launch configuration |
 | formatter name (`formatters[].name`) | same | global, the key of `format.formatters.<name>` |
 
-`plain` is never a valid language id of a pack.
+`plain` and `python` are never valid language ids of a pack: plain text and Python are
+the editor's own (Python is the one language native to the editor), so no pack replaces
+them. A pack may still add a lexer-less language with another id for Python-like files.
 
 ## `contributes.languages`
 
@@ -241,6 +243,16 @@ project`), so a user changes or disables a pack's server exactly like a built-in
 | `replaces` | no | names of other servers (the editor's or another pack's) turned off while this pack is enabled — as `lsp.servers.<that>.enabled: false` in the pack layer, so the user can turn one back on |
 | `trusted_only` | no | default `false`; `true` = never started for an untrusted folder (a server that runs project code, e.g. loads project plugins) |
 
+A server with the **same name** as the editor's own (`typescript`) merges with it field by
+field (it is a settings layer: `settings` / `env` objects merge key by key). For a real
+replacement give your server **its own name** and list the editor's in `replaces`.
+
+The language id a server is told (`languageId`) is the file's language id. The editor
+announces its one JavaScript language as `typescript` / `typescriptreact` /
+`javascriptreact` by extension and `.c` files as `c`; that mapping applies only while no
+language with that id exists — a pack that defines its own `typescript` language gets
+`typescript` for its files and nothing else.
+
 The order of servers (priority for single-answer requests such as hover) is: the editor's
 own, then the packs' in [pack order](#precedence). Enabling / disabling a pack changes the
 settings layer: servers start and stop for open projects at once (the same path as editing
@@ -248,13 +260,19 @@ settings layer: servers start and stop for open projects at once (the same path 
 
 ## `contributes.debuggers`
 
-A debug adapter is a **process speaking DAP over its stdin / stdout**.
+A debug adapter is a **process the editor starts** and speaks DAP with: over its stdin /
+stdout (`"transport": "stdio"`, the default) or over TCP (`"transport": "tcp"`: the
+editor picks a free port on `127.0.0.1`, substitutes it for `${port}` in the command,
+starts the process and connects to it, retrying while it starts up — for adapters such as
+js-debug's `dapDebugServer.js` that only listen on a port). Either way the process belongs
+to the session and is stopped with it.
 
 | Key | Required | Meaning |
 |---|---|---|
 | `type` | yes | the launch configuration `"type"` it serves |
 | `label` | yes | shown in the configuration picker and errors ("PHP (Xdebug)") |
-| `command` | yes | a [tool command](#tool-commands) starting the adapter |
+| `command` | yes | a [tool command](#tool-commands) starting the adapter; with `"transport": "tcp"` it must contain `${port}` |
+| `transport` | no | `"stdio"` (default) or `"tcp"` |
 | `languages` | no | language ids whose tabs get the breakpoint margin and whose files offer its templates |
 | `adapter_id` | no | sent as `initialize.adapterID` (default: `type`) |
 | `launch_templates` | no | launch configurations offered to the user (below) |
@@ -282,13 +300,11 @@ defaults to the debugger's; `request` to `launch`). They are offered:
 - in **Debug: Select and Start Configuration…** when the project has no `launch.json` and
   the active tab's language is one of the debugger's `languages` (after the built-in
   Python ones);
-- in the new file **Debug: Open launch.json** creates, under the same condition;
-- (proposed) by **Debug: Add Configuration…** — a picker of every template of every
-  enabled debugger, appending the chosen one to `launch.json`.
+- in the new file **Debug: Open launch.json** creates, under the same condition.
 
-A running session whose pack is disabled or uninstalled is stopped first. Adapters that
-only listen on a TCP port, and child sessions (`startDebugging`), are not supported in
-1.8.0 (see [reserved for later](#reserved-for-later)).
+A running session whose pack is disabled or uninstalled is stopped first. **Child
+sessions** (the adapter's `startDebugging` reverse request, used e.g. by js-debug for Node
+processes) are not supported in 1.8.0: the request is refused.
 
 ## `contributes.formatters`
 
@@ -337,8 +353,8 @@ Commands and settings (editor 0.10.0):
 
 | Situation | Result |
 |---|---|
-| A pack's language / lexer / debugger type has the **id of the editor's own** (`javascript`, `css`) | the pack's **replaces** the editor's while the pack is installed and enabled; disabling or uninstalling it brings the editor's back. Each kind on its own: a pack that replaces only the `javascript` *lexer* keeps the editor's language definition, and the other way round |
-| A pack's server has the name of the editor's own (`typescript`) | the pack's entry is that server's default, field by field (it is a settings layer); fields it leaves out keep the editor's values for objects (`settings`, `env` merge key by key) and its own defaults otherwise. To swap a server for one with another name use `replaces` |
+| A pack's language / lexer / debugger type has the **id of the editor's own** (`javascript`, `css`; never `plain` / `python`) | the pack's **replaces** the editor's while the pack is installed and enabled; disabling or uninstalling it brings the editor's back. Each kind on its own: a pack that replaces only the `javascript` *lexer* keeps the editor's language definition, and the other way round |
+| A pack's server has the name of the editor's own (`typescript`) | the pack's entry is that server's default, field by field (it is a settings layer): objects (`settings`, `env`) merge key by key with the editor's. For a real replacement use your own name and `replaces` |
 | **Two packs** claim the same language id, lexer language, server name, debugger type or formatter name | the first in pack order wins; the other one's entry is skipped and both packs show a **conflict note** in **Plugins: Manage Installed Plugins** and the Plugins log. The losing pack stays enabled with the rest of its contributions |
 | Two languages (pack / pack or pack / editor) claim the **same extension, file name or pattern** | not an error: detection decides (below); packs before the editor, then pack order. A note is logged when two packs claim the same one |
 | The user's `files.associations` | always win (a glob → language id; an id no enabled pack or the editor knows is ignored) |
@@ -359,9 +375,10 @@ Commands and settings (editor 0.10.0):
 - **Start**: `PluginHost.start()` already reads every enabled plugin's manifest before the
   window is built; the language contributions are registered there, so the restored
   session's tabs are detected and coloured with the packs in place. Nothing is imported.
-  Cost: parsing a manifest is part of the cold start (budget 1.5 s, `bench/startup.py`);
-  a 210 KB pack manifest (two lexers with 3000 keywords each) parses in ~7 ms with the
-  editor's JSONC reader.
+  Cost: reading a manifest is part of the cold start (budget 1.5 s, `bench/startup.py`):
+  a manifest is read as plain JSON first (a 210 KB pack manifest with two lexers of 3000
+  keywords each: well under a millisecond) and only one with comments or trailing commas
+  goes through the slower JSONC reader (~7 ms for the same file).
 - **Install, enable** (no restart): the pack's contributions are registered; every open
   tab whose language came from detection (its language is what detection gave before) or
   whose language id is unknown is detected again; tabs whose language changed are restyled
@@ -370,8 +387,10 @@ Commands and settings (editor 0.10.0):
 - **Disable, uninstall** (no restart): everything the pack registered is disposed; the same
   re-detection runs (tabs of its languages go back to the editor's language of that id, or
   to whatever detection finds now, or plain text); its servers stop, its debug session is
-  stopped; uninstall waits for its processes to end before the folder is removed (a
-  program of the pack may still hold files open on Windows).
+  stopped; uninstall and update wait up to 5 s for its processes (servers, adapters,
+  formatters) to end before the folder is removed or replaced (a program of the pack may
+  hold files open on Windows), then kill the rest (the whole process tree) and go on; the
+  Plugins log says so.
 - **Update**: unregister the old version, register the new one, re-detect as above.
 - **Set Syntax wins**: a tab whose language the user picked with **View: Set Syntax** (its
   language differs from what detection gave) keeps it — unless that language disappears.
@@ -381,6 +400,8 @@ Commands and settings (editor 0.10.0):
   tools that use `${plugin_python}` / `${plugin_bin}` work once the environment is ready
   (the host reloads the pack then, as for any plugin).
 - Nothing in API 1.8.0 needs a restart.
+- A pack's extensions are **not** registered with the operating system (file
+  associations of the installer); only the editor's own are.
 
 ## Validation
 
@@ -412,7 +433,7 @@ warning:
 - **Pack dependencies**: top-level `requires_packs` / `recommends_packs` (lists of plugin
   names); offering a pack for a file no pack handles.
 - `contributes.snippets`, `contributes.run_configs`, `languages[].indentation`
-  (indent / dedent patterns), `debuggers[].transport` (adapters that listen on a TCP port).
+  (indent / dedent patterns); child debug sessions (`startDebugging`).
 
 ## Editor internals
 

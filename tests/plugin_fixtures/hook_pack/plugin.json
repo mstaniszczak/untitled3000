@@ -37,6 +37,10 @@
         "hooks": {"start": "hooks:adapter_start", "templates": "hooks:templates"}
       }
     ],
+    "menu": [
+      {"menu": "Code", "command": "hook_pack.switch_header_source",
+       "after": "lsp.switch_header_source"}
+    ],
     "commands": [
       {"id": "hook_pack.switch_header_source", "title": "Hooky: Switch Header / Source",
        "kind": "text", "aliases": ["lsp.hooky_switch_header_source"]}

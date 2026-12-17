@@ -115,6 +115,9 @@ class MenuContribution:
     command: str
     args: Mapping[str, Any] = field(default_factory=dict)
     caption: str | None = None
+    # API 1.8.0: next to the entry of this command in the menu (its submenus included)
+    after: str | None = None
+    before: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -870,7 +873,16 @@ def _menu(raw: Any, problems: list[str]) -> list[MenuContribution]:
         if caption is not None and not isinstance(caption, str):
             problems.append(f'{where}"caption" must be a string, not {_q(caption)}')
             caption = None
-        out.append(MenuContribution(menu, command, args, caption))
+        anchors: dict[str, str | None] = {}
+        for k in ("after", "before"):
+            v = e.get(k)
+            if v is not None and (not isinstance(v, str) or not _COMMAND_RE.match(v)):
+                problems.append(f'{where}"{k}" must be a command id, not {_q(v)}')
+                v = None
+            anchors[k] = v
+        if anchors["after"] and anchors["before"]:
+            problems.append(f'{where}"after" and "before" cannot both be given')
+        out.append(MenuContribution(menu, command, args, caption, **anchors))
     return out
 
 
@@ -896,8 +908,10 @@ def merge_menu(spec: list[Any], contribs: Iterable[MenuContribution]) -> list[An
     """A menu spec (``default_menu.jsonc`` shape) plus contributed entries: appended (after
     one separator) to the top-level menu with that caption (``&`` and case ignored), or to a
     new menu before Preferences and Help (:func:`order_menus`). ``spec`` itself is not
-    modified. Used for plugin manifests and for the window's subsystems
-    (``ui/extensions.py``)."""
+    modified. An entry with ``after`` / ``before`` (API 1.8.0) goes right next to the entry
+    of that command in the menu or one of its submenus, without a separator; appended as
+    above when the menu has no such entry. Used for plugin manifests and for the window's
+    subsystems (``ui/extensions.py``)."""
     contribs = list(contribs)
     if not contribs:
         return spec
@@ -910,9 +924,32 @@ def merge_menu(spec: list[Any], contribs: Iterable[MenuContribution]) -> list[An
                 return top
         return None
 
+    def place(children: list[Any], c: MenuContribution, item: dict[str, Any]) -> bool:
+        """Next to the anchor's entry in ``children`` or a submenu (copied on the way)."""
+        anchor = c.after or c.before
+        for i, child in enumerate(children):
+            if not isinstance(child, dict):
+                continue
+            if child.get("command") == anchor:
+                children.insert(i + 1 if c.after else i, item)
+                return True
+            if isinstance(child.get("children"), list):
+                sub = dict(child, children=list(child["children"]))
+                if place(sub["children"], c, item):
+                    children[i] = sub
+                    return True
+        return False
+
     separated: set[int] = set()
     for c in contribs:
+        item: dict[str, Any] = {"command": c.command}
+        if c.args:
+            item["args"] = dict(c.args)
+        if c.caption:
+            item["caption"] = c.caption
         top = find(c.menu)
+        if top is not None and (c.after or c.before) and place(top["children"], c, item):
+            continue  # API 1.8.0: next to an editor entry, no separator
         if top is None:
             top = {"caption": c.menu, "children": []}
             tail_at = next((i for i, t in enumerate(spec) if _menu_key(t) in TAIL_MENUS), None)
@@ -921,11 +958,6 @@ def merge_menu(spec: list[Any], contribs: Iterable[MenuContribution]) -> list[An
         if id(top) not in separated:
             top["children"].append("-")
             separated.add(id(top))
-        item: dict[str, Any] = {"command": c.command}
-        if c.args:
-            item["args"] = dict(c.args)
-        if c.caption:
-            item["caption"] = c.caption
         top["children"].append(item)
     return spec
 

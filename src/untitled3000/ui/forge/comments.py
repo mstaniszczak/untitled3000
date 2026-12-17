@@ -22,6 +22,7 @@ if TYPE_CHECKING:
         ChangeRequest,
         Comment,
         DiffPosition,
+        ForgeRepo,
         LineEdit,
         PendingReview,
         ReviewThread,
@@ -58,6 +59,7 @@ class CommentsMixin(ForgeHost):
 
         self._post_with_review(
             fs,
+            repo,
             cr,
             answer,
             pending,
@@ -70,6 +72,7 @@ class CommentsMixin(ForgeHost):
     def _post_with_review(
         self,
         fs: ForgeState,
+        repo: ForgeRepo,
         cr: ChangeRequest,
         answer: Any,
         pending: PendingReview | None,
@@ -80,10 +83,9 @@ class CommentsMixin(ForgeHost):
         alone: str,
     ) -> None:
         """Post what the comment dialog returned: into the viewer's pending review
-        (``answer.mode == "review"``; one is started when there is none) or on its own."""
-        repo = fs.repo
-        if repo is None:
-            return
+        (``answer.mode == "review"``; one is started when there is none) or on its own.
+        ``repo`` is the one read before the dialog: the post still goes ahead (and reports
+        its error) when a reload dropped ``fs.repo`` while the dialog was open."""
 
         async def op() -> Comment:
             review = None
@@ -313,6 +315,7 @@ class CommentsMixin(ForgeHost):
 
         self._post_with_review(
             fs,
+            repo,
             cr,
             answer,
             pending,
@@ -416,6 +419,7 @@ class CommentsMixin(ForgeHost):
 
         self._post_with_review(
             fs,
+            repo,
             cr,
             answer,
             pending,

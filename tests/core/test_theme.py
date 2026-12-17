@@ -88,6 +88,7 @@ READABLE = [
     ("palette_match", "palette_background", 4.5),
     ("popup_foreground", "popup_background", 4.5),
     ("conflict_foreground", "conflict_background", 4.5),
+    ("info_foreground", "info_background", 4.5),
     ("palette_hint", "palette_background", 3.0),
     ("popup_detail", "popup_background", 3.0),
     ("gutter_foreground", "gutter_background", 3.0),

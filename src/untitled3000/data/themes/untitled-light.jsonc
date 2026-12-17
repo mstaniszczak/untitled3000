@@ -30,6 +30,8 @@
     "find_highlight": "#f0b429",
     "conflict_background": "#fff1d6",
     "conflict_foreground": "#5c3d00",
+    "info_background": "#dbeafe",
+    "info_foreground": "#1e3a5f",
     "chrome_background": "#f2f3f5",
     "chrome_foreground": "#3d434b",
     "tab_active_background": "#ffffff",

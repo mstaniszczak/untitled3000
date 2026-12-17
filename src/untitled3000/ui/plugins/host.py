@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import logging
 import sys
+from collections.abc import Iterable
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -65,6 +66,7 @@ if TYPE_CHECKING:
     from untitled3000.ui.plugins.diagnostics import PluginDiagnostics
     from untitled3000.ui.plugins.envs import PluginEnvsUI
     from untitled3000.ui.plugins.manager import PluginManagerUI
+    from untitled3000.ui.plugins.pack_offers import PackOffers
     from untitled3000.ui.plugins.watch import PluginWatches
 
 log = logging.getLogger(__name__)
@@ -95,6 +97,7 @@ class PluginHost:
         self.hooks = PluginHooks(self)  # Python hooks of language packs (API 1.8.0)
         self.started = False
         self._manager: PluginManagerUI | None = None
+        self._pack_offers: PackOffers | None = None
         self._envs: PluginEnvsUI | None = None
         self._backends: PluginBackendsUI | None = None
         self._secrets: SecretService | None = None
@@ -117,6 +120,15 @@ class PluginHost:
 
             self._manager = PluginManagerUI(self)
         return self._manager
+
+    @property
+    def pack_offers(self) -> PackOffers:
+        """Offering language packs (created on first use)."""
+        if self._pack_offers is None:
+            from untitled3000.ui.plugins.pack_offers import PackOffers
+
+            self._pack_offers = PackOffers(self)
+        return self._pack_offers
 
     @property
     def envs(self) -> PluginEnvsUI:
@@ -385,6 +397,33 @@ class PluginHost:
         if frame is not None:
             frame.set_status_message(message)
 
+    def pack_available(self, name: str) -> bool:
+        """Is plugin ``name`` there and enabled (installed, or built in)? Read from the
+        store and the folders, so it is right while the plugins are still being discovered."""
+        if not self.store.is_enabled(name):
+            return False
+        if name in self.store:
+            return True
+        return (self.builtin_dir / name / "plugin.json").is_file()
+
+    def missing_packs(self, names: Iterable[str]) -> list[str]:
+        return [n for n in names if not self.pack_available(n)]
+
+    def retry_blocked(self) -> None:
+        """A plugin that waited for a language pack (``requires_packs``) is loaded again
+        once the pack is there."""
+        for rec in list(self.records.values()):
+            m = rec.manifest
+            if (
+                rec.state == "invalid"
+                and rec.waits_for_packs
+                and m is not None
+                and not self.missing_packs(m.requires_packs)
+                and self.store.is_enabled(rec.name)
+            ):
+                self._unload(rec)
+                self._load(rec)
+
     # == enable / disable / reload ===============================================================
     def enable(self, name: str) -> bool:
         rec = self.records.get(name)
@@ -400,6 +439,7 @@ class PluginHost:
         self.store.save()
         if rec.state == "disabled":
             self._load(rec)
+        self.retry_blocked()
         return rec.state in ("inactive", "active")
 
     def disable(self, name: str) -> None:
@@ -471,6 +511,7 @@ class PluginHost:
                 self._resume.add(rec.name)
         else:
             rec.state = "disabled"
+        self.retry_blocked()
         return rec
 
     def env_ready(self, name: str) -> None:

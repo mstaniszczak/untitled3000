@@ -121,3 +121,41 @@ def fold_ranges(ranges: Iterable[Sel]) -> list[Sel]:
         else:
             out.append((start, end))
     return out
+
+
+def _int(what: str, value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{what} must be an int, not {type(value).__name__}")
+    return value
+
+
+def check_edits(edits: Iterable[tuple[int, int, str]], length: int) -> list[Edit]:
+    """The edits of a plugin as a list, each checked against a text of ``length`` positions:
+    ints (not bools), ``0 <= start <= end <= length``, text a ``str``. ``TypeError`` for a
+    wrong type, ``ValueError`` for a bad range; nothing else is looked at (overlaps are
+    :func:`plan_edits`'s business)."""
+    out: list[Edit] = []
+    for i, (a, b, text) in enumerate(edits):
+        start, end = _int("start", a), _int("end", b)
+        if not isinstance(text, str):
+            raise TypeError(f"edit text must be a str, not {type(text).__name__}")
+        if start < 0 or end < start or end > length:
+            raise ValueError(f"bad edit range {start}..{end} (edit {i}, text length {length})")
+        out.append((start, end, text))
+    return out
+
+
+def check_positions(selections: Iterable[Sel], length: int) -> list[Sel]:
+    """``(anchor, caret)`` pairs as a list, each an int (not bool) within ``0..length``."""
+    out: list[Sel] = []
+    for i, (a, b) in enumerate(selections):
+        pair = (_int("selection anchor", a), _int("selection caret", b))
+        if min(pair) < 0 or max(pair) > length:
+            raise ValueError(f"bad selection {pair[0]}..{pair[1]} (selection {i}, length {length})")
+        out.append(pair)
+    return out
+
+
+def length_after(length: int, edits: Iterable[Edit]) -> int:
+    """The length (in characters) of a text of ``length`` after ``edits`` (characters)."""
+    return length + sum(len(text) - (end - start) for start, end, text in edits)

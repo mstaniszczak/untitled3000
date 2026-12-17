@@ -34,6 +34,7 @@ from untitled3000.core.workspace_edit import (
     write_disk_edits,
 )
 from untitled3000.services.lsp.uris import uri_to_path
+from untitled3000.ui.editor.apply_edits import apply_edits
 from untitled3000.ui.lsp.edit_undo import remember
 
 if TYPE_CHECKING:
@@ -86,12 +87,11 @@ def apply_replacements(view: EditorView, reps: Sequence[Replacement]) -> None:
     """Apply ``(start, end, text)`` byte replacements (sorted descending) as one undo step."""
     if not reps:
         return
-    with view.undo_group():
-        for start, end, text in reps:
-            if len(reps) == 1:
-                start, end, text = trim_replacement(view, start, end, text)
-            view.SetTargetRange(start, end)
-            view.ReplaceTarget(text)
+    if len(reps) == 1:
+        reps = [trim_replacement(view, *reps[0])]
+    # ascending for the helper: insertions at one position end up in the order listed by
+    # ``to_replacements`` (it hands them over reversed)
+    apply_edits(view, reversed(reps))
 
 
 class WorkspaceEdits:

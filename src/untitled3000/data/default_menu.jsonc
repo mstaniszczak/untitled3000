@@ -286,6 +286,7 @@
     { "command": "preferences.import_color_scheme" },
     { "command": "plugins.list" },
     { "command": "plugins.install_from_url" },
+    { "command": "plugins.find_language_pack" },
     { "command": "plugins.check_updates" },
     { "command": "plugins.update_all" },
     { "command": "plugins.show_log" },

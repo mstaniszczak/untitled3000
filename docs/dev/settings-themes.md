@@ -140,7 +140,7 @@ both themes. Keys whose code fallbacks are tuned for dark backgrounds (`review_*
 
 - `ui` keys used today: background, foreground, caret, selection, selection_inactive,
   selection_foreground (optional), additional_selection, line_highlight, gutter_*, fold_*, indent_guide, whitespace, brace_*, ruler, chrome_*,
-  tab_*, palette_*, status_*, minimap_viewport, find_highlight, tree_ignored (ignored entries
+  tab_*, palette_*, status_*, info_* (`info_background` / `info_foreground`: informational bars, e.g. the language pack offer), minimap_viewport, find_highlight, tree_ignored (ignored entries
   in the Files tree), sidebar_* (optional), diff_* (the diff view: `diff_added_background`,
   `diff_removed_background`, `diff_added_word`, `diff_removed_word`, `diff_filler`,
   `diff_hunk_background`; optional `diff_added_gutter`, `diff_removed_gutter`,

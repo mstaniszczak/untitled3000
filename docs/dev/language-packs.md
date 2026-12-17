@@ -18,6 +18,7 @@ Contents: [a minimal pack](#a-minimal-pack) · [manifest rules](#manifest-rules)
 [precedence](#precedence) · [lifecycle](#lifecycle) · [validation](#validation) ·
 [Python hooks](#python-hooks) · [language server requests](#language-server-requests-ctxlsp) ·
 [settings and commands of a pack](#settings-and-commands-of-a-pack) ·
+[pack dependencies](#pack-dependencies) · [offering a pack](#offering-a-pack) ·
 [not expressible](#not-expressible-in-180) · [reserved for later](#reserved-for-later) ·
 [editor internals](#editor-internals)
 
@@ -933,6 +934,71 @@ its debugger types `lldb-dap` / `gdb` keeps the users' `lsp.servers.clangd` entr
 `launch.json` files working without any alias; per-syntax settings follow the language id
 (`syntax.cpp`).
 
+## Pack dependencies
+
+Top-level keys of `plugin.json` (next to `requires`, which is about Python packages): lists
+of **plugin names**, each once, not the plugin's own name.
+
+```jsonc
+{ "name": "toy_web", "requires_packs": ["toy_lang"], "recommends_packs": ["css"] }
+```
+
+- `requires_packs`: the plugin is **invalid** ("needs the language pack toy_lang: install
+  and enable it, then enable this one") until each named plugin is installed (or built in)
+  **and enabled**; it is loaded again by itself when they are. Nothing is installed
+  silently.
+- `recommends_packs`: only offered.
+- After installing a plugin, the editor shows one list with its missing packs that the
+  editor's catalogue knows (required ones ticked, recommended ones not); ticked ones are
+  installed one after the other, each with the usual confirmation. A name that is not in
+  the catalogue is logged as a warning (*Plugins: Show Log*): the user installs it by hand.
+- A name in both lists counts as required (a warning). A wrong shape or a name that is not
+  a plugin name refuses the manifest. Disabling or removing a pack later does not stop the
+  plugins that need it (they are checked when they load).
+
+## Offering a pack
+
+The editor ships a **catalogue** of known packs, `src/untitled3000/data/pack_catalogue.json`
+(no network at start; `core/pack_catalogue.py` reads and matches it):
+
+```jsonc
+{ "version": 1, "packs": [
+  { "name": "cpp", "display_name": "C / C++", "description": "one line",
+    "url": "https://github.com/mstaniszczak/untitled3000-plugins#cpp",  // what Install from URL takes
+    "languages": ["cpp"], "extensions": ["c", "cpp", "h"], "filenames": [], "shebangs": [] } ] }
+```
+
+An entry needs at least one extension, file name or shebang; file names and extensions are
+matched like the editor's own (case-insensitive, the longest suffix first); a wrong entry is
+skipped with a message. **A new pack adds its entry in its own pull request** (the packs for
+PHP, CSS or JavaScript do not exist yet, so the catalogue has none); the editor's tests
+check the file.
+
+Rules (`core/pack_offer.py`, pure):
+
+- **Automatic**: a file opens as `plain`, a catalogue pack that is not installed handles it,
+  `plugins.offer_packs` is on, and its target (the extension, else the file name, else the
+  shebang) is not on the "Never" list and was not offered in this session. The bar above
+  the file says "<Display name> support is available as a plugin" with **Install**, **Not
+  now** and **Never for .ext**. Folders are offered whether trusted or not: an offer
+  installs nothing, and installing asks for confirmation (naming the URL), then runs the
+  plugin manager's install of *Plugins: Install from URL* (permissions, code check).
+  The open tabs are detected again by the host when the pack arrives.
+- **"Never"** is kept in the app state (`state.json`, `misc.pack_offer_ignored`: targets
+  such as `ext:cpp`, `name:makefile`, at most 500), written with the rest of the state when
+  a window closes (a click never writes a file; a second instance keeps it for its session
+  and says so in the status bar). The bar uses the theme keys `info_background` /
+  `info_foreground`. A background tab shows its bar but does not use up the session's offer
+  for the extension; a tab whose syntax changes loses its bar. *Plugins: Reset Ignored Pack Offers*
+  clears it.
+- **The command** *Plugins: Find a Language Pack for This File* (`plugins.find_language_pack`)
+  offers a pack for the active file regardless of the setting, the list and its syntax;
+  *Plugins: Manage Installed Plugins* ends with the catalogue's packs that are not installed.
+- **For the editor's own upgrade paths**: `host.pack_offers.offer_named(frame, "cpp",
+  "C++ support is a pack now")` (`ui/plugins/pack_offers.py`) shows the same bar for a named
+  catalogue pack (or the confirmation when no file is open) and returns False when the pack
+  is unknown or installed.
+
 ## Not expressible in 1.8.0
 
 - servers and adapters that run **inside WSL or a Docker container** (the editor's own
@@ -948,8 +1014,6 @@ Names taken now so packs and editors agree later; an API 1.8.0 editor ignores th
 warning:
 
 - `formatters[].hooks` (see [Python hooks](#python-hooks));
-- **Pack dependencies**: top-level `requires_packs` / `recommends_packs` (lists of plugin
-  names); offering a pack for a file no pack handles.
 - `contributes.snippets`, `contributes.run_configs`, `languages[].indentation`
   (indent / dedent patterns).
 

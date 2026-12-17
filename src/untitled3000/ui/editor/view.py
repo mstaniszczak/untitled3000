@@ -467,8 +467,13 @@ class EditorView(stc.StyledTextCtrl):
     def set_syntax(self, syntax: str, *, chosen: bool = True) -> None:
         """Change the syntax; ``chosen``: picked on purpose (View: Set Syntax, a tab the
         editor or a plugin opens with a syntax) — never re-detected; False: detection."""
+        changed = syntax != self.buffer.syntax
         self.buffer.syntax = syntax
         self.buffer.syntax_chosen = chosen
+        if changed:  # a "language pack available" bar is out of date
+            hide = getattr(getattr(self, "page", None), "hide_pack_offer", None)
+            if hide is not None:
+                hide()
         self._reconfigure()
 
     # -- content ----------------------------------------------------------------------------
@@ -673,6 +678,7 @@ class EditorView(stc.StyledTextCtrl):
         them stay where they were; otherwise the whole text is replaced. False when the text
         already is ``new``."""
         from untitled3000.core.minimal_edit import minimal_edits, to_utf8
+        from untitled3000.ui.editor.apply_edits import apply_edits
 
         old = self.GetText()
         if old == new:
@@ -682,10 +688,7 @@ class EditorView(stc.StyledTextCtrl):
         else:
             replacements = [(0, self.GetLength(), new)]
         x_offset = self.GetXOffset()
-        with self.undo_group(), self.batched_text_changes():
-            for start, end, text in reversed(replacements):
-                self.SetTargetRange(start, end)
-                self.ReplaceTarget(text)
+        apply_edits(self, replacements)
         if self.GetXOffset() != x_offset:
             self.SetXOffset(x_offset)
         return True

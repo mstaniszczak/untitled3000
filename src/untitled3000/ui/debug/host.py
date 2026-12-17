@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from untitled3000.core.async_bridge import Cancellable
+from untitled3000.core.debug_lifecycle import SessionLifecycle
 from untitled3000.core.session import session_key
 from untitled3000.ui.debug.model import (
     ProjectDebug,
@@ -108,9 +109,7 @@ class BridgeHost:
         self._spd: ProjectDebug | None = None
         self._sroot: Path | None = None
         self._resync = False  # the shown project changed during the session
-        self._restarting = False  # debug.restart: the next session continues this one
-        self._starting = False
-        self._open = False  # a session was started and has not ended yet (UI side)
+        self.life = SessionLifecycle()  # idle / starting / live / restarting …
         self._pending_evals: list[str] = []  # console input waiting for the stopped frame
         self._hover_gen = 0
         self._hover: tuple[EditorView, str] | None = None  # (view, text) of our call tip
@@ -205,8 +204,12 @@ class BridgeHost:
         return self.state.watches
 
     @property
+    def _starting(self) -> bool:
+        return self.life.starting
+
+    @property
     def alive(self) -> bool:
-        return self.sstate in ("initializing", "running", "stopped", "exited") or self._starting
+        return self.sstate in ("initializing", "running", "stopped", "exited") or self.life.starting
 
     @property
     def stopped(self) -> bool:

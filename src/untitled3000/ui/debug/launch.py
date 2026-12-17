@@ -63,7 +63,7 @@ class LaunchMixin(BridgeHost):
             if self.stopped and name is None and not pick and not no_debug:
                 self.continue_()
                 return
-            if self._starting:
+            if self.life.starting:
                 return
             if self.sstate == "running" and name is None and not pick and not no_debug:
                 self.frame.set_status_message("The program is running (F6 pauses it)")
@@ -307,7 +307,6 @@ class LaunchMixin(BridgeHost):
         if no_debug:
             config = dataclasses.replace(config, extra={**config.extra, "noDebug": True})
         self.sconfig = config
-        self._restarting = False  # (a Docker restart starts its session here)
         self._spd, self._sroot = self._state_for(root), root
         if self._start_waiter is None:  # a plugin's configuration is not "the last used"
             self._spd.last_config = config.name
@@ -320,7 +319,7 @@ class LaunchMixin(BridgeHost):
             self._sync_store(m, self._spd.store)
             self._resync = True  # back to the shown project's breakpoints at the end
         self._reset_session(config.name)
-        self._starting = True
+        self.life.begin()  # (a Docker restart starts its session here)
         self.panes.console.begin(f"{config.name}" + (" (without debugging)" if no_debug else ""))
         self._open_panes()
         self._update_status()
@@ -412,13 +411,13 @@ class LaunchMixin(BridgeHost):
         return ext.get("docker_debug") if ext.has("docker_debug") else None
 
     def _start_session(self, config: LaunchConfig, variables: LaunchVariables) -> None:
-        if not self._open or self.closed:
+        if not self.life.open or self.closed:
             return  # stopped while the container was starting
         self._check_mappings(config, variables)
         fut = self.manager.start(config, variables)
 
         def started(sid: int) -> None:
-            self._starting = False
+            self.life.start_answered()
             if self.sid is None:
                 self.sid = sid
             self._update_status()
@@ -429,11 +428,11 @@ class LaunchMixin(BridgeHost):
         when_done(self.app.dispatcher, fut, started, self._start_failed)
 
     def _start_failed(self, exc: BaseException) -> None:
-        self._starting = False
+        self.life.start_answered()
         waiter = self._waiter()
         if waiter is not None:
             waiter[1](exc)
-        if not self._open:
+        if not self.life.open:
             return  # the "terminated" event told it already
         msg = start_error_text(exc)
         self.panes.console.error(f"Could not start: {msg}\n")
@@ -484,7 +483,6 @@ class LaunchMixin(BridgeHost):
         self.stopped_thread = None
         self.exec_mark = self.frame_mark = None
         self._gen += 1
-        self._open = True
         # container sources of an earlier session may be stale (other image, other code)
         self._ref_views.clear()
         self._library_notes.clear()

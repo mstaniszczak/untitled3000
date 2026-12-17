@@ -90,12 +90,12 @@ class ControlMixin(BridgeHost):
         name = self.sname
         self.panes.console.info(f"Restarting {name}…\n")
         self._flush_send()
-        self._restarting = True  # the old session's end keeps the project binding
+        self.life.restart_requested()  # the old session's end keeps the project binding
 
         def failed(exc: BaseException) -> None:
-            if self._restarting:
-                self._restarting = False
-                if not self._open:  # the old session ended, no new one: let go now
+            if self.life.restarting:
+                self.life.restart_failed()
+                if not self.life.open:  # the old session ended, no new one: let go now
                     self._unbind_session()
             self.frame.show_error(f"Debug restart: {start_error_text(exc)}")
 

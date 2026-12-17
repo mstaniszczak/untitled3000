@@ -82,8 +82,8 @@ class EventsMixin(BridgeHost):
 
     def _on_state(self, ev: Any) -> None:
         if ev.state == "initializing":
-            if not self._open:  # a session the UI did not start itself (restart)
-                self._restarting = False
+            if not self.life.open:  # a session the UI did not start itself (restart)
+                self.life.announced()
                 self._reset_session(ev.name or self.sname)
                 self.panes.console.begin(self.sname)
             self.sid = ev.session_id
@@ -91,7 +91,7 @@ class EventsMixin(BridgeHost):
                 self.sname = ev.name
             self.sstate = "initializing"
         elif ev.state == "running":
-            self._starting = False
+            self.life.start_answered()
             if self.sstate != "running":
                 self._on_running()
         elif ev.state == "stopped":
@@ -107,7 +107,7 @@ class EventsMixin(BridgeHost):
                 self.panes.console.error(ev.message.rstrip("\n") + "\n")
                 self.frame.show_error(f"Debug: {ev.message.splitlines()[0]}")
             self.sstate = "terminated"
-            self._starting = False
+            self.life.start_answered()
             self._ended()
             return
         self._update_status()
@@ -118,9 +118,9 @@ class EventsMixin(BridgeHost):
             from untitled3000.core.launch import LaunchError
 
             waiter[1](LaunchError("the session ended while it started"))
-        if not self._open:
+        if not self.life.open:
             return
-        self._open = False
+        self.life.ended()
         code = self.exit_code
         self.panes.console.info(
             f"{self.sname}: ended" + (f" with exit code {code}" if code is not None else "") + "\n"
@@ -132,7 +132,7 @@ class EventsMixin(BridgeHost):
         self.threads = []
         self.frames = {}
         self.session_store.clear_status()
-        if not self._restarting:  # a restart's new session belongs to the same project
+        if not self.life.restarting:  # a restart's new session belongs to the same project
             self._unbind_session()
         self._release_dwell()
         self._hide_hover()
@@ -140,7 +140,7 @@ class EventsMixin(BridgeHost):
         self.panes.refresh_all()
         self._update_status()
         # a run that failed keeps the console up to show why; a restart keeps them all
-        if not self._restarting:
+        if not self.life.restarting:
             self._hide_panes(keep_console=self.exit_code not in (None, 0))
         docker = self.docker_debug
         if docker is not None:
@@ -192,7 +192,7 @@ class EventsMixin(BridgeHost):
         self._stale_timer = self.app.dispatcher.call_later(STALE_DELAY, stale)
 
     def _on_stopped(self, ev: Any) -> None:
-        self._starting = False
+        self.life.start_answered()
         self.sstate = "stopped"
         self.stop_reason = ev.reason or ""
         self.stopped_thread = ev.thread_id

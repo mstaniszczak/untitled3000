@@ -79,7 +79,7 @@ serves everything. (Note `javascript` is both: in the list above it already cove
 | Format | **Shift+Alt+F** whole file (ruff); *LSP: Format Selection* for the selected lines |
 | Code actions | **Ctrl+.** — quick fixes, organize imports, `noqa` … |
 | Symbols | the Outline pane and `@` in Goto Anything use the server; `#` (**Ctrl+Shift+R**) searches symbols in the whole project |
-| Switch header / source | **Alt+O** (C / C++) — `geometry.h` ↔ `geometry.cpp` |
+| Switch header / source | **Alt+O** (C / C++, with the `cpp` pack) — `geometry.h` ↔ `geometry.cpp` |
 
 **Plugins add to hover and go to definition** — e.g. the issue title and status of a
 ticket key in a comment, or the view behind a route name. Their text appears in the same

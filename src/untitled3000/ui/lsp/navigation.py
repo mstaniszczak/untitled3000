@@ -1,10 +1,9 @@
-"""Navigation: go to definition / declaration / …, references (a quick panel with preview),
-opening a target, and C / C++ header <-> source (``ui/lsp/features.py`` keeps the entry
-points). A plugin's definition providers (API 1.2.0) are asked next to the server."""
+"""Navigation: go to definition / declaration / …, references (a quick panel with preview)
+and opening a target (``ui/lsp/features.py`` keeps the entry points). A plugin's definition
+providers (API 1.2.0) are asked next to the server."""
 
 from __future__ import annotations
 
-import concurrent.futures
 import logging
 import os
 from collections.abc import Callable, Sequence
@@ -242,62 +241,3 @@ class Navigation:
             if view.buffer.path == path:
                 return line_text(view, line).strip()[:80]
         return ""
-
-    # -- C / C++: header ↔ source -----------------------------------------------------------
-    def switch_header_source(self, view: EditorView) -> None:
-        """Open the header of a source file (or the source of a header): clangd's answer
-        first; without one (no server, no answer, error) a file of the same name next to it
-        or in the paired folder (``include`` ↔ ``src``)."""
-        path = view.buffer.path
-        if path is None:
-            self.frame.set_status_message("Switch header/source: save the file first")
-            return
-        doc = self._doc(view)
-        if doc is None:
-            self._switch_by_name(path)
-            return
-        fut = doc.manager.switch_source_header(doc.uri)
-
-        def done(f: concurrent.futures.Future[Any]) -> None:
-            if f.cancelled():
-                return
-            uri = f.result() if f.exception() is None else None
-            if f.exception() is not None:
-                log.info("switchSourceHeader failed: %s", f.exception())
-
-            def run() -> None:
-                if not self.frame:
-                    return
-                target = uri_to_path(uri) if isinstance(uri, str) else None
-                if target is not None:
-                    self.frame.open_file(target)
-                else:
-                    self._switch_by_name(path)
-
-            self.frame.app.dispatcher.post(run)
-
-        fut.add_done_callback(done)
-
-    def _switch_by_name(self, path: Path) -> None:
-        from untitled3000.core.async_bridge import run_async
-        from untitled3000.core.cpp import counterpart_candidates, find_counterpart
-
-        if not counterpart_candidates(path):
-            self.frame.set_status_message("Switch header/source: not a C / C++ file")
-            return
-
-        async def work() -> Path | None:
-            import asyncio
-
-            return await asyncio.get_running_loop().run_in_executor(None, find_counterpart, path)
-
-        def found(target: Path | None) -> None:
-            if not self.frame:
-                return
-            if target is None:
-                self.frame.set_status_message(f"No header / source file found for {path.name}")
-            else:
-                self.frame.open_file(target)
-
-        app = self.frame.app
-        run_async(app.runtime, app.dispatcher, work(), on_done=found)

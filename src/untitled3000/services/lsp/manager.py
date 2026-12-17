@@ -506,13 +506,6 @@ class LspManager:
             if spec.handles(language_id, uri)
         ]
 
-    def switch_source_header(self, uri: str) -> concurrent.futures.Future[str | None]:
-        """clangd's ``textDocument/switchSourceHeader``: the URI of the header of a source
-        file (or the source of a header), ``None`` if unknown. No capability announces it, so
-        every ready server of the document's language is asked; one that does not know the
-        method counts as "no answer". Disable with the feature name ``switch_source_header``."""
-        return self._submit(self._requests.switch_source_header(uri))
-
     def stop(self) -> concurrent.futures.Future[None]:
         """Shut every server down (``shutdown`` ≤ 2 s → ``exit`` → kill tree)."""
         self._closed = True

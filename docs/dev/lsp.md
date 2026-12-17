@@ -293,15 +293,10 @@ clangd-specific is in `servers.py`; the manager and client stay generic.
   `.c` files as `c` in `didOpen`. clangd ignores `languageId` (the compile command decides
   C vs C++: a `.c` file missing from the database inherits a neighbour's `clang++` command
   and is parsed as C++ — seen in `test_real_clangd.py`), other servers may not.
-- **switchSourceHeader**: `textDocument/switchSourceHeader` (param: a
-  `TextDocumentIdentifier`, result: a URI or null) is a clangd extension that no capability
-  announces. `LspManager.switch_source_header(uri)` asks every ready server of the
-  document's language (MethodNotFound = no answer, first non-null in configured order
-  wins), unless `"switch_source_header"` is in the spec's `disabled_features` (accepted
-  there although it is not in `capabilities.FEATURES`). The UI command
-  `lsp.switch_header_source` (Alt+O, `features.switch_header_source`) falls back to
-  `core/cpp.find_counterpart` (same stem in the same folder, then `include` ↔ `src`) in the
-  executor when there is no server, no answer or an error.
+- **switchSourceHeader**: clangd's `textDocument/switchSourceHeader` is asked by the `cpp`
+  language pack through `ctx.lsp` (0.10.0; the editor's `lsp.switch_header_source` is an
+  alias of the pack's command). `"switch_source_header"` stays a valid name in
+  `disabled_features` (`capabilities.py` maps it to the method for `ctx.lsp`).
 - clangd's background index lives in `<project>/.cache/clangd/`.
 
 Measured (Windows 11, clangd 21.1.4, the 3-file project of `test_real_clangd.py`): ready

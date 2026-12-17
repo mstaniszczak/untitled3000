@@ -98,6 +98,14 @@ minor versions may still change settings, commands and the plugin API.
 - Plugin manifests are read as plain JSON first (much faster for large manifests); JSONC
   still works.
 
+### Removed
+
+- **C / C++ support moved to the `cpp` language pack** (plugins repository, `cpp` folder);
+  install it to keep what 0.9 had built in. Contract changes:
+  - the command **LSP: Switch Header / Source** (`lsp.switch_header_source`, Alt+O, *Code*
+    menu) is now the pack's **C++: Switch Header / Source** (`cpp.switch_header_source`);
+    the old id is an alias of it, so key bindings and menu entries naming it keep working.
+
 ### Fixed
 - **Batch file programs get their arguments unchanged.** A program found as a `.cmd` /
   `.bat` file (npm and Composer shims) runs through `cmd.exe`: an argument with `&`, `|`,

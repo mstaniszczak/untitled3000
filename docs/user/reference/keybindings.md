@@ -107,7 +107,6 @@ Defined in `src/untitled3000/data/default_keymap.jsonc`. Override them in your u
 | `F12` | LSP: Go to Definition (`lsp.goto_definition`) |  | `editor_focus` |
 | `Ctrl+F12` | LSP: Go to Implementation (`lsp.goto_implementation`) |  | `editor_focus` |
 | `Shift+F12` | LSP: Find References (`lsp.find_references`) |  | `editor_focus` |
-| `Alt+O` | LSP: Switch Header / Source (`lsp.switch_header_source`) |  | `editor_focus` |
 | `F2` | LSP: Rename Symbol… (`lsp.rename`) |  | `editor_focus` |
 | `Alt+Shift+F` | LSP: Format Document (`lsp.format_document`) |  | `editor_focus` |
 | `Ctrl+.` | LSP: Code Actions… (`lsp.code_actions`) |  | `editor_focus` |

@@ -76,14 +76,14 @@ def test_an_entry_goes_next_to_an_editor_entry() -> None:
     out = merge_menu(
         spec,
         [
-            MenuContribution("Code", "cpp.switch", after="lsp.switch_header_source"),
-            MenuContribution("code", "cpp.before", before="lsp.switch_header_source"),
+            MenuContribution("Code", "cpp.switch", after="lsp.find_references"),
+            MenuContribution("code", "cpp.before", before="lsp.find_references"),
             MenuContribution("Code", "cpp.nowhere", after="no.such_command"),
         ],
     )
     code = _commands(next(t for t in out if t["caption"] == "&Code")["children"])
-    i = code.index("lsp.switch_header_source")
-    assert code[i - 1 : i + 2] == ["cpp.before", "lsp.switch_header_source", "cpp.switch"]
+    i = code.index("lsp.find_references")
+    assert code[i - 1 : i + 2] == ["cpp.before", "lsp.find_references", "cpp.switch"]
     assert code[-2:] == ["-", "cpp.nowhere"]  # no such entry: appended as before
     assert "cpp.switch" not in _commands(next(t for t in spec if t["caption"] == "&Code")[
         "children"])  # fmt: skip

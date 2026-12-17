@@ -365,29 +365,6 @@ def test_lsp_document_symbols_feed_outline(u3k, tmp_path: Path) -> None:
     assert [c.name for c in outline.symbols[0].children] == ["metoda"]
 
 
-def test_switch_header_source_without_a_server(u3k, tmp_path: Path) -> None:
-    """lsp.switch_header_source (Alt+O): no language server here (GUI tests disable them)
-    → the file of the same name in the paired folder (src ↔ include)."""
-    from untitled3000.ui.editor.styling import MARGIN_DEBUG
-
-    (tmp_path / "src").mkdir()
-    (tmp_path / "include").mkdir()
-    header = tmp_path / "include" / "geometry.h"
-    header.write_bytes(b"#pragma once\n")
-    view = _view(u3k, tmp_path, '#include "geometry.h"\n', "src/geometry.cpp")
-    assert view.buffer.syntax == "cpp"
-    assert view.GetMarginWidth(MARGIN_DEBUG) > 0  # C++ files get the breakpoint margin
-    assert u3k.run_command("lsp.switch_header_source")
-    assert pump(lambda: u3k.active_view() is not None and u3k.active_view() is not view)
-    assert u3k.active_view().buffer.path == header.resolve()
-    assert u3k.run_command("lsp.switch_header_source")
-    assert pump(lambda: u3k.active_view() is view)
-    alone = _view(u3k, tmp_path, "int x;\n", "alone.cpp")
-    assert u3k.run_command("lsp.switch_header_source")
-    assert pump(lambda: "No header / source file found" in u3k.GetStatusBar().GetStatusText())
-    assert u3k.active_view() is alone
-
-
 def test_hover_tip_never_outlives_a_switch_or_a_late_answer(u3k, tmp_path: Path) -> None:
     view = _view(u3k, tmp_path, "x = 1\n")
     feats = u3k.lsp.features

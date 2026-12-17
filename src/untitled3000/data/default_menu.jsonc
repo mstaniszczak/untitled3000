@@ -137,7 +137,6 @@
     { "command": "lsp.goto_type_definition" },
     { "command": "lsp.goto_implementation" },
     { "command": "lsp.find_references" },
-    { "command": "lsp.switch_header_source" },
     "-",
     { "command": "lsp.rename" },
     { "command": "lsp.code_actions" },

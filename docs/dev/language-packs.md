@@ -925,7 +925,7 @@ without that entry gets it appended after a separator, as without `after`):
 
 ```jsonc
 "menu": [{"menu": "Code", "command": "cpp.switch_header_source",
-          "after": "lsp.switch_header_source"}]
+          "after": "lsp.find_references"}]
 ```
 
 **Server and debugger names stay as they were**: a pack that names its server `clangd` and

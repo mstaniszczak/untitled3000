@@ -134,7 +134,7 @@ def test_the_menu_entry_sits_next_to_the_editors(host: Any, u3k: Any, tmp_path: 
     spec = host.contributions.extend_menu(jsonc.load(data / "default_menu.jsonc"))
     code = next(t for t in spec if str(t["caption"]).replace("&", "") == "Code")
     ids = [c.get("command") if isinstance(c, dict) else c for c in code["children"]]
-    i = ids.index("lsp.switch_header_source")
+    i = ids.index("lsp.find_references")
     assert ids[i + 1] == "hook_pack.switch_header_source"
     bar = u3k.GetMenuBar()
     assert bar is not None and bar.FindMenu("Code") != -1

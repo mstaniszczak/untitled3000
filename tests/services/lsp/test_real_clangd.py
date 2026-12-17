@@ -202,14 +202,6 @@ def test_rename_and_formatting(env: Env) -> None:
     env.m.close(uri)
 
 
-def test_switch_source_header(env: Env) -> None:
-    src = env.uri("src/geometry.cpp")
-    target = env.m.switch_source_header(src).result(TIMEOUT)
-    assert target is not None and uri_key(target) == uri_key(env.uri("include/geometry.h"))
-    back = env.m.switch_source_header(env.uri("include/geometry.h")).result(TIMEOUT)
-    assert back is not None and uri_key(back) == uri_key(src)
-
-
 def test_c_file_is_parsed_as_c(env: Env) -> None:
     f = env.root / "src" / "util.c"  # compiled with "clang" in compile_commands.json
     text = "int twice(int class) {\n    return class * 2;\n}\n"  # C, not C++

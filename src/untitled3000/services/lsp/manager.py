@@ -553,7 +553,6 @@ class LspManager:
             or not srv.spec.enabled
         ):
             return
-        command = effective_command(srv.spec, self.root)
         pack = server_meta(srv.name)  # a language pack's server (API 1.8.0)
         if pack is not None and pack.spec.trusted_only and not self._trusted:
             srv.gave_up = True
@@ -564,15 +563,44 @@ class LspManager:
                 "trust this folder to start it",
             )
             return
-        argv = resolve_command(
-            command,
+        # finding the program stats files (and a pack's hook may run): never on the loop
+        srv.checking = True  # (no state event: "starting" comes with the argv)
+        srv.preparing = waiting = self._loop.create_future()
+        task = self._spawn(self._prepare(srv, srv.spec, self._trusted))
+        task.add_done_callback(lambda _t: waiting.done() or waiting.set_result(None))
+
+    def _lookup(self, spec: ServerSpec, trusted: bool) -> list[str] | None:
+        """Blocking (a worker thread): the argv to start ``spec`` with, None when its
+        program is not found."""
+        pack = server_meta(spec.name)
+        return resolve_command(
+            effective_command(spec, self.root),
             self.root,
             search_path=self._search_path,
-            trusted=self._trusted,
+            trusted=trusted,
             project_dirs=pack.spec.command.project_dirs if pack is not None else (),
         )
+
+    async def _prepare(self, srv: Server, spec: ServerSpec, trusted: bool) -> None:
+        """Find the program of ``spec`` off the loop, then start it (or report it missing)
+        — unless the server changed meanwhile (its spec, the folder's trust): then look
+        again for the current one."""
+        try:
+            argv = await asyncio.to_thread(self._lookup, spec, trusted)
+        except Exception as e:
+            log.warning("LSP %s: finding its program failed: %r", srv.name, e)
+            argv = None
+        finally:
+            srv.checking = False
+        if self._closed or srv.client is not None:
+            return
+        if srv.spec is not spec or self._trusted != trusted:
+            if any(srv.spec.handles(d.language_id, d.uri) for d in self._docs.values()):
+                self._ensure_started(srv)
+            return
         if argv is None:
             srv.gave_up = True
+            pack = server_meta(srv.name)
             hint = pack.spec.install_hint if pack is not None else ""
             self._set_state(srv, "missing", missing_message(srv.name, srv.spec.command[0], hint))
             return

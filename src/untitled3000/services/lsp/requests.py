@@ -70,8 +70,10 @@ class Requests:
         changes (of ``uri``, or of all documents) last."""
         doc = self._doc(uri) if uri is not None else None
         if doc is not None:
+            await self._settle(self._servers_for(doc.language_id, doc.uri))
             candidates = self._servers_for(doc.language_id, doc.uri)
         else:
+            await self._settle(list(self._servers.values()))
             candidates = [s for s in self._servers.values() if s.client is not None]
         clients = [(s, s.client) for s in candidates if s.client is not None]
         ready = await asyncio.gather(*(self._wait_ready(c) for _s, c in clients))
@@ -82,6 +84,20 @@ class Requests:
         ]
         self._flush_for(doc)
         return out
+
+    async def _settle(self, servers: list[Server]) -> None:
+        """Wait (at most ``request_timeout``) while the programs of ``servers`` are being
+        looked up before their start (``Server.preparing``)."""
+        loop = asyncio.get_running_loop()
+        end = loop.time() + self._timeout
+        while True:
+            pending = [
+                s.preparing for s in servers if s.preparing is not None and not s.preparing.done()
+            ]
+            left = end - loop.time()
+            if not pending or left <= 0:
+                return
+            await asyncio.wait(pending, timeout=left)
 
     async def _wait_ready(self, client: LanguageClient) -> bool:
         """A starting server delays a request by at most ``request_timeout``."""
@@ -315,6 +331,7 @@ class Requests:
 
     async def execute_command(self, command: str, arguments: list[Any] | None) -> Any:
         target: LanguageClient | None = None
+        await self._settle(list(self._servers.values()))
         for srv in self._servers.values():
             c = srv.client
             if c is None or not await self._wait_ready(c) or not c.supports("execute_command"):
@@ -359,6 +376,7 @@ class Requests:
         doc = self._doc(uri)
         if doc is None:
             return None
+        await self._settle(self._servers_for(doc.language_id, doc.uri))
         clients = [
             (s, s.client)
             for s in self._servers_for(doc.language_id, doc.uri)

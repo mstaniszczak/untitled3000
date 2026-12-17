@@ -948,8 +948,10 @@ MM_PIXEL = (
 POINTER = """
 function __pointer(el, type, y) {
   var r = el.getBoundingClientRect();
+  // a real pointer reports the pressed button in `buttons` until the release
   el.dispatchEvent(new PointerEvent(type, {bubbles: true, cancelable: true, button: 0,
-    pointerId: 1, clientX: r.left + 10, clientY: r.top + y}));
+    buttons: type === 'pointerup' ? 0 : 1, pointerId: 1, clientX: r.left + 10,
+    clientY: r.top + y}));
 }
 """
 
@@ -1039,7 +1041,8 @@ def test_minimap_draws_added_and_removed_lines_and_marks(diff: DiffPage) -> None
         ".slice(0, 3); })()"
     )
     rows = only_edge(diff.probe(MM_COLUMNS))
-    assert [rows[0][2], rows[0][3], rows[0][4]] == expected
+    # colours may differ by a rounding step between two canvases (alpha, colour space)
+    assert all(abs(a - b) <= 3 for a, b in zip(rows[0][2:5], expected, strict=True))
 
 
 HASH = (
@@ -1065,10 +1068,10 @@ def test_minimap_follows_layout_folds_and_marks_changes(diff: DiffPage) -> None:
     diff.until("diffview.stats()", lambda s: s["hidden"] > 0 and s["total"] < total)
     diff.until(HASH, lambda h: h not in (0, split))
     assert diff.probe(MM_BOX)["height"] >= box
-    # marks change the picture too
+    # marks change the picture too (on a hunk that is not folded: a folded one shows no lines)
     folded = diff.probe(HASH)
-    marks = _marks(0, _mark("new", 1, 10**6, "diag-error"), collapsed="cosmetic: lines folded away")
-    diff.send({"op": "annotations", "version": 1, "hunks": [marks]})
+    marks = _marks(1, _mark("new", 1, 10**6, "diag-error"))
+    diff.send({"op": "annotations", "version": 1, "hunks": [fold, marks]})
     diff.until(HASH, lambda h: h not in (0, folded))
 
 

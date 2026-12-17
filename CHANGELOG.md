@@ -25,8 +25,11 @@ minor versions may still change settings, commands and the plugin API.
 - **External formatters.** New command *Format: Format File* (`format.format_file`, argument
   `formatter`) and settings `format.on_save` (default `true`, also per syntax) and
   `format.formatters` (default `{}`; your own formatters, merged field by field with the
-  packs'; `format.formatters.*.command` / `.env` are machine settings). A formatter with
-  `on_save` runs with the plugins' save participants (`plugins.save_order` / `order`).
+  packs'). Every formatter runs only for files of a trusted folder unless your settings
+  say `"trusted_only": false`; `command`, `env`, `trusted_only`, `enabled`, `on_save`,
+  `languages`, `mode` and `cwd` of `format.formatters.*` are machine settings. A formatter
+  with `on_save` runs with the plugins' save participants (`plugins.save_order` /
+  `order`).
 - **`plugin.json`: `entry` is optional** (Plugin API 1.8.0): a plugin without it is data
   only and cannot contribute commands, activation events or backends. Language keys need
   `"min_editor_version": "0.10.0"` or newer.
@@ -34,8 +37,11 @@ minor versions may still change settings, commands and the plugin API.
 ### Changed
 - **Sessions remember whether you picked a tab's syntax** (new `"syntax_chosen": true` in a
   tab's session state, written only when true). A restored tab whose syntax was detected is
-  detected again, so a language pack installed or removed meanwhile takes effect; sessions
-  from older versions are detected once.
+  detected again, so a language pack installed or removed meanwhile takes effect. Sessions
+  from older versions have no such mark: every tab is detected once, so a syntax you picked
+  with *View: Set Syntax* before 0.10.0 is replaced by the detected one (pick it again).
+- Detection reads a file's first line (`#!` lines, language packs' first-line prefixes) when
+  the file is opened, restored, saved for the first time or renamed, not only by name.
 - A language server listing a language also serves the languages that `extends` it; the
   `languageId` sent to servers comes from the language's `lsp_ids` (the editor's own
   mapping of `.c` and the JavaScript family is unchanged). An `lsp.servers` entry without

@@ -27,7 +27,7 @@ def _case_sensitive() -> bool:
 
 
 def _apply(view: api.View, transform: Callable[[list[str]], list[str]]) -> None:
-    """Transform the line blocks of the selections, last block first (offsets stay valid)."""
+    """Transform the line blocks of the selections as one multi-edit."""
     sels = []
     for r in view.selections():
         first = view.line_of(r.begin)
@@ -35,23 +35,26 @@ def _apply(view: api.View, transform: Callable[[list[str]], list[str]]) -> None:
         end_col = r.end - view.line_region(last).begin
         sels.append((first, last, end_col, r.empty))
     blocks = line_blocks(sels, view.line_count())
-    done: list[tuple[int, int, int]] = []  # (begin, old length, new length), last block first
-    for first, last in reversed(blocks):
+    edits: list[tuple[int, int, str]] = []
+    done: list[tuple[int, int, int]] = []  # (begin, old length, new length), first block first
+    for first, last in blocks:
         region = api.Region(view.line_region(first).begin, view.line_region(last).end)
         old = view.substr(region)
         lines, eol = split_eol(old)
         text = eol.join(transform(lines))
         if text != old:
-            view.replace(region, text)
+            edits.append((region.begin, region.end, text))
         done.append((region.begin, len(old), len(text)))
-    if not (len(sels) == 1 and sels[0][3]):
-        # keep the processed lines selected; earlier blocks shift the later ones
-        shift = 0
-        out = []
-        for begin, old_len, new_len in reversed(done):
-            out.append((begin + shift, begin + shift + new_len))
-            shift += new_len - old_len
-        view.set_selections(out)
+    if len(sels) == 1 and sels[0][3]:
+        view.apply_edits(edits)  # one caret: it follows the edit
+        return
+    # keep the processed lines selected; earlier blocks shift the later ones
+    shift = 0
+    out = []
+    for begin, old_len, new_len in done:
+        out.append((begin + shift, begin + shift + new_len))
+        shift += new_len - old_len
+    view.apply_edits(edits, selections=out)
 
 
 @api.command("line_tools.sort_lines", kind="text")

@@ -9,6 +9,10 @@ minor versions may still change settings, commands and the plugin API.
 ## [Unreleased]
 
 ### Added
+- **`View.apply_edits(edits, *, selections=None)`** (Plugin API 1.8.0, additive): several
+  `(start, end, text)` edits (character offsets, any order) in one undo step; overlapping edits
+  raise `ValueError`; the selections follow the edits by the editor's own rules or are set from
+  `selections`. The built-in Line Tools use it.
 - **Language packs (Plugin API 1.8.0, `api.VERSION` `"1.7.0"` -> `"1.8.0"`, additive).** A
   plugin can add languages through `plugin.json` alone, without its code being imported:
   `contributes.languages` (id, name, extensions, file names, patterns, `shebangs`,

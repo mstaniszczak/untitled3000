@@ -10,7 +10,7 @@ import pytest
 
 from tests.plugin_helpers import GIT, PluginRepo, isolated_git_env
 from tests.ui.conftest import pump
-from untitled3000.core.pack_catalogue import parse_catalogue
+from untitled3000.core.pack_catalogue import Catalogue, CataloguePack
 from untitled3000.ui import dialogs
 
 
@@ -31,20 +31,15 @@ def host(u3k: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
 def toy_repo(host: Any, tmp_path: Path) -> PluginRepo:
     repo = PluginRepo(tmp_path / "remote", "toy_pack")
     repo.publish("1.0.0")
-    host.pack_offers._catalogue = parse_catalogue(
-        {
-            "version": 1,
-            "packs": [
-                {
-                    "name": "toy_pack",
-                    "display_name": "Toy",
-                    "description": "Toy files.",
-                    "url": repo.url,
-                    "extensions": ["toy"],
-                }
-            ],
-        }
+    # built directly: the shipped rules accept https URLs only, a local repository is a file: URL
+    pack = CataloguePack(
+        name="toy_pack",
+        display_name="Toy",
+        description="Toy files.",
+        url=repo.url,
+        extensions=("toy",),
     )
+    host.pack_offers._catalogue = Catalogue((pack,))
     return repo
 
 

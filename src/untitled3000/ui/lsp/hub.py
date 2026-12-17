@@ -181,7 +181,7 @@ class LspHub:
 
         try:
             get = self.app.settings.get
-            specs = specs_from_settings(get("lsp.servers") or {}, clangd=get("lsp.clangd") or {})
+            specs = specs_from_settings(get("lsp.servers") or {})
         except Exception as e:  # bad user settings must not break the editor
             log.warning("invalid lsp.servers: %s", e)
             self.app.show_error(f"Invalid lsp.servers setting: {e}")

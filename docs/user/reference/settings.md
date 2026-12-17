@@ -151,13 +151,6 @@ Defaults from `src/untitled3000/data/default_settings.jsonc`. Put overrides in y
 | `lsp.servers.ruff.settings` | `{}` | *language servers.* the server's own settings (workspace/configuration) |
 | `lsp.servers.ruff.initialization_options` | `null` | *language servers.* ruff reads its client settings from here, e.g. {"settings": {"lineLength": 100}} |
 | `lsp.servers.ruff.env` | `{}` | *language servers.* extra environment variables for the server process |
-| `lsp.servers.clangd.command` | `["clangd"]` | *language servers.* C / C++ language server (LLVM); looked up on PATH, then in the LLVM install folder (C:/Program Files/LLVM/bin, Homebrew llvm, /usr/lib/llvm-N/bin); its options are the lsp.clangd settings |
-| `lsp.servers.clangd.languages` | `["cpp", "c"]` | *language servers.* syntaxes this server is started for (.c files are announced to it as C) |
-| `lsp.servers.clangd.enabled` | `true` | *language servers.* false = never start clangd |
-| `lsp.servers.clangd.disabled_features` | `[]` | *language servers.* features not to take from clangd (see basedpyright's list; also "switch_source_header") |
-| `lsp.servers.clangd.settings` | `{}` | *language servers.* clangd has no workspace/configuration settings; per-project options go into a .clangd file |
-| `lsp.servers.clangd.initialization_options` | `null` | *language servers.* passed to clangd as initializationOptions (lsp.clangd.fallback_flags is added here) |
-| `lsp.servers.clangd.env` | `{}` | *language servers.* extra environment variables for clangd |
 | `lsp.servers.typescript.command` | `["tsc", "--lsp", "--stdio"]` | *language servers.* TypeScript 7's own language server (JavaScript, TypeScript, JSX, TSX); looked up in the project's node_modules/.bin (trusted folders only), then on PATH. Install it with `npm install --save-dev typescript` (a tsc older than 7 has no --lsp). For TypeScript 6 or tsserver plugins (Vue, Svelte) use typescript-language-server instead, see the language servers guide |
 | `lsp.servers.typescript.languages` | `["javascript"]` | *language servers.* syntaxes this server is started for (the one syntax covers .js .mjs .cjs .jsx .ts .tsx; the server is told each file's own language id) |
 | `lsp.servers.typescript.enabled` | `true` | *language servers.* false = never start this server |
@@ -165,14 +158,6 @@ Defaults from `src/untitled3000/data/default_settings.jsonc`. Put overrides in y
 | `lsp.servers.typescript.settings` | `{}` | *language servers.* the server's own settings (workspace/configuration); project options go into tsconfig.json / jsconfig.json |
 | `lsp.servers.typescript.initialization_options` | `null` | *language servers.* passed as initializationOptions when the server starts |
 | `lsp.servers.typescript.env` | `{}` | *language servers.* extra environment variables for the server process |
-| `lsp.clangd.path` | `""` | *C / C++ (clangd) --- (per project: "settings" in .untitled/project.json).* clangd executable; empty = the lsp.servers.clangd command (PATH, then the LLVM install folder) |
-| `lsp.clangd.compile_commands_dir` | `""` | *C / C++ (clangd) --- (per project: "settings" in .untitled/project.json).* folder with compile_commands.json, relative to the project (e.g. "build/debug"); empty = clangd's own search (each file's folders and their build/ subfolder) plus out/build/*, build/*, cmake-build-* … (the newest one wins) |
-| `lsp.clangd.query_driver` | `[]` | *C / C++ (clangd) --- (per project: "settings" in .untitled/project.json).* globs of compilers clangd may run to learn their system include folders, needed for cross compilers (e.g. ["**/xtensa-esp32*-elf-*", "**/arm-none-eabi-*"], best set per project: "settings": {"lsp.clangd.query_driver": [...]} in .untitled/project.json); empty = only clang / MSVC are understood |
-| `lsp.clangd.background_index` | `true` | *C / C++ (clangd) --- (per project: "settings" in .untitled/project.json).* index the whole project in the background (go to definition / references across files that are not open); the index is kept in .cache/clangd in the project |
-| `lsp.clangd.header_insertion` | `"never"` | *C / C++ (clangd) --- (per project: "settings" in .untitled/project.json).* completing a symbol adds the #include it needs: "iwyu" = yes, "never" = no |
-| `lsp.clangd.clang_tidy` | `false` | *C / C++ (clangd) --- (per project: "settings" in .untitled/project.json).* also report clang-tidy checks (configured in a .clang-tidy file) |
-| `lsp.clangd.fallback_flags` | `[]` | *C / C++ (clangd) --- (per project: "settings" in .untitled/project.json).* compiler flags for files that are not in compile_commands.json (e.g. ["-std=c++20", "-Iinclude"]) |
-| `lsp.clangd.args` | `[]` | *C / C++ (clangd) --- (per project: "settings" in .untitled/project.json).* more clangd command-line arguments (e.g. ["--log=verbose", "-j=4"]) |
 
 ## `format`
 

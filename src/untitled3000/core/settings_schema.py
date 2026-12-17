@@ -26,7 +26,7 @@ object). The generated settings reference (``tools/gen_docs.py``) takes its rows
   ``number`` for a float). ``scope``: ``"machine"`` when an untrusted project's value of
   it is held back, at least in part (:func:`~untitled3000.core.settings_scope.touches_machine`),
   else ``"any"``. ``section``: the ``// --- x ---`` heading above it (``x``, without a
-  note after it: ``// --- C / C++ (clangd) --- (per project …)`` is ``C / C++ (clangd)``).
+  note after it: ``// --- external formatters --- (Format: …)`` is ``external formatters``).
 
 Pure functions, no wx; :func:`default_file_settings` reads the default file once (cached).
 """

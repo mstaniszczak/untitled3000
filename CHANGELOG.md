@@ -105,6 +105,14 @@ minor versions may still change settings, commands and the plugin API.
   - the command **LSP: Switch Header / Source** (`lsp.switch_header_source`, Alt+O, *Code*
     menu) is now the pack's **C++: Switch Header / Source** (`cpp.switch_header_source`);
     the old id is an alias of it, so key bindings and menu entries naming it keep working.
+  - **clangd** is no longer a built-in server: `lsp.servers.clangd` and the `lsp.clangd`
+    section are gone from the defaults; the pack declares the server `clangd` and the
+    settings `cpp.clangd.{path, compile_commands_dir, query_driver, background_index,
+    header_insertion, clang_tidy, fallback_flags, args}`, read through their old
+    `lsp.clangd.*` names as aliases. `lsp.clangd.path` / `args` / `query_driver` stay machine
+    scope in the editor. A changed `cpp.*` setting restarts clangd. A user `lsp.servers`
+    entry of your own that runs clangd under another name no longer gets the `lsp.clangd`
+    options, the per-project `compile_commands.json` discovery or the LLVM folder lookup.
 
 ### Fixed
 - **Batch file programs get their arguments unchanged.** A program found as a `.cmd` /

@@ -151,7 +151,7 @@ the UI side: per-window bridge, breakpoint margin, debug panes, keys): [debugger
 Docker (debugging Python in compose containers: the `"docker"` launch block, the generated
 override, the runner, the bridge hooks; tests with the fake docker): [docker](docker.md).
 
-C / C++ (clangd options and compile_commands discovery: [lsp → clangd](lsp.md#clangd-c--c);
+C / C++ (clangd is the `cpp` pack: [lsp → C / C++](lsp.md#c--c-clangd-the-cpp-language-pack);
 lldb-dap / gdb adapters, the Python DLL lldb needs on Windows, PDB vs DWARF, the launch
 `build` step: [debugger → C / C++](debugger.md#c--c-nativepy)).
 

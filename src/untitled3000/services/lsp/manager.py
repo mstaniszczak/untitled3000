@@ -78,7 +78,6 @@ from untitled3000.services.lsp.servers import (
     TSC_OLD_MARK,
     ServerSpec,
     confine_hook_launch,
-    effective_command,
     effective_settings,
     find_program,
     is_tsc,
@@ -621,7 +620,7 @@ class LspManager:
         to start ``spec`` with (None when its program is not found)."""
         pack = server_meta(spec.name)
         project_dirs = pack.spec.command.project_dirs if pack is not None else ()
-        command: Sequence[str] = effective_command(spec, self.root)
+        command: Sequence[str] = spec.command
         plan: ServerPlan | None = None
         if spec.hook and pack is not None:
             try:

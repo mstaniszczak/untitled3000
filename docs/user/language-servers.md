@@ -6,12 +6,11 @@ For Python files Untitled 3000 starts two **language servers** in the background
 project and stop when the project's last tab closes. Tabs without a saved file (untitled)
 and files above `files.large_file_threshold_mb` are not sent to them.
 
-C and C++ files get **clangd** (see [C and C++](cpp.md) for `compile_commands.json`,
-cross compilers and the `lsp.clangd` settings).
+C and C++ files get **clangd** from the `cpp` language pack (see [C and C++](cpp.md)).
 
 The servers are looked up in the project's `.venv` / `venv` first, then on `PATH`, then
-among the programs **bundled with the installed editor**, then next to the editor (clangd
-also in the LLVM install folder). The installed editor (Windows setup and portable zip,
+among the programs **bundled with the installed editor**, then next to the editor (and in the
+folders a language pack names, e.g. the LLVM install folder for clangd). The installed editor (Windows setup and portable zip,
 AppImage, .dmg) **includes ruff and basedpyright** (and a Python for them), so Python code
 intelligence works right after installing — a project's own servers (e.g. pinned in its
 `.venv`) or ones you installed yourself still win. basedpyright analyses your code with the
@@ -199,14 +198,13 @@ All under `lsp` (see the [settings reference](reference/settings.md)):
 - `lsp.auto_complete` — `false`: no list while you type an identifier; a trigger character
   (such as `.`) still opens it, and Ctrl+Space always does.
 - `lsp.hover_delay_ms` — mouse hover delay; `0` turns mouse hover off.
-- `lsp.clangd` — clangd's options ([C and C++](cpp.md#clangd-settings)).
 - `lsp.servers` — the servers and their command lines, languages, own settings and the
   features *not* to take from them (`disabled_features`). basedpyright runs in `standard`
   type checking mode by default. What you set in your user or project settings is merged
   with the built-in servers field by field, so write only what you change; turn a built-in
   server off with `"enabled": false` (a list such as `command` or `languages` is replaced
   whole). Servers you add come after the built-in ones. Example — basedpyright in strict
-  mode, ruff with line length 100 and without hover, clangd off, and one server of your own:
+  mode, ruff with line length 100 and without hover, and one server of your own:
 
 ```jsonc
 "lsp": {
@@ -218,7 +216,6 @@ All under `lsp` (see the [settings reference](reference/settings.md)):
       "disabled_features": ["hover"],
       "initialization_options": {"settings": {"lineLength": 100}},
     },
-    "clangd": {"enabled": false},
     "taplo": {"command": ["taplo", "lsp", "stdio"], "languages": ["toml"]},
   },
 },

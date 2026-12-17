@@ -17,7 +17,7 @@ Everything lives in `src/untitled3000/services/lsp/` and is wx-free.
 | `convert.py` | position (and URI) conversion of every shape we use, normalisation of results | types, positions |
 | `globs.py` | LSP glob patterns (watched files), case-insensitive on Windows; a pattern that does not compile matches nothing (logged once) | `core/globs.py` (the pattern syntax) |
 | `watched.py` | file watcher tree events → `(uri, FileChangeType)` (a move: deleted + created), `coalesce` (one change per file), `watch_match` (does a server's registered watcher want a change) | `core/watch.py` events |
-| `servers.py` | `ServerSpec`, command resolution, `specs_from_settings`, `workspace/configuration` lookup, clangd options / `effective_command`, `wire_language_id` | `core/toolchain.py`, `core/cpp.py` |
+| `servers.py` | `ServerSpec`, command resolution, `specs_from_settings`, `workspace/configuration` lookup, `wire_language_id` | |
 | `services/rpc/` | shared with the DAP client: `StreamTransport` (spawn — no console window, job object —, read loop into a sans-IO connection, stderr drain into the client's logger + tail, writes, end of stream, kill / close) and `PendingRequests` (futures by id, timeout / cancel with an `on_abandon` hook, `fail_all`) | `services/process.py` only |
 | `client.py` | `LanguageClient`: one server process on a `StreamTransport` + `PendingRequests` (composition): `initialize` / `initialized`, `$/cancelRequest` both ways, built-in server requests, `shutdown` / `exit` | jsonrpc, capabilities, rpc |
 | `events.py` | event dataclasses for the UI sink | types |
@@ -119,7 +119,6 @@ code_action_resolve(action) -> CodeAction           # pass the action object you
 execute_command(command, arguments=None) -> Any
 document_symbols(uri) -> list[DocumentSymbol] | list[SymbolInformation]
 workspace_symbols(query) -> list[SymbolInformation | WorkspaceSymbol]
-switch_source_header(uri) -> str | None   # clangd extension, see "clangd" below
 stop() -> Future[None]                  # shutdown (≤ 2 s) → exit → kill tree
 ```
 
@@ -222,7 +221,7 @@ routing), `window/workDoneProgress/create`, `workspace/workspaceFolders`; anythi
   `<tools>/ruff/ruff[.exe]`, `basedpyright-langserver` → `<tools>/node/node[.exe]
   <tools>/basedpyright/langserver.index.js`, the configured arguments appended; nothing
   when running from source) → the editor's own environment (directory of `sys.executable`)
-  → LLVM folders (clangd). Not found → `missing`, no retries. `ServerDetails.bundled` marks
+  → a language pack's `search_dirs`. Not found → `missing`, no retries. `ServerDetails.bundled` marks
   a server that runs from the bundle (details tab: `source: bundled with the editor`).
 - **Settings overlays** (`set_overlay(name, tree, language=…)`): settings the editor
   adds for one project on top of the spec — Docker support puts the copied container
@@ -264,43 +263,16 @@ layer (like `files.associations`). Build specs with
 become `workspace/didChangeConfiguration`; command/env/languages/initialization option
 changes restart the server; removed or disabled servers are stopped.
 
-## clangd (C / C++)
+## C / C++ (clangd): the `cpp` language pack
 
-Declared in `lsp.servers.clangd` (`command: ["clangd"]`, languages `cpp`, `c`). Everything
-clangd-specific is in `servers.py`; the manager and client stay generic.
-
-- **Finding it**: `resolve_command` tries the LLVM install folders
-  (`core/toolchain.llvm_bin_dirs`: `%ProgramFiles%/LLVM/bin`, Scoop, Homebrew `llvm`, Xcode /
-  CLT, `/usr/lib/llvm-N/bin`) after the usual places, for `clangd*` / `clang-format*` only.
-- **Options** (`lsp.clangd`, a separate section so a project can set single keys without
-  replacing `lsp.servers`): the hub calls `specs_from_settings(servers, clangd=...)`, which
-  runs `apply_clangd_options` on every spec whose program stem starts with `clangd`:
-  `path` replaces `argv[0]`; `--background-index[=false]`, `--header-insertion=`,
-  `--clang-tidy`, `--query-driver=a,b`, `--compile-commands-dir=`, `args` are appended unless
-  the command already has that flag (the user's command wins); `fallback_flags` →
-  `initializationOptions.fallbackFlags`. A changed option changes the command → restart.
-- **Per project** (`effective_command(spec, root)`, called by the manager before
-  `resolve_command`): a relative `--compile-commands-dir` becomes absolute against the
-  project; without one, `core/cpp.find_compile_commands_dir` looks for the newest
-  `compile_commands.json` in build trees clangd does not search itself (`build/*`,
-  `out/build/*`, `out/*`, `cmake-build-*`, `builddir`, …) — only when the root,
-  `build/compile_commands.json` and `compile_flags.txt` are absent (then clangd's own
-  per-file search, which supports nested projects, is better).
-- **Positions**: clangd 21 answers `positionEncoding: "utf-8"` to our LSP 3.17
-  `general.positionEncodings` offer → no conversion (the pre-3.17 `offsetEncoding`
-  extension is not needed and not sent).
-- **languageId**: the editor has one C/C++ syntax (`cpp`); `wire_language_id` announces
-  `.c` files as `c` in `didOpen`. clangd ignores `languageId` (the compile command decides
-  C vs C++: a `.c` file missing from the database inherits a neighbour's `clang++` command
-  and is parsed as C++ — seen in `test_real_clangd.py`), other servers may not.
-- **switchSourceHeader**: clangd's `textDocument/switchSourceHeader` is asked by the `cpp`
-  language pack through `ctx.lsp` (0.10.0; the editor's `lsp.switch_header_source` is an
-  alias of the pack's command). `"switch_source_header"` stays a valid name in
-  `disabled_features` (`capabilities.py` maps it to the method for `ctx.lsp`).
-- clangd's background index lives in `<project>/.cache/clangd/`.
-
-Measured (Windows 11, clangd 21.1.4, the 3-file project of `test_real_clangd.py`): ready
-≈ 0.15 s after spawn, first diagnostics < 1 s; the whole test module ≈ 1 s.
+Since 0.10.0 the editor has no clangd code: the `cpp` pack (plugins repository) declares
+the server (`contributes.lsp_servers`, `trusted_only: false`) and its start hook adds the
+`cpp.clangd.*` options, the per-project `--compile-commands-dir` and the LLVM install
+folders as `search_dirs`; it asks clangd's `textDocument/switchSourceHeader` through `ctx.lsp`
+(`uri()` + `text_document=False`). `"switch_source_header"` stays a valid name in
+`disabled_features` (`capabilities.py` maps it to that method for `ctx.lsp`). The retired
+`lsp.clangd.*` keys are aliases of the pack's settings and stay machine scope
+(`settings_scope.RETIRED_MACHINE`).
 
 ## Adding a server
 
@@ -330,7 +302,6 @@ Measured (Windows 11, clangd 21.1.4, the 3-file project of `test_real_clangd.py`
 | `tests/services/lsp/test_watched.py`, `tests/ui/test_lsp_hub_files.py`, `tests/ui/test_lsp_hub_docs.py` | watched files (events, coalescing, the hub's batching), documents shown in two views, the window for a server's edit |
 | `tests/ui/test_lsp_workspace_edit.py`, `tests/ui/test_lsp_completion_requests.py` (GUI) | applying edits in the editor; incomplete completion lists, accepting after Backspace |
 | `tests/services/lsp/test_real_servers.py` | `basedpyright-langserver --stdio` and `ruff server` from the environment, marker `lsp_integration` (`-m "not lsp_integration"` to skip) |
-| `tests/services/lsp/test_real_clangd.py` | real clangd on a temp C++ project with `build/debug/compile_commands.json` (found by the discovery): utf-8, diagnostics, hover / definition / declaration / references with Polish identifiers, completion, symbols, rename, formatting, switch header/source, a C file; marker `lsp_integration`, skipped without clangd |
 | `tests/core/test_cpp.py`, `tests/core/test_toolchain.py` | compile_commands discovery, header/source pairs, LLVM / program lookup |
 
 `fake_server.py` has its own framing and position arithmetic (independent of the client);

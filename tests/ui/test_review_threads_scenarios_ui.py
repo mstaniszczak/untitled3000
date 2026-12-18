@@ -15,10 +15,30 @@ from tests.ui import test_agent_scenarios_ui as agent_scenarios
 from tests.ui.conftest import pump
 from tests.ui.test_agent_scenarios_ui import ONE, Scenario
 from tests.ui.test_review_guide_scenarios_ui import mcp
+from tests.ui.test_terminal import IDLE
 
 pytestmark = [pytest.mark.gui, pytest.mark.needs_webview]
 
 sc = agent_scenarios.sc  # the fixture: a project with a running Claude Code terminal
+
+
+@pytest.fixture(autouse=True)
+def at_its_prompt(sc: Scenario, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fake Claude Code sits at an empty prompt: the test stages the screen the terminal's
+    page reports (as test_agent_scenarios_ui does) — the real page of a fake process shows a
+    blank screen, which the editor rightly treats as "a dialog is open" and sends nothing."""
+    term, t = sc.term, sc.t
+    real_call = term.view.call
+    monkeypatch.setattr(
+        term.view, "call", lambda fn, *a: None if fn == "report" else real_call(fn, *a)
+    )
+    staged = term.page_screen
+    monkeypatch.setattr(
+        term, "page_screen", lambda tid, msg: None if "cursor" in msg else staged(tid, msg)
+    )
+    assert t.idle is not None
+    term.page_screen(t.id, {**IDLE, "seen": t.idle.output_seq})
+
 
 THREADS = "Array.from(document.querySelectorAll('.thread')).map(function(t){return t.textContent})"
 
@@ -50,6 +70,8 @@ def comment(sc: Scenario, d: Any, text: str) -> str:
     assert prefill.rstrip().endswith(text) and "`reply_review_thread`" in prefill
     bar.submit()
     assert pump(lambda: not bar.IsShown(), 10)
+    tid = found.group(1)
+    assert pump(lambda: any(tid in w and text in w for w in sc.pty.writes), 15), sc.pty.writes
     return found.group(1)
 
 

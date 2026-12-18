@@ -72,6 +72,18 @@ def test_missing_program_is_not_found(tmp_path: Path) -> None:
     assert log.entries()[0].state == "failed"
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="batch files are a Windows matter")
+def test_a_line_break_in_a_batch_argument_is_a_start_error(tmp_path: Path) -> None:
+    bat = tmp_path / "tool.cmd"
+    bat.write_text("@echo off\r\n", encoding="ascii")
+    log = CommandLog(10)
+    lc = Launch([str(bat), "a\nb"], str(tmp_path), None, str(tmp_path))
+    with pytest.raises(cli.CliStartError):
+        run(CliRunner(log).run(lc, timeout=5))
+    (rec,) = log.entries()
+    assert rec.state == "failed"
+
+
 def test_big_output_is_complete(tmp_path: Path) -> None:
     code = "import sys; sys.stdout.write('x' * 3_000_000)"
     res = run(CliRunner().run(launch(code, tmp_path), timeout=60))

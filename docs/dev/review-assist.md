@@ -830,7 +830,7 @@ reply in the same thread, the user replies again, resolves / reopens.
 
 ### Pieces
 
-| Piece | Where (planned) |
+| Piece | Where |
 |---|---|
 | Model, anchoring, digests, the reply tool's parser, prompt + Markdown text (pure) | `core/review/threads.py` |
 | Store: files, index, awaiting-reply state, pruning hook | `services/review/thread_store.py` (`ThreadStore`, `App.review_threads`) |
@@ -871,9 +871,13 @@ acceptable: the rule of Ask the agent (a reply only from the terminal the prompt
 window and project, within 12 hours) with **up to 3 agent replies per user prompt**
 (`MAX_REPLIES`: the agent may answer, fix, then say so); the third reply clears *awaiting*,
 and the user's next message sets it again with a fresh count. An unsent or dropped prompt keeps no
-awaiting state (`on_delivered`, `_forget_question` as today); the message the user typed is
-kept only when the prompt went out. A terminal that closes clears its awaiting states
-(`drop_terminal`); the thread stays.
+awaiting state (`on_delivered`; a waiting prompt that is replaced, cancelled, expires or fails
+takes its message back: `ClaudeActions._forget_thread` → `ThreadStore.retract_last_user`); the
+message the user typed is kept only when the prompt went out. A user reply in a **resolved**
+thread reopens it (`set_resolved(id, False)`) before the prompt is armed: the store refuses an
+agent reply to a resolved thread. A terminal that closes clears its awaiting states
+(`drop_terminal`); the thread stays, except a question nobody answered, which goes (the open
+diffs refresh).
 
 **Digest** (a contract): `sha256("u3k-review-thread-v1\0" + n + "\0" + part(line)...)` of the
 anchor's lines (n = their count, `part(s)` = `len(utf8(s)) ":" utf8(s)` as in the hunk key),
@@ -916,14 +920,15 @@ junction on the way, both places are read, the copy with the larger `rev` wins).
 
 Written atomically (temp file + replace) on one worker thread, never on the GUI thread; a
 save reads the file again: if its `rev` is higher than the loaded one the messages are merged
-(union by message id, ordered by `t`, `resolved` from the newer `resolved_t`), then `rev`
-grows. A file that is corrupt, of another `version`, over 256 KB or nested too deep is moved
+(union by message id, ordered by `t`; `resolved` / `resolved_t` of the side with the higher
+`rev`, this process's on a tie), then `rev` grows. A file that is corrupt, of another `version`, over 256 KB or nested too deep is moved
 to `<id>.json.bak` and skipped. **Everything read from a file is untrusted** (a project folder
 can arrive with someone else's `.untitled/local/`): `clean_text` + the caps above on load, the
 path must resolve inside the project, unknown fields are ignored. Nothing from a file is ever
 executed or sent anywhere except in a prompt the user sends by hand. Bounds: 300 threads per
 project (resolved first, oldest `updated` first; a 301st *open* thread is refused with a status
-message), resolved threads without a checkpoint (scope `file`) age out after 30 days.
+message), at load (`ensure_loaded`) every **resolved** thread whose `resolved_t` is older than 30 days is
+deleted, whatever its scope (an open thread never ages out).
 The files are **not signed** (decided): caps + untrusted handling are enough, the text is
 never acted on.
 
@@ -1023,7 +1028,7 @@ list): to the clipboard only, nothing is posted. Format:
 User text is as typed; agent text is as stored (cleaned). Outdated threads add a line
 `(outdated: the code changed)` and the current lines.
 
-### UI (step 2, summary)
+### UI
 
 * Agent diff tabs only for review threads (the page's *Comment on Line / Selection…* flow, thread blocks,
   reply, resolve / reopen already exist for merge requests; `ui/diffview/threads.py` supplies
@@ -1035,19 +1040,19 @@ User text is as typed; agent text is as stored (cleaned). Outdated threads add a
   (above), so the user can edit what is sent; the message appears in the thread when the
   prompt went out (as "sent"), the agent's reply when the tool call arrives.
 * A comment needs a Claude Code terminal (no local-only notes in v1): without one the
-  command is disabled and its status text says why.
+  command does nothing and its status text says why.
 * The prompt is typed as one bracketed paste (`ui/terminal/prompts.py` `paste_payload`), so
   the multi-line prefill reaches the terminal intact (a non-GUI test checks it).
 * A thread list per diff tab (`review.show_threads`, `review.next_thread`,
   `review.previous_thread`) and the number of open threads per file in the Agent changes list
-  (`FileRow.threads`, from the store's index: no I/O on the GUI thread).
+  (`AgentPaneModel.threads`, from the store's index: no I/O on the GUI thread).
 * Ask the agent on agent diffs: an `ask` thread shows as a thread (not also as a hunk note, to avoid
   duplicates); on other diffs the provider `ask` keeps the note (*Asked …* / *Answer: …*,
   `outdated` as today) read from the same store.
 * New context keys / commands / settings: none beyond the commands above (named
   `review.*`, titles + docstrings, `gen_docs.py`); no new setting.
 
-### Tests (planned)
+### Tests
 
 `tests/core/test_review_threads.py` (digest, placement, prompt cap, Markdown),
 `tests/services/review/test_thread_store.py` (files, merge, bounds, pruning, awaiting rules),

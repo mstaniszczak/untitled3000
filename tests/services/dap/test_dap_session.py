@@ -567,3 +567,42 @@ def test_closing_the_window_during_the_build_starts_nothing(
     assert time.perf_counter() - t0 < 10
     assert not (tmp_path / "fake.jsonl").exists()
     assert m.sessions() == []
+
+
+def test_stop_while_the_adapter_is_prepared_starts_nothing(
+    make_manager: MakeManager,
+    fake_config: FakeConfig,
+    recorder: Recorder,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Stop during ``adapter.prepare`` (a pack's start hook, seconds): the prepared launch is
+    discarded, no adapter starts, and the type counts as running until the start ends."""
+    import threading
+
+    from untitled3000.services.dap import manager as manager_module
+
+    cfg = fake_config()
+    real = manager_module.get_adapter(cfg.type)
+    assert real is not None
+    entered, release = threading.Event(), threading.Event()
+
+    class Slow:
+        adapter_id = real.adapter_id
+
+        def prepare(self, *args: object) -> object:
+            entered.set()
+            release.wait(15)
+            return real.prepare(*args)  # pyright: ignore[reportArgumentType]
+
+    monkeypatch.setattr(manager_module, "get_adapter", lambda _t: Slow())
+    m = make_manager()
+    fut = m.start(cfg)
+    assert entered.wait(15)
+    assert cfg.type in m.types_running()  # a start in progress is "running"
+    m.terminate().result(10)
+    release.set()
+    with pytest.raises(LaunchError, match="start was stopped"):
+        fut.result(15)
+    assert not (tmp_path / "fake.jsonl").exists()
+    assert m.sessions() == [] and m.types_running() == frozenset()

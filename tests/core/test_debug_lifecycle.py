@@ -141,14 +141,14 @@ def test_announced_only_moves_a_closed_session() -> None:
         assert at(phase).announced() is phase
 
 
-@pytest.mark.parametrize(("phase", "event"), itertools.product(Phase, EVENTS))
+@pytest.mark.parametrize(("phase", "event"), list(itertools.product(Phase, EVENTS)))
 def test_every_event_is_defined_in_every_phase(phase: Phase, event: str) -> None:
     life = at(phase)
     result = getattr(life, event)()  # never raises, always lands in a known phase
     assert isinstance(result, Phase) and life.phase is result
 
 
-@pytest.mark.parametrize(("phase", "event"), itertools.product(Phase, EVENTS))
+@pytest.mark.parametrize(("phase", "event"), list(itertools.product(Phase, EVENTS)))
 def test_unmoved_events_keep_the_flags(phase: Phase, event: str) -> None:
     before = at(phase)
     life = at(phase)

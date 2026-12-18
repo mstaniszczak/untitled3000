@@ -376,9 +376,7 @@ def _config_from_json(
         build = tuple(build)
     elif build is not None and not isinstance(build, str):
         raise _KeyError("build", '"build" must be a command line or a list of strings')
-    env = raw.get("env", {})
-    if not isinstance(env, dict) or not all(isinstance(v, str | None) for v in env.values()):
-        raise _KeyError("env", '"env" must be an object of strings (null removes a variable)')
+    env = _env(raw)
     host, port = DEFAULT_ATTACH_HOST, None
     if request == "launch":
         if program and module:
@@ -423,6 +421,13 @@ def _config_from_json(
     )
 
 
+def _env(raw: dict[str, Any]) -> dict[str, str | None]:
+    env = raw.get("env", {})
+    if not isinstance(env, dict) or not all(isinstance(v, str | None) for v in env.values()):
+        raise _KeyError("env", '"env" must be an object of strings (null removes a variable)')
+    return dict(env)
+
+
 def _build(raw: dict[str, Any]) -> str | tuple[str, ...] | None:
     build = raw.get("build")
     if isinstance(build, list):
@@ -446,17 +451,26 @@ def _pack_config(
     input_defs: Mapping[str, LaunchInput],
 ) -> LaunchConfig:
     """A configuration of a language pack's debugger type: only ``name`` / ``type`` /
-    ``request`` / ``build`` are checked; the rest goes to the adapter as written."""
+    ``request`` / ``build`` are checked; the rest goes to the adapter as written. With a
+    ``build`` step the editor reads ``cwd`` and ``env`` too (the step runs there, with
+    them); without one their form is the adapter's business."""
+    if "docker" in raw:
+        raise _KeyError(
+            "docker", '"docker" is not supported for this debugger type (the program runs locally)'
+        )
     pack = PACK_DEBUGGERS.get(typ)
     given = pack.spec.default_arguments.get(request, {}) if pack is not None else {}
     defaults = {k: v for k, v in given.items() if k not in PACK_EDITOR_KEYS}
     extra = {**defaults, **{k: v for k, v in raw.items() if k not in PACK_EDITOR_KEYS}}
     extra |= {"name": name, "type": typ, "request": request}
+    build = _build(raw)
     return LaunchConfig(
         name=name,
         type=typ,
         request=request,
-        build=_build(raw),
+        build=build,
+        cwd=_opt_str(raw, "cwd") if build else None,
+        env=_env(raw) if build else {},
         extra=extra,
         input_defs=dict(input_defs),
         raw=True,
@@ -672,7 +686,7 @@ def _templates_plan(
     try:
         result = HOOKS.call(
             pack.plugin, ref, query, point="templates",
-            limit=TEMPLATES_LIMIT, activation_limit=TEMPLATES_LIMIT,
+            limit=TEMPLATES_LIMIT, shared_limit=True,
         )  # fmt: skip
         return check_templates(result, pack.plugin)
     except HookFailure as e:

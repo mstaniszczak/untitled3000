@@ -68,7 +68,6 @@ def test_a_pack_type_is_sent_as_written_with_default_arguments() -> None:
             "port": "not a number",  # not interpreted for a pack's type
             "args": "a string",
             "build": "make",
-            "docker": {"service": "app"},
         }
         cfg = config_from_json(raw)
         assert cfg.raw and cfg.build == "make"
@@ -107,6 +106,34 @@ def test_templates_for_the_active_language(toy_language: None) -> None:
         lf = parse_launch(text, source="launch.json", known_types=known_types())
         assert not lf.errors and lf.configs[0].name == "Toy: Run"
         assert "Toy: Run" not in starter_text(None, "css")
+    finally:
+        d.dispose()
+
+
+def test_a_pack_type_keeps_cwd_and_env_for_the_build_and_the_adapter() -> None:
+    d = _register(("x",))
+    try:
+        raw = {
+            "name": "t",
+            "type": "toy",
+            "build": "make",
+            "cwd": "${workspaceFolder}/sub",
+            "env": {"A": "1", "B": None},
+        }
+        cfg = config_from_json(raw)
+        assert cfg.cwd == "${workspaceFolder}/sub" and cfg.env == {"A": "1", "B": None}
+        assert cfg.extra["cwd"] == "${workspaceFolder}/sub" and cfg.extra["env"] == raw["env"]
+        done = resolve(cfg, LaunchVariables(workspace_folder="/w"))
+        assert done.cwd is not None and done.cwd.replace("\\", "/").endswith("w/sub")
+        assert done.extra["cwd"] == "/w/sub"  # the adapter gets what it got before
+        with pytest.raises(ValueError, match="env"):
+            config_from_json({**raw, "env": {"A": 1}})
+        # without a build step their form is the adapter's business (lldb-dap takes a list)
+        other = {k: v for k, v in raw.items() if k != "build"} | {"env": ["A=1"]}
+        cfg = config_from_json(other)
+        assert cfg.cwd is None and cfg.env == {} and cfg.extra["env"] == ["A=1"]
+        with pytest.raises(ValueError, match="docker"):
+            config_from_json({**raw, "docker": {"service": "app"}})
     finally:
         d.dispose()
 

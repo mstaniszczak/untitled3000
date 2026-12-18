@@ -169,6 +169,10 @@ minor versions may still change settings, commands and the plugin API.
   command. Such arguments are now quoted for `cmd.exe` for every process the editor
   starts (language servers, debug adapters, formatters, plugin backends); plain arguments
   are passed as before.
+- **Debugger configurations of language packs.** The "build" step runs in the
+  configuration's `cwd` with its `env`; Stop during the start (the pack's start hook) starts
+  nothing, and uninstalling or updating the pack waits for that start; a `docker` block is
+  refused instead of being ignored.
 
 ## [0.9.1] - 2026-12-17
 

@@ -79,3 +79,28 @@ def test_close_does_not_wait_for_a_hung_read(
     blocked = [t for t in threading.enumerate() if t.is_alive() and not t.daemon]
     assert all("pool" not in t.name for t in blocked)  # the stuck worker cannot keep us alive
     gate.set()
+
+
+@pytest.mark.gui
+def test_shutdown_leaves_no_review_thread_worker(u3k: Any, tmp_path: Path) -> None:
+    from untitled3000.core.review import threads as T
+
+    store = u3k.app.review_threads
+    root = tmp_path / "proj"
+    root.mkdir()
+    store.create(
+        root,
+        T.make_thread(
+            store.new_id(),
+            "comment",
+            "a.py",
+            T.Scope("agent", "cp-1-aaaa"),
+            "new",
+            1,
+            ["x"],
+            T.Message("m00001", "user", 1_700_000_000, "why?"),
+            now=1_700_000_000,
+        ),
+    )
+    u3k.app.shutdown()
+    assert not [t for t in threading.enumerate() if t.name.startswith("review-threads")]

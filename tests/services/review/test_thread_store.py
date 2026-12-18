@@ -511,3 +511,36 @@ def test_a_refused_create_evicts_nothing(tmp_path, root, clock, monkeypatch):
     with pytest.raises(S.ThreadRefused):
         st.create(root, thread(st))
     assert st.get(done.id) is not None and len(st.threads(root)) == 4
+
+
+def _workers() -> list[str]:
+    import threading
+
+    return [t.name for t in threading.enumerate() if t.name.startswith("review-threads")]
+
+
+def test_close_stops_the_worker(tmp_path, root, clock):
+    before = _workers()  # other tests' stores may still own a worker
+    st = store(tmp_path, clock)
+    st.create(root, thread(st))
+    assert len(_workers()) == len(before) + 1
+    st.close()
+    assert len(_workers()) == len(before)
+    assert len(files(tmp_path, root)) == 1  # the queued save was written first
+
+
+def test_close_is_bounded_when_a_write_hangs(tmp_path, root, clock, monkeypatch):
+    import threading
+    import time
+
+    gate = threading.Event()
+    monkeypatch.setattr(st_write := S.ThreadStore, "_write", lambda *a, **k: gate.wait(30))
+    assert st_write
+    st = store(tmp_path, clock)
+    try:
+        st.create(root, thread(st))
+        t0 = time.monotonic()
+        st.close(timeout=0.2)
+        assert time.monotonic() - t0 < 5
+    finally:
+        gate.set()

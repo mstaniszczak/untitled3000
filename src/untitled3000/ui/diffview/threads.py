@@ -332,6 +332,7 @@ class AgentThreads:
             store = self.host.store
             try:
                 store.add_message(th.id, "user", T.clean_message(typed))
+                store.set_resolved(th.id, False)  # a reply reopens it (a resolved one is refused)
             except Exception as e:
                 self.ctl.host.status(f"Sent, but the message was not kept: {e}")
                 return

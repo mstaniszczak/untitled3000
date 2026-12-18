@@ -544,3 +544,17 @@ def test_close_is_bounded_when_a_write_hangs(tmp_path, root, clock, monkeypatch)
         assert time.monotonic() - t0 < 5
     finally:
         gate.set()
+
+
+def test_reopening_a_resolved_thread_lets_the_agent_answer_again(tmp_path, root, clock):
+    st = store(tmp_path, clock)
+    t = thread(st)
+    st.create(root, t)
+    st.set_resolved(t.id, True)
+    st.arm(t.id, "t1", "w1")
+    with pytest.raises(S.ThreadRefused, match="resolved"):
+        st.reply(root, "t1", reply(t.id), scope="w1")
+    st.set_resolved(t.id, False)  # what a user reply does before it arms
+    st.arm(t.id, "t1", "w1")
+    got = st.reply(root, "t1", reply(t.id, "back"), scope="w1")
+    assert got.resolved is False and got.messages[-1].text == "back"

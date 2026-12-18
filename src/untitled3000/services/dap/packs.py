@@ -4,7 +4,7 @@ A pack's type gets a :class:`PackAdapter`: the adapter process from the pack's t
 (``"transport": "stdio"``: DAP over its stdin / stdout; ``"tcp"``: a free port on
 ``127.0.0.1`` is substituted for ``${port}`` at every start, the process is started and
 connected to while it lives — :class:`~.adapters.AdapterServer`). The configuration is sent
-as written: every key of it (``core/launch.py`` keeps only ``build`` / ``docker``), the
+as written: every key of it (``core/launch.py`` keeps ``build`` for itself, refuses ``docker``), the
 pack's ``default_arguments`` for the keys it lacks (merged when the configuration is read,
 so their ``${…}`` variables are substituted with the rest), ``noDebug`` for *Run Without
 Debugging*. No interpretation of adapter options. The adapter runs in the project folder

@@ -92,6 +92,21 @@ def test_activation_failure_and_time_out() -> None:
         in_worker(later.call, "demo", "h:f", 1, point="start", activation_limit=0.1)
 
 
+def test_a_shared_limit_covers_the_activation_and_the_hook() -> None:
+    hooks = PackHooks()
+
+    def activate(plugin: str) -> None:
+        threading.Timer(
+            0.3, lambda: hooks.publish(plugin, {"h:f": lambda a: time.sleep(0.5)})
+        ).start()
+
+    hooks.activator = activate
+    t0 = time.monotonic()
+    with pytest.raises(HookFailure, match="did not answer"):
+        in_worker(hooks.call, "demo", "h:f", 1, point="templates", limit=0.6, shared_limit=True)
+    assert time.monotonic() - t0 < 0.9  # not 0.3 + 0.6
+
+
 def test_a_missing_function_and_retract() -> None:
     hooks = PackHooks()
     hooks.publish("demo", {"h:f": lambda a: a})

@@ -31,6 +31,7 @@ import copy
 import json
 import logging
 import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -51,7 +52,9 @@ log = logging.getLogger(__name__)
 MAX_RUNNING = 3  # hook calls of one pack running at once (stuck ones included)
 START_LIMIT = 5.0  # s: a server's / an adapter's start hook
 ACTIVATION_LIMIT = 10.0  # s: waiting for the pack's activation before a start hook
-TEMPLATES_LIMIT = 2.0  # s: a templates hook, activation included (it delays the picker)
+TEMPLATES_LIMIT = (
+    2.0  # s: a templates hook, activation included (``shared_limit``; delays the picker)
+)
 MAX_STUCK = 2  # hook calls of one pack past their limit and still running: no more calls
 
 type Reporter = Callable[[str, str, BaseException | None], None]
@@ -141,13 +144,20 @@ class PackHooks:
         point: str,
         limit: float = START_LIMIT,
         activation_limit: float = ACTIVATION_LIMIT,
+        shared_limit: bool = False,
     ) -> Any:
         """Blocking — never on the GUI thread (the activation needs it): ``ref`` of
         ``plugin`` called with ``arg``; ``point`` names the call point in messages
-        (``"start"``). Raises :class:`HookFailure`."""
+        (``"start"``). ``shared_limit``: ``limit`` covers the activation and the hook
+        together (one deadline). Raises :class:`HookFailure`."""
         if threading.current_thread() is threading.main_thread():
             raise RuntimeError("pack hooks are not called on the GUI thread")
+        t0 = time.monotonic()
+        if shared_limit:
+            activation_limit = min(activation_limit, limit)
         fn = self._resolve(plugin, ref, activation_limit)
+        if shared_limit:
+            limit = max(limit - (time.monotonic() - t0), 0.05)
         with self._lock:
             stuck, running = self._stuck.get(plugin, 0), self._running.get(plugin, 0)
             if stuck >= MAX_STUCK:

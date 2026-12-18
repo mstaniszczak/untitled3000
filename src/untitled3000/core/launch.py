@@ -684,7 +684,7 @@ def _templates_plan(
     try:
         result = HOOKS.call(
             pack.plugin, ref, query, point="templates",
-            limit=TEMPLATES_LIMIT, activation_limit=TEMPLATES_LIMIT,
+            limit=TEMPLATES_LIMIT, shared_limit=True,
         )  # fmt: skip
         return check_templates(result, pack.plugin)
     except HookFailure as e:

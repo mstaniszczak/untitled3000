@@ -62,7 +62,8 @@ minor versions may still change settings, commands and the plugin API.
   templates when the project has one of those files, whatever tab is active;
   `starter_file` gives a new `launch.json` the pack's own commented configurations
   (`${value:NAME}` filled by the templates hook); `project_dirs` of a debugger's command
-  are searched in trusted folders.
+  are searched in trusted folders. A configuration's `build` step runs in its `cwd` with its
+  `env`; a `docker` block is refused (the program runs locally).
 - **Aliases in `plugin.json`** (Plugin API 1.8.0): `contributes.settings.<key>.aliases`
   reads retired editor settings as the plugin's setting in every layer (never in a wider
   scope; Settings Problems notes the new key); `contributes.commands[].aliases` lets key
@@ -85,7 +86,7 @@ minor versions may still change settings, commands and the plugin API.
 - **Review threads with Claude Code.** Comment on any lines of an agent diff (Agent changes list)
   like in a merge request: the comment goes to Claude Code as a prompt naming the thread, the
   agent replies in the same thread through the new MCP tool `reply_review_thread` (up to three
-  replies per prompt; it cannot resolve), you reply, resolve or reopen. Threads are kept per
+  replies per prompt; it cannot resolve), you reply (which reopens a resolved thread), resolve or reopen. Threads are kept per
   project in `.untitled/local/review-threads/` (one JSON file per thread, **format version 1**),
   found again by their lines' content, shown *outdated* with the new code when the lines
   changed, kept when their checkpoint is trimmed (resolved ones go with it). The Agent changes
@@ -162,20 +163,12 @@ minor versions may still change settings, commands and the plugin API.
     support is a plugin now*. Nothing is installed without your click.
 
 ### Fixed
-- Quitting after saving a review thread no longer waits for the thread store.
-- Replying in a resolved review thread reopens it, so the agent's answer is kept.
-- An open diff no longer shows "Asked - the answer will appear here" for a question whose
-  terminal closed.
 - **Batch file programs get their arguments unchanged.** A program found as a `.cmd` /
   `.bat` file (npm and Composer shims) runs through `cmd.exe`: an argument with `&`, `|`,
   `%`, quotes or spaces (a file name such as `a&echo.>x&.php`) could start a second
   command. Such arguments are now quoted for `cmd.exe` for every process the editor
   starts (language servers, debug adapters, formatters, plugin backends); plain arguments
   are passed as before.
-- **Debugger configurations of language packs.** The "build" step runs in the
-  configuration's `cwd` with its `env`; Stop during the start (the pack's start hook) starts
-  nothing, and uninstalling or updating the pack waits for that start; a `docker` block is
-  refused instead of being ignored.
 
 ## [0.9.1] - 2026-12-17
 

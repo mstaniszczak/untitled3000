@@ -110,6 +110,7 @@ def test_format_on_save_runs_the_packs_formatter(host: Any, u3k: Any, tmp_path: 
     assert view.GetText() == "LET a = 2\nFN b\n"
 
 
+@pytest.mark.lsp
 def test_the_packs_language_server_reports_problems(host: Any, u3k: Any, tmp_path: Path) -> None:
     proj = tmp_path / "proj"
     proj.mkdir()
@@ -124,6 +125,7 @@ def test_the_packs_language_server_reports_problems(host: Any, u3k: Any, tmp_pat
     assert pump(lambda: bool(view.MarkerGet(0) & decorations.MARKER_MASK), timeout=30)
 
 
+@pytest.mark.lsp
 def test_uninstall_waits_for_the_server_and_removes_everything(
     host: Any, u3k: Any, tmp_path: Path
 ) -> None:

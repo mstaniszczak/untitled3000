@@ -65,6 +65,7 @@ def _read(path: Path) -> dict[str, Any] | None:
         return None
 
 
+@pytest.mark.lsp
 def test_the_server_start_hook_shapes_the_server(host: Any, u3k: Any, tmp_path: Path) -> None:
     log = tmp_path / "server.json"
     u3k.app.settings.set_layer(
@@ -91,6 +92,7 @@ def test_the_server_start_hook_shapes_the_server(host: Any, u3k: Any, tmp_path: 
     assert again is not None and "--flag=two" in again["argv"]
 
 
+@pytest.mark.lsp
 def test_a_refusing_hook_is_shown_and_nothing_starts(host: Any, u3k: Any, tmp_path: Path) -> None:
     u3k.app.settings.set_layer("user", LayerData({"hook_pack": {"server": {"flag": "refuse"}}}))
     proj = _project(u3k, tmp_path)
@@ -106,6 +108,7 @@ def test_a_refusing_hook_is_shown_and_nothing_starts(host: Any, u3k: Any, tmp_pa
     assert pump(lambda: state() == "missing", timeout=30)  # refused: not started
 
 
+@pytest.mark.lsp
 def test_the_packs_command_asks_its_server_through_ctx_lsp(
     host: Any, u3k: Any, tmp_path: Path
 ) -> None:

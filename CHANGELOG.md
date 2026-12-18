@@ -50,7 +50,8 @@ minor versions may still change settings, commands and the plugin API.
   active tab's file. The pack is activated on demand (and when a file of
   its hooked language opens); a change to the pack's settings restarts its hooked servers.
 - **`ctx.lsp`** (Plugin API 1.8.0, `api.Lsp`, `api.LspResponse`, `api.LspError`,
-  `api.LspServerInfo`): any
+  `api.LspServerInfo`, and the type aliases `api.OsName`, `api.ProgramFinder`,
+  `api.PositionEncoding`): any
   plugin can send a request to a running language server of a view's file (a server's own
   extensions such as `textDocument/switchSourceHeader`); lifecycle requests, `$/` methods and
   the editor's document notifications are refused, and so is a method the server's
@@ -127,7 +128,9 @@ minor versions may still change settings, commands and the plugin API.
     settings `cpp.clangd.{path, compile_commands_dir, query_driver, background_index,
     header_insertion, clang_tidy, fallback_flags, args}`, read through their old
     `lsp.clangd.*` names as aliases. `lsp.clangd.path` / `args` / `query_driver` stay machine
-    scope in the editor. A changed `cpp.*` setting restarts clangd. A user `lsp.servers`
+    scope in the editor. Until the pack is installed, Settings Problems lists the old
+    `lsp.clangd.*` keys and `lsp.servers.clangd` as unknown. A changed `cpp.*` setting
+    restarts clangd. A user `lsp.servers`
     entry of your own that runs clangd under another name no longer gets the `lsp.clangd`
     options, the per-project `compile_commands.json` discovery or the LLVM folder lookup.
   - **Native debugging** (`lldb-dap`, `gdb`) is no longer built in: without the pack a

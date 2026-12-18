@@ -287,7 +287,7 @@ it), and go back to the editor's own definition when you disable or remove the p
   is missing). A pack's servers and formatters run only in **trusted** folders by default.
 - **Change or turn off** what a pack brings in your settings, like the editor's own:
   `"lsp": {"servers": {"phpactor": {"enabled": false}}}`, `"format": {"formatters":
-  {"toyfmt": {"on_save": false}}}`.
+  {"clang-format": {"on_save": false}}}`.
 - **Two packs for the same language**: the one first in `plugins.pack_order`, else the one
   whose name sorts first, wins; **Plugins: Manage Installed Plugins** shows a *Conflicts*
   entry for both.

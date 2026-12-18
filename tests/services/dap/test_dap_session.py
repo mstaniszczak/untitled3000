@@ -600,6 +600,8 @@ def test_stop_while_the_adapter_is_prepared_starts_nothing(
     fut = m.start(cfg)
     assert entered.wait(15)
     assert cfg.type in m.types_running()  # a start in progress is "running"
+    m.terminate(12345).result(10)  # a late stop of a session that ended: not this start
+    assert not any(stop.is_set() for stop in m._start_stops)
     m.terminate().result(10)
     release.set()
     with pytest.raises(LaunchError, match="start was stopped"):

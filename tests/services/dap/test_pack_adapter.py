@@ -128,6 +128,10 @@ def test_a_pack_type_keeps_cwd_and_env_for_the_build_and_the_adapter() -> None:
         assert done.extra["cwd"] == "/w/sub"  # the adapter gets what it got before
         with pytest.raises(ValueError, match="env"):
             config_from_json({**raw, "env": {"A": 1}})
+        # without a build step their form is the adapter's business (lldb-dap takes a list)
+        other = {k: v for k, v in raw.items() if k != "build"} | {"env": ["A=1"]}
+        cfg = config_from_json(other)
+        assert cfg.cwd is None and cfg.env == {} and cfg.extra["env"] == ["A=1"]
         with pytest.raises(ValueError, match="docker"):
             config_from_json({**raw, "docker": {"service": "app"}})
     finally:

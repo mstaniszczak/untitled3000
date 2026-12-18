@@ -276,7 +276,7 @@ declares the debuggers `lldb-dap` and `gdb` (`contributes.debuggers`) and its st
 what `services/dap/native.py` did — the lookup (`"debuggerPath"` → `cpp.debug.*` → `PATH` →
 the LLVM folders), the launch / attach arguments, `.exe` on Windows, `"env": {"X": null}`,
 and the Python DLL `liblldb.dll` needs on Windows. Its configurations are raw (every key
-goes to the adapter; the editor keeps `build`, and also reads `cwd` / `env` for the build
+goes to the adapter; the editor keeps `build`, and reads `cwd` / `env` only for that
 step; a `docker` block is refused with a `LaunchError`), so `core/launch.py` has no
 C / C++ case any more. The pack's README keeps the notes on debug info on Windows and the
 limits seen with lldb-dap. The retired `debug.lldb_dap_path` / `lldb_python_dir` /

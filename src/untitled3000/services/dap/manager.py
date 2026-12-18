@@ -444,7 +444,7 @@ class DebugManager:
         s = self._find(session_id)
         if s is not None:
             await s.terminate()
-        else:  # a start on its way (build, prepare): its stop event
+        elif session_id is None:  # a start on its way (build, prepare): its stop event
             for stop in list(self._start_stops):
                 stop.set()
 

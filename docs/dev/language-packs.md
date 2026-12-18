@@ -339,12 +339,14 @@ interpretation of adapter options:
    [launch.json](debugger.md#launchjson); not `${config:…}`); inputs are asked first;
 2. the `request` (`launch` default, or `attach`) is sent with **every key of the
    configuration** as its arguments — `name`, `type`, `request` included — except the
-   editor's own keys (`build`, `docker`), plus `default_arguments[request]` for keys the
+   editor's own key `build` (a `docker` block is refused: the program runs locally), plus `default_arguments[request]` for keys the
    configuration lacks, plus `"noDebug": true` for **Debug: Run Without Debugging**;
 3. keys the editor interprets for its built-in Python debugger (`program`, `module`,
    `python`, `args`, `cwd`, `env`, `connect`, `host`, `port` …) are **not** interpreted for
    a pack's type: they go to the adapter as written. `launch.json` checks only `name`,
-   `type`, `request` and `build` of such a configuration.
+   `type`, `request` and `build` of such a configuration. One exception: the `build` step
+   runs in the configuration's `cwd` with its `env`, so with a `build` these two must be a
+   string and an object of strings (`null` removes a variable); the adapter still gets them.
 
 **Templates** (`launch_templates`): `launch.json` configurations (`name` required; `type`
 defaults to the debugger's; `request` to `launch`). They are offered:

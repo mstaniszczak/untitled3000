@@ -450,9 +450,10 @@ def _pack_config(
     request: Request,
     input_defs: Mapping[str, LaunchInput],
 ) -> LaunchConfig:
-    """A configuration of a language pack's debugger type: ``name`` / ``type`` / ``request``
-    / ``build`` / ``cwd`` / ``env`` are checked (the build step runs in that ``cwd`` with
-    that ``env``); the rest, ``cwd`` and ``env`` included, goes to the adapter as written."""
+    """A configuration of a language pack's debugger type: only ``name`` / ``type`` /
+    ``request`` / ``build`` are checked; the rest goes to the adapter as written. With a
+    ``build`` step the editor reads ``cwd`` and ``env`` too (the step runs there, with
+    them); without one their form is the adapter's business."""
     if "docker" in raw:
         raise _KeyError(
             "docker", '"docker" is not supported for this debugger type (the program runs locally)'
@@ -462,13 +463,14 @@ def _pack_config(
     defaults = {k: v for k, v in given.items() if k not in PACK_EDITOR_KEYS}
     extra = {**defaults, **{k: v for k, v in raw.items() if k not in PACK_EDITOR_KEYS}}
     extra |= {"name": name, "type": typ, "request": request}
+    build = _build(raw)
     return LaunchConfig(
         name=name,
         type=typ,
         request=request,
-        build=_build(raw),
-        cwd=_opt_str(raw, "cwd"),
-        env=_env(raw),
+        build=build,
+        cwd=_opt_str(raw, "cwd") if build else None,
+        env=_env(raw) if build else {},
         extra=extra,
         input_defs=dict(input_defs),
         raw=True,

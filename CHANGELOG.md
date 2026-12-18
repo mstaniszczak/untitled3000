@@ -159,6 +159,10 @@ minor versions may still change settings, commands and the plugin API.
     support is a plugin now*. Nothing is installed without your click.
 
 ### Fixed
+- Quitting after saving a review thread no longer waits for the thread store.
+- Replying in a resolved review thread reopens it, so the agent's answer is kept.
+- An open diff no longer shows "Asked - the answer will appear here" for a question whose
+  terminal closed.
 - **Batch file programs get their arguments unchanged.** A program found as a `.cmd` /
   `.bat` file (npm and Composer shims) runs through `cmd.exe`: an argument with `&`, `|`,
   `%`, quotes or spaces (a file name such as `a&echo.>x&.php`) could start a second

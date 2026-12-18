@@ -250,8 +250,7 @@ def test_find_for_offers_even_with_a_syntax_and_after_never(fx: Fx) -> None:
     v, page = fx.view("x.toy", "python")
     fx.offers.offered.add("ext:toy")
     fx.state.misc["pack_offer_ignored"] = ["ext:toy"]
-    v.GetLineEndPosition = lambda n: 0
-    v.GetTextRangeRaw = lambda a, b: b""
+    v.first_line = lambda: ""
     frame = SimpleNamespace(active_view=lambda: v, set_status_message=lambda m: None)
     fx.offers.find_for(frame)  # type: ignore[arg-type]
     assert page.shown is not None and page.shown[1] == ["Install", "Not now"]  # no Never
@@ -260,8 +259,7 @@ def test_find_for_offers_even_with_a_syntax_and_after_never(fx: Fx) -> None:
 def test_find_for_says_when_nothing_is_known(fx: Fx) -> None:
     v, page = fx.view("x.txt")
     msgs: list[str] = []
-    v.GetLineEndPosition = lambda n: 0
-    v.GetTextRangeRaw = lambda a, b: b""
+    v.first_line = lambda: ""
     frame = SimpleNamespace(active_view=lambda: v, set_status_message=msgs.append)
     fx.offers.find_for(frame)  # type: ignore[arg-type]
     assert page.shown is None and "No language pack" in msgs[0]

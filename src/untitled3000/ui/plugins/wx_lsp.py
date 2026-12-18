@@ -22,14 +22,19 @@ _OWN_METHODS = frozenset({"initialize", "initialized", "shutdown", "exit"})
 
 
 def refused_method(method: Any) -> str | None:
-    """Why ``method`` cannot be sent by a plugin, or None."""
+    """Why ``method`` cannot be sent by a plugin, or None. Refused: lifecycle requests
+    (``initialize``, ``shutdown``, ``exit``) and ``$/`` methods, which belong to the editor,
+    and any method whose last segment starts with ``did`` or ``will`` — the document /
+    workspace notifications the editor sends itself and the requests tied to them
+    (``willSaveWaitUntil``, ``willRenameFiles`` …), which would act on text or files behind
+    the editor's back."""
     if not isinstance(method, str) or not method:
         return "the method must be a non-empty string"
     if method in _OWN_METHODS or method.startswith("$/"):
         return f"{method} belongs to the editor"
     last = method.rsplit("/", 1)[-1]
     if last.startswith(("did", "will")):
-        return f"{method} is a notification the editor sends itself"
+        return f"{method} is a notification or request the editor handles itself"
     return None
 
 

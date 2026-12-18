@@ -851,9 +851,11 @@ def switch(c: api.CommandContext) -> None:
     `timeout` seconds (`None`: `lsp.request_timeout_s`; `0` fails unless the answer is
     there at once).
   - Requests only, no notifications. Refused at the call (`ValueError`): `initialize`,
-    `shutdown`, `exit`, anything starting with `$/`, and the document / workspace
-    notifications the editor owns (`textDocument/did…`, `textDocument/will…`,
-    `workspace/did…`). A method the server's `disabled_features` switch off fails with
+    `shutdown`, `exit`, anything starting with `$/`, and every method whose last segment
+    starts with `did` or `will`: the document / workspace notifications the editor owns
+    (`textDocument/did…`, `workspace/did…`) and the requests tied to them
+    (`textDocument/willSaveWaitUntil`, `workspace/willRenameFiles` …), which would change
+    text or files behind the editor's back. A method the server's `disabled_features` switch off fails with
     `LspError`: by feature name (`textDocument/hover` by `hover`,
     `textDocument/switchSourceHeader` by `switch_source_header`, `completionItem/resolve` by
     `completion` or `completion_resolve` …) or by the method itself

@@ -684,8 +684,8 @@ class LspManager:
             found = _Lookup(None, None, None)
         finally:
             srv.checking = False
-        if self._closed or srv.client is not None:
-            return
+        if self._closed or srv.client is not None or self._servers.get(srv.name) is not srv:
+            return  # (removed meanwhile: a disabled / uninstalled pack must not start)
         if srv.spec is not spec or self._trusted != trusted:
             if any(srv.spec.handles(d.language_id, d.uri) for d in self._docs.values()):
                 self._ensure_started(srv)
@@ -749,7 +749,7 @@ class LspManager:
         finally:
             srv.checking = False
         self._tsc_versions[argv[0]] = version
-        if self._closed or srv.client is not None:
+        if self._closed or srv.client is not None or self._servers.get(srv.name) is not srv:
             return
         # resolve again: the folder's trust (so the program found) may have changed meanwhile
         self._ensure_started(srv)
@@ -852,6 +852,15 @@ class LspManager:
             if srv.client is None:  # not restarted meanwhile
                 self._set_state(srv, "stopped")
 
+    async def _stop_removed(self, srv: Server) -> None:
+        """Stop a server the specs dropped: first let its in-flight preparation (a pack's
+        start hook runs in a thread and cannot be cancelled) end, so ``wait_stopped`` does
+        not report it stopped while the hook still runs from the pack's folder."""
+        waiting = srv.preparing
+        if waiting is not None and not waiting.done():
+            await asyncio.shield(waiting)
+        await self._stop_server(srv)
+
     async def _stop_all(self) -> None:
         self._closed = True
         for doc in self._docs.values():
@@ -949,7 +958,7 @@ class LspManager:
             if name not in new:
                 srv = self._servers.pop(name)
                 self._clear_diagnostics(srv)  # else its problems stay in the UI for good
-                task = self._spawn(self._stop_server(srv))
+                task = self._spawn(self._stop_removed(srv))
                 self._stopping[name] = task
                 task.add_done_callback(
                     lambda t, n=name: (

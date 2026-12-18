@@ -379,3 +379,36 @@ def test_a_position_needs_the_text_document() -> None:
     lsp = WxLsp(None)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="position needs text_document"):
         lsp.request(None, "x/y", position=1, text_document=False)  # type: ignore[arg-type]
+
+
+def test_a_server_removed_during_its_start_hook_is_not_started(
+    hook_pack: None, tmp_path: Path
+) -> None:
+    import dataclasses
+    import threading
+
+    entered, release = threading.Event(), threading.Event()
+    real = _hooks_module().server_start
+
+    def slow(start: Any) -> Any:
+        entered.set()
+        release.wait(20)
+        return real(start)
+
+    HOOKS.publish("hook_pack", {"hooks:slow": slow})
+    spec = dataclasses.replace(_spec(), hook="hooks:slow")
+    rec, handle = _run(tmp_path, spec)
+    m, _rt = handle
+    try:
+        assert entered.wait(20)
+        m.update_specs([])  # the pack was disabled / uninstalled meanwhile
+        assert m.wait_stopped(["hook_ls"], 0.5).result(10) is False  # the hook still runs
+        release.set()
+        assert m.wait_stopped(["hook_ls"], 20).result(25) is True
+        assert not any(
+            isinstance(e, ServerStateEvent) and e.state in ("starting", "running")
+            for e in rec.events
+        )
+    finally:
+        release.set()
+        _stop(handle)

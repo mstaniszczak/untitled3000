@@ -464,6 +464,15 @@ class EditorView(stc.StyledTextCtrl):
         if self.GetMarginWidth(styling.MARGIN_NUMBERS) != width:
             self.SetMarginWidth(styling.MARGIN_NUMBERS, width)
 
+    def first_line(self) -> str:
+        """The start of the first line, for syntax detection (``#!`` lines, first-line
+        prefixes): a bounded read, as the line may be huge (a 50 MB one-line file) and this
+        runs on the GUI thread."""
+        from untitled3000.core.syntax import first_line_of
+
+        end = min(self.GetLineEndPosition(0), 1024)
+        return first_line_of(self.GetTextRangeRaw(0, end))
+
     def set_syntax(self, syntax: str, *, chosen: bool = True) -> None:
         """Change the syntax; ``chosen``: picked on purpose (View: Set Syntax, a tab the
         editor or a plugin opens with a syntax) — never re-detected; False: detection."""

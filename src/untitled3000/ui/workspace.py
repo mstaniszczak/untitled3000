@@ -880,11 +880,14 @@ def restored_buffer(
     untitled = None
     if state.path is None and state.untitled_id and state.untitled_id.isdigit():
         untitled = int(state.untitled_id)
+    syntax = restored_syntax(state, associations, text)
     buffer = Buffer(
         path=state.path,
         fmt=fmt,
-        syntax=restored_syntax(state, associations, text),
-        syntax_chosen=state.syntax_chosen,
+        syntax=syntax,
+        # chosen only when the chosen syntax is the one restored (its pack may be gone:
+        # then it was detected, and enabling the pack later detects the tab again)
+        syntax_chosen=state.syntax_chosen and syntax == state.syntax,
         disk_mtime_ns=state.disk_mtime_ns,
         disk_size=state.disk_size,
         untitled_index=untitled,

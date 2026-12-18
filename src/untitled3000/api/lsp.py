@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     from untitled3000.api import View
     from untitled3000.api.host import Pending
 
-__all__ = ["Lsp", "LspError", "LspResponse", "PositionEncoding"]
+__all__ = ["Lsp", "LspError", "LspResponse", "LspServerInfo", "PositionEncoding"]
 
 type PositionEncoding = Literal["utf-8", "utf-16", "utf-32"]
 

@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any
 from untitled3000.core import fileops
 from untitled3000.core.async_bridge import run_async
 from untitled3000.core.paths import path_key
-from untitled3000.core.syntax import detect_syntax, first_line_of
+from untitled3000.core.syntax import detect_syntax
 from untitled3000.ui import dialogs
 
 if TYPE_CHECKING:
@@ -211,7 +211,7 @@ class FileOps:
         b.path = target
         watcher.watch_file(target, mtime_ns=b.disk_mtime_ns, size=b.disk_size)
         assoc = w.app.settings.get("files.associations") or {}
-        first = first_line_of(v.GetLine(0) if v.GetLineCount() > 0 else "")
+        first = v.first_line()
         old_auto, new_auto = detect_syntax(old, assoc, first), detect_syntax(target, assoc, first)
         if new_auto != old_auto and b.syntax != new_auto:  # a manual choice survives a.py → b.py
             b.syntax = new_auto

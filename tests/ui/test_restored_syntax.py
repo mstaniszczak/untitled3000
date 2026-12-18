@@ -6,7 +6,7 @@ from pathlib import Path
 
 from untitled3000.core.session import ViewState
 from untitled3000.core.syntax import REGISTRY, SyntaxDef
-from untitled3000.ui.workspace import restored_syntax
+from untitled3000.ui.workspace import restored_buffer, restored_syntax
 
 
 def test_detected_again_unless_picked() -> None:
@@ -48,3 +48,14 @@ def test_first_line_of() -> None:
     assert first_line_of(b"#!/usr/bin/php\nx") == "#!/usr/bin/php"
     assert first_line_of(None) == "" and first_line_of("") == ""
     assert len(first_line_of("a" * 100_000)) == FIRST_LINE_CHARS
+
+
+def test_a_chosen_syntax_that_is_gone_is_not_kept_as_chosen() -> None:
+    from untitled3000.core.textfile import TextFormat
+
+    toy = Path("x.toy")
+    gone = ViewState(path=toy, syntax="nope", syntax_chosen=True)
+    buffer = restored_buffer(gone, TextFormat())
+    assert buffer.syntax == "plain" and not buffer.syntax_chosen  # detected, so re-detected later
+    picked = ViewState(path=toy, syntax="css", syntax_chosen=True)
+    assert restored_buffer(picked, TextFormat()).syntax_chosen

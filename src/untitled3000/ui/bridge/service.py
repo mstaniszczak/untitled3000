@@ -399,9 +399,12 @@ class ClaudeBridgeService:
         threads_changed(self.frame.app)
 
     def _target_removed(self, target: ClaudeTarget) -> None:
-        self.frame.app.review_threads.drop_terminal(
+        if self.frame.app.review_threads.drop_terminal(
             target.terminal_id, target.project_root, scope=self._scope()
-        )
+        ):  # the open diffs stop showing "Asked - the answer will appear here"
+            from untitled3000.ui.review_assist import threads_changed
+
+            threads_changed(self.frame.app)
         if self.frame.app.review_guides.drop_terminal(
             target.terminal_id, target.project_root, scope=self._scope()
         ):

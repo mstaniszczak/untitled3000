@@ -138,7 +138,7 @@ class PackOffers:
         offer = pack_offer.decide(
             self.catalogue,
             view.buffer.path,
-            self._first_line(view),
+            view.first_line(),
             view.buffer.syntax,
             self.installed,
             forced=True,
@@ -236,14 +236,6 @@ class PackOffers:
                 "This answer holds for this session only (another editor window keeps the "
                 "saved settings)"
             )
-
-    @staticmethod
-    def _first_line(view: EditorView) -> str:
-        """The start of the file's first line (a bounded read: the line may be huge)."""
-        from untitled3000.core.syntax import first_line_of
-
-        end = min(view.GetLineEndPosition(0), 1024)
-        return first_line_of(view.GetTextRangeRaw(0, end))
 
     # -- installing --------------------------------------------------------------------------
     def _ask_install(self, frame: MainFrame, pack: CataloguePack, text: str) -> bool:

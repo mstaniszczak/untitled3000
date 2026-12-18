@@ -40,7 +40,7 @@ from untitled3000.core.pack_tools import (
     PackServer,
     os_key,
 )
-from untitled3000.core.syntax import REGISTRY, detect_syntax, first_line_of, is_known
+from untitled3000.core.syntax import REGISTRY, detect_syntax, is_known
 from untitled3000.ui.editor import lexers
 
 if TYPE_CHECKING:
@@ -281,8 +281,7 @@ class PluginLanguages:
             for view in frame.all_views():
                 b = view.buffer
                 if b.path is not None and (not b.syntax_chosen or not is_known(b.syntax)):
-                    first = view.GetLine(0) if view.GetLineCount() > 0 else ""
-                    new = detect_syntax(b.path, assoc, first_line_of(first))
+                    new = detect_syntax(b.path, assoc, view.first_line())
                     if new != b.syntax:
                         view.set_syntax(new, chosen=False)
                         continue

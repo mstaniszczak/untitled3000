@@ -531,7 +531,7 @@ class DocumentController:
             syntax = detect_syntax(
                 target,
                 self.app.settings.get("files.associations") or {},
-                first_line_of(view.GetLine(0) if view.GetLineCount() > 0 else ""),
+                view.first_line(),
             )
         run = self.app.plugins.saves.will_save(
             view,
@@ -745,8 +745,7 @@ class DocumentController:
                 view.SetSavePoint()
             if old_syntax == "plain":  # e.g. untitled buffer saved as .py → pick up Python
                 assoc = self.app.settings.get("files.associations") or {}
-                first = view.GetLine(0) if view.GetLineCount() > 0 else ""
-                new_syntax = detect_syntax(target, assoc, first_line_of(first))
+                new_syntax = detect_syntax(target, assoc, view.first_line())
                 if new_syntax != old_syntax:
                     view.buffer.syntax = new_syntax
                     win.configure_view(view)

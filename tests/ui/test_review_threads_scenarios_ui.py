@@ -119,3 +119,20 @@ def test_without_a_claude_code_terminal_a_comment_is_refused_with_a_reason(sc: S
     sc.u3k.run_command("review.comment_lines")  # runs, and says why it does nothing
     sc.wait_said("Claude Code terminal")
     assert not sc.u3k.ext.get("claude_actions").bar.IsShown()
+
+
+def test_a_reply_in_a_resolved_thread_reopens_it_and_the_answer_is_kept(sc: Scenario) -> None:
+    d = changed_diff(sc)
+    tid = comment(sc, d, "why was this renamed?")
+    d.dom.until(THREADS, lambda ts: len(ts) == 1)
+    d.ctl.ops["resolve"]({"req": 2, "thread": tid, "value": True})
+    d.dom.until("document.querySelectorAll('.thread.resolved').length", lambda n: n == 1)
+    d.ctl.ops["reply"]({"req": 3, "thread": tid, "body": "one more thing"})
+    bar = sc.u3k.ext.get("claude_actions").bar
+    assert pump(bar.IsShown, 10)
+    bar.submit()
+    assert pump(lambda: not bar.IsShown(), 10)
+    d.dom.until("document.querySelectorAll('.thread.resolved').length", lambda n: n == 0)
+    result = reply(sc, thread_id=tid, text="Because it was misleading.")
+    assert result["isError"] is False
+    d.dom.until(THREADS, lambda ts: len(ts) == 1 and "Because it was misleading." in ts[0])

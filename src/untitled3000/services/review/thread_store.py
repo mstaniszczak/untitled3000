@@ -597,12 +597,16 @@ class ThreadStore:
             pending = list(self._pending)
         wait_futures(pending, timeout=timeout)
 
-    def close(self) -> None:
-        self.flush()
+    def close(self, timeout: float = 3.0) -> None:
+        """Flush the queued saves and stop the worker, in ``timeout`` seconds at most: a hung
+        network share must not hold the exit (what is still queued then is dropped)."""
+        self.flush(timeout)
         with self._lock:
             pool, self._pool = self._pool, None
+            idle = all(f.done() for f in self._pending)
         if pool is not None:
-            pool.shutdown(wait=True)
+            # idle: the worker ends at once, wait for it; stuck: abandon it, never block
+            pool.shutdown(wait=idle, cancel_futures=not idle)
 
 
 def _copy(th: T.Thread) -> T.Thread:

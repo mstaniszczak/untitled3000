@@ -73,6 +73,7 @@ class AgentReview:
         self._marks: set[str] = set()
         self._tab_files = 0  # the number in the tab's label
         self._threads_off: Callable[[], None] | None = None
+        self._closed = False
         self._threads_loading = ""
         #: the last listing was for the label only: list again when the list is shown
         self._unscanned = False
@@ -307,6 +308,13 @@ class AgentReview:
             self.push()
             self.request_refresh(0)
 
+    def close(self) -> None:
+        """The window closes: let go of the app-wide thread store (it would keep this object)."""
+        self._closed = True
+        off, self._threads_off = self._threads_off, None
+        if off is not None:
+            off()
+
     def refresh_now(self) -> None:
         """List again. One listing runs at a time (``flight.py``): a refresh asked while it
         runs for the same question — project, checkpoint choice, turn — runs once after it;
@@ -489,7 +497,7 @@ class AgentReview:
             self.app.load_review_threads(root, self.push)
             store = getattr(self.app, "_review_threads", None)
         self.model.threads = store.open_counts(root) if store is not None and root else {}
-        if store is not None and self._threads_off is None:
+        if store is not None and self._threads_off is None and not self._closed:
             self._threads_off = store.subscribe(self.push)
         state = self.model.wire()
         self.risk.decorate(state)

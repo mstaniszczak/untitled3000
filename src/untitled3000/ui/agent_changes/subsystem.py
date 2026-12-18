@@ -73,6 +73,7 @@ def install(frame: MainFrame) -> None:
     saved = frame.app.bus.on(BufferSaved, rv.file_saved, owner="window")
     ext.on_close(saved.dispose)
     ext.on_close(hooks.close)
+    ext.on_close(rv.close)
     hooks.on_attention = rv.attention
 
     def late() -> None:  # after the other subsystems: they provide the terminal, the bridge

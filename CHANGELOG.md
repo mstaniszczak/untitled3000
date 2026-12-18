@@ -112,6 +112,9 @@ minor versions may still change settings, commands and the plugin API.
   mapping of `.c` and the JavaScript family is unchanged). An `lsp.servers` entry without
   `command` and `languages` (e.g. only `"enabled": false` for a disabled pack's server) is
   ignored without a warning.
+- **The recorded git, gh, glab and docker commands hide credentials**: URLs with
+  `user:token@`, `Authorization:` headers, `--token` / `--password` values, `key=value`
+  secrets and GitHub / GitLab tokens show as `***` in the command log and in recorded errors.
 - Plugin manifests are read as plain JSON first (much faster for large manifests); JSONC
   still works.
 
@@ -156,6 +159,10 @@ minor versions may still change settings, commands and the plugin API.
     support is a plugin now*. Nothing is installed without your click.
 
 ### Fixed
+- Quitting after saving a review thread no longer waits for the thread store.
+- Replying in a resolved review thread reopens it, so the agent's answer is kept.
+- An open diff no longer shows "Asked - the answer will appear here" for a question whose
+  terminal closed.
 - **Batch file programs get their arguments unchanged.** A program found as a `.cmd` /
   `.bat` file (npm and Composer shims) runs through `cmd.exe`: an argument with `&`, `|`,
   `%`, quotes or spaces (a file name such as `a&echo.>x&.php`) could start a second

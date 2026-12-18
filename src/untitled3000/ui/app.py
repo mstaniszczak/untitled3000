@@ -758,6 +758,11 @@ class Application:
         if self._history_recorder is not None:  # before the runtime cancels its tasks
             self._history_recorder.drain(HISTORY_DRAIN_S)
         self.runtime.shutdown()
+        if self._review_threads is not None:  # after the runtime: no late reply queues a save
+            try:
+                self._review_threads.close()
+            except Exception:
+                log.exception("closing the review threads failed")
         if self._review_state is not None:
             self._review_state.shutdown()  # the last marks reach the disk
         if self._agent_changes is not None:

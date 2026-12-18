@@ -108,9 +108,10 @@ class CliNotFound(CliError):
 
 
 class CliStartError(CliError):
-    """Any other ``OSError`` while starting or talking to the process."""
+    """Any other ``OSError`` while starting or talking to the process, or an argument no
+    process can get (``ValueError``: a line break or NUL in a batch file's argument)."""
 
-    def __init__(self, cause: OSError) -> None:
+    def __init__(self, cause: OSError | ValueError) -> None:
         self.cause = cause
         super().__init__(str(cause))
 
@@ -261,6 +262,9 @@ class CliRunner:
             self._finish(rec, "failed", t0, stderr=str(e))
             raise CliNotFound(e) from e
         except OSError as e:
+            self._finish(rec, "failed", t0, stderr=str(e))
+            raise CliStartError(e) from e
+        except ValueError as e:  # an argument a batch file cannot take (``batch_line``)
             self._finish(rec, "failed", t0, stderr=str(e))
             raise CliStartError(e) from e
         result = CliResult(rc, out or b"", err or b"", time.perf_counter() - t0, cut)

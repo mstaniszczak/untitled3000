@@ -102,3 +102,19 @@ def test_without_a_claude_code_terminal_the_status_bar_says_so(sc: Scenario) -> 
     d.dom.click(ASK_BUTTON)
     sc.wait_said("Start Claude Code in the terminal first")
     assert not sc.u3k.ext.get("claude_actions").bar.IsShown()
+
+
+def test_closing_the_terminal_removes_an_unanswered_question_from_the_open_diff(
+    sc: Scenario,
+) -> None:
+    d = changed_diff(sc)
+    d.dom.until(f"document.querySelectorAll('{ASK_BUTTON}').length", lambda n: n == 1)
+    d.dom.click(ASK_BUTTON)
+    bar = sc.u3k.ext.get("claude_actions").bar
+    assert pump(bar.IsShown, 10)
+    bar.input.ChangeValue(bar.input.GetValue() + "why was this renamed?")
+    bar.submit()
+    assert pump(lambda: not bar.IsShown(), 10)
+    d.dom.until(THREADS, lambda ts: len(ts) == 1 and "why was this renamed?" in ts[0])
+    sc.u3k.ext.get("claude_targets").remove(sc.t.id)  # the terminal closes, nobody can answer
+    d.dom.until(THREADS, lambda ts: ts == [])

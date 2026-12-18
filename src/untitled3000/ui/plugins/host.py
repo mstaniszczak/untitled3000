@@ -291,6 +291,14 @@ class PluginHost:
         self._bus = []
         if self._diagnostics is not None:
             self._diagnostics.close()
+        # last, so a failure cannot skip the steps above: the process-wide registries
+        # (languages, lexers, servers, formatters) are left clean, also by data-only packs
+        for rec in self.records.values():
+            if rec.contributed:
+                try:
+                    self.commands.uncontribute(rec)
+                except Exception:
+                    log.exception("disposing the contributions of %s failed", rec.name)
 
     # == contributions ===========================================================================
     def declared_panes(self) -> list[tuple[str, str]]:

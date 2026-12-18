@@ -215,3 +215,21 @@ def test_revert_all_after_a_hunk_was_reverted_in_the_open_tab(u3k: Any, tmp_path
     rv.run_action("revert_all")
     assert pump(lambda: list(rv.model.failures.values()) == [ar.TAB_AT_CHECKPOINT], 15)
     assert pump(lambda: rv.model.busy == "", 15)
+
+
+@pytest.mark.gui
+def test_closing_the_window_releases_the_thread_store_subscription(u3k: Any) -> None:
+    rv = u3k.ext.get("agent_changes")
+    store = u3k.app.review_threads  # the app-wide store outlives the window
+    rv.push()
+    assert any(
+        getattr(f, "__self__", None) is rv
+        for f in store._listeners  # pyright: ignore[reportPrivateUsage]
+    )
+    for w in list(u3k.app.windows):
+        w.Close(force=True)
+    pump(lambda: False, timeout=0.1)
+    assert not any(
+        getattr(f, "__self__", None) is rv
+        for f in store._listeners  # pyright: ignore[reportPrivateUsage]
+    )

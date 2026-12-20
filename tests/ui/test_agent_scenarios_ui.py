@@ -197,7 +197,13 @@ class Scenario:
         still running, so this waits for the button like a person does; one that stays
         disabled fails the click."""
         dom, selector = self.show_list(), f"#foot button[data-action={action}]"
-        pump(lambda: dom.enabled(selector), 10)
+        if not pump(lambda: dom.enabled(selector), 10):
+            m = self.rv.model
+            raise AssertionError(
+                f"{action} stayed disabled: enabled {m.enabled_actions()}, busy {m.busy!r}, "
+                f"pending {[r.rel for r in m.rows if r.pending]}, rows {self.listed()}, "
+                f"checkpoint {m.checkpoint.id if m.checkpoint else None}, turn {m.turn}"
+            )
         dom.click(selector)
 
     def can(self, action: str) -> bool:
@@ -603,6 +609,8 @@ def _revert_all_with_one_open(sc: Scenario) -> Any:
     c.edit(sc.proj / "app.py", ONE)
     c.edit(sc.proj / "util.py", UTIL2)
     c.stop()
+    # the Stop hook's checkpoint comes asynchronously and lists again: wait for it first
+    assert pump(lambda: any(cp.origin == "turn_end" for cp in sc.rv.model.checkpoints), 20)
     assert pump(lambda: view.get_text() == UTIL2, 15), "the tab did not follow the file"
     sc.show_list()
     sc.wait_listed({"app.py": "modified", "util.py": "modified"})

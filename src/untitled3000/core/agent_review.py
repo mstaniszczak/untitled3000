@@ -238,6 +238,10 @@ def checkpoint_text(cp: Checkpoint, *, now_ms: int | None = None) -> str:
     return " · ".join(parts)
 
 
+#: a row's state: its open tab has the checkpoint's text, not saved (the row's Save button)
+IN_TAB = "reverted in the open tab, not saved"
+
+
 @dataclass(frozen=True, slots=True)
 class FileRow:
     path: str
@@ -252,8 +256,13 @@ class FileRow:
     #: revert until they are
     pending: bool = False
 
-    def wire(self, failure: str = "") -> dict[str, Any]:
-        state = failure or ("" if self.revertible else f"no revert: {self.why or 'unknown'}")
+    def wire(self, failure: str = "", *, in_tab: bool = False) -> dict[str, Any]:
+        """The page's row. ``in_tab``: a revert put the checkpoint's text into the open tab
+        and it is not saved yet (not shown with a failure: that is what it is)."""
+        in_tab = in_tab and not failure
+        state = failure or (
+            IN_TAB if in_tab else ("" if self.revertible else f"no revert: {self.why or 'unknown'}")
+        )
         return {
             "path": self.path,
             "rel": self.rel,
@@ -264,6 +273,7 @@ class FileRow:
             "pending": self.pending,
             "state": state,
             "failed": bool(failure),
+            "in_tab": in_tab,
         }
 
 
@@ -424,6 +434,7 @@ WORKING_QUESTION = (
 
 DIRTY_TAB = "the open tab has unsaved edits: save or discard them first"
 #: a revert of a file whose tab (with unsaved edits) already shows the checkpoint's text
+#: (a revert saves that tab)
 TAB_AT_CHECKPOINT = (
     "its open tab already has the checkpoint's text, not saved: save the tab to write it"
 )
@@ -440,7 +451,7 @@ def none_reason(reason: str, *, dirty_tab: bool) -> str:
 
 
 def revert_summary(
-    written: int, deleted: int, skipped: int, failed: int, *, in_tabs: int = 0
+    written: int, deleted: int, skipped: int, failed: int, *, in_tabs: int = 0, saved: int = 0
 ) -> str:
     parts = []
     if written:
@@ -449,6 +460,8 @@ def revert_summary(
             parts.append(f"{written} reverted ({tabs}: changed in the editor, not saved)")
         else:
             parts.append(f"{written} reverted")
+    if saved:
+        parts.append(f"{saved} saved from {'an open tab' if saved == 1 else 'open tabs'}")
     if deleted:
         parts.append(f"{deleted} deleted")
     if skipped:
@@ -459,16 +472,22 @@ def revert_summary(
 
 
 def revert_status(
-    written: int, deleted: int, skipped: int, failures: Mapping[str, str], *, in_tabs: int = 0
+    written: int,
+    deleted: int,
+    skipped: int,
+    failures: Mapping[str, str],
+    *,
+    in_tabs: int = 0,
+    saved: int = 0,
 ) -> str:
     """The status bar's text after a revert: :func:`revert_summary`, or — when one file is
     all there was and it was not reverted — that file's reason itself (it is otherwise only
     in its row of the list, and the revert looks as if it had done nothing)."""
-    if len(failures) == 1 and not (written or deleted or skipped):
+    if len(failures) == 1 and not (written or deleted or skipped or saved):
         ((path, why),) = failures.items()
         name = path.replace("\\", "/").rsplit("/", 1)[-1]
         return f"Agent changes: {name} not reverted: {why}"
-    return revert_summary(written, deleted, skipped, len(failures), in_tabs=in_tabs)
+    return revert_summary(written, deleted, skipped, len(failures), in_tabs=in_tabs, saved=saved)
 
 
 def default_checkpoint(checkpoints: Sequence[Checkpoint]) -> Checkpoint | None:
@@ -531,6 +550,8 @@ class PaneModel:
     busy: str = ""  # what runs now ("" = nothing)
     selected: str | None = None  # path_key of the selected row
     failures: dict[str, str] = field(default_factory=lambda: {})  # path_key -> why
+    #: path_keys of rows whose open tab has the checkpoint's text, not saved (set by the pane)
+    in_tab: set[str] = field(default_factory=lambda: set())
     #: the agent's review guide for the page (``core.review.guide.tour_wire``), None: none
     tour: dict[str, Any] | None = None
     #: open review threads per project-relative path (``ThreadStore.open_counts``)
@@ -684,7 +705,10 @@ class PaneModel:
             "counter": self.counter(now_ms=now_ms),
             "rows": [
                 {
-                    **r.wire(self.failures.get(path_key(r.path), "")),
+                    **r.wire(
+                        self.failures.get(path_key(r.path), ""),
+                        in_tab=path_key(r.path) in self.in_tab,
+                    ),
                     "threads": self.threads.get(r.rel.replace("\\", "/"), 0),
                 }
                 for r in self.rows
@@ -736,7 +760,7 @@ class PaneModel:
 
 @dataclass(frozen=True, slots=True)
 class PageCommand:
-    type: str  # select | open | checkpoint | action | menu | tour | group | risk
+    type: str  # select | open | checkpoint | action | menu | tour | group | risk | save
     path: str | None = None
     value: str | None = None  # checkpoint id / action name
     x: int = 0
@@ -758,6 +782,8 @@ def parse_command(data: Any, known_paths: Mapping[str, str] | None = None) -> Pa
         path = known_paths[path_key(path)]
     if kind in ("select", "open"):
         return PageCommand(kind, path) if path is not None or kind == "select" else None
+    if kind == "save":  # a row's Save button: the row's open tab has the checkpoint's text
+        return PageCommand(kind, path) if path is not None else None
     if kind == "group":
         value = data.get("value")
         return PageCommand(kind, value=value) if value in ("file", "risk") else None

@@ -899,13 +899,22 @@ listed `current_digest`. **Revert** = `plan_reverts` (an open tab's text encoded
 format, else the file, then `revert_plan`; a tab with unsaved edits does not hold what the
 change was listed with, so `_plan_for_tab` lists the file again with the tab's text as its
 content — `changes(checkpoint, current=…)`, as the diff tab does — and plans that change;
-no change left = `TAB_AT_CHECKPOINT`), then on the GUI: `stale_risk` files asked once
+no change left = `TAB_AT_CHECKPOINT`, which the GUI answers by saving the tab through
+`frame.save_view`: the write is async, its end is `BufferSaved`, which lists again), then on the
+GUI: `stale_risk` files asked once
 and planned again, `delete` files asked once, `none` → the reason in the pane (and in the
 status bar when that file is all there was: `revert_status`); `write` into
 an open tab = `replace_all_text` after checking the tab still has the planned text; other
 files = `apply_on_disk` (the file must still be the planned bytes; the replaced bytes go to
 the local history as `revert`; write atomically / delete to the recycle bin where there is
-one). A revert while `claude_working` (connected and `turn_pending`) asks first.
+one). A revert into a tab is remembered (`AgentReview._in_tab`: path_key -> the text the
+tab got); at each `push` a listed row is `in_tab` while that tab is open, dirty and still has
+exactly that text (the page row then says `IN_TAB` and has a Save button posting
+`{type: "save", path}`); `tabs_changed` (dirty / closed / active-tab events) re-pushes. Typing
+fires none of those events, so the page may still show the Save button of a tab typed in since:
+`save_reverted` checks the tab's text again and runs the revert (which saves the tab) only when
+it is still the reverted text; otherwise it says so and pushes the row as it is now.
+A revert while `claude_working` (connected and `turn_pending`) asks first.
 
 Commands (`commands.py`): `review.show_last_turn` (the list on the last complete turn), `agent.new_checkpoint`, `agent.show_changes`, `agent.open_diff`,
 `agent.accept_file`, `agent.revert_file`, `agent.accept_all`, `agent.revert_all`,

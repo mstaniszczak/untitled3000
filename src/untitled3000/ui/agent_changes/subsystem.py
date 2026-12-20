@@ -72,6 +72,11 @@ def install(frame: MainFrame) -> None:
 
     saved = frame.app.bus.on(BufferSaved, rv.file_saved, owner="window")
     ext.on_close(saved.dispose)
+    from untitled3000.core.events import ActiveViewChanged, BufferClosed, DirtyChanged
+
+    for event in (DirtyChanged, BufferClosed, ActiveViewChanged):
+        sub = frame.app.bus.on(event, lambda _ev: rv.tabs_changed(), owner="window")
+        ext.on_close(sub.dispose)
     ext.on_close(hooks.close)
     ext.on_close(rv.close)
     hooks.on_attention = rv.attention

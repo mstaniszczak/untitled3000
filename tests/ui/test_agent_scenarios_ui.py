@@ -39,7 +39,9 @@ UTIL2 = "def util():\n    return 2\n"
 ROWS = (
     "Array.prototype.map.call(document.querySelectorAll('table.files tr'), function (tr) {"
     " var c = tr.children; return {rel: c[0].textContent, kind: c[1].textContent,"
-    " counts: c[2].textContent, state: c[3].textContent,"
+    " counts: c[2].textContent,"
+    " state: c[3].firstChild ? c[3].firstChild.textContent : '',"
+    " save: !!c[3].querySelector('button.row-save'),"
     " failed: c[3].classList.contains('failed'), sel: tr.classList.contains('sel')}; })"
 )
 
@@ -490,8 +492,10 @@ def test_revert_all_reverts_writes_and_deletes_after_one_question(sc: Scenario) 
     sc.press("revert_all")
     assert pump(lambda: not (sc.proj / "new.py").exists(), 15)
     assert sc.trash == [str(sc.proj / "new.py")]
-    sc.wait_listed({"util.py": "modified"})  # reverted in its tab, not saved yet
-    assert view.get_text() == UTIL and view.dirty
+    # util.py: its tab already had the checkpoint's text, so this revert saved it
+    sc.wait_listed({})
+    sc.wait_disk("util.py", UTIL)
+    assert view.get_text() == UTIL and not view.dirty
 
 
 def test_revert_all_of_a_file_changed_behind_the_list_says_so_then_works(
@@ -580,15 +584,85 @@ def test_revert_hunk_in_the_tab_then_revert_all_then_save(sc: Scenario) -> None:
     sc.press("revert_all")
     assert pump(lambda: view.get_text() == OLD, 15)
     sc.wait_listed({"app.py": "modified"})  # in the tab, not on disk yet
-    assert sc.disk("app.py") == TWO and sc.rows()[0]["state"] == ""
-    sc.press("revert_all")  # nothing is left to change in the tab
-    sc.wait_said(f"app.py not reverted: {ar.TAB_AT_CHECKPOINT}")
+    assert sc.disk("app.py") == TWO
     sc.show_list().until(
-        ROWS, lambda rows: rows and rows[0]["failed"] and rows[0]["state"] == ar.TAB_AT_CHECKPOINT
+        ROWS, lambda rows: rows and rows[0]["state"] == ar.IN_TAB and not rows[0]["failed"]
     )
-    sc.save(view)
+    sc.press("revert_all")  # nothing is left to change in the tab: it is saved
+    sc.wait_said("1 saved from an open tab")
     sc.wait_disk("app.py", OLD)
     sc.wait_listed({})
+    assert not view.dirty
+
+
+def _revert_all_with_one_open(sc: Scenario) -> Any:
+    """app.py closed, util.py open in a tab; both changed by the agent; Revert All."""
+    c = sc.claude
+    view = sc.open_file("util.py")
+    c.prompt("change both")
+    c.edit(sc.proj / "app.py", ONE)
+    c.edit(sc.proj / "util.py", UTIL2)
+    c.stop()
+    assert pump(lambda: view.get_text() == UTIL2, 15), "the tab did not follow the file"
+    sc.show_list()
+    sc.wait_listed({"app.py": "modified", "util.py": "modified"})
+    sc.press("revert_all")
+    sc.wait_disk("app.py", OLD)
+    assert pump(lambda: view.get_text() == UTIL, 15)
+    sc.wait_listed({"util.py": "modified"})  # the open file is only reverted in its tab
+    return view
+
+
+def test_a_file_reverted_in_its_tab_says_so_and_its_save_button_writes_it(sc: Scenario) -> None:
+    """Marcin, 2026-12-20: Revert All "does nothing" for an open file. The row says that the
+    tab has the checkpoint's text, not saved, and has a Save button that writes it."""
+    from untitled3000.core import agent_review as ar
+
+    view = _revert_all_with_one_open(sc)
+    rows = sc.show_list().until(ROWS, lambda rows: rows and rows[0]["state"] == ar.IN_TAB)
+    assert rows[0]["save"] and not rows[0]["failed"]
+    assert sc.disk("util.py") == UTIL2 and view.dirty
+    sc.show_list().click("table.files button.row-save", 0)  # a real click on the page
+    sc.wait_disk("util.py", UTIL)
+    assert pump(lambda: not view.dirty, 15)
+    sc.wait_listed({})
+
+
+def test_a_second_revert_all_saves_the_tab_reverted_before(sc: Scenario) -> None:
+    view = _revert_all_with_one_open(sc)
+    sc.press("revert_all")
+    sc.wait_said("1 saved from an open tab")
+    sc.wait_disk("util.py", UTIL)
+    assert pump(lambda: not view.dirty, 15)
+    sc.wait_listed({})
+    assert sc.rv.model.failures == {}
+
+
+def test_typing_in_the_reverted_tab_ends_the_in_tab_state(sc: Scenario) -> None:
+    from untitled3000.core import agent_review as ar
+
+    view = _revert_all_with_one_open(sc)
+    sc.show_list().until(ROWS, lambda rows: rows and rows[0]["state"] == ar.IN_TAB)
+    sc.type_into(view, "my own line\n")
+    sc.rv.tabs_changed()  # (the editor reports a typed tab the next time its state changes)
+    sc.show_list().until(ROWS, lambda rows: rows and rows[0]["state"] == "" and not rows[0]["save"])
+    assert sc.disk("util.py") == UTIL2
+
+
+def test_the_save_button_of_a_tab_typed_in_since_saves_and_reverts_nothing(sc: Scenario) -> None:
+    """The page hears of typing only at the next event: a Save pressed on a row that still
+    says "reverted in the open tab" must neither save the typing nor revert it."""
+    from untitled3000.core import agent_review as ar
+
+    view = _revert_all_with_one_open(sc)
+    sc.show_list().until(ROWS, lambda rows: rows and rows[0]["state"] == ar.IN_TAB)
+    sc.type_into(view, "my own line\n")
+    typed = view.get_text()
+    sc.show_list().click("table.files button.row-save", 0)
+    sc.wait_said("changed in its tab since the revert")
+    sc.show_list().until(ROWS, lambda rows: rows and rows[0]["state"] == "" and not rows[0]["save"])
+    assert view.get_text() == typed and view.dirty
+    assert sc.disk("util.py") == UTIL2
 
 
 def test_revert_file_replaces_unsaved_typing_and_undo_brings_it_back(sc: Scenario) -> None:

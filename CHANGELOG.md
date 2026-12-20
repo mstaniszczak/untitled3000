@@ -100,6 +100,9 @@ minor versions may still change settings, commands and the plugin API.
   `diff.minimap` (default `true`, applies to open tabs at once).
 
 ### Changed
+- **Agent changes: a file reverted into its open tab says so.** Its row reads "reverted in
+  the open tab, not saved" and has a Save button; Revert File / Revert All on such a file now
+  saves the tab instead of doing nothing.
 - A language server's program is looked up off the editor's event loop (every server, not
   only hooked ones); requests sent while a server is being prepared wait for it.
 - **Sessions remember whether you picked a tab's syntax** (new `"syntax_chosen": true` in a

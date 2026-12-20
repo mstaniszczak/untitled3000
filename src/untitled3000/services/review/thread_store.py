@@ -614,7 +614,10 @@ def _copy(th: T.Thread) -> T.Thread:
 
 
 def _file_size(th: T.Thread) -> int:
-    return len(json.dumps(T.to_file(th), ensure_ascii=False).encode("utf-8", "surrogatepass"))
+    """The bytes the file of ``th`` takes: exactly what ``atomic_write_json`` writes (indented,
+    a final newline) — a file the loader reads only up to :data:`MAX_FILE_BYTES`."""
+    text = json.dumps(T.to_file(th), indent=2, ensure_ascii=False) + "\n"
+    return len(text.encode("utf-8", "surrogatepass"))
 
 
 def _unanswered_ask(th: T.Thread) -> bool:

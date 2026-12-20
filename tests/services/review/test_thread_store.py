@@ -461,6 +461,35 @@ def test_a_merge_never_writes_a_file_the_loader_refuses(tmp_path, root, clock):
     assert path.stat().st_size <= S.MAX_FILE_BYTES
 
 
+def test_a_thread_filled_up_to_the_limit_is_read_back(tmp_path, root, clock):
+    """The size check measures the file as it is written (indented): a thread that was let
+    grow up to the limit must never be a file the loader refuses (it would vanish)."""
+    st = store(tmp_path, clock)
+    t = thread(st)
+    st.create(root, t)
+    with pytest.raises(S.ThreadRefused):
+        for _ in range(T.MAX_MESSAGES):  # small messages: the limit is met almost exactly
+            st.add_message(t.id, "user", "x" * 2600)
+    st.flush()
+    (path,) = files(tmp_path, root)
+    assert path.stat().st_size <= S.MAX_FILE_BYTES
+    again = store(tmp_path, clock)
+    again.ensure_loaded(root)
+    assert again.get(t.id) is not None
+
+
+def test_the_measured_size_is_the_written_size(tmp_path, root, clock):
+    st = store(tmp_path, clock)
+    t = thread(st)
+    st.create(root, t)
+    st.add_message(t.id, "user", "zażółć " * 50)
+    st.flush()
+    (path,) = files(tmp_path, root)
+    live = st.get(t.id)
+    assert live is not None
+    assert S._file_size(live) == path.stat().st_size  # pyright: ignore[reportPrivateUsage]
+
+
 def test_a_tie_with_another_resolved_state_is_merged(tmp_path, root, clock):
     a, b = store(tmp_path, clock), store(tmp_path, clock)
     t = thread(a)

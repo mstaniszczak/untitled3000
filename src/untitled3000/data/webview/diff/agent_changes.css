@@ -55,6 +55,11 @@ td.state {
 td.state.failed {
   color: var(--dv-error);
 }
+button.row-save {
+  margin-left: 6px;
+  padding: 0 8px;
+  font-size: inherit;
+}
 .notice {
   padding: 8px 10px;
   opacity: 0.8;

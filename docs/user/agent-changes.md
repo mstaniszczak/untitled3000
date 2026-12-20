@@ -160,12 +160,15 @@ content cannot be shown as text exactly (accept the whole file instead).
 
 - a file **open in a tab** changes in the tab — one undo step, not saved (Save writes it,
   Undo takes it back), like restoring from local history. The file stays on the list until
-  the tab is saved (the list shows what is on disk) and leaves it when you save;
+  the tab is saved (the list shows what is on disk). Its row says **reverted in the open
+  tab, not saved** and has a **Save** button that saves the tab; the row leaves the list
+  once it is saved. Typing in the tab, undoing, or closing it ends that state. Revert File /
+  Revert All on such a file **saves its tab** (the status bar says "saved from an open
+  tab"); a save that cannot be done is that file's failure, the other files go on;
 - a tab with **unsaved edits** — a hunk you just reverted there, your own typing — is
   reverted the same way: its text is replaced by the checkpoint's, and Undo brings the
   unsaved text back. When the tab already has the checkpoint's text (you reverted all its
-  hunks there), nothing is left to change: the file's row and the status bar say that
-  only saving the tab is missing;
+  hunks there, or an earlier Revert did), nothing is left to change: Revert saves the tab;
 - a revert into an open tab keeps the tab's line endings: when the agent only changed
   line endings (LF ↔ CRLF), close the tab and revert the file to get the exact bytes back;
 - a file that is **not open** is written on disk; the text it replaces is kept in the

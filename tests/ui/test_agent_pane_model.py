@@ -104,6 +104,11 @@ def test_parse_command_refuses_unknown_paths_and_actions() -> None:
     assert ar.parse_command({"type": "open", "path": "/etc/passwd"}, known) is None
     assert ar.parse_command({"type": "action", "name": "revert_all"}, known) is not None
     assert ar.parse_command({"type": "action", "name": "rm -rf"}, known) is None
+    assert ar.parse_command({"type": "save", "path": "/p/a.py"}, known) == ar.PageCommand(
+        "save", "/p/a.py"
+    )
+    assert ar.parse_command({"type": "save"}, known) is None
+    assert ar.parse_command({"type": "save", "path": "/etc/passwd"}, known) is None
     assert ar.parse_command({"type": "checkpoint", "id": CP.id}, known) == ar.PageCommand(
         "checkpoint", None, CP.id
     )

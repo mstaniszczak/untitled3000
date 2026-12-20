@@ -910,7 +910,10 @@ the local history as `revert`; write atomically / delete to the recycle bin wher
 one). A revert into a tab is remembered (`AgentReview._in_tab`: path_key -> the text the
 tab got); at each `push` a listed row is `in_tab` while that tab is open, dirty and still has
 exactly that text (the page row then says `IN_TAB` and has a Save button posting
-`agent.revert_file` for the path); `tabs_changed` (dirty / closed / active-tab events) re-pushes.
+`{type: "save", path}`); `tabs_changed` (dirty / closed / active-tab events) re-pushes. Typing
+fires none of those events, so the page may still show the Save button of a tab typed in since:
+`save_reverted` checks the tab's text again and runs the revert (which saves the tab) only when
+it is still the reverted text; otherwise it says so and pushes the row as it is now.
 A revert while `claude_working` (connected and `turn_pending`) asks first.
 
 Commands (`commands.py`): `review.show_last_turn` (the list on the last complete turn), `agent.new_checkpoint`, `agent.show_changes`, `agent.open_diff`,

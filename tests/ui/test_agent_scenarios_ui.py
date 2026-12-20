@@ -649,6 +649,22 @@ def test_typing_in_the_reverted_tab_ends_the_in_tab_state(sc: Scenario) -> None:
     assert sc.disk("util.py") == UTIL2
 
 
+def test_the_save_button_of_a_tab_typed_in_since_saves_and_reverts_nothing(sc: Scenario) -> None:
+    """The page hears of typing only at the next event: a Save pressed on a row that still
+    says "reverted in the open tab" must neither save the typing nor revert it."""
+    from untitled3000.core import agent_review as ar
+
+    view = _revert_all_with_one_open(sc)
+    sc.show_list().until(ROWS, lambda rows: rows and rows[0]["state"] == ar.IN_TAB)
+    sc.type_into(view, "my own line\n")
+    typed = view.get_text()
+    sc.show_list().click("table.files button.row-save", 0)
+    sc.wait_said("changed in its tab since the revert")
+    sc.show_list().until(ROWS, lambda rows: rows and rows[0]["state"] == "" and not rows[0]["save"])
+    assert view.get_text() == typed and view.dirty
+    assert sc.disk("util.py") == UTIL2
+
+
 def test_revert_file_replaces_unsaved_typing_and_undo_brings_it_back(sc: Scenario) -> None:
     c = sc.claude
     view = sc.open_file("app.py")

@@ -312,6 +312,19 @@ class AgentReview:
                 del self._in_tab[key]  # closed / saved (or not listed any more): over for good
         return keys
 
+    def save_reverted(self, path: str) -> None:
+        """A row's Save button: save the open tab a revert gave the checkpoint's text (a
+        revert of that file, which saves such a tab). The page may be behind the tab — typing
+        is seen only at the next event — so a tab that does not have that text any more is
+        not touched: the row is shown again as it is now."""
+        if path_key(path) in self._in_tab_keys():
+            self.run_action("revert_file", path)
+            return
+        self.frame.set_status_message(
+            f"Agent changes: {Path(path).name} changed in its tab since the revert: not saved", 8
+        )
+        self.push()
+
     def _retire_pane(self) -> None:
         """Hide the pane of its own while the Terminal pane shows a Claude Code terminal
         (the list is in its tab)."""
@@ -599,6 +612,8 @@ class AgentReview:
             self.refresh_now()
         elif cmd.type == "action" and cmd.value:
             self.run_action(cmd.value, cmd.path)
+        elif cmd.type == "save" and cmd.path:
+            self.save_reverted(cmd.path)
         elif cmd.type == "menu":
             if cmd.path:
                 self.model.selected = path_key(cmd.path)

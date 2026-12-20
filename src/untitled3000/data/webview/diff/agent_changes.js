@@ -5,11 +5,11 @@
  * {text, warning} | null (what the turn changed), rows:
  * [{path, rel, kind, added, removed, revertible, pending, state, failed, in_tab}] (pending: the counts are
  * still being looked up; in_tab: a revert put the checkpoint's text into the open tab, not saved:
- * the row says so and has a Save button, which posts action revert_file with the row's path), selected, notes, busy,
+ * the row says so and has a Save button, which posts {type: "save", path}), selected, notes, busy,
  * loaded, enabled: {action: bool}, empty, tour: {summary, attention, steps: [{rel, line, text}],
  * current} | null, grouping: "file" | "risk", risk: {busy, gen, note, groups: [{kind, title, count,
  * more, items: [{i, rel, start, end, side, reason}]}]}}); the tour is the agent's review guide; page → host: u3k.post({type: select | open |
- * checkpoint | action | menu | tour {index} | group {value} | risk {index, gen}, …}) — validated by core/agent_review.parse_command.
+ * checkpoint | action | menu | tour {index} | group {value} | risk {index, gen} | save {path}, …}) — validated by core/agent_review.parse_command.
  * File names go into the DOM only through textContent, never innerHTML.
  */
 (function () {
@@ -273,7 +273,7 @@
   $("list").addEventListener("click", function (e) {
     var t = e.target;
     if (t && t.getAttribute && t.getAttribute("data-row-save")) {
-      post({ type: "action", name: "revert_file", path: t.getAttribute("data-row-save") });
+      post({ type: "save", path: t.getAttribute("data-row-save") });
       return;
     }
     var p = rowOf(e);

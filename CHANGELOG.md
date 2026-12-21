@@ -19,6 +19,9 @@ minor versions may still change settings, commands and the plugin API.
   servers' symbols too, when their detail starts with `(`, `": "` or `" = "`) and a coloured
   visibility dot on the kind badge when the outline knows it.
 
+- The debugger's hover and *Add to Watch* take a leading `$` as part of the name (`$total`,
+  `$this->items`), as PHP needs; Python and C++ expressions are unchanged.
+
 ### Changed
 - When a language server answers the outline with no symbols at all, the editor's own outline
   (Python, Markdown) is used, as it already was when the server failed.

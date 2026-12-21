@@ -40,6 +40,20 @@ def test_hover_expression_takes_the_dotted_name_up_to_the_mouse() -> None:
     assert hover_expression("a", 5) is None
 
 
+def test_hover_expression_keeps_a_leading_dollar() -> None:
+    php = "$sum = $this->items + $total;"
+    assert hover_expression(php, php.index("total")) == ("$total", 22, 28)
+    assert hover_expression(php, php.index("items"))[0] == "$this->items"  # type: ignore[index]
+    assert hover_expression(php, php.index("sum")) == ("$sum", 0, 4)
+    assert hoverable_selection("$this->items")
+    assert hoverable_selection("$total")
+    assert not hoverable_selection("$a + $b")
+    assert not hoverable_selection("$f()")
+    # nothing changes for the other languages
+    assert hover_expression("x = a.b", 6) == ("a.b", 4, 7)
+    assert hover_expression("p->next", 4)[0] == "p->next"  # type: ignore[index]
+
+
 def test_hover_expression_follows_cpp_member_access() -> None:
     line = "    sum += node->next->value + pts[1].x;"
     assert hover_expression(line, line.index("value"))[0] == "node->next->value"  # type: ignore[index]

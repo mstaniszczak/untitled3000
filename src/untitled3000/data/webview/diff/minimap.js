@@ -185,6 +185,7 @@
     var timer = 0;
     var since = 0;
     var frame = 0;
+    var frameTimer = 0;
     var drag = false;
     var shown = false;
     var last = { height: 0, width: 0 };
@@ -207,15 +208,21 @@
     }
 
     function placeBox() {
+      if (frame) cancelAnimationFrame(frame);
+      clearTimeout(frameTimer);
       frame = 0;
+      frameTimer = 0;
       if (!shown) return;
       var b = boxOf(scroller.scrollTop, scroller.clientHeight, scrollHeight(), stripHeight());
       env.box.style.top = b.y + "px";
       env.box.style.height = b.h + "px";
     }
 
+    /** The page scrolled. The timer: a page that is not on screen gets no animation frames. */
     function moved() {
-      if (!frame) frame = requestAnimationFrame(placeBox);
+      if (frame || frameTimer) return;
+      frame = requestAnimationFrame(placeBox);
+      frameTimer = setTimeout(placeBox, 60);
     }
 
     /** Show / hide by whether the page scrolls; redraw when shown. */

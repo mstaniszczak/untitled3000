@@ -937,7 +937,8 @@ MM_STATE = "diffview.stats().minimap"
 MM_BOX = (
     "(function () { var b = document.getElementById('mm-box').getBoundingClientRect();"
     " var m = document.getElementById('mm').getBoundingClientRect();"
-    " return {top: b.top - m.top, height: b.height, strip: m.height}; })()"
+    " return {top: b.top - m.top, height: b.height, strip: m.height,"
+    " scroll: document.getElementById('scroller').scrollTop}; })()"
 )
 # the canvas colour at a strip position (device pixels): [r, g, b, a]
 MM_PIXEL = (
@@ -968,6 +969,20 @@ def test_minimap_shows_for_a_long_diff_and_follows_the_scroll(diff: DiffPage) ->
     # the strip is not a tab stop and hides from assistive technology
     assert diff.probe("document.getElementById('mm').getAttribute('aria-hidden')") == "true"
     assert diff.probe("document.getElementById('mm').tabIndex") == -1
+
+
+def test_minimap_box_follows_the_scroll_without_animation_frames(diff: DiffPage) -> None:
+    """A page that is not on screen may get no animation frames: the box moves anyway. Both
+    places are visited before, so no newly measured row draws the strip (and the box) again."""
+    diff.init(docs.big_init(5000) | {"version": 1, "minimap": True})
+    diff.until(MM_STATE, lambda s: s["shown"] and s["height"] > 0)
+    go = "document.getElementById('scroller').scrollTop = diffview.stats().total * {};"
+    for part in (0.75, 0.25, 0.75, 0.25):
+        diff.js(go.format(part))
+        diff.until(MM_BOX, lambda b, p=part: abs(b["top"] / b["strip"] - p) < 0.05)
+        pump(lambda: False, timeout=0.4)  # the debounced draw is over
+    diff.js("window.requestAnimationFrame = function () { return 1; };" + go.format(0.75))
+    diff.until(MM_BOX, lambda b: abs(b["top"] / b["strip"] - 0.75) < 0.05, timeout=5)
 
 
 def test_minimap_click_jumps_and_drag_scrolls(diff: DiffPage) -> None:

@@ -659,3 +659,47 @@ def test_project_files_reads_ready_before_the_snapshot(host: PluginHost, tmp_pat
     host.app.index_of = lambda r: SimpleNamespace(root=root, index=Idx())  # type: ignore[attr-defined]
     got = _runtime(host, tmp_path).project_files()
     assert order == ["ready", "snapshot"] and got.version == 3 and got.ready  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize("change", ["text", "syntax"])
+def test_a_caller_is_answered_when_the_file_changes_and_nobody_asks_again(
+    host: PluginHost, change: str
+) -> None:
+    """The Claude actions ask once: an edit (or another syntax) while the server works must
+    not leave them without an answer, nor hand them the old outline."""
+    src = make_source(host)
+    asked: list[concurrent.futures.Future[Any]] = []
+
+    def lsp(view: Any) -> concurrent.futures.Future[Any]:
+        asked.append(concurrent.futures.Future())
+        return asked[-1]
+
+    src.lsp = lsp
+    view = FakeView("v1")
+    got: list[list[str]] = []
+    src.request(cast(Any, view), lambda v, s: got.append([x.name for x in s]))
+    if change == "text":
+        view.text, view.change_counter = "v2", 2
+    else:
+        view.buffer.syntax = "ruby"
+    asked[0].set_result([sym("Old")])
+    disp(host).run_pending()
+    assert got == [] and len(asked) == 2  # asked again for what the file is now
+    asked[1].set_result([sym("New")])
+    disp(host).run_pending()
+    assert got == [["New"]]
+    assert [s.name for s in cast(Any, src.cached(cast(Any, view)))] == ["New"]
+
+
+def test_a_new_syntax_is_asked_for_while_the_old_request_runs(host: PluginHost) -> None:
+    add(host, "rb", lambda s: one("Ruby"), syntaxes=["ruby"])
+    src = make_source(host)
+    never: concurrent.futures.Future[Any] = concurrent.futures.Future()
+    src.lsp = lambda view: never if view.buffer.syntax == "php" else None
+    view = FakeView("x")
+    src.request(cast(Any, view))
+    view.buffer.syntax = "ruby"  # same text, so the same version
+    assert names(host, src, view) == ["Ruby"]
+    never.set_result([sym("Php")])
+    disp(host).run_pending()
+    assert [s.name for s in cast(Any, src.cached(cast(Any, view)))] == ["Ruby"]

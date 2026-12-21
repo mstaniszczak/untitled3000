@@ -250,8 +250,9 @@ class PluginRuntime(api.PluginContext):
         syntaxes: Sequence[str] | None = None,
         globs: Sequence[str] | None = None,
         timeout: float = 2.0,
+        fallback: bool = False,
     ) -> Disposable:
-        return self._add_provider("definition", fn, syntaxes, globs, timeout)
+        return self._add_provider("definition", fn, syntaxes, globs, timeout, fallback=fallback)
 
     # -- API 1.3: completion
     def completion_provider(
@@ -273,6 +274,7 @@ class PluginRuntime(api.PluginContext):
         globs: Any,
         timeout: Any,
         trigger_characters: Any = (),
+        fallback: Any = False,
     ) -> Disposable:
         if self.stopped:
             raise RuntimeError("the plugin has stopped")
@@ -284,6 +286,7 @@ class PluginRuntime(api.PluginContext):
             globs=globs,
             timeout=timeout,
             trigger_characters=trigger_characters,
+            fallback=fallback,
         )
         return self.subscriptions.add(d)
 

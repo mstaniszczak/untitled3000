@@ -1447,6 +1447,7 @@ class PluginContext(abc.ABC):
         syntaxes: Sequence[str] | None = None,
         globs: Sequence[str] | None = None,
         timeout: float = 2.0,
+        fallback: bool = False,
     ) -> Disposable:
         """Contribute **go-to-definition** targets: ``fn(view, pos)`` returns a list of
         :class:`Location` (or None / ``[]``: nothing here) for the character offset ``pos``
@@ -1459,6 +1460,12 @@ class PluginContext(abc.ABC):
         ``syntaxes``, ``globs``, ``timeout``, awaitables, errors and stale answers: as for
         :meth:`hover_provider` (an answer is dropped when the caret moved, the tab changed
         or the text was edited meanwhile).
+
+        ``fallback=True`` (API 1.9.0): ask this provider only when the language server (if
+        any) and every ordinary provider have answered with nothing — for a cheap search
+        of your own that must not add targets next to a server's exact answer. Its
+        ``timeout`` starts then; the staleness rules are the same. The default ``False`` is
+        the behaviour described above.
         """
 
     # -- API 1.3: completion

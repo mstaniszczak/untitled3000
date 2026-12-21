@@ -51,6 +51,7 @@ class PluginProviders:
         globs: Any,
         timeout: Any,
         trigger_characters: Any = (),
+        fallback: Any = False,
     ) -> Disposable:
         """``ctx.hover_provider`` / ``ctx.definition_provider`` /
         ``ctx.completion_provider``: validate and register."""
@@ -64,6 +65,7 @@ class PluginProviders:
             timeout=timeout,
             label=label,
             trigger_characters=trigger_characters,
+            fallback=fallback,
         )
 
     def _changed(self, kind: Kind) -> None:

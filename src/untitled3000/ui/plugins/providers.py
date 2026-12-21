@@ -61,6 +61,7 @@ class ProviderEntry:
     label: str = ""  # the plugin's title (hover headers, completion's source)
     trigger_characters: tuple[str, ...] = ()  # completion: typed characters that ask it
     logged: set[str] = field(default_factory=set)  # completion: skip reasons logged once
+    fallback: bool = False  # definition (API 1.9.0): asked only when nobody else found a target
 
     @property
     def plugin(self) -> str:
@@ -88,6 +89,7 @@ class ProviderRegistry:
         timeout: Any,
         label: str = "",
         trigger_characters: Any = (),
+        fallback: Any = False,
     ) -> Disposable:
         """Validate and register a provider (``TypeError`` / ``ValueError`` for bad
         arguments); disposing of the result removes it."""
@@ -97,9 +99,21 @@ class ProviderRegistry:
             raise TypeError(f"a {kind} provider must be a function")
         selector = make_selector(syntaxes, globs)
         triggers = check_trigger_characters(trigger_characters)
+        if not isinstance(fallback, bool):
+            raise TypeError(f"fallback must be a bool, not {type(fallback).__name__}")
+        if fallback and kind != "definition":
+            raise ValueError("only a definition provider can be a fallback")
         self._seq += 1
         entry = ProviderEntry(
-            rt, kind, fn, selector, check_timeout(timeout), self._seq, label, triggers
+            rt,
+            kind,
+            fn,
+            selector,
+            check_timeout(timeout),
+            self._seq,
+            label,
+            triggers,
+            fallback=fallback,
         )
         self.entries.append(entry)
         self._changed(kind)

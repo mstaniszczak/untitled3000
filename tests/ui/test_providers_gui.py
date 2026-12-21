@@ -205,3 +205,47 @@ def test_empty_answers_say_so(u3k: Any, tmp_path: Path, plugin: Any) -> None:
     u3k.focus_view(src)
     assert u3k.run_command("lsp.goto_definition")
     assert u3k.status.GetStatusText(0) == "No definition found"
+
+
+def test_fallback_definition_is_asked_only_when_nobody_found_one(
+    u3k: Any, tmp_path: Path, plugin: Any
+) -> None:
+    ordinary, fallback = tmp_path / "ordinary.txt", tmp_path / "fallback.txt"
+    ordinary.write_bytes(b"o\n")
+    fallback.write_bytes(b"f\n")
+    asked: list[str] = []
+
+    def fb(v: api.View, p: int) -> list[api.Location]:
+        asked.append("fallback")
+        return [api.Location(fallback, 0)]
+
+    plugin.definition_provider(fb, fallback=True)
+    src = _view(u3k, tmp_path, "call\n", "src.txt")
+    u3k.focus_view(src)
+    # nobody else knows: the fallback answers
+    assert u3k.run_command("lsp.goto_definition")
+    assert pump(
+        lambda: (v := u3k.active_view()) is not None and v.buffer.path == fallback.resolve()
+    )
+    assert asked == ["fallback"]
+    # an ordinary provider answers: the fallback is not asked at all
+    plugin.definition_provider(lambda v, p: [api.Location(ordinary, 0)])
+    u3k.focus_view(src)
+    assert u3k.run_command("lsp.goto_definition")
+    assert pump(
+        lambda: (v := u3k.active_view()) is not None and v.buffer.path == ordinary.resolve()
+    )
+    assert asked == ["fallback"]
+
+
+def test_fallback_alone_with_nothing_found_says_so(u3k: Any, tmp_path: Path, plugin: Any) -> None:
+    plugin.definition_provider(lambda v, p: [], fallback=True)
+    src = _view(u3k, tmp_path, "call\n", "src.txt")
+    u3k.focus_view(src)
+    assert u3k.run_command("lsp.goto_definition")
+    assert pump(lambda: u3k.status.GetStatusText(0) == "No definition found")
+
+
+def test_a_definition_provider_flag_must_be_a_bool(u3k: Any, plugin: Any) -> None:
+    with pytest.raises(TypeError):
+        plugin.definition_provider(lambda v, p: None, fallback="yes")

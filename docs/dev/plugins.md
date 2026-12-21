@@ -33,6 +33,7 @@ per-plugin tags), `core/semver.py`,
 | `event_hub.py` | `PluginEvents` (`host.event_hub`): `ctx.events` handlers, the editor-bus listeners, `emit_view_event`, `emit_trust_changed`, `on_syntax` activation (`activate_syntax`). |
 | `save_hub.py` | `PluginSaves` (`host.saves`): save participants (`add`, `participants`, `limits`, `will_save`). |
 | `provider_hub.py` | `PluginProviders` (`host.provider_hub`): hover / definition / completion providers (`registry`, `add`, `entries`, `run`, `note`). |
+| `outlines.py` | `OutlineRunner` (`host.provider_hub.outlines`): runs outline providers (API 1.9.0) in daemon worker threads: timeout, busy gate, once-per-kind logging. |
 | `records.py` | `PluginRecord`, `State`, `CONTRIBUTING`, the module package names, `builtin_plugins_dir`. |
 | `wx_api.py` | A façade only: re-exports every name of the `wx_*` modules below (importers may use either). |
 | `wx_runtime.py` | `PluginRuntime`, the `api.PluginContext` of one activation: guard, tasks, site-packages, dispose. |
@@ -147,13 +148,16 @@ A command listed in the manifest must be **implemented** at activation (with
 `when` win. A command registered at activation but *not* in the manifest becomes a normal
 command of yours (visible only after activation).
 
-## The API (`untitled3000.api`, `VERSION = "1.8.0"`)
+## The API (`untitled3000.api`, `VERSION = "1.9.0"`)
 
 The module docstrings are the reference; the overview. **1.1.0** (editor 0.3.0) added save
 participants (`ctx.on_will_save`, `WillSave`), `View.set_text` and `ctx.environment`
 (`Environment`); a plugin that also runs on older editors checks
 `hasattr(ctx, "on_will_save")` first (or sets `"min_editor_version": "0.3.0"`). What changed in which version: the
-[changelog](../../CHANGELOG.md) (*Plugin API* entries).
+[changelog](../../CHANGELOG.md) (*Plugin API* entries). **1.9.0** (editor 0.10.1) added
+outline providers (`ctx.outline_provider`), the project's file index (`ctx.project_files`)
+and fallback definition providers (`definition_provider(..., fallback=True)`) — [below](#outline-providers-project-files-and-fallback-definitions-api-190);
+check `hasattr(ctx, "outline_provider")` or `api.VERSION` on older editors.
 
 **`PluginContext`** (`ctx`) — `name`, `version`, `path` (your folder), `subscriptions`,
 `commands`, `events`, `settings`, `log`, `window` (active window or None),
@@ -171,6 +175,9 @@ menu=None) -> StatusField` (1.1.0, [status bar fields](#status-bar-fields-api-11
 `definition_provider(fn, *, syntaxes=None, globs=None, timeout=2.0) -> Disposable` (1.2.0,
 [hover and definition providers](#hover-and-definition-providers-api-120); values
 `Hover(markdown, region=None)`, `Location(path, line, column=0, title=None)`),
+`definition_provider(..., fallback=False)` (1.9.0: `True` = asked only when nobody else found a
+target), `outline_provider(fn, *, syntaxes, prefer=False, timeout=5.0) -> Disposable` and
+`project_files(root=None) -> ProjectFiles | None` (1.9.0, [below](#outline-providers-project-files-and-fallback-definitions-api-190)),
 `completion_provider(fn, *, syntaxes=None, globs=None, trigger_characters=(),
 timeout=1.0) -> Disposable` (1.3.0, [completion providers](#completion-providers-api-130);
 values `CompletionItem(label, kind="text", detail=None, documentation=None,
@@ -642,6 +649,69 @@ def activate(ctx: api.PluginContext) -> None:
 - **Mouse watching costs nothing** in tabs no hover provider applies to: the editor
   decides per tab when you register or dispose of a provider and when a tab's file or
   syntax changes.
+
+### Outline providers, project files and fallback definitions (API 1.9.0)
+
+Three additions for a plugin that understands a language the editor has no server for (the
+PHP pack is the model). Everything is additive.
+
+**Outline provider** — `ctx.outline_provider(fn, *, syntaxes, prefer=False, timeout=5.0)`
+gives the Outline pane, Goto Anything `@` and the "you are here" marker an outline of your
+own. `fn(source: OutlineSource) -> Sequence[OutlineItem] | None`; `OutlineSource` has
+`text`, `syntax` and `path`; an `OutlineItem` has `name`, `kind` (one of
+`api.OUTLINE_KINDS`: `class`, `interface`, `trait` (shown as an interface), `enum`,
+`method`, `function`, `property`, `constant`, … — an unknown kind raises `ValueError` when
+the item is built), `start` / `end` (the whole definition) and `name_start` / `name_end`
+(where a click lands) as **character offsets** into `source.text`, `detail`,
+`visibility` (`""`, `"public"`, `"protected"`, `"private"`) and nested `children`.
+
+```python
+def outline(source: api.OutlineSource) -> list[api.OutlineItem]:
+    items = []
+    for m in re.finditer(r"^class (\w+)", source.text, re.M):
+        items.append(api.OutlineItem(m.group(1), "class", m.start(), m.end(),
+                                     m.start(1), m.end(1)))
+    return items
+
+ctx.outline_provider(outline, syntaxes=["php"], prefer=True)
+```
+
+- **Thread** — `fn` runs in a **worker thread**, never on the GUI thread, so it may take a
+  while — but it must not call the plugin API (`ctx`, `view`, `window`); work on the text it
+  was given. It is not asked for large files.
+- **Order** — the language server first, then the plugins' providers (plugin-name order, the
+  first non-empty answer wins), then the editor's own outlines (Python, Markdown). A server
+  that fails or answers with no symbols hands over to the next. `prefer=True` puts your
+  provider *before* the server — for a parser that knows more than the server (visibility,
+  signatures). `supports` for the pane is true wherever a provider matches.
+- **Labels** — the pane shows the name followed by `detail` when it starts with `(` (a
+  signature), `": "` (a type) or `" = "` (a value) — the same rule for language servers'
+  symbols; other details are left out. `visibility` draws a coloured dot on the kind badge
+  (green public, amber protected, red private).
+- **Trouble** — an exception, a result that is not a list of `OutlineItem`, or a timeout skips
+  your provider for that answer (the next source is asked) and is noted in the Plugins log
+  once per kind. A thread cannot be stopped: a provider that timed out is not asked again for
+  that file while its old call still runs, so threads never pile up. At most 20000 items and
+  64 nesting levels are used; offsets outside the text are clamped.
+- **Refresh** — registering and disposing (the plugin is enabled, disabled, reloaded) drop
+  the cached outlines and refresh a visible Outline pane; an answer for an older text is
+  dropped.
+
+**Project files** — `ctx.project_files(root=None) -> ProjectFiles | None` is the file index
+the editor already keeps for Goto Anything, so a plugin never walks the disk again. It is
+cheap, GUI thread, and returns at once: `ProjectFiles(root, paths, version, ready)` where
+`paths` are relative with `/` (the index's own tuple, immutable: safe to hand to a worker
+thread), `version` changes with the set of files and `ready` is False while the first scan
+runs. Files the project ignores (`.gitignore`, `exclude`) are not listed, so `vendor/` and
+`node_modules` usually are not. A window has one project folder; `root` defaults to the
+active window's and may name the folder of another open window. None: no such project. While
+a project is still opening the answer is empty with `ready=False`.
+
+**Fallback definitions** — `ctx.definition_provider(fn, fallback=True)` is asked only after
+the language server and the ordinary providers have all answered with nothing (or there are
+none); its `timeout` starts then, and the usual staleness rules apply (caret moved, tab
+changed, text edited: dropped). Use it for a cheap search of your own that must not add
+targets next to a server's exact answer.
 
 ### Completion providers (API 1.3.0)
 

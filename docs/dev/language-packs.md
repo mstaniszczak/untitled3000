@@ -546,6 +546,11 @@ when its keymap or menu names a command of its own (it has no code to provide it
 
 ## Python hooks
 
+A pack that wants an **outline** of its own (visibility, signatures), a project-wide
+definition search without a server, or the editor's file index needs no hook: its code
+registers `ctx.outline_provider`, `ctx.definition_provider(..., fallback=True)` and reads
+`ctx.project_files()` (Plugin API 1.9.0, [details](plugins.md#outline-providers-project-files-and-fallback-definitions-api-190)).
+
 What the data above cannot say — a server option taken from the pack's settings, a
 `--compile-commands-dir` found in the project's build trees, a folder put on a debug
 adapter's `PATH` because of the DLL its program needs, an argument converted before the

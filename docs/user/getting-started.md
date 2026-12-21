@@ -396,8 +396,11 @@ project: to the built-in one); **View: Reset Default Pane Layout** forgets your 
 ### Outline pane
 
 Lists the classes, functions, methods and module/class variables of the active tab as a
-tree, from the language server when there is one, otherwise (Python) from Python's own
-parser. It follows the caret (the symbol you are in is highlighted) and refreshes shortly
+tree, from the language server when there is one, otherwise (Python, Markdown) from the
+editor's own parser. A plugin can supply the outline of a language too (a language pack
+may do it even in preference to the server). Members show their signature or type after the
+name, e.g. `total(a, b): int`, and, where the outline knows it, a coloured dot on the icon:
+green public, amber protected, red private. It follows the caret (the symbol you are in is highlighted) and refreshes shortly
 after you edit. Click or Enter goes to a symbol; type in the box at the top to filter
 (**View: Focus Outline Filter**; ↓ moves into the list, Esc back to the editor).
 

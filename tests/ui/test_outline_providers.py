@@ -472,3 +472,14 @@ def test_project_files_without_a_project_or_a_finished_scan(
     fidx = FileIndex(root)  # first scan not finished
     host.app.index_of = lambda r: SimpleNamespace(root=root, index=fidx)  # type: ignore[attr-defined]
     assert rt.project_files().ready is False  # type: ignore[union-attr]
+
+
+def test_fallback_is_a_definition_only_bool(host: PluginHost) -> None:
+    reg = host.provider_hub.registry
+    kw: dict[str, Any] = {"syntaxes": None, "globs": None, "timeout": 1.0}
+    with pytest.raises(TypeError):
+        reg.add(cast(Any, FakeRuntime("a")), "definition", lambda v, p: None, fallback=1, **kw)
+    with pytest.raises(ValueError):
+        reg.add(cast(Any, FakeRuntime("a")), "hover", lambda v, p: None, fallback=True, **kw)
+    reg.add(cast(Any, FakeRuntime("a")), "definition", lambda v, p: None, fallback=True, **kw)
+    assert [e.fallback for e in reg.entries] == [True]

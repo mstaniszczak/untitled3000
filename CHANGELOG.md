@@ -8,6 +8,21 @@ minor versions may still change settings, commands and the plugin API.
 
 ## [Unreleased]
 
+### Added
+- **Plugin API 1.9.0** (additive): `ctx.outline_provider(fn, *, syntaxes, prefer=False,
+  timeout=5.0)` (`OutlineSource`, `OutlineItem`, `api.OUTLINE_KINDS`) gives the Outline pane,
+  Goto Anything `@` and the caret marker an outline of a plugin's own, computed in a worker
+  thread; `ctx.project_files(root=None)` (`ProjectFiles`) hands over the project's file index
+  without walking the disk; `ctx.definition_provider(..., fallback=True)` is asked only when
+  the server and the ordinary providers found nothing.
+- The **Outline pane** shows a member's signature / type / value after its name (for language
+  servers' symbols too, when their detail starts with `(`, `": "` or `" = "`) and a coloured
+  visibility dot on the kind badge when the outline knows it.
+
+### Changed
+- When a language server answers the outline with no symbols at all, the editor's own outline
+  (Python, Markdown) is used, as it already was when the server failed.
+
 ### Fixed
 - A language server that registers `workspace/didChangeConfiguration` dynamically
   (`client/registerCapability`) now gets the current settings once, right after the editor

@@ -8,6 +8,8 @@ minor versions may still change settings, commands and the plugin API.
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-21
+
 ### Added
 - **`View.apply_edits(edits, *, selections=None)`** (Plugin API 1.8.0, additive): several
   `(start, end, text)` edits (character offsets, any order) in one undo step; overlapping edits

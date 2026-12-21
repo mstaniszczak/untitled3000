@@ -8,6 +8,12 @@ minor versions may still change settings, commands and the plugin API.
 
 ## [Unreleased]
 
+### Fixed
+- A language server that registers `workspace/didChangeConfiguration` dynamically
+  (`client/registerCapability`) now gets the current settings once, right after the editor
+  answered the registration (as VS Code does); before, such a server got no settings until one
+  changed. Nothing is sent when the settings are empty or for other registrations.
+
 ## [0.10.0] - 2026-12-21
 
 ### Added

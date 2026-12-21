@@ -1282,3 +1282,54 @@ def test_wait_stopped_after_a_server_was_removed(
     m.update_specs([])
     assert m.wait_stopped({"fake"}, 5).result(TIMEOUT) is True
     assert m.server_states() == {}
+
+
+def _config_notifications(tmp_path: Path) -> list[dict[str, Any]]:
+    return [
+        x
+        for x in read_log(tmp_path / "fake.jsonl")
+        if x.get("method") == "workspace/didChangeConfiguration"
+    ]
+
+
+def test_dynamic_registration_of_configuration_sends_the_settings_once(
+    make_manager: Callable[..., LspManager],
+    fake_spec: Callable[..., ServerSpec],
+    tmp_path: Path,
+) -> None:
+    m = make_manager(fake_spec(settings={"a": 1}))
+    m.open(doc_uri(tmp_path), "python", "")
+    m.execute_command("fake.state").result(TIMEOUT)
+    before = len(_config_notifications(tmp_path))
+    # another registration: nothing is sent
+    assert m.execute_command("fake.register_method", ["textDocument/hover"]).result(TIMEOUT)
+    m.execute_command("fake.state").result(TIMEOUT)
+    assert len(_config_notifications(tmp_path)) == before
+    # didChangeConfiguration: the answer first, then the settings, once
+    assert m.execute_command("fake.register_method", ["workspace/didChangeConfiguration"]).result(
+        TIMEOUT
+    )
+    m.execute_command("fake.state").result(TIMEOUT)
+    log = read_log(tmp_path / "fake.jsonl")
+    sent = [i for i, x in enumerate(log) if x.get("method") == "workspace/didChangeConfiguration"]
+    assert len(sent) == before + 1 and log[sent[-1]]["params"] == {"settings": {"a": 1}}
+    answered = [i for i, x in enumerate(log) if "method" not in x and x.get("result") is None]
+    assert answered and max(i for i in answered if i < sent[-1]) < sent[-1]
+    assert any(
+        "method" not in x and "id" in x and "result" in x for x in log[sent[-1] - 3 : sent[-1]]
+    )
+
+
+def test_dynamic_registration_of_configuration_without_settings_sends_nothing(
+    make_manager: Callable[..., LspManager],
+    fake_spec: Callable[..., ServerSpec],
+    tmp_path: Path,
+) -> None:
+    m = make_manager(fake_spec())
+    m.open(doc_uri(tmp_path), "python", "")
+    before = len(_config_notifications(tmp_path))
+    assert m.execute_command("fake.register_method", ["workspace/didChangeConfiguration"]).result(
+        TIMEOUT
+    )
+    m.execute_command("fake.state").result(TIMEOUT)
+    assert len(_config_notifications(tmp_path)) == before

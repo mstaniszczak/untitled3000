@@ -1,9 +1,11 @@
 """Document symbols for the Outline pane and Goto Anything ``@``.
 
-One per window. Symbols come from the language server (``documentSymbol``) when the LSP
-bridge provides them, otherwise from ``core.symbols.python_outline`` for Python. Results
-are cached per view and text version (``EditorView.change_counter``); computing runs off
-the GUI thread (``ast.parse`` takes ~20 ms for 5000 lines).
+One per window. Sources, asked in turn until one answers with symbols: the plugins' outline
+providers that ``prefer`` it (``ctx.outline_provider``, API 1.9.0), the language server
+(``documentSymbol``) when the LSP bridge provides them, the other plugin providers, and the
+outline of our own (``core.symbols.python_outline``, Markdown). Results are cached per
+view and text version (``EditorView.change_counter``); computing runs off the GUI thread
+(``ast.parse`` takes ~20 ms for 5000 lines; a plugin's provider has a thread of its own).
 """
 
 from __future__ import annotations
@@ -54,7 +56,8 @@ class SymbolSource:
         # window keeps its symbols): id(document) → (document, version, symbols); the
         # document is kept to rule out a reused id
         self._cache: dict[int, tuple[object, int, list[Symbol]]] = {}
-        self._pending: dict[int, tuple[int, list[SymbolsCallback]]] = {}
+        self._pending: dict[int, tuple[int, list[SymbolsCallback], EditorView]] = {}
+        self._generation = 0  # bumped when the plugins' outline providers change
         # id(document) → (document, syntax, hash of the text, symbols) of the last own
         # outline: the same text again (an undo, typing and deleting) is not parsed again
         self._parsed: dict[int, tuple[object, str, int, list[Symbol]]] = {}
@@ -74,11 +77,29 @@ class SymbolSource:
         hit = self._cache.get(id(doc))
         return hit[2] if hit is not None and hit[0] is doc else []
 
+    def plugin_entries(self, view: EditorView) -> list[Any]:
+        """The plugins' outline providers for ``view`` (``[]`` at once without any),
+        ``prefer`` ones first (API 1.9.0)."""
+        host = getattr(self.frame.app, "plugins", None)
+        if host is None:
+            return []
+        found = host.provider_hub.entries("outline", view, self.frame.project_root)
+        return [e for e in found if e.prefer] + [e for e in found if not e.prefer]
+
     def supports(self, view: EditorView) -> bool:
-        return view.buffer.syntax in _OWN_OUTLINES or getattr(view, "lsp_doc", None) is not None
+        return (
+            view.buffer.syntax in _OWN_OUTLINES
+            or getattr(view, "lsp_doc", None) is not None
+            or bool(self.plugin_entries(view))
+        )
 
     def request(self, view: EditorView, callback: SymbolsCallback | None = None) -> None:
-        """Compute symbols for the view's current text; ``callback`` on the GUI thread."""
+        """Compute symbols for the view's current text; ``callback`` on the GUI thread.
+
+        The sources are asked one after the other until one answers with symbols: the
+        plugins' outline providers that ``prefer`` it, the language server, the other
+        providers, our own outline (Python, Markdown). A source that fails or answers with
+        nothing hands over to the next."""
         current = live_view(view)  # never the retired view of a moved tab: its text is ""
         if current is None:
             return
@@ -96,14 +117,16 @@ class SymbolSource:
             if callback is not None:
                 pending[1].append(callback)
             return
-        self._pending[key] = (version, [callback] if callback is not None else [])
+        self._pending[key] = (version, [callback] if callback is not None else [], view)
+        generation = self._generation
 
-        own = _OWN_OUTLINES.get(view.buffer.syntax) if not view.is_large() else None
-        text = view.GetText() if own is not None else ""
-
+        large = view.is_large()
+        own = _OWN_OUTLINES.get(view.buffer.syntax) if not large else None
+        entries = self.plugin_entries(view) if not large else []
+        text = view.GetText() if own is not None or entries else ""
         syntax = view.buffer.syntax
 
-        def fallback() -> concurrent.futures.Future[Any] | None:
+        def own_outline() -> concurrent.futures.Future[Any] | None:
             if own is None:
                 return None
             outline = own
@@ -121,27 +144,72 @@ class SymbolSource:
 
             return self.frame.app.runtime.run_blocking(parse)
 
-        def done(f: concurrent.futures.Future[Any], *, lsp: bool) -> None:
+        def from_server() -> concurrent.futures.Future[Any] | None:
+            return self.lsp(view) if self.lsp is not None else None
+
+        def from_plugin(entry: Any) -> Callable[[], concurrent.futures.Future[Any] | None]:
+            def ask() -> concurrent.futures.Future[Any] | None:
+                runner = self.frame.app.plugins.provider_hub.outlines
+                return runner.ask(entry, doc, text, syntax, view.buffer.path)
+
+            return ask
+
+        ahead = [from_plugin(e) for e in entries if e.prefer]
+        after = [from_plugin(e) for e in entries if not e.prefer]
+        sources = [*ahead, from_server, *after, own_outline]
+
+        def advance(i: int) -> None:
+            """Ask source ``i`` (or the next that has anything to ask); GUI thread."""
+            if generation != self._generation:
+                return  # the providers changed meanwhile: ``providers_changed`` asked again
+            while i < len(sources):
+                fut = sources[i]()
+                if fut is not None:
+                    fut.add_done_callback(lambda f, i=i: finished(f, i))
+                    return
+                i += 1
+            self._deliver(view, version, [])
+
+        def finished(f: concurrent.futures.Future[Any], i: int) -> None:
+            """Source ``i`` answered (any thread)."""
             try:
                 symbols = f.result() or []
             except Exception:
                 log.debug("document symbols failed", exc_info=True)
-                alt = fallback() if lsp else None  # server failed: Python's own parser
-                if alt is not None:
-                    alt.add_done_callback(lambda g: done(g, lsp=False))
-                    return
                 symbols = []
-            self.frame.app.dispatcher.post(lambda: self._deliver(view, version, symbols))
+            dispatcher = self.frame.app.dispatcher
+            if symbols:
+                dispatcher.post(
+                    lambda: self._deliver_if_current(view, version, generation, symbols)
+                )
+            else:
+                dispatcher.post(lambda: advance(i + 1))
 
-        fut = self.lsp(view) if self.lsp is not None else None
-        if fut is not None:
-            fut.add_done_callback(lambda f: done(f, lsp=True))
-            return
-        fut = fallback()
-        if fut is None:
-            self._deliver(view, version, [])
-            return
-        fut.add_done_callback(lambda f: done(f, lsp=False))
+        advance(0)
+
+    def _deliver_if_current(
+        self, view: EditorView, version: int, generation: int, symbols: list[Symbol]
+    ) -> None:
+        if generation == self._generation:
+            self._deliver(view, version, symbols)
+
+    def providers_changed(self) -> None:
+        """A plugin's outline provider came or went (API 1.9.0): forget every cached
+        outline (an answer still on its way is dropped), ask again for what was waiting and
+        refresh the Outline pane."""
+        self._generation += 1
+        waiting = list(self._pending.values())
+        self._cache.clear()
+        self._pending.clear()
+        self._parsed.clear()
+        for _version, callbacks, view in waiting:
+            if not view:
+                continue
+            for cb in callbacks or [None]:
+                self.request(view, cb)
+        outline = getattr(self.frame, "outline", None)
+        if outline is not None:
+            outline.refresh()
 
     def _deliver(self, view: EditorView, version: int, symbols: list[Symbol]) -> None:
         doc = _document(view)

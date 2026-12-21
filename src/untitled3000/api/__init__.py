@@ -25,7 +25,13 @@ disabled, reloaded or uninstalled — ``ctx.subscriptions`` holds it.
 handlers run). Do slow work with :meth:`PluginContext.run_async`; its callbacks come back
 on the GUI thread.
 
-**Versions**: 1.7.0 added the ``text_edited`` event (:class:`TextEdit`, :attr:`Event.edit`:
+**Versions**: 1.9.0 added outline providers (:meth:`PluginContext.outline_provider`,
+:class:`OutlineSource`, :class:`OutlineItem`), the project's file index
+(:meth:`PluginContext.project_files`, :class:`ProjectFiles`) and fallback definition
+providers (``definition_provider(..., fallback=True)``); a plugin that also supports older
+editors checks :data:`VERSION` (or ``hasattr(ctx, "outline_provider")``).
+
+1.7.0 added the ``text_edited`` event (:class:`TextEdit`, :attr:`Event.edit`:
 one event per edit, deletes and Enter included) and :meth:`View.point_of` (:class:`ViewPoint`:
 where a text position is on screen). Both are additive; a plugin that also supports older
 editors checks :data:`VERSION` (or ``hasattr(view, "point_of")``) before using them.
@@ -103,6 +109,13 @@ from untitled3000.api.backend import (
 
 # -- API 1.8: language servers, language pack hooks
 from untitled3000.api.lsp import Lsp, LspError, LspResponse, LspServerInfo, PositionEncoding
+from untitled3000.api.outline import (
+    OUTLINE_KINDS,
+    OUTLINE_VISIBILITIES,
+    OutlineItem,
+    OutlineProvider,
+    OutlineSource,
+)
 from untitled3000.api.packs import (
     AdapterLaunch,
     AdapterStart,
@@ -114,6 +127,7 @@ from untitled3000.api.packs import (
     Templates,
     TemplatesQuery,
 )
+from untitled3000.api.project_files import ProjectFiles
 from untitled3000.api.providers import DefinitionProvider, Hover, HoverProvider, Location
 from untitled3000.core.disposable import Disposable
 
@@ -207,6 +221,8 @@ __all__ = [
     "MAX_STATE_BYTES",
     "MAX_STORAGE_BYTES",
     "MAX_WATCHES",
+    "OUTLINE_KINDS",
+    "OUTLINE_VISIBILITIES",
     "TREE_ICONS",
     "VERSION",
     "AdapterLaunch",
@@ -259,6 +275,9 @@ __all__ = [
     "MarginIcon",
     "MarginMarker",
     "OsName",
+    "OutlineItem",
+    "OutlineProvider",
+    "OutlineSource",
     "PanePlacement",
     "Pending",
     "PluginContext",
@@ -273,6 +292,7 @@ __all__ = [
     "PreviewSession",
     "PreviewShown",
     "ProgramFinder",
+    "ProjectFiles",
     "QuickItem",
     "Region",
     "RegionMarker",
@@ -324,7 +344,7 @@ __all__ = [
     "command",
 ]
 
-VERSION = "1.8.0"
+VERSION = "1.9.0"
 """API version (semver): a new major number = a breaking change for plugins."""
 
 type CommandKind = Literal["application", "window", "text"]
@@ -1466,6 +1486,58 @@ class PluginContext(abc.ABC):
         of your own that must not add targets next to a server's exact answer. Its
         ``timeout`` starts then; the staleness rules are the same. The default ``False`` is
         the behaviour described above.
+        """
+
+    # -- API 1.9: outline, project files
+    @abc.abstractmethod
+    def outline_provider(
+        self,
+        fn: OutlineProvider,
+        *,
+        syntaxes: Sequence[str],
+        prefer: bool = False,
+        timeout: float = 5.0,
+    ) -> Disposable:
+        """Contribute the **outline** of files of the given ``syntaxes`` — the Outline
+        pane, *Goto Anything* ``@`` and the breadcrumb of symbols. ``fn(source)`` gets an
+        :class:`OutlineSource` (the text, syntax id and path) and returns a list of
+        :class:`OutlineItem` (nested through ``children``) or None / ``[]`` for "nothing".
+        Added to the plugin's subscriptions; added in API 1.9.0.
+
+        * ``fn`` is a plain function and runs in a **worker thread**, never on the GUI
+          thread: it must not call this API (no ``ctx``, ``view`` or ``window`` calls) —
+          work on the text it was given. It is not asked for large files (as the editor's
+          own outlines are not).
+        * Order: the language server first, then the providers (by plugin name; the first
+          non-empty answer wins), then the editor's own outline (Python, Markdown). With
+          ``prefer=True`` your provider comes **before** the language server — for a parser
+          that knows more than the server (visibility, signatures). A server that fails or
+          answers with no symbols at all falls through to the providers too.
+        * ``timeout`` (seconds): a slower provider is skipped for this answer and the next
+          source is asked; the thread cannot be stopped, so the provider is not asked
+          again for that file until its old call returns. A provider that raises or
+          returns something else than a list of :class:`OutlineItem` is skipped too —
+          noted in the Plugins log (once per kind of trouble), never shown as an error.
+        * At most 20000 items and 64 levels of nesting are used (the rest is dropped).
+          Offsets out of range are clamped to the text.
+        * Registering, disposing of it (the plugin is disabled, reloaded) and an edit of
+          the text refresh the outline of the open tabs.
+        * A bad ``syntaxes`` / ``timeout`` raises ``TypeError`` / ``ValueError``.
+        """
+
+    @abc.abstractmethod
+    def project_files(self, root: Path | None = None) -> ProjectFiles | None:
+        """The files of the project, from the editor's own file index — a plugin never
+        needs to walk the disk again. Cheap, GUI thread: it returns the current snapshot
+        at once (:class:`ProjectFiles`, safe to hand to a worker thread) and never scans.
+        While the first scan runs the result has ``ready=False`` (and few or no paths):
+        ask again later (e.g. on the ``file_opened`` event) or work with what is there.
+        Files the project ignores (``.gitignore``, ``exclude``) are not listed, so
+        ``vendor/`` and ``node_modules`` usually are not. Added in API 1.9.0.
+
+        ``root``: the project folder to ask about; default the active window's
+        (:attr:`Window.project_root`). Returns None when there is no such project (no
+        folder open, or ``root`` is not a folder some window has open).
         """
 
     # -- API 1.3: completion

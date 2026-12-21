@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from untitled3000.core.disposable import Disposable
     from untitled3000.ui.editor.view import EditorView
     from untitled3000.ui.plugins.host import PluginHost
+    from untitled3000.ui.plugins.outlines import OutlineRunner
     from untitled3000.ui.plugins.providers import (
         Answer,
         Kind,
@@ -31,6 +32,7 @@ class PluginProviders:
     def __init__(self, host: PluginHost) -> None:
         self.host = host
         self._registry: ProviderRegistry | None = None
+        self._outlines: OutlineRunner | None = None
 
     @property
     def registry(self) -> ProviderRegistry:
@@ -52,9 +54,10 @@ class PluginProviders:
         timeout: Any,
         trigger_characters: Any = (),
         fallback: Any = False,
+        prefer: Any = False,
     ) -> Disposable:
         """``ctx.hover_provider`` / ``ctx.definition_provider`` /
-        ``ctx.completion_provider``: validate and register."""
+        ``ctx.completion_provider`` / ``ctx.outline_provider``: validate and register."""
         label = rt.record.title if getattr(rt, "record", None) is not None else rt.name
         return self.registry.add(
             rt,
@@ -66,14 +69,25 @@ class PluginProviders:
             label=label,
             trigger_characters=trigger_characters,
             fallback=fallback,
+            prefer=prefer,
         )
 
     def _changed(self, kind: Kind) -> None:
         """Hover providers came or went: the windows decide again which tabs watch the
-        mouse (coalesced: a plugin usually registers several at once)."""
+        mouse (coalesced: a plugin usually registers several at once). Outline providers
+        came or went: the windows drop the symbols they cached and refresh the Outline."""
+        app = self.host.app
+        if kind == "outline":
+
+            def outlines_changed() -> None:
+                for frame in list(getattr(app, "windows", ())):
+                    if frame:
+                        frame.symbols.providers_changed()
+
+            app.dispatcher.post_latest(("plugins", "outline-providers"), outlines_changed)
+            return
         if kind != "hover":
             return
-        app = self.host.app
 
         def resync() -> None:
             for frame in list(getattr(app, "windows", ())):
@@ -94,6 +108,15 @@ class PluginProviders:
             root=root,
             case_sensitive=os.name != "nt",
         )
+
+    @property
+    def outlines(self) -> OutlineRunner:
+        """Runs the outline providers in worker threads (created on first use)."""
+        if self._outlines is None:
+            from untitled3000.ui.plugins.outlines import OutlineRunner
+
+            self._outlines = OutlineRunner(self)
+        return self._outlines
 
     def run(
         self,
@@ -123,8 +146,8 @@ class PluginProviders:
     @staticmethod
     def _first_time(e: ProviderEntry, key: str) -> bool:
         """Log this trouble? Always for hovers / definitions (asked on demand), once per
-        kind of trouble for a completion provider."""
-        if e.kind != "completion":
+        kind of trouble for a completion or outline provider (asked as the user types)."""
+        if e.kind not in ("completion", "outline"):
             return True
         if key in e.logged:
             return False
@@ -142,10 +165,12 @@ class PluginProviders:
             key = type(exc).__name__
         else:
             key = "timeout" if why.startswith("timed out") else "result"
+            if why.startswith("its previous call"):
+                key = "busy"
         if not self._first_time(e, key):
             return
         level = "error" if exc is not None else "warning"
-        once = " (logged once)" if e.kind == "completion" else ""
+        once = " (logged once)" if e.kind in ("completion", "outline") else ""
         self.host.log.write(e.plugin, level, f"{e.kind} provider skipped{once}: {why}", exc)
 
     def _slow(self, e: ProviderEntry, ms: float) -> None:

@@ -44,6 +44,13 @@ KINDS: dict[str, tuple[str, str]] = {
     "null": ("∅", "#8b8f97"),
 }
 UNKNOWN = ("·", "#8b8f97")
+# dot in the badge's corner for a member's visibility (``Symbol.visibility``), like the
+# lock icons of JetBrains' Structure view: green public, amber protected, red private
+VISIBILITY_COLOURS: dict[str, str] = {
+    "public": "#5fb95f",
+    "protected": "#e5b04a",
+    "private": "#e06c75",
+}
 
 
 def badge(kind: str) -> tuple[str, str]:
@@ -55,6 +62,7 @@ class KindImages:
 
     def __init__(self, size: int = 16, background: str = "#1e1f22") -> None:
         self.size = size
+        self.background = background
         self.list = wx.ImageList(size, size)
         items = [*KINDS.items(), ("", UNKNOWN)]
         # one strip, one MemoryDC: ~1 ms instead of ~60-80 ms for a DC per badge (the
@@ -77,5 +85,33 @@ class KindImages:
                 self.list.Add(strip.GetSubBitmap(wx.Rect(i * size, 0, size, size)))
         self._index: dict[str, int] = {kind: first + i for i, (kind, _) in enumerate(items)}
 
-    def index(self, kind: str) -> int:
-        return self._index.get(kind, self._index[""])
+    def index(self, kind: str, visibility: str = "") -> int:
+        """Image of ``kind``; with a known ``visibility`` the badge gets a coloured dot in
+        its corner (drawn the first time it is asked for)."""
+        base = self._index.get(kind, self._index[""])
+        dot = VISIBILITY_COLOURS.get(visibility)
+        if dot is None:
+            return base
+        key = f"{kind if kind in self._index else ''}:{visibility}"
+        found = self._index.get(key)
+        if found is None:
+            found = self._index[key] = self.list.Add(self._with_dot(kind, dot))
+        return found
+
+    def _with_dot(self, kind: str, dot: str) -> wx.Bitmap:
+        size = self.size
+        letter, col = badge(kind)
+        bmp = wx.Bitmap(size, size)
+        dc = wx.MemoryDC(bmp)
+        dc.SetBackground(wx.Brush(wx.Colour(self.background)))
+        dc.Clear()
+        dc.SetFont(wx.Font(wx.FontInfo(8).FaceName(mono_face()).Bold()))
+        dc.SetTextForeground(wx.Colour(col))
+        w, h = dc.GetTextExtent(letter)
+        dc.DrawText(letter, (size - w) // 2 - 2, (size - h) // 2 - 1)  # room for the dot
+        r = max(2, size // 6)
+        dc.SetPen(wx.Pen(wx.Colour(self.background), 1))
+        dc.SetBrush(wx.Brush(wx.Colour(dot)))
+        dc.DrawCircle(size - r - 1, size - r - 1, r)
+        dc.SelectObject(wx.NullBitmap)
+        return bmp

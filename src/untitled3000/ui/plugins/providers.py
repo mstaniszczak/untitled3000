@@ -44,8 +44,10 @@ if TYPE_CHECKING:
 
     from untitled3000.ui.plugins.wx_runtime import PluginRuntime
 
-type Kind = Literal["hover", "definition", "completion"]
-KINDS: tuple[Kind, ...] = ("hover", "definition", "completion")
+type Kind = Literal["hover", "definition", "completion", "outline"]
+KINDS: tuple[Kind, ...] = ("hover", "definition", "completion", "outline")
+# an outline provider (API 1.9.0) is registered here but never run by a ProviderRun: it runs
+# in a worker thread (``ui/plugins/outlines.py``)
 
 
 @dataclass(eq=False)
@@ -62,6 +64,7 @@ class ProviderEntry:
     trigger_characters: tuple[str, ...] = ()  # completion: typed characters that ask it
     logged: set[str] = field(default_factory=set)  # completion: skip reasons logged once
     fallback: bool = False  # definition (API 1.9.0): asked only when nobody else found a target
+    prefer: bool = False  # outline (API 1.9.0): asked before the language server
 
     @property
     def plugin(self) -> str:
@@ -90,6 +93,7 @@ class ProviderRegistry:
         label: str = "",
         trigger_characters: Any = (),
         fallback: Any = False,
+        prefer: Any = False,
     ) -> Disposable:
         """Validate and register a provider (``TypeError`` / ``ValueError`` for bad
         arguments); disposing of the result removes it."""
@@ -103,6 +107,10 @@ class ProviderRegistry:
             raise TypeError(f"fallback must be a bool, not {type(fallback).__name__}")
         if fallback and kind != "definition":
             raise ValueError("only a definition provider can be a fallback")
+        if not isinstance(prefer, bool):
+            raise TypeError(f"prefer must be a bool, not {type(prefer).__name__}")
+        if kind == "outline" and not selector.syntaxes:
+            raise ValueError("an outline provider needs syntaxes")
         self._seq += 1
         entry = ProviderEntry(
             rt,
@@ -114,6 +122,7 @@ class ProviderRegistry:
             label,
             triggers,
             fallback=fallback,
+            prefer=prefer,
         )
         self.entries.append(entry)
         self._changed(kind)
@@ -253,7 +262,7 @@ def check_completions(value: Any) -> tuple[Any, ...] | None:
     return out or None
 
 
-CHECKS: dict[Kind, Callable[[Any], Any]] = {
+CHECKS: dict[str, Callable[[Any], Any]] = {
     "hover": check_hover,
     "definition": check_definitions,
     "completion": check_completions,

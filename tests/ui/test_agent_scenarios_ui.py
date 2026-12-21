@@ -269,7 +269,15 @@ class Scenario:
         """The list stays as it is: the refreshes of the turn are over, and a file event (or
         a late hook) starts no other. What the user does still refreshes it."""
         rv = self.rv
-        assert pump(lambda: rv._timer is None and not rv._listing.running, 20)
+
+        def idle() -> bool:
+            return rv._timer is None and not rv._listing.running
+
+        assert pump(idle, 20)
+        # a refresh the pane still owes itself (asked before the list was in view) would come
+        # with the next layout event, past the hold below: have it now
+        rv.pane_shown()
+        assert pump(lambda: idle() and not rv._dirty and not rv._unscanned, 20)
         with monkeypatch.context() as m:
             m.setattr(rv, "request_refresh", lambda *_a, **_kw: None)
             yield

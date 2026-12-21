@@ -734,7 +734,9 @@ def test_speed_typical_readme() -> None:
 
 
 # the macOS CI runners are about half as fast for this (5.3-5.5 s seen there)
-_MB_BUDGET = 10.0 if sys.platform == "darwin" and os.environ.get("GITHUB_ACTIONS") else 5.0
+_SLOW_RUNNER = sys.platform == "darwin" and bool(os.environ.get("GITHUB_ACTIONS"))
+_MB_BUDGET = 10.0 if _SLOW_RUNNER else 5.0
+_DOCS_BUDGET = 4.0 if _SLOW_RUNNER else 2.0  # 2.2 s seen there
 
 
 def test_speed_one_megabyte_and_docs_folder() -> None:
@@ -743,7 +745,8 @@ def test_speed_one_megabyte_and_docs_folder() -> None:
     t0 = time.perf_counter()
     for p in (REPO / "docs").rglob("*.md"):
         render(p.read_text(encoding="utf-8"), base_dir=p.parent)
-    assert time.perf_counter() - t0 < 2.0
+    took = time.perf_counter() - t0
+    assert took < _DOCS_BUDGET, f"the docs took {took:.2f} s (budget {_DOCS_BUDGET} s)"
 
 
 def _timed(text: str) -> float:

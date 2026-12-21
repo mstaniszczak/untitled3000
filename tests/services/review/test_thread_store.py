@@ -542,19 +542,19 @@ def test_a_refused_create_evicts_nothing(tmp_path, root, clock, monkeypatch):
     assert st.get(done.id) is not None and len(st.threads(root)) == 4
 
 
-def _workers() -> list[str]:
+def _workers():
     import threading
 
-    return [t.name for t in threading.enumerate() if t.name.startswith("review-threads")]
+    return {t for t in threading.enumerate() if t.name.startswith("review-threads")}
 
 
 def test_close_stops_the_worker(tmp_path, root, clock):
-    before = _workers()  # other tests' stores may still own a worker
+    before = _workers()  # other tests' stores: theirs may also end at any moment
     st = store(tmp_path, clock)
     st.create(root, thread(st))
-    assert len(_workers()) == len(before) + 1
+    (mine,) = _workers() - before
     st.close()
-    assert len(_workers()) == len(before)
+    assert not mine.is_alive()
     assert len(files(tmp_path, root)) == 1  # the queued save was written first
 
 

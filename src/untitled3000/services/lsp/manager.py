@@ -37,17 +37,22 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import copy
 import functools
 import logging
 import os
 import time
-from collections.abc import Callable, Coroutine, Mapping, Sequence
+from collections.abc import Callable, Collection, Coroutine, Mapping, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, cast
 
+from untitled3000.api.packs import ServerStart
 from untitled3000.core import bundled
 from untitled3000.core.async_bridge import AsyncRuntime
 from untitled3000.core.jsonrpc import ErrorCode, ResponseError
+from untitled3000.core.pack_hooks import HOOKS, HookFailure, ServerPlan, check_server_launch
+from untitled3000.core.pack_tools import os_key, server_meta
 from untitled3000.core.paths import normalize_path
 from untitled3000.services import process
 from untitled3000.services.lsp import capabilities as caps_mod
@@ -72,8 +77,9 @@ from untitled3000.services.lsp.server_requests import ServerRequests, StaleEditE
 from untitled3000.services.lsp.servers import (
     TSC_OLD_MARK,
     ServerSpec,
-    effective_command,
+    confine_hook_launch,
     effective_settings,
+    find_program,
     is_tsc,
     parse_tsc_version,
     resolve_command,
@@ -129,8 +135,11 @@ def _retriable(e: ResponseError) -> bool:
     )
 
 
-def missing_message(name: str, exe: str) -> str:
-    """Why a server did not start and how to fix it (status bar, details tab)."""
+def missing_message(name: str, exe: str, install_hint: str = "") -> str:
+    """Why a server did not start and how to fix it (status bar, details tab).
+    ``install_hint``: a language pack's own advice for its server."""
+    if install_hint:
+        return f"{exe} not found — {install_hint}, or set lsp.servers.{name}.command"
     stem = os.path.splitext(os.path.basename(exe))[0].lower()
     package = NPM_PACKAGES.get(stem)
     if package is not None:
@@ -154,6 +163,16 @@ def tsc_old_message(name: str, exe: str, version: str) -> str:
         f"Servers, or use typescript-language-server instead (set lsp.servers.{name}.command, "
         f"see the language servers guide)"
     )
+
+
+@dataclass(frozen=True, slots=True)
+class _Lookup:
+    """What :meth:`LspManager._lookup` found: the argv (None: not found), the plan of a
+    pack's start hook, or why the hook failed."""
+
+    argv: list[str] | None
+    plan: ServerPlan | None
+    failure: str | None
 
 
 class LspManager:
@@ -207,6 +226,7 @@ class LspManager:
         # resolved tsc program → version (() = could not be read), see _check_tsc
         self._tsc_versions: dict[str, tuple[int, ...]] = {}
         self._tasks: set[asyncio.Task[Any]] = set()
+        self._stopping: dict[str, asyncio.Future[Any]] = {}  # removed servers being stopped
         # Snapshots readable from any thread (replaced, never mutated).
         self._states: dict[str, ServerState] = {s.name: "stopped" for s in specs}
         # running server name → (spec, completion triggers, signature help triggers); replaced whole
@@ -317,6 +337,7 @@ class LspManager:
                         stderr=tuple(c.stderr_tail) if c is not None else (),
                         gave_up=srv.gave_up,
                         bundled=c is not None and bool(c.argv) and bundled.is_bundled(c.argv[0]),
+                        notes=tuple(srv.plan.notes) if srv.plan is not None else (),
                     )
                 )
             return out
@@ -447,12 +468,42 @@ class LspManager:
     ) -> concurrent.futures.Future[list[T.SymbolInformation | T.WorkspaceSymbol]]:
         return self._submit(self._requests.workspace_symbols(query))
 
-    def switch_source_header(self, uri: str) -> concurrent.futures.Future[str | None]:
-        """clangd's ``textDocument/switchSourceHeader``: the URI of the header of a source
-        file (or the source of a header), ``None`` if unknown. No capability announces it, so
-        every ready server of the document's language is asked; one that does not know the
-        method counts as "no answer". Disable with the feature name ``switch_source_header``."""
-        return self._submit(self._requests.switch_source_header(uri))
+    def custom_request(
+        self,
+        uri: str,
+        method: str,
+        params: Mapping[str, Any] | None = None,
+        *,
+        server: str | None = None,
+        owned: Collection[str] = (),
+        position: T.Position | None = None,
+        timeout: float | None = None,
+        text_document: bool = True,
+    ) -> concurrent.futures.Future[tuple[str, Any, str]]:
+        """A plugin's request to a server of ``uri`` (``ctx.lsp.request``, API 1.8.0):
+        ``(server name, raw result, position encoding)``; ``position`` in the UI's UTF-8
+        terms. See ``Requests.custom``."""
+        return self._submit(
+            self._requests.custom(
+                uri,
+                method,
+                params,
+                server=server,
+                owned=owned,
+                pos=position,
+                timeout=timeout,
+                text_document=text_document,
+            )
+        )
+
+    def running_servers(self, language_id: str, uri: str) -> list[tuple[str, frozenset[str]]]:
+        """Any thread: the running servers for a file, in priority order, with their
+        ``disabled_features``."""
+        return [
+            (n, spec.disabled_features)
+            for n, (spec, _c, _s) in self._triggers.items()
+            if spec.handles(language_id, uri)
+        ]
 
     def stop(self) -> concurrent.futures.Future[None]:
         """Shut every server down (``shutdown`` ≤ 2 s → ``exit`` → kill tree)."""
@@ -478,10 +529,27 @@ class LspManager:
     def _submit[R](self, coro: Coroutine[Any, Any, R]) -> concurrent.futures.Future[R]:
         return self._runtime.submit(coro)
 
-    def _spawn(self, coro: Coroutine[Any, Any, Any]) -> None:
+    def _spawn(self, coro: Coroutine[Any, Any, Any]) -> asyncio.Future[Any]:
         task = asyncio.ensure_future(coro)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+        return task
+
+    def wait_stopped(
+        self, names: Collection[str], timeout: float
+    ) -> concurrent.futures.Future[bool]:
+        """Any thread: True once the servers ``names`` that the last :meth:`update_specs`
+        removed have ended (``shutdown``, then their process tree killed), False after
+        ``timeout`` (a language pack being uninstalled waits for its servers)."""
+
+        async def wait() -> bool:
+            tasks = [t for n, t in self._stopping.items() if n in names and not t.done()]
+            if not tasks:
+                return True
+            _, pending = await asyncio.wait(tasks, timeout=timeout)
+            return not pending
+
+        return self._runtime.submit(wait())
 
     def _emit(self, ev: LspEvent) -> None:
         try:
@@ -531,13 +599,107 @@ class LspManager:
             or not srv.spec.enabled
         ):
             return
-        command = effective_command(srv.spec, self.root)
+        pack = server_meta(srv.name)  # a language pack's server (API 1.8.0)
+        if pack is not None and pack.spec.trusted_only and not self._trusted:
+            srv.gave_up = True
+            self._set_state(
+                srv,
+                "missing",
+                f"{srv.name} (from the plugin {pack.plugin}) runs only in a trusted folder — "
+                "trust this folder to start it",
+            )
+            return
+        # finding the program stats files (and a pack's hook may run): never on the loop
+        srv.checking = True  # (no state event: "starting" comes with the argv)
+        srv.preparing = waiting = self._loop.create_future()
+        task = self._spawn(self._prepare(srv, srv.spec, self._trusted))
+        task.add_done_callback(lambda _t: waiting.done() or waiting.set_result(None))
+
+    def _lookup(self, spec: ServerSpec, trusted: bool) -> _Lookup:
+        """Blocking (a worker thread): a language pack's start hook (if any), then the argv
+        to start ``spec`` with (None when its program is not found)."""
+        pack = server_meta(spec.name)
+        project_dirs = pack.spec.command.project_dirs if pack is not None else ()
+        command: Sequence[str] = spec.command
+        plan: ServerPlan | None = None
+        if spec.hook and pack is not None:
+            try:
+                plan = self._run_hook(spec, pack.plugin, Path(pack.paths.plugin_dir), trusted)
+            except HookFailure as e:
+                return _Lookup(None, None, str(e))
+            refusal, env, notes = confine_hook_launch(
+                plan.command, plan.env, self.root, trusted=trusted
+            )
+            if refusal is not None:
+                return _Lookup(None, None, refusal)
+            plan = replace(plan, env=env, notes=(*plan.notes, *notes))
+            command = plan.command
         argv = resolve_command(
-            command, self.root, search_path=self._search_path, trusted=self._trusted
+            command,
+            self.root,
+            search_path=self._search_path,
+            trusted=trusted,
+            project_dirs=project_dirs,
+            extra_dirs=plan.search_dirs if plan is not None else (),
         )
+        return _Lookup(argv, plan, None)
+
+    def _run_hook(
+        self, spec: ServerSpec, plugin: str, plugin_dir: Path, trusted: bool
+    ) -> ServerPlan:
+        project_dirs = pack.spec.command.project_dirs if (pack := server_meta(spec.name)) else ()
+
+        def finder(*names: str, extra_dirs: Sequence[str | Path] = ()) -> str | None:
+            return find_program(
+                names, self.root, trusted=trusted, project_dirs=project_dirs,
+                extra_dirs=extra_dirs, search_path=self._search_path,
+            )  # fmt: skip
+
+        start = ServerStart(
+            server=spec.name,
+            plugin=plugin,
+            command=tuple(spec.command),
+            settings=copy.deepcopy(dict(spec.settings)),
+            initialization_options=copy.deepcopy(spec.initialization_options),
+            env={k: v for k, v in spec.env.items() if v is not None},
+            root=self.root,
+            single_file=self.single_file,
+            trusted=trusted,
+            pack_settings=spec.pack_settings,
+            plugin_dir=plugin_dir,
+            os=os_key(),
+            find_program=finder,
+        )
+        result = HOOKS.call(plugin, spec.hook, start, point="start")
+        return check_server_launch(result, start)
+
+    async def _prepare(self, srv: Server, spec: ServerSpec, trusted: bool) -> None:
+        """Find the program of ``spec`` off the loop, then start it (or report it missing)
+        — unless the server changed meanwhile (its spec, the folder's trust): then look
+        again for the current one."""
+        try:
+            found = await asyncio.to_thread(self._lookup, spec, trusted)
+        except Exception as e:
+            log.warning("LSP %s: finding its program failed: %r", srv.name, e)
+            found = _Lookup(None, None, None)
+        finally:
+            srv.checking = False
+        if self._closed or srv.client is not None or self._servers.get(srv.name) is not srv:
+            return  # (removed meanwhile: a disabled / uninstalled pack must not start)
+        if srv.spec is not spec or self._trusted != trusted:
+            if any(srv.spec.handles(d.language_id, d.uri) for d in self._docs.values()):
+                self._ensure_started(srv)
+            return
+        argv, srv.plan = found.argv, found.plan
+        if found.failure is not None:  # a language pack's hook refused or failed
+            srv.gave_up = True
+            self._set_state(srv, "missing", f"{srv.name}: {found.failure}")
+            return
         if argv is None:
             srv.gave_up = True
-            self._set_state(srv, "missing", missing_message(srv.name, srv.spec.command[0]))
+            pack = server_meta(srv.name)
+            hint = pack.spec.install_hint if pack is not None else ""
+            self._set_state(srv, "missing", missing_message(srv.name, srv.spec.command[0], hint))
             return
         if is_tsc(argv):
             version = self._tsc_versions.get(argv[0])
@@ -556,9 +718,19 @@ class LspManager:
         return tsc_old_message(srv.name, srv.spec.command[0], ".".join(map(str, version)))
 
     def _launch(self, srv: Server, argv: list[str]) -> None:
-        settings = self._settings_for(srv.spec)
+        spec, plan = srv.spec, srv.plan
+        if plan is not None:  # what the pack's start hook made of it
+            for note in plan.notes:
+                log.info("LSP %s: %s", srv.name, note)
+            spec = replace(
+                spec,
+                settings=plan.settings,
+                initialization_options=plan.initialization_options,
+                env=plan.env,
+            )
+        settings = self._settings_for(spec)
         client = LanguageClient(
-            srv.spec, argv, self.root, self, settings=settings, single_file=self.single_file
+            spec, argv, self.root, self, settings=settings, single_file=self.single_file
         )
         srv.client = client
         srv.opened = set()
@@ -577,7 +749,7 @@ class LspManager:
         finally:
             srv.checking = False
         self._tsc_versions[argv[0]] = version
-        if self._closed or srv.client is not None:
+        if self._closed or srv.client is not None or self._servers.get(srv.name) is not srv:
             return
         # resolve again: the folder's trust (so the program found) may have changed meanwhile
         self._ensure_started(srv)
@@ -680,6 +852,15 @@ class LspManager:
             if srv.client is None:  # not restarted meanwhile
                 self._set_state(srv, "stopped")
 
+    async def _stop_removed(self, srv: Server) -> None:
+        """Stop a server the specs dropped: first let its in-flight preparation (a pack's
+        start hook runs in a thread and cannot be cancelled) end, so ``wait_stopped`` does
+        not report it stopped while the hook still runs from the pack's folder."""
+        waiting = srv.preparing
+        if waiting is not None and not waiting.done():
+            await asyncio.shield(waiting)
+        await self._stop_server(srv)
+
     async def _stop_all(self) -> None:
         self._closed = True
         for doc in self._docs.values():
@@ -718,7 +899,7 @@ class LspManager:
             c = srv.client
             if c is None or not affected & srv.spec.syntax_ids:
                 continue  # not started: the overlay is applied when it starts
-            new = self._settings_for(srv.spec)
+            new = self._settings_for(c.spec)  # a pack hook's settings are the client's spec
             if new == c.settings:
                 continue
             if c.running:
@@ -737,6 +918,20 @@ class LspManager:
         for srv in self._servers.values():
             if srv.state == "missing":
                 srv.gave_up = False
+
+    def retry_servers(self, names: Collection[str]) -> None:
+        """A language pack's hooks are there again (its activation succeeded): its servers
+        that could not start (``missing``) start again for the open files (API 1.8.0)."""
+        wanted = set(names)
+        self._post(lambda: self._retry_servers(wanted))
+
+    def _retry_servers(self, names: set[str]) -> None:
+        for srv in self._servers.values():
+            if srv.name not in names or srv.state != "missing":
+                continue
+            srv.gave_up = False
+            if any(srv.spec.handles(d.language_id, d.uri) for d in self._docs.values()):
+                self._ensure_started(srv)
 
     def _set_trusted(self, trusted: bool) -> None:
         if trusted == self._trusted:
@@ -763,7 +958,13 @@ class LspManager:
             if name not in new:
                 srv = self._servers.pop(name)
                 self._clear_diagnostics(srv)  # else its problems stay in the UI for good
-                self._spawn(self._stop_server(srv))
+                task = self._spawn(self._stop_removed(srv))
+                self._stopping[name] = task
+                task.add_done_callback(
+                    lambda t, n=name: (
+                        self._stopping.pop(n, None) if self._stopping.get(n) is t else None
+                    )
+                )
         servers: dict[str, Server] = {}
         for spec in specs:
             srv = self._servers.get(spec.name)

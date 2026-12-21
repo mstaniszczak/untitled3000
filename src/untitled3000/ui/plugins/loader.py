@@ -63,6 +63,7 @@ class PluginLoader:
     def read_manifest(self, rec: PluginRecord) -> None:
         host = self.host
         rec.state, rec.error, rec.manifest, rec.env_spec = "inactive", "", None, None
+        rec.waits_for_packs = False
         if not rec.path.is_dir():
             rec.state, rec.error = "invalid", f"folder not found: {rec.path}"
             return
@@ -81,8 +82,16 @@ class PluginLoader:
             problems.append(why)
         if m.settings and m.name in host.app.settings.layer("default").general:
             problems.append(f"its name {m.name!r} clashes with the editor's settings")
-        if entry_file(rec.path, m) is None:
+        if not m.data_only and entry_file(rec.path, m) is None:
             problems.append(f"entry module {m.entry_module!r} not found")
+        problems += host.languages.check(rec)  # what needs wx (API 1.8.0)
+        lacking = host.missing_packs(m.requires_packs)
+        if lacking:
+            rec.waits_for_packs = True
+            problems.append(
+                f"needs the language pack{'s' if len(lacking) > 1 else ''} "
+                f"{', '.join(lacking)}: install and enable it, then enable this one"
+            )
         for w in m.warnings:
             host.log.write(rec.name, "warning", f"plugin.json: {w}")
         if problems:

@@ -177,6 +177,9 @@ class ViewState:
     untitled_id: str | None = None
     display_name: str = ""
     syntax: str = "plain"
+    # the user picked ``syntax`` (View: Set Syntax): restored as it is; otherwise a restored
+    # tab is detected again (a language pack installed or removed meanwhile), API 1.8.0
+    syntax_chosen: bool = False
     encoding: str = "utf-8"
     eol: str = "\n"
     bom: bool = False
@@ -217,6 +220,8 @@ class ViewState:
             "disk_mtime_ns": self.disk_mtime_ns,
             "disk_size": self.disk_size,
         }
+        if self.syntax_chosen:  # only then: older files stay as they were
+            d["syntax_chosen"] = True
         if self.preview is not None:
             d["preview"] = self.preview
         if self.preview_only is not None:  # only then: older files stay as they were
@@ -243,6 +248,7 @@ class ViewState:
             untitled_id=_opt_str(d.get("untitled_id")),
             display_name=_str(d.get("display_name")),
             syntax=_str(d.get("syntax"), "plain") or "plain",
+            syntax_chosen=d.get("syntax_chosen") is True,
             encoding=_str(d.get("encoding"), "utf-8") or "utf-8",
             eol=_NAME_TO_EOL.get(_str(d.get("eol")), "\n"),
             bom=_bool(d.get("bom")),

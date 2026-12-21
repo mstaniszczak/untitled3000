@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import logging
 import sys
+from collections.abc import Iterable
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -38,7 +39,10 @@ from untitled3000.core.disposable import Disposable
 from untitled3000.core.plugin_store import InstalledPlugin, PluginStore
 from untitled3000.ui.plugins.contributions import PluginContributions
 from untitled3000.ui.plugins.event_hub import PluginEvents
+from untitled3000.ui.plugins.formatters import PluginFormatters
+from untitled3000.ui.plugins.hooks import PluginHooks
 from untitled3000.ui.plugins.host_commands import PluginCommands
+from untitled3000.ui.plugins.languages import PluginLanguages
 from untitled3000.ui.plugins.loader import PluginLoader
 from untitled3000.ui.plugins.log import PluginLog
 from untitled3000.ui.plugins.provider_hub import PluginProviders
@@ -62,6 +66,7 @@ if TYPE_CHECKING:
     from untitled3000.ui.plugins.diagnostics import PluginDiagnostics
     from untitled3000.ui.plugins.envs import PluginEnvsUI
     from untitled3000.ui.plugins.manager import PluginManagerUI
+    from untitled3000.ui.plugins.pack_offers import PackOffers
     from untitled3000.ui.plugins.watch import PluginWatches
 
 log = logging.getLogger(__name__)
@@ -87,8 +92,12 @@ class PluginHost:
         self.commands = PluginCommands(self)  # manifest stubs, ctx.commands.register
         self.contributions = PluginContributions(self)  # layers, menus, declared panes
         self.saves = PluginSaves(self)  # save participants (API 1.1.0)
+        self.languages = PluginLanguages(self)  # language packs (API 1.8.0)
+        self.formatters = PluginFormatters(self)  # format.formatters (API 1.8.0)
+        self.hooks = PluginHooks(self)  # Python hooks of language packs (API 1.8.0)
         self.started = False
         self._manager: PluginManagerUI | None = None
+        self._pack_offers: PackOffers | None = None
         self._envs: PluginEnvsUI | None = None
         self._backends: PluginBackendsUI | None = None
         self._secrets: SecretService | None = None
@@ -111,6 +120,15 @@ class PluginHost:
 
             self._manager = PluginManagerUI(self)
         return self._manager
+
+    @property
+    def pack_offers(self) -> PackOffers:
+        """Offering language packs (created on first use)."""
+        if self._pack_offers is None:
+            from untitled3000.ui.plugins.pack_offers import PackOffers
+
+            self._pack_offers = PackOffers(self)
+        return self._pack_offers
 
     @property
     def envs(self) -> PluginEnvsUI:
@@ -273,6 +291,14 @@ class PluginHost:
         self._bus = []
         if self._diagnostics is not None:
             self._diagnostics.close()
+        # last, so a failure cannot skip the steps above: the process-wide registries
+        # (languages, lexers, servers, formatters) are left clean, also by data-only packs
+        for rec in self.records.values():
+            if rec.contributed:
+                try:
+                    self.commands.uncontribute(rec)
+                except Exception:
+                    log.exception("disposing the contributions of %s failed", rec.name)
 
     # == contributions ===========================================================================
     def declared_panes(self) -> list[tuple[str, str]]:
@@ -286,8 +312,8 @@ class PluginHost:
             return False
         if rec.state == "active":
             return True
-        if rec.state != "inactive" or rec.manifest is None:
-            return False
+        if rec.state != "inactive" or rec.manifest is None or rec.manifest.data_only:
+            return False  # a data-only plugin (API 1.8.0) has no code to start
         from untitled3000.api import COMMAND_ATTR  # the API loads with the first plugin
         from untitled3000.ui.plugins.wx_runtime import PluginRuntime
 
@@ -327,7 +353,9 @@ class PluginHost:
             rec.error = f"{type(e).__name__}: {e}"
             self.loader.purge_modules(rec)
             self.report(rec, "activation failed", e)
+            self.hooks.activation_failed(rec)
             return False
+        self.hooks.activated(rec)  # a language pack's hooks (API 1.8.0)
         self.log.write(name, "info", f"activated {rec.version} ({reason})")
         if rec.env_spec is not None and rec.env_spec.env == "project":
             frame = self.app.active_window()
@@ -351,6 +379,7 @@ class PluginHost:
         rec.impls.clear()
         if rec.state == "active":
             rec.state = "inactive"
+        self.hooks.deactivated(rec)
         self.loader.purge_modules(rec)
         self.log.write(name, "info", "deactivated")
 
@@ -376,6 +405,33 @@ class PluginHost:
         if frame is not None:
             frame.set_status_message(message)
 
+    def pack_available(self, name: str) -> bool:
+        """Is plugin ``name`` there and enabled (installed, or built in)? Read from the
+        store and the folders, so it is right while the plugins are still being discovered."""
+        if not self.store.is_enabled(name):
+            return False
+        if name in self.store:
+            return True
+        return (self.builtin_dir / name / "plugin.json").is_file()
+
+    def missing_packs(self, names: Iterable[str]) -> list[str]:
+        return [n for n in names if not self.pack_available(n)]
+
+    def retry_blocked(self) -> None:
+        """A plugin that waited for a language pack (``requires_packs``) is loaded again
+        once the pack is there."""
+        for rec in list(self.records.values()):
+            m = rec.manifest
+            if (
+                rec.state == "invalid"
+                and rec.waits_for_packs
+                and m is not None
+                and not self.missing_packs(m.requires_packs)
+                and self.store.is_enabled(rec.name)
+            ):
+                self._unload(rec)
+                self._load(rec)
+
     # == enable / disable / reload ===============================================================
     def enable(self, name: str) -> bool:
         rec = self.records.get(name)
@@ -391,6 +447,7 @@ class PluginHost:
         self.store.save()
         if rec.state == "disabled":
             self._load(rec)
+        self.retry_blocked()
         return rec.state in ("inactive", "active")
 
     def disable(self, name: str) -> None:
@@ -462,6 +519,7 @@ class PluginHost:
                 self._resume.add(rec.name)
         else:
             rec.state = "disabled"
+        self.retry_blocked()
         return rec
 
     def env_ready(self, name: str) -> None:

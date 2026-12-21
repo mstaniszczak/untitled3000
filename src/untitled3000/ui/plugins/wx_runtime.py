@@ -368,6 +368,13 @@ class PluginRuntime(api.PluginContext):
             self._debug = self.host.debug.api_for(self)
         return self._debug
 
+    # -- API 1.8: language servers
+    @property
+    def lsp(self) -> api.Lsp:
+        from untitled3000.ui.plugins.wx_lsp import WxLsp
+
+        return WxLsp(self)
+
     # -- API 1.3: file watching
     def watch(
         self,

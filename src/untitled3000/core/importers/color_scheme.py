@@ -207,6 +207,8 @@ def _derived(ui: dict[str, Color], accent: Color | None) -> dict[str, Color]:
         "find_highlight": mix(Color(215, 167, 59), bg, 0.85),
         "conflict_background": mix(Color(215, 167, 59), bg, 0.3),
         "conflict_foreground": fg,
+        "info_background": mix(Color(56, 121, 217), bg, 0.3),
+        "info_foreground": fg,
         "chrome_background": chrome,
         "chrome_foreground": mix(fg, bg, 0.8),
         "tab_active_background": bg,

@@ -96,7 +96,8 @@ or from another plugin (`ctx.commands.execute("hello.say_hello", {"name": "x"})`
 
 ## The manifest (`plugin.json`)
 
-JSONC (comments and trailing commas are fine). Every problem is reported at once, one per
+JSONC (comments and trailing commas are fine; a manifest is read as plain JSON first, which
+is faster). Every problem is reported at once, one per
 wrong value, with keys and values written as in JSON (`"name": "Bad Name" must be lower
 case …`, `"version" must be a string, not true`); unknown keys are warnings, so a newer
 manifest still loads in an older editor.
@@ -105,7 +106,7 @@ manifest still loads in an older editor.
 |---|---|---|
 | `name` | yes | `[a-z][a-z0-9_]*`, ≤ 64 chars; must equal the folder name; the namespace of your settings and (by convention) your command ids. Must not clash with a built-in plugin or an editor settings section (a top-level key of `default_settings.jsonc`: `editor`, `git`, `lsp`, `terminal` …): such a manifest is refused at install and an already installed plugin with that name is not loaded (it would own the editor's namespace). |
 | `version` | yes | semantic version `x.y.z` (pre-release `-rc.1` allowed) |
-| `entry` | yes | `"module:function"` — a module of the plugin folder (`main` → `main.py` or `main/__init__.py`, dotted `pkg.mod` allowed) and its activation function |
+| `entry` | yes, unless the plugin is data only | `"module:function"` — a module of the plugin folder (`main` → `main.py` or `main/__init__.py`, dotted `pkg.mod` allowed) and its activation function. Optional since API 1.8.0: a plugin without `entry` has no code (a [language pack](language-packs.md) made only of data); it then cannot contribute commands, activation events or backends |
 | `min_editor_version` | no | the oldest editor that can run it (default `0.0.0`); older editors refuse to install / load it |
 | `display_name`, `description`, `author` | no | shown in **Plugins: Manage Installed Plugins** |
 | `activation` | no | extra activation events, see below |
@@ -114,13 +115,14 @@ manifest still loads in an older editor.
 | `web` | no | options of your [web views](#web-views-api-120) (API 1.2.0): `{"wasm": true}` lets your pages compile WebAssembly (adds `'wasm-unsafe-eval'` to their CSP; default `false`) |
 | `permissions` | no | `["settings.write_any"]` (API 1.6.0): what your plugin asks the user for beyond its own things — see [Permissions](#permissions-api-160). An unknown name, a non-string or a duplicate refuses the manifest |
 | `backends` | no | `{"<name>": {"module": "backend.server", "envs": ["plugin", "project"]}}` — modules that run as [plugin backends](plugin-backends.md) in their own Python process (API 1.2.0); `envs` default `["plugin"]`. Their package is skipped by the import check below |
-| `contributes.commands` | no | `[{id, title, description, kind, when}]` — `kind` = `window` (default) / `text` / `application`; no `title` = hidden from the palette |
+| `contributes.commands` | no | `[{id, title, description, kind, when, aliases}]` — `kind` = `window` (default) / `text` / `application`; no `title` = hidden from the palette. `aliases` (API 1.8.0): ids of editor commands this one replaces — key bindings, menu entries and `commands.execute` of such an id run it while the editor has no command of that id ([details](language-packs.md#settings-and-commands-of-a-pack)) |
 | `contributes.keymap` | no | `[{keys, command, args, when}]` — same format as the user keymap ([Key bindings](../user/keybindings.md)); the user's keymap wins |
-| `contributes.settings` | no | `{key: {default, description, scope}}` — defaults of `<name>.<key>`; the user overrides them in settings.jsonc (`"hello": {"greeting": "Hi"}`). `scope` (API 1.4.0): `"project"` (default) or `"machine"` — a setting that names a program, its arguments or environment, or an interpreter must be `"machine"`: a project folder's `project.json` can set it only when the folder is trusted ([Running programs from a plugin](#running-programs-from-a-plugin-api-140)); any other value refuses the manifest. A key cannot also be the group of another (`a` and `a.b`): the manifest is refused |
-| `contributes.menu` | no | `[{menu, command, args, caption}]` — appended (after a separator) to the top-level menu with that caption (`"Edit"`, `"View"` …); an unknown caption makes a new menu before Preferences and Help (they always close the menu bar) |
+| `contributes.settings` | no | `{key: {default, description, scope}}` — defaults of `<name>.<key>`; the user overrides them in settings.jsonc (`"hello": {"greeting": "Hi"}`). `scope` (API 1.4.0): `"project"` (default) or `"machine"` — a setting that names a program, its arguments or environment, or an interpreter must be `"machine"`: a project folder's `project.json` can set it only when the folder is trusted ([Running programs from a plugin](#running-programs-from-a-plugin-api-140)); any other value refuses the manifest. A key cannot also be the group of another (`a` and `a.b`): the manifest is refused. `aliases` (API 1.8.0): retired editor keys read as this setting in every settings layer ([details](language-packs.md#settings-and-commands-of-a-pack)) |
+| `contributes.menu` | no | `[{menu, command, args, caption, after, before}]` — appended (after a separator) to the top-level menu with that caption (`"Edit"`, `"View"` …); an unknown caption makes a new menu before Preferences and Help (they always close the menu bar). `after` / `before` (API 1.8.0): a command id whose entry is in that menu or a submenu of it — the entry goes right next to it, without a separator (appended as usual when there is no such entry) |
 | `contributes.panes` | no | `[{id, title, entry, placement}]` — [web panes](#web-views-api-120) known before your code runs (API 1.2.0): a *View* menu entry each, `plugins.toggle_pane` starts your plugin; `entry` default `"web/index.html"`, `placement` `"right"` (default) / `"left"` / `"bottom"` |
 | `contributes.tree_views` | no | `[{id, title, placement}]` — [tree views](#tree-views-api-130) known before your code runs (API 1.3.0), like declared panes; `placement` `"left"` (default) / `"right"` / `"bottom"`; an id is a pane's or a tree view's, not both |
 | `contributes.menus` | no | `{"tree/<plugin>.<view id>": [{command, caption, args, when, group}]}` — the context menu of a [tree view](#tree-views-api-130)'s items (API 1.3.0); other menu names are warnings (ignored) |
+| `contributes.languages`, `.lexers`, `.lsp_servers`, `.debuggers`, `.formatters` | no | a **language pack** (API 1.8.0, `"min_editor_version": "0.10.0"`): file detection, syntax highlighting, language servers, debug adapters and formatters, all data — see [Language packs](language-packs.md) |
 
 Contributions are registered **from the manifest, without importing your code**: the
 palette, menus and key bindings work before the plugin ever runs.
@@ -145,7 +147,7 @@ A command listed in the manifest must be **implemented** at activation (with
 `when` win. A command registered at activation but *not* in the manifest becomes a normal
 command of yours (visible only after activation).
 
-## The API (`untitled3000.api`, `VERSION = "1.7.0"`)
+## The API (`untitled3000.api`, `VERSION = "1.8.0"`)
 
 The module docstrings are the reference; the overview. **1.1.0** (editor 0.3.0) added save
 participants (`ctx.on_will_save`, `WillSave`), `View.set_text` and `ctx.environment`
@@ -190,7 +192,14 @@ placement="side", mode="toggle", factory, debounce_ms=300) -> PreviewProvider` (
 (1.3.0, [file watching](#file-watching-api-130)), `debug -> Debug` (1.3.0,
 [debug sessions](#debug-sessions-api-130)),
 `tree_view(view_id, *, title=None, provider, placement=None, show_filter=False) -> TreeView`
-(1.3.0, [tree views](#tree-views-api-130)).
+(1.3.0, [tree views](#tree-views-api-130)),
+`lsp -> Lsp` (1.8.0: requests to the language servers of a view's file —
+`servers(view) -> list[LspServerInfo]`, `request(view, method, params=None, *, server=None, position=None,
+timeout=None) -> Pending[LspResponse]`, failures `LspError`; see
+[language server requests](language-packs.md#language-server-requests-ctxlsp)).
+Language packs' Python hooks get `ServerStart` / `ServerLaunch`, `AdapterStart` /
+`AdapterLaunch`, `TemplatesQuery` / `Templates` and raise `HookError` (1.8.0,
+[Python hooks](language-packs.md#python-hooks)).
 
 **`CommandContext`** (first argument of a command) — `window: Window | None`,
 `view: View | None` (always set for `kind="text"`), `source` (`"palette"`, `"key"`,
@@ -236,6 +245,11 @@ multiple=False) -> Pending[Path | list[Path] | None]` (1.3.0, [file dialogs](#fi
 `substr(region)`, `length()`, `line_count()`, `line_of(pos)`, `line_region(line)`;
 `selections() -> [Region]` (main first), `set_selections(regions, main=0)`;
 `insert(pos, text)`, `replace(region, text)`, `edit()` (context manager: one undo step),
+`apply_edits(edits, *, selections=None)` (1.8.0: several `(start, end, text)` edits in character
+offsets, any order, one undo step; overlapping edits raise `ValueError` and change nothing;
+without `selections` the current ones follow the edits — a caret inside a replaced range ends
+at the end of the replacement, one at a pure insertion after the inserted text — otherwise
+`selections` are positions in the new text),
 `set_text(text, *, minimal=True) -> bool` (1.1.0: the whole text in one undo step, only
 the differing parts replaced — carets, selections, folds and scroll stay);
 `set_caret(style=None, *, overtype=None)` (1.1.0: `"line"` / `"block"` caret, overtype on /

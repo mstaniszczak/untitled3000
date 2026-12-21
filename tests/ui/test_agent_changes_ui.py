@@ -190,7 +190,6 @@ def test_revert_all_after_a_hunk_was_reverted_in_the_open_tab(u3k: Any, tmp_path
     """Marcin, 2026-12-07: "Revert all does nothing" — the file's tab had an unsaved hunk
     revert, and a tab with unsaved edits was refused. The revert goes into that tab (one
     undo step, not saved); once the tab has the checkpoint's text the row says so."""
-    from untitled3000.core import agent_review as ar
 
     rv, tab, f = _agent_diff(u3k, tmp_path)
     opened: list[Any] = []
@@ -213,5 +212,25 @@ def test_revert_all_after_a_hunk_was_reverted_in_the_open_tab(u3k: Any, tmp_path
     # again: nothing is left to change in the tab — only saving it is missing
     assert pump(lambda: [r.rel for r in rv.model.rows] == ["a.py"], 15)
     rv.run_action("revert_all")
-    assert pump(lambda: list(rv.model.failures.values()) == [ar.TAB_AT_CHECKPOINT], 15)
-    assert pump(lambda: rv.model.busy == "", 15)
+    # the tab is saved (the row drops once the save is listed)
+    assert pump(lambda: f.read_text(encoding="utf-8") == OLD, 15)
+    assert pump(lambda: rv.model.busy == "" and not view.dirty, 15)
+    assert rv.model.failures == {}
+
+
+@pytest.mark.gui
+def test_closing_the_window_releases_the_thread_store_subscription(u3k: Any) -> None:
+    rv = u3k.ext.get("agent_changes")
+    store = u3k.app.review_threads  # the app-wide store outlives the window
+    rv.push()
+    assert any(
+        getattr(f, "__self__", None) is rv
+        for f in store._listeners  # pyright: ignore[reportPrivateUsage]
+    )
+    for w in list(u3k.app.windows):
+        w.Close(force=True)
+    pump(lambda: False, timeout=0.1)
+    assert not any(
+        getattr(f, "__self__", None) is rv
+        for f in store._listeners  # pyright: ignore[reportPrivateUsage]
+    )

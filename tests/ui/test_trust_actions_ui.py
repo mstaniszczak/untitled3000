@@ -195,22 +195,22 @@ def test_trust_and_stop_trusting_flip_held_back_settings_of_the_shown_project(
     root = tmp_path / "held" / "proj"
     (root / ".untitled").mkdir(parents=True)
     rg = str(tmp_path / "bin" / "rg.exe")
-    gdb = str(tmp_path / "bin" / "gdb.exe")
+    gh = str(tmp_path / "bin" / "gh.exe")
     (root / ".untitled" / "project.json").write_text(
-        json.dumps({"settings": {"search.rg_path": rg, "debug": {"gdb_path": gdb}}}),
+        json.dumps({"settings": {"search.rg_path": rg, "forge": {"gh_path": gh}}}),
         encoding="utf-8",
     )
     u3k.workspace.load(root)
     wait_project(u3k)
-    assert app.settings.get("search.rg_path") == "" and app.settings.get("debug.gdb_path") == ""
-    assert app.settings_loader.held_back == ["debug.gdb_path", "search.rg_path"]
+    assert app.settings.get("search.rg_path") == "" and app.settings.get("forge.gh_path") == ""
+    assert app.settings_loader.held_back == ["forge.gh_path", "search.rg_path"]
     u3k.run_command("project.trust_folder")
-    assert app.settings.get("search.rg_path") == rg and app.settings.get("debug.gdb_path") == gdb
+    assert app.settings.get("search.rg_path") == rg and app.settings.get("forge.gh_path") == gh
     assert app.settings_loader.held_back == []
     # Manage Trusted Folders removes it again: held back as before
     u3k.run_command("project.manage_trusted_folders", {"path": str(root)})
-    assert app.settings.get("search.rg_path") == "" and app.settings.get("debug.gdb_path") == ""
-    assert app.settings_loader.held_back == ["debug.gdb_path", "search.rg_path"]
+    assert app.settings.get("search.rg_path") == "" and app.settings.get("forge.gh_path") == ""
+    assert app.settings_loader.held_back == ["forge.gh_path", "search.rg_path"]
 
 
 # -- SEC.5: project.json "claude": {"config_dir"} ----------------------------------------------

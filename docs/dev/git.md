@@ -384,7 +384,12 @@ GitHub checkout through git. Deselect with `-m "not wsl_integration"`.
 | Module | Role |
 |---|---|
 | `ui/git/hub.py` | `RepoHub` (`Application.git`, app level): one `RepoState` per repository (`GitRepo` + cached `Status` / `MergeState` / file-tree marks, `version`), one shared `GitRunner`; discovery cache per folder ("no repository" for `NEGATIVE_TTL` = 10 s, then a cheap look for a `.git` above the folder, from the bridge's poll / window activation: a later `git init` is noticed); debounced status refresh; `run()` for operations (each running one is a `RunningOp` in `RepoState.ops`: `busy` = the newest label, `op_future` = the newest cancellable one; an operation clears only its own entry), error report, refresh afterwards, cancellation; optional periodic fetch |
-| `ui/git/bridge.py` | `GitBridge` (`MainFrame.git`, per window): `GitDoc` per attached view (`view.git_doc`), gutter + conflict blocks, inline blame, file tree colours, status bar branch field, and the operations behind the commands and the pane |
+| `ui/git/bridge.py` | `GitBridge` (`MainFrame.git`, per window): lifetime, attach / detach of views, repository and tree handling, file tree colours, status bar branch field. The rest is in mixins over `GitHost` (below); `GitDoc`, `TEXT_CONFLICTS` and `has_conflict_markers` are re-exported |
+| `ui/git/host.py` | `GitHost`: the bridge's fields and the cross-part method declarations (type-check only); constants; `GitDoc` (`view.git_doc`), built from `GutterFields` / `BlameFields` / `ReviewFields` (flat attribute names) |
+| `ui/git/gutter.py` | `GutterMixin`: change gutter, index base text, conflict blocks (next / accept) |
+| `ui/git/blame.py` | `BlameMixin`: inline blame of the caret line |
+| `ui/git/operations.py` | `OperationsMixin`: stage / unstage / discard, hunks and lines, commit, branches, fetch / pull / push, diff tabs |
+| `core/hub_ops.py` | shared by the git and the forge hub: `ReloadGate` (one reload at a time, one more if asked meanwhile) and `run_operation` (finish once, then the callbacks) |
 | `ui/git/pane.py` | `GitPane` — the dockable `git` pane ("Changes"), built on first show |
 | `ui/git/model.py` | pure helpers, no wx (unit-tested in `tests/ui/test_git_model.py`): relative dates, blame text, status → tree marks (folders: most important child), sections, hunk at a line, worktree → index line mapping, change navigation, conflict block replacement |
 | `ui/git/dialogs.py` | the modal questions (confirm discard, branch name) — tests monkeypatch them |

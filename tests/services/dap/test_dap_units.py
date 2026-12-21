@@ -10,7 +10,6 @@ import pytest
 
 from untitled3000.core.launch import LaunchConfig, LaunchError, LaunchVariables, resolve
 from untitled3000.services.dap import models as M
-from untitled3000.services.dap import native
 from untitled3000.services.dap.adapters import (
     AdapterCommand,
     AdapterSocket,
@@ -253,10 +252,9 @@ def test_python_attach_tells_debugpy_the_client_os_and_normalizes_mappings(
 
 
 def test_adapter_registry() -> None:
-    assert known_types()[:3] == ("python", "lldb-dap", "gdb")
+    assert known_types()[:1] == ("python",)
     assert isinstance(get_adapter("python"), PythonAdapter)
-    assert isinstance(get_adapter("lldb-dap"), native.LldbDapAdapter)
-    assert isinstance(get_adapter("gdb"), native.GdbAdapter)
+    assert get_adapter("lldb-dap") is None and get_adapter("gdb") is None  # the cpp pack's
     assert get_adapter("cppdbg") is None
 
 
@@ -267,14 +265,13 @@ def test_settings_from() -> None:
         "debug.adapter_timeout_s": 5,
         "debug.console_max_lines": -1,
         "debug.stop_on_entry": "yes",
-        "debug.lldb_dap_path": "C:/LLVM/bin/lldb-dap.exe",
-        "debug.gdb_path": 3,
+        "debug.request_timeout_s": "slow",
     }
     s = settings_from(lambda k, d: values.get(k, d))
     assert s.just_my_code is False and s.adapter_timeout_s == 5.0
     assert s.console_max_lines == DebugSettings().console_max_lines  # invalid → default
     assert s.stop_on_entry is False
-    assert s.lldb_dap_path == "C:/LLVM/bin/lldb-dap.exe" and s.gdb_path == ""
+    assert s.request_timeout_s == DebugSettings().request_timeout_s
 
 
 def test_settings_defaults_match_default_settings_file() -> None:
@@ -297,187 +294,6 @@ def test_settings_defaults_match_default_settings_file() -> None:
     # debugging in a container (ui/docker_debug/controller.py reads them directly)
     docker_keys = {"docker_port", "docker_start_timeout_s", "docker_after_stop"}
     assert set(section) - set(service) == ui_keys | docker_keys | {"hover"}
-
-
-# == C / C++ adapters (native.py) ==============================================================
-def _tool(folder: Path, name: str) -> str:
-    folder.mkdir(parents=True, exist_ok=True)
-    p = folder / (name + (".exe" if IS_WINDOWS else ""))
-    p.write_bytes(b"")
-    if not IS_WINDOWS:
-        p.chmod(0o755)
-    return str(p)
-
-
-def _program(tmp_path: Path) -> Path:
-    prog = tmp_path / "build" / ("app.exe" if IS_WINDOWS else "app")
-    prog.parent.mkdir(parents=True, exist_ok=True)
-    prog.write_bytes(b"")
-    return prog
-
-
-@pytest.fixture
-def no_python_dll(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The fake lldb-dap needs no Python DLL (a real LLVM on Windows does: tested below)."""
-    monkeypatch.setattr(native, "_python_dll_needed", lambda _d: None)
-
-
-def test_lldb_dap_launch_arguments(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_python_dll: None
-) -> None:
-    exe = _tool(tmp_path / "llvm", "lldb-dap")
-    prog = _program(tmp_path)
-    monkeypatch.setenv("U3K_REMOVE_ME", "1")
-    cfg = LaunchConfig(
-        "Run",
-        type="lldb-dap",
-        program=str(prog.with_suffix("")) if IS_WINDOWS else str(prog),  # .exe is added
-        args=("a b", "c"),
-        cwd=str(tmp_path),
-        env={"APP_MODE": "test", "U3K_REMOVE_ME": None},
-        extra={"initCommands": ["version"], "debuggerPath": exe, "name": "x"},
-    )
-    p = native.LldbDapAdapter().prepare(cfg, DebugSettings(), ProjectContext(tmp_path))
-    assert isinstance(p.command, AdapterCommand)
-    assert p.command.argv == (exe,)
-    assert p.command.env is not None and "U3K_REMOVE_ME" not in p.command.env
-    assert p.request == "launch"
-    assert p.arguments["program"] == str(prog)
-    assert p.arguments["args"] == ["a b", "c"] and p.arguments["cwd"] == str(tmp_path)
-    assert p.arguments["env"] == {"APP_MODE": "test"}
-    assert p.arguments["stopOnEntry"] is False
-    assert p.arguments["initCommands"] == ["version"]
-    assert "debuggerPath" not in p.arguments
-    stop = LaunchConfig("S", type="lldb-dap", program=str(prog), stop_on_entry=True)
-    settings = DebugSettings(lldb_dap_path=exe)
-    assert (
-        native.LldbDapAdapter().prepare(stop, settings, ProjectContext()).arguments["stopOnEntry"]
-    )
-
-
-def test_lldb_dap_is_found_in_the_llvm_folder(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_python_dll: None
-) -> None:
-    exe = _tool(tmp_path / "LLVM" / "bin", "lldb-dap")
-    monkeypatch.setattr(native.toolchain, "llvm_bin_dirs", lambda: [tmp_path / "LLVM" / "bin"])
-    cfg = LaunchConfig("Run", type="lldb-dap", program=str(_program(tmp_path)))
-    project = ProjectContext(tmp_path, search_path=str(tmp_path / "empty"))
-    p = native.LldbDapAdapter().prepare(cfg, DebugSettings(), project)
-    assert isinstance(p.command, AdapterCommand)
-    assert Path(p.command.argv[0]) == Path(exe)
-    monkeypatch.setattr(native.toolchain, "llvm_bin_dirs", lambda: [])
-    with pytest.raises(LaunchError, match="lldb-dap not found"):
-        native.LldbDapAdapter().prepare(cfg, DebugSettings(), project)
-    with pytest.raises(LaunchError, match=r"debug\.lldb_dap_path"):
-        native.LldbDapAdapter().prepare(
-            cfg, DebugSettings(lldb_dap_path=str(tmp_path / "nope.exe")), project
-        )
-
-
-def test_native_launch_errors(tmp_path: Path, no_python_dll: None) -> None:
-    settings = DebugSettings(lldb_dap_path=_tool(tmp_path / "llvm", "lldb-dap"))
-    a = native.LldbDapAdapter()
-    with pytest.raises(LaunchError, match="program not found"):
-        a.prepare(
-            LaunchConfig("R", type="lldb-dap", program=str(tmp_path / "x")),
-            settings,
-            ProjectContext(),
-        )
-    with pytest.raises(LaunchError, match='needs "program"'):
-        a.prepare(LaunchConfig("R", type="lldb-dap", module="m"), settings, ProjectContext())
-    attach = LaunchConfig("A", type="lldb-dap", request="attach", extra={"pid": "x1"})
-    with pytest.raises(LaunchError, match="process id"):
-        a.prepare(attach, settings, ProjectContext())
-    with pytest.raises(LaunchError, match='needs "pid"'):
-        a.prepare(LaunchConfig("A", type="lldb-dap", request="attach"), settings, ProjectContext())
-
-
-def test_lldb_dap_attach_arguments(tmp_path: Path, no_python_dll: None) -> None:
-    settings = DebugSettings(lldb_dap_path=_tool(tmp_path / "llvm", "lldb-dap"))
-    a = native.LldbDapAdapter()
-    cfg = LaunchConfig("A", type="lldb-dap", request="attach", extra={"pid": " 4242 "})
-    p = a.prepare(cfg, settings, ProjectContext())
-    assert p.request == "attach" and p.arguments["pid"] == 4242
-    assert p.arguments["type"] == "lldb-dap" and "processId" not in p.arguments
-    by_id = LaunchConfig("A", type="lldb-dap", request="attach", extra={"processId": 7})
-    assert a.prepare(by_id, settings, ProjectContext()).arguments["pid"] == 7
-    wait = LaunchConfig(
-        "W", type="lldb-dap", request="attach", program="app", extra={"waitFor": True}
-    )
-    args = a.prepare(wait, settings, ProjectContext()).arguments
-    assert args["waitFor"] is True and args["program"] == "app" and "pid" not in args
-
-
-def test_gdb_adapter(tmp_path: Path) -> None:
-    gdb = _tool(tmp_path / "esp", "xtensa-esp32-elf-gdb")
-    prog = _program(tmp_path)
-    g = native.GdbAdapter()
-    cfg = LaunchConfig(
-        "G",
-        type="gdb",
-        program=str(prog),
-        args=("-x",),
-        extra={"debuggerPath": gdb, "stopAtBeginningOfMainSubprogram": True},
-    )
-    p = g.prepare(cfg, DebugSettings(), ProjectContext())
-    assert isinstance(p.command, AdapterCommand)
-    assert p.command.argv == (gdb, "--interpreter=dap", "--quiet")
-    assert p.arguments["program"] == str(prog) and p.arguments["args"] == ["-x"]
-    assert p.arguments["stopAtBeginningOfMainSubprogram"] is True
-    assert g.adapter_id == "gdb" and "debuggerPath" not in p.arguments
-    remote = LaunchConfig(
-        "OpenOCD",
-        type="gdb",
-        request="attach",
-        program=str(prog),
-        extra={"target": "localhost:3333"},
-    )
-    args = g.prepare(remote, DebugSettings(gdb_path=gdb), ProjectContext()).arguments
-    assert args == {
-        "name": "OpenOCD",
-        "type": "gdb",
-        "request": "attach",
-        "program": str(prog),
-        "target": "localhost:3333",
-    }
-    with pytest.raises(LaunchError, match='"pid" or "target"'):
-        g.prepare(
-            LaunchConfig("A", type="gdb", request="attach"),
-            DebugSettings(gdb_path=gdb),
-            ProjectContext(),
-        )
-    with pytest.raises(LaunchError, match="gdb not found"):
-        g.prepare(
-            cfg.__class__("G", type="gdb", program=str(prog)),
-            DebugSettings(),
-            ProjectContext(search_path=str(tmp_path / "none")),
-        )
-
-
-def test_lldb_dap_python_dll_on_windows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(native.toolchain, "IS_WINDOWS", True)
-    monkeypatch.setattr(native, "_python_dll_needed", lambda _d: "python310.dll")
-    exe = _tool(tmp_path / "llvm", "lldb-dap")
-    cfg = LaunchConfig("R", type="lldb-dap", program=str(_program(tmp_path)))
-    project = ProjectContext(tmp_path, search_path="")
-    py = tmp_path / "Python310"
-    py.mkdir()
-    settings = DebugSettings(lldb_dap_path=exe, lldb_python_dir=str(py))
-    with pytest.raises(LaunchError, match=r"needs Python 3\.10.*debug.lldb_python_dir"):
-        native.LldbDapAdapter().prepare(cfg, settings, project)
-    (py / "python310.dll").write_bytes(b"")
-    p = native.LldbDapAdapter().prepare(cfg, settings, project)
-    assert isinstance(p.command, AdapterCommand) and p.command.env is not None
-    path_key = next(k for k in p.command.env if k.upper() == "PATH")
-    assert p.command.env[path_key].split(os.pathsep)[0] == str(py)
-    assert "PYTHONHOME" not in p.command.env or p.command.env["PYTHONHOME"] != str(py)
-    (py / "Lib").mkdir()
-    (py / "Lib" / "os.py").write_text("", encoding="utf-8")
-    monkeypatch.delenv("PYTHONHOME", raising=False)
-    p = native.LldbDapAdapter().prepare(cfg, settings, project)
-    assert isinstance(p.command, AdapterCommand) and p.command.env is not None
-    assert p.command.env["PYTHONHOME"] == str(py)  # a full install: its stdlib
-    assert any("python310.dll" in n for n in p.notes)
 
 
 def test_bare_venv_folder_name_in_project_json(tmp_path: Path) -> None:

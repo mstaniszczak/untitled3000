@@ -8,6 +8,171 @@ minor versions may still change settings, commands and the plugin API.
 
 ## [Unreleased]
 
+### Added
+- **`View.apply_edits(edits, *, selections=None)`** (Plugin API 1.8.0, additive): several
+  `(start, end, text)` edits (character offsets, any order) in one undo step; overlapping edits
+  raise `ValueError`; the selections follow the edits by the editor's own rules or are set from
+  `selections`. The built-in Line Tools use it.
+- **Theme keys `info_background` / `info_foreground`** for informational bars (the language pack
+  offer uses them; themes without them fall back to a blue default; the colour-scheme importer
+  writes them).
+- **Language packs are offered.** Opening a file no installed language handles, when a pack
+  of the editor's built-in list does (`data/pack_catalogue.json`, `cpp` for now), shows a
+  bar above the file: Install (confirms, then installs like *Plugins: Install from URL*) /
+  Not now / Never for .ext. New commands *Plugins: Find a Language Pack for This File*
+  (`plugins.find_language_pack`) and *Plugins: Reset Ignored Pack Offers*
+  (`plugins.reset_pack_offers`), the setting `plugins.offer_packs` (default true), the
+  "Never" list in the app state, and the not installed catalogue packs at the end of
+  *Manage Installed Plugins*. `plugin.json` gets `requires_packs` (the plugin stays invalid
+  until those plugins are installed and enabled) and `recommends_packs`; the missing ones
+  are offered after an install, never installed silently. See `docs/dev/language-packs.md`.
+- **Language packs (Plugin API 1.8.0, `api.VERSION` `"1.7.0"` -> `"1.8.0"`, additive).** A
+  plugin can add languages through `plugin.json` alone, without its code being imported:
+  `contributes.languages` (id, name, extensions, file names, patterns, `shebangs`,
+  `first_line_prefixes`, comments, brackets, word characters, `extends`, `lsp_ids`),
+  `.lexers` (a Scintilla lexer, keywords, styles from the theme's scopes),
+  `.lsp_servers`, `.debuggers` (stdio or TCP adapters, launch templates, default
+  arguments) and `.formatters`. Install, enable, disable and uninstall take effect without
+  a restart; open tabs are detected again. A pack's id may replace the editor's own (not
+  `plain` / `python`); conflicts between packs are decided by the new setting
+  `plugins.pack_order`, then by plugin name, and shown in *Manage Installed Plugins*. A
+  pack's servers and formatters run only in trusted folders by default, their `settings`
+  and `initialization_options` are machine keys. Uninstall / update of a pack waits up to
+  5 s for its programs to end. See `docs/dev/language-packs.md`.
+- **Python hooks of language packs (Plugin API 1.8.0).** A pack with code can name
+  `"module:function"` hooks: `lsp_servers[].hooks.start` (change a server's command,
+  settings, initialization options and environment before every start, with
+  `api.ServerStart` / `api.ServerLaunch`), `debuggers[].hooks.start` (the adapter's command,
+  environment and launch / attach arguments, `api.AdapterStart` / `api.AdapterLaunch`) and
+  `debuggers[].hooks.templates` (the launch templates for the project, with concrete values,
+  `api.TemplatesQuery` / `api.Templates`). Hooks run off the GUI thread within time limits;
+  `api.HookError` refuses with a message. `AdapterStart.file` / `TemplatesQuery.file`: the
+  active tab's file. The pack is activated on demand (and when a file of
+  its hooked language opens); a change to the pack's settings restarts its hooked servers.
+- **`ctx.lsp`** (Plugin API 1.8.0, `api.Lsp`, `api.LspResponse`, `api.LspError`,
+  `api.LspServerInfo`, and the type aliases `api.OsName`, `api.ProgramFinder`,
+  `api.PositionEncoding`): any
+  plugin can send a request to a running language server of a view's file (a server's own
+  extensions such as `textDocument/switchSourceHeader`); lifecycle requests, `$/` methods and
+  the editor's document notifications are refused, and so is a method the server's
+  `disabled_features` switch off (by feature name or method). `ctx.lsp.uri(view)` gives the
+  file's URI as the server sees it and `request(…, text_document=False)` sends the
+  parameters exactly as given, for requests of another shape (clangd's `{"uri": …}`).
+- **Language pack debuggers** (Plugin API 1.8.0): `project_markers` offer a debugger's
+  templates when the project has one of those files, whatever tab is active;
+  `starter_file` gives a new `launch.json` the pack's own commented configurations
+  (`${value:NAME}` filled by the templates hook); `project_dirs` of a debugger's command
+  are searched in trusted folders. A configuration's `build` step runs in its `cwd` with its
+  `env`; a `docker` block is refused (the program runs locally).
+- **Aliases in `plugin.json`** (Plugin API 1.8.0): `contributes.settings.<key>.aliases`
+  reads retired editor settings as the plugin's setting in every layer (never in a wider
+  scope; Settings Problems notes the new key); `contributes.commands[].aliases` lets key
+  bindings and menu entries of a removed editor command run the plugin's command.
+- **`contributes.menu` `after` / `before`** (Plugin API 1.8.0): a plugin's menu entry goes
+  right next to the entry of a given command, also inside a submenu.
+- **`languages[].diff_ignores_indentation`** (Plugin API 1.8.0): a pack's language whose
+  semantic diff ignores re-indentation, like the editor's C-family languages.
+- **External formatters.** New command *Format: Format File* (`format.format_file`, argument
+  `formatter`) and settings `format.on_save` (default `true`, also per syntax) and
+  `format.formatters` (default `{}`; your own formatters, merged field by field with the
+  packs'). Every formatter runs only for files of a trusted folder unless your settings
+  say `"trusted_only": false`; `command`, `env`, `trusted_only`, `enabled`, `on_save`,
+  `languages`, `mode` and `cwd` of `format.formatters.*` are machine settings. A formatter
+  with `on_save` runs with the plugins' save participants (`plugins.save_order` /
+  `order`).
+- **`plugin.json`: `entry` is optional** (Plugin API 1.8.0): a plugin without it is data
+  only and cannot contribute commands, activation events or backends. Language keys need
+  `"min_editor_version": "0.10.0"` or newer.
+- **Review threads with Claude Code.** Comment on any lines of an agent diff (Agent changes list)
+  like in a merge request: the comment goes to Claude Code as a prompt naming the thread, the
+  agent replies in the same thread through the new MCP tool `reply_review_thread` (up to three
+  replies per prompt; it cannot resolve), you reply (which reopens a resolved thread), resolve or reopen. Threads are kept per
+  project in `.untitled/local/review-threads/` (one JSON file per thread, **format version 1**),
+  found again by their lines' content, shown *outdated* with the new code when the lines
+  changed, kept when their checkpoint is trimmed (resolved ones go with it). The Agent changes
+  list counts open threads per file. New commands `review.comment_lines`,
+  `review.show_threads` and `review.copy_thread_markdown` (the thread as Markdown on the
+  clipboard). `answer_review_question` keeps working on the wire and answers the question's thread. **Behaviour change:** the questions of *Ask the agent about a hunk* are now review threads in the same store: answered questions persist per project until resolved (before: in memory, 12 hours), unanswered ones are dropped when nobody can answer them any more, and an answered question offers *Resolve question* on its hunk. On agent diffs a question shows as a thread, on other diffs as a note on the hunk. Commands `review.next_thread` / `review.previous_thread`.
+- **Minimap in diff tabs.** A diff longer than the page has a narrow strip at its right edge with
+  the whole diff scaled to the page: added lines green, removed red, the review assist's marks
+  (uncovered lines, diagnostics) on top, a box for the visible part. Click to jump, drag or use
+  the wheel to scroll. Works in unified and side-by-side view and with folded hunks. New setting
+  `diff.minimap` (default `true`, applies to open tabs at once).
+
+### Changed
+- **Agent changes: a file reverted into its open tab says so.** Its row reads "reverted in
+  the open tab, not saved" and has a Save button; Revert File / Revert All on such a file now
+  saves the tab instead of doing nothing.
+- A language server's program is looked up off the editor's event loop (every server, not
+  only hooked ones); requests sent while a server is being prepared wait for it.
+- **Sessions remember whether you picked a tab's syntax** (new `"syntax_chosen": true` in a
+  tab's session state, written only when true). A restored tab whose syntax was detected is
+  detected again, so a language pack installed or removed meanwhile takes effect. Sessions
+  from older versions have no such mark: every tab is detected once, so a syntax you picked
+  with *View: Set Syntax* before 0.10.0 is replaced by the detected one (pick it again).
+- Detection reads a file's first line (`#!` lines, language packs' first-line prefixes) when
+  the file is opened, restored, saved for the first time or renamed, not only by name.
+- A language server listing a language also serves the languages that `extends` it; the
+  `languageId` sent to servers comes from the language's `lsp_ids` (the editor's own
+  mapping of `.c` and the JavaScript family is unchanged). An `lsp.servers` entry without
+  `command` and `languages` (e.g. only `"enabled": false` for a disabled pack's server) is
+  ignored without a warning.
+- **The recorded git, gh, glab and docker commands hide credentials**: URLs with
+  `user:token@`, `Authorization:` headers, `--token` / `--password` values, `key=value`
+  secrets and GitHub / GitLab tokens show as `***` in the command log and in recorded errors.
+- Plugin manifests are read as plain JSON first (much faster for large manifests); JSONC
+  still works.
+
+### Removed
+
+- **C / C++ support moved to the `cpp` language pack** (plugins repository, `cpp` folder);
+  install it to keep what 0.9 had built in. Contract changes:
+  - the command **LSP: Switch Header / Source** (`lsp.switch_header_source`, Alt+O, *Code*
+    menu) is now the pack's **C++: Switch Header / Source** (`cpp.switch_header_source`);
+    the old id is an alias of it, so key bindings and menu entries naming it keep working.
+  - **clangd** is no longer a built-in server: `lsp.servers.clangd` and the `lsp.clangd`
+    section are gone from the defaults; the pack declares the server `clangd` and the
+    settings `cpp.clangd.{path, compile_commands_dir, query_driver, background_index,
+    header_insertion, clang_tidy, fallback_flags, args}`, read through their old
+    `lsp.clangd.*` names as aliases. `lsp.clangd.path` / `args` / `query_driver` stay machine
+    scope in the editor. Until the pack is installed, Settings Problems lists the old
+    `lsp.clangd.*` keys and `lsp.servers.clangd` as unknown. A changed `cpp.*` setting
+    restarts clangd. A user `lsp.servers`
+    entry of your own that runs clangd under another name no longer gets the `lsp.clangd`
+    options, the per-project `compile_commands.json` discovery or the LLVM folder lookup.
+  - **Native debugging** (`lldb-dap`, `gdb`) is no longer built in: without the pack a
+    `launch.json` configuration of those types is an unknown type, and a C / C++ project no
+    longer gets *C++: Launch program* / *Attach to process* or the C++ part of a new
+    `launch.json`; the pack brings all three back (its configurations are raw: every key
+    goes to the adapter, the editor keeps `build`). The settings `debug.lldb_dap_path`,
+    `debug.lldb_python_dir` and `debug.gdb_path` are gone from the defaults; the pack's
+    `cpp.debug.*` read them as aliases, and they stay machine scope. C / C++ files get the
+    breakpoint margin from the pack's debugger (`DEBUG_SYNTAXES` is Python only).
+  - `core/cpp.py` (compile_commands discovery, header / source pairs, project detection) and
+    `core/toolchain.py` (LLVM folders, program lookup, the Python DLL of lldb) moved into the
+    pack.
+  - With them went the LLVM-folder lookup of `clang-format` for external formatters (new in
+    0.10): the pack contributes a `clang-format` formatter for `cpp`, which is found on
+    `PATH` or through `format.formatters.clang-format.command` (formatters take no search
+    folders).
+  - The **`cpp` syntax** (C++, extensions `c cc cpp cxx h hh hpp hxx ino`, `.c` announced
+    as `c` to servers) and its lexer are the pack's: without it these files open as plain
+    text (the pack offer above the file names the pack). The syntax id stays `cpp`, so `"syntax": {"cpp": …}`
+    settings, `files.associations` to `cpp` and the importers' C / C++ mappings work with
+    the pack. The Windows installer still offers the editor for those extensions.
+  - **Upgrading**: opening a C / C++ file without the pack shows the pack offer above it;
+    when you had C / C++ configured in 0.9 (any of the settings above, settings of the syntax
+    `cpp`, or a project `launch.json` with `lldb-dap` / `gdb` configurations) it says *C / C++
+    support is a plugin now*. Nothing is installed without your click.
+
+### Fixed
+- **Batch file programs get their arguments unchanged.** A program found as a `.cmd` /
+  `.bat` file (npm and Composer shims) runs through `cmd.exe`: an argument with `&`, `|`,
+  `%`, quotes or spaces (a file name such as `a&echo.>x&.php`) could start a second
+  command. Such arguments are now quoted for `cmd.exe` for every process the editor
+  starts (language servers, debug adapters, formatters, plugin backends); plain arguments
+  are passed as before.
+
 ## [0.9.1] - 2026-12-17
 
 ### Added

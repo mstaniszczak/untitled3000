@@ -6,9 +6,9 @@ from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "untitled3000"
 
-# Known leftovers, still to move out of the package: the fake gh / glab CLI of the forge
-# service. Do not add to this list; move new test doubles to tests/ instead.
-ALLOWED = {"services/forge/fake.py"}
+# No exceptions: test doubles live in tests/ (the fake gh / glab CLI of the forge service
+# is tests/fake_forge.py). Do not add to this set; put new test doubles in tests/ instead.
+ALLOWED: set[str] = set()
 
 PREFIXES = ("fake", "mock", "dummy")
 
@@ -29,3 +29,8 @@ def test_micropython_fake_is_a_test_helper() -> None:
     assert not (SRC / "services" / "micropython" / "fake.py").exists()
     assert (SRC.parents[1] / "tests" / "fake_micropython.py").is_file()
     assert (SRC.parents[1] / "tools" / "fake_mpy_board.py").is_file()
+
+
+def test_forge_fake_is_a_test_helper() -> None:
+    assert not (SRC / "services" / "forge" / "fake.py").exists()
+    assert (SRC.parents[1] / "tests" / "fake_forge.py").is_file()

@@ -263,7 +263,7 @@ class DockerDebugController:
         block = dict(config.extra.get("docker") or {})
         block["installDebugpy"] = True
         again = dataclasses.replace(config, extra={**config.extra, "docker": block})
-        self.bridge._launch(again, None, variables=variables)  # pyright: ignore[reportPrivateUsage]
+        self.bridge.launch_config(again, variables=variables)
 
     def cancel(self) -> None:
         """Stop a container that is still starting (the debugger's Stop)."""
@@ -278,10 +278,10 @@ class DockerDebugController:
         if s is None:
             return
         self._restarting = True
-        self.bridge._restarting = True  # pyright: ignore[reportPrivateUsage]  # keep the panes
+        self.bridge.life.restart_requested()  # keep the panes
         what = s.target.service if s.spec.mode == "service" else "the one-off container"
         self._console().info(f"Restarting {what}…\n")
-        self.bridge._control("restart", lambda m: m.terminate())  # pyright: ignore[reportPrivateUsage]
+        self.bridge.control("restart", lambda m: m.terminate())
 
     def session_ended(self, name: str) -> None:
         """The debugger's session ``name`` ended (detached, or the program finished)."""
@@ -313,7 +313,7 @@ class DockerDebugController:
 
     def _relaunch(self, s: _Session) -> None:
         if not self.closed:  # the session's own project, also when another one is shown
-            self.bridge._launch(s.config, None, variables=s.variables, root=s.root)  # pyright: ignore[reportPrivateUsage]
+            self.bridge.launch_config(s.config, variables=s.variables, root=s.root)
 
     def _ask_restore(self, service: str, root: Path) -> None:
         if self.closed or service not in self.debug_services(root):
@@ -396,7 +396,7 @@ class DockerDebugController:
             )
             return
         self._restart_next = True
-        bridge._launch(s.config, None, variables=s.variables, root=s.root)  # pyright: ignore[reportPrivateUsage]
+        bridge.launch_config(s.config, variables=s.variables, root=s.root)
 
     def _preferred_first(self, names: list[str]) -> list[str]:
         """``names`` with the project's service (project.json, read by ``_load``) first."""
@@ -423,6 +423,7 @@ class DockerDebugController:
             self.frame.show_error("Open the project folder first")
             return
         runner = self._runner(root)
+        trusted = self.app.trust.is_trusted(root)  # language packs' templates hooks
 
         async def work() -> tuple[ComposeProject, LaunchFile]:
             from untitled3000.core.launch import load_launch_file
@@ -436,7 +437,10 @@ class DockerDebugController:
                 # project.json "docker": {"service": …} comes first in the pickers
                 self._preferred_service = project_docker(project.config.raw).service
                 return load_launch_file(
-                    project.launch_path, root=root, known_types=DebugManager.known_types()
+                    project.launch_path,
+                    root=root,
+                    known_types=DebugManager.known_types(),
+                    trusted=trusted,
                 )
 
             lf = await asyncio.to_thread(launch)
@@ -519,7 +523,7 @@ class DockerDebugController:
             return
         config = config_from_json(entry.config, known_types=("python",))
         self._pending_notes = entry.notes
-        self.bridge._launch(config, None)  # pyright: ignore[reportPrivateUsage]
+        self.bridge.launch_config(config)
 
     def _port(self) -> int:
         from untitled3000.core.docker_debug import DEBUGPY_PORT
@@ -596,9 +600,10 @@ class DockerDebugController:
             return
         path = Path(lf.path) if lf.path else root / ".untitled" / "launch.json"
         name = str(entry.config["name"])
+        trusted = self.app.trust.is_trusted(root)
 
         async def work() -> tuple[int, int]:
-            return await asyncio.to_thread(_append_entry, path, root, entry)
+            return await asyncio.to_thread(_append_entry, path, root, entry, trusted)
 
         def done(pos: tuple[int, int]) -> None:
             self.frame.set_status_message(f'Added "{name}" to .untitled/launch.json', timeout=8)
@@ -623,9 +628,10 @@ def _docker_mode(config: LaunchConfig) -> str | None:
     return mode if isinstance(mode, str) else None
 
 
-def _append_entry(path: Path, root: Path, entry: Any) -> tuple[int, int]:
-    """Add ``entry`` to launch.json (created from the starter text when missing); the
-    0-based (line, column) where it starts. Blocking."""
+def _append_entry(path: Path, root: Path, entry: Any, trusted: bool = False) -> tuple[int, int]:
+    """Add ``entry`` to launch.json (created from the starter text when missing; ``trusted``:
+    the folder's trust, for the language packs' templates hooks); the 0-based (line,
+    column) where it starts. Blocking."""
     from untitled3000.core.docker_debug import entry_jsonc
     from untitled3000.core.jsonc_edit import append_to_list
     from untitled3000.core.launch import starter_text
@@ -633,7 +639,7 @@ def _append_entry(path: Path, root: Path, entry: Any) -> tuple[int, int]:
     try:
         text = path.read_text(encoding="utf-8-sig")
     except FileNotFoundError:
-        text = starter_text(root)
+        text = starter_text(root, trusted=trusted)
     new, offset = append_to_list(text, ["configurations"], [entry_jsonc(entry)])
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(new.encode("utf-8"))

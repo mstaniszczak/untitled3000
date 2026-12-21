@@ -18,6 +18,10 @@ Problems pane reports the held-back keys (``core.settings_check``).
 ``*command*``, ``*args``, ``env``, ``*_dir`` …) but do not start one, with the reason; a test
 fails when a new setting of that shape is in neither list, so every new one gets a decision.
 
+:data:`RETIRED_MACHINE` are machine keys the editor no longer has (their feature moved into a
+language pack, which reads them as aliases of its own keys): they stay machine scope, so an
+untrusted project cannot set them through the old name either.
+
 **Plugins** declare their own machine settings (``"scope": "machine"`` in ``plugin.json``
 ``contributes.settings``, API 1.4.0). The plugin host registers them with
 :func:`set_plugin_machine_keys` (``<plugin>.<key>``, replacing that plugin's earlier list;
@@ -34,6 +38,17 @@ from typing import Any, Literal
 
 type Scope = Literal["machine", "project"]
 
+#: Retired editor machine keys (0.10.0: C / C++ moved to the ``cpp`` pack, which reads them
+#: as aliases): still held back in an untrusted project.
+RETIRED_MACHINE: tuple[str, ...] = (
+    "debug.lldb_dap_path",  # lldb-dap debug adapter
+    "debug.lldb_python_dir",  # folder lldb loads python3XY.dll from
+    "debug.gdb_path",  # gdb
+    "lsp.clangd.path",  # clangd
+    "lsp.clangd.args",  # clangd's arguments
+    "lsp.clangd.query_driver",  # compilers clangd may run
+)
+
 #: Settings a project may set only when the folder is trusted (see the module docs).
 MACHINE_SCOPE: tuple[str, ...] = (
     "search.rg_path",  # ripgrep, run to list and search the project's files
@@ -43,15 +58,17 @@ MACHINE_SCOPE: tuple[str, ...] = (
     "forge.glab_path",  # GitLab CLI
     "docker.docker_path",  # docker
     "plugins.uv_path",  # uv, creates plugin environments
-    "debug.lldb_dap_path",  # lldb-dap debug adapter
-    "debug.lldb_python_dir",  # folder lldb loads python3XY.dll from
-    "debug.gdb_path",  # gdb
     "lsp.servers.*.command",  # a language server's command line
     "lsp.servers.*.env",  # its environment
     "lsp.servers.*.settings.python.pythonPath",  # basedpyright runs this interpreter
-    "lsp.clangd.path",  # clangd
-    "lsp.clangd.args",  # clangd's arguments
-    "lsp.clangd.query_driver",  # compilers clangd may run
+    "format.formatters.*.command",  # a formatter's command line (API 1.8.0)
+    "format.formatters.*.env",  # its environment
+    "format.formatters.*.trusted_only",  # whether it runs for untrusted folders
+    "format.formatters.*.enabled",  # a project must not switch a formatter on …
+    "format.formatters.*.on_save",  # … or make it run on every save
+    "format.formatters.*.languages",  # … or point it at other files
+    "format.formatters.*.mode",  # how the text reaches it (a temp copy is a file it writes)
+    "format.formatters.*.cwd",  # the folder it runs in
     "terminal.profiles",  # what a terminal runs: program, arguments, environment, folder
     "terminal.confirm_multiline_paste",  # a folder must not switch this safety question off
     "claude.config_dir",  # Claude Code's configuration (its hooks run programs)
@@ -59,14 +76,13 @@ MACHINE_SCOPE: tuple[str, ...] = (
     "review.coverage_command",  # pytest's arguments, run in the project's Python
     "review.coverage_test_command",  # the program the tests run, in the project's Python
     "review.default_critical_paths",  # not a program: a safety net a folder must not empty
+    *RETIRED_MACHINE,
 )
 
 #: Settings whose names look like a program setting but are not, and why (see module docs).
 NOT_MACHINE: dict[str, str] = {
     "import.source_data_dir": "a folder the Sublime Text import reads; nothing runs",
     "import.source_install_dir": "a folder the Sublime Text import reads; nothing runs",
-    "lsp.clangd.compile_commands_dir": "where clangd reads compile_commands.json; the "
-    "compilers named there run only when lsp.clangd.query_driver allows them",
     "lsp.servers.*.initialization_options": "data for the server, not a command",
     "micropython.sync_root": "a project folder copied to the board",
     "micropython.device_root": "a folder on the board",

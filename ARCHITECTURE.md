@@ -293,8 +293,8 @@ where relevant, and exposing results via events/callbacks — never wx.
   - client / server registry / per-project pool on top, talking to the types module only
     through its names, so swapping it for `lsprotocol` stays a one-module change.
 
-  Server definitions by language in settings (basedpyright, ruff server; later clangd). One
-  server pool per project, kept warm with the workspace.
+  Server definitions by language in settings (basedpyright, ruff server; language packs add
+  theirs, e.g. clangd). One server pool per project, kept warm with the workspace.
 - **dap**: same JSON-RPC framing, DAP protocol; debugpy adapter; launch configs from
   `.untitled/launch.json`.
 - **git**: `git` CLI (`status --porcelain=v2 -z`, `diff -U0`, `blame --porcelain`, `apply

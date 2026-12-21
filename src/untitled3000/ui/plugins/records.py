@@ -42,8 +42,12 @@ class PluginRecord:
     contributions: DisposableGroup = field(default_factory=DisposableGroup)
     impls: dict[str, Callable[..., Any]] = field(default_factory=dict)
     reported: bool = False  # an error was shown in the status bar already
+    # invalid (also) because a pack of ``requires_packs`` is missing: loaded again when it arrives
+    waits_for_packs: bool = False
     contributed: bool = False
     env_spec: EnvSpec | None = None  # what its Python environment is built from
+    # conflicts with other language packs (API 1.8.0): shown in Manage Installed Plugins
+    notes: list[str] = field(default_factory=list)
 
     @property
     def title(self) -> str:

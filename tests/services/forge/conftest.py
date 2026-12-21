@@ -7,9 +7,9 @@ from pathlib import Path
 
 import pytest
 from forge_helpers import Scenario, isolated_git_env, make_scenario, run
+from tests.fake_forge import FakeForgeCli
 
 from untitled3000.services.forge import ForgeRepo, ForgeService
-from untitled3000.services.forge.fake import FakeForgeCli
 
 
 def pytest_configure(config: pytest.Config) -> None:

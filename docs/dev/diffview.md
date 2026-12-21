@@ -258,6 +258,7 @@ Page -> host: `u3k.post(msg)`. Requests from the page that change something carr
 | `result` | `req`, `ok`, `error`, `cancelled`? | Answer to a request. `cancelled: true` (W3): the user said no to a question (discard) — `ok` is false and the page shows no error. |
 | `busy` | `text` / null | A long operation (stage, submit) — the page dims the affected actions. |
 | `compose` | — | (W4) Open the comment composer on the selection, else the cursor line — the page's `c` key; from `diff.comment_selection`. |
+| `minimap` | `value` | (0.10.0) `diff.minimap` changed: show / hide the strip. The `init` carries it as `minimap`. |
 | `annotations` | `version`, `hunks` | (0.9.0) The review assist's merged per-hunk annotations of document `version` (the `init` carries them as `annotations` when they were ready in time) — [review-assist](review-assist.md#messages). |
 
 The host sends `init` only after the bridge's `ready`; when the page loads again (`ready`
@@ -345,6 +346,8 @@ without `version` is taken as one for the shown document.
 Files (`src/untitled3000/data/webview/diff/`, plain JS, no build step, classic scripts):
 
 ```
+minimap.js   the minimap: pure plan / box / scroll maths + the canvas strip (window.DiffMinimap;
+             node tests: tests/ui/diffview/test_minimap_js.py)
 index.html   the static skeleton: top bar (file, +/- counts, Ignore whitespace, Unified /
              Split, file actions, Viewed), review bar, the scroll area (#head, #vbox),
              the horizontal scroll bars, the toast; <style id="syntax"> for the .sN rules
@@ -407,6 +410,28 @@ diff.css     layout and colours (CSS variables only, see Theme keys)
   host asks before discarding); `[` `]` prev / next change, `n` / `p` next / prev comment
   (answered with `status` like `nav`); `v` toggles Viewed. Keys the page does not handle
   go back to the editor (`u3k.js` hand-back).
+- **Minimap** (`minimap.js`, 0.10.0): one `<canvas>` (`#mm-cv`) in a strip (`#mm`, 56 px) to the
+  right of `#scroller` (both in `#area`), plus `#mm-box` for the visible part. The strip is
+  the whole scrolled content (head + lines) scaled to its height. A line sits at its share of
+  its chunk's height (`DiffModel.Heights`; lines folded away take no room), so a thread or a
+  hunk bar stretches its chunk, not a single line. `DiffMinimap.plan(...)` (pure, node-tested
+  in `test_minimap_js.py`) returns the runs (`REMOVED` = 1 / `ADDED` = 2 bits of
+  `kind(line)`: split pairs have both, drawn on the left / right half; unified: full width)
+  and the marks (`bar` lane at the left edge, `sign` lane at the right edge, merged per kind),
+  at least 1 px each. Colours: the added / removed *word* colours (`--dv-added-word`,
+  `--dv-removed-word`), marks `--dv-warning` (uncovered), `--dv-muted` (stale), `--dv-error` /
+  `--dv-warning` / `--dv-accent` (diagnostics). Marks come from `S.ann[hunk].marks` per row
+  (`mmPrepare`, sorted by first line: no 50k x 2000 scan). **Redraw** is debounced (120 ms)
+  and asked by `rebuild` (document, layout, folds, annotations), `relayout` (measured
+  heights), resize and theme — never by a scroll, which only moves the box
+  (`boxOf`, rAF). Pointer down / move on the strip -> `scrollFor` (box centred on the pointer,
+  pointer capture), wheel -> `scrollTop += deltaY`; the strip takes no focus (`aria-hidden`,
+  `preventDefault` on pointer down). Shown only when `scrollHeight > clientHeight` and the
+  setting is on (`needed`); showing / hiding changes the scroller's width, so the page runs
+  `update()` + `syncHbars()` and the find bar moves left (`html.mm-on`). Setting
+  `diff.minimap` (default true): `init.minimap` and the host op `minimap` `{value}` (sent by
+  `DiffTab._on_settings`, live). One diff page shows one file, so there are no file
+  boundaries to draw. `diffview.stats().minimap` = `{on, shown, height, width}`.
 - **Comments**: thread blocks after their last line (`row`, on `side` in split): outdated /
   resolved badges, `Line N` / `Lines A–B` (+ "(old)"), per comment the author, the
   relative time (absolute in `title`), `edited`, a *Pending* badge, the host's HTML,
@@ -749,7 +774,8 @@ while `page_focused`).
 
 Settings (`default_settings.jsonc`, with `// description`): `diff.web_view` (true),
 `diff.layout` (`"unified"`; `settings_check` choices `unified` / `split`),
-`diff.ignore_whitespace` (false), `diff.word_diff` (true), `diff.max_lines` (50000 — per
+`diff.ignore_whitespace` (false), `diff.word_diff` (true), `diff.minimap` (true — the strip at
+the page's right edge), `diff.max_lines` (50000 — per
 side; beyond: hunks only and no syntax colours).
 
 Theme keys (both bundled themes; a contract like every theme key): `diff_added_background`,

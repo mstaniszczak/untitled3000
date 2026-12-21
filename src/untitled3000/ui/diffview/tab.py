@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     from untitled3000.ui.diffview.annotations import Job
     from untitled3000.ui.diffview.review import ReviewController
     from untitled3000.ui.diffview.sources import BufferEdit, DiffSource
+    from untitled3000.ui.diffview.threads import AgentThreads
     from untitled3000.ui.forge.hub import ForgeState
     from untitled3000.ui.git.hub import RepoState
     from untitled3000.ui.main_frame import MainFrame
@@ -85,6 +86,15 @@ class DiffTab(wx.Panel):
             self.review = attach_review(self)
             if self.review is not None:
                 self.app.forge.listeners.append(self._on_forge)
+        #: the review threads of an agent diff (``threads.py``), else None
+        self.threads: AgentThreads | None = None
+        self._threads_off: Callable[[], None] | None = None
+        if source.kind == "agent":
+            self._attach_threads()
+        elif frame.project_root is not None:  # the questions of "ask the agent" show as notes
+            from untitled3000.ui.review_assist import threads_changed
+
+            self.app.load_review_threads(frame.project_root, lambda: threads_changed(self.app))
         self.app.git.listeners.append(self._on_repo)
         self._theme = frame.ext.on_theme(self._on_theme)
         self.Bind(wx.EVT_WINDOW_DESTROY, self._on_destroy)
@@ -102,6 +112,8 @@ class DiffTab(wx.Panel):
             return
         self.controller.close()
         self._settings_sub.dispose()
+        if self._threads_off is not None:
+            self._threads_off()
         if self._on_repo in self.app.git.listeners:
             self.app.git.listeners.remove(self._on_repo)
         if self._on_forge in self.app.forge.listeners:
@@ -109,6 +121,16 @@ class DiffTab(wx.Panel):
         self._theme.dispose()
 
     # -- review assist --------------------------------------------------------------------------
+    def _attach_threads(self) -> None:
+        """Threads on an agent diff: the page's thread UI over the review thread store."""
+        from untitled3000.ui.diffview.threads import attach
+        from untitled3000.ui.diffview.threads_host import TabThreadsHost
+
+        host = TabThreadsHost(self)
+        self.threads = attach(self.controller, host)
+        if self.threads is not None:
+            self._threads_off = host.store.subscribe(self.threads.send_threads)
+
     def _attach_review_assist(self) -> None:
         """The per-hunk annotations of the review assist (``docs/dev/review-assist.md``):
         providers run off the GUI thread for each document this tab shows."""
@@ -148,6 +170,8 @@ class DiffTab(wx.Panel):
         )
 
     def _on_settings(self, changed: set[str]) -> None:
+        if self and "diff.minimap" in changed:
+            self.controller.set_minimap(bool(self.app.settings.get("diff.minimap", True)))
         if self and "review.enabled" in changed:
             # rebuilt without reloading: the annotations come (or go) with the new init
             self.controller.refresh(keep=True, reload=False)

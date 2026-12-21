@@ -47,9 +47,8 @@
   copied for code intelligence (refreshing the copy, disk space, the cache folder)
 - [Projects inside WSL](user/wsl.md) — opening `\\wsl.localhost\…` folders, git and `glab`
   running inside the distribution, `gh`, language servers, what is not supported yet
-- [C and C++](user/cpp.md) — clangd (`compile_commands.json`, CMake, ESP-IDF / cross
-  compilers), switch header / source (Alt+O), debugging with lldb-dap (launch, attach,
-  `build` before launch, Python 3.10 for lldb on Windows, PDB / DWARF) and gdb
+- [C and C++](user/cpp.md) — the `cpp` language pack (clangd, switch header / source,
+  lldb-dap / gdb debugging): installing it, and what changed coming from 0.9
 - [Claude Code](user/claude-code.md) — Claude Code in the terminal connected to the editor:
   it sees your selection and problems, opens files, proposes changes in diff tabs (accept /
   reject); the connection status, WSL projects, privacy (local only, a token per session)
@@ -104,6 +103,7 @@
 - [Web views](dev/webviews.md) — what the preview, the terminal and plugin pages share;
   serving a plugin's `web/` folder, the `u3k.js` bridge, CSP, keys, plugin panes and dialogs
 - [Git service and UI](dev/git.md)
+- [The command runner](dev/cli-runner.md) - one runner for git, gh / glab and docker
 - [The diff view](dev/diffview.md) — GitHub / GitLab-like diffs: the document model, the
   page <-> host protocol, the page (unified / split, virtualised, review threads)
 - [Debugger (DAP client and UI)](dev/debugger.md) — incl. C / C++ (lldb-dap, gdb, `build`)
@@ -124,6 +124,8 @@
   activation, testing, publishing; the plugin host and manager
 - [Plugin backends](dev/plugin-backends.md) — a plugin's worker process: `ctx.backend`, the
   runner and its JSON-RPC protocol, restarts and stopping, WSL / Docker transports
+- [Language packs](dev/language-packs.md) — languages, lexers, language servers, debug
+  adapters and formatters contributed by a plugin's manifest (API 1.8.0; design)
 - [Packaging and installers](dev/packaging.md) — PyInstaller, the Windows installer, the
   Linux AppImage (built in WSL), the macOS .dmg; updates in place, smoke tests, portability;
   releases (changelog, `tools/release_check.py`, tags, GitHub Releases)

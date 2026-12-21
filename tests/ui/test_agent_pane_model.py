@@ -104,11 +104,43 @@ def test_parse_command_refuses_unknown_paths_and_actions() -> None:
     assert ar.parse_command({"type": "open", "path": "/etc/passwd"}, known) is None
     assert ar.parse_command({"type": "action", "name": "revert_all"}, known) is not None
     assert ar.parse_command({"type": "action", "name": "rm -rf"}, known) is None
+    assert ar.parse_command({"type": "save", "path": "/p/a.py"}, known) == ar.PageCommand(
+        "save", "/p/a.py"
+    )
+    assert ar.parse_command({"type": "save"}, known) is None
+    assert ar.parse_command({"type": "save", "path": "/etc/passwd"}, known) is None
     assert ar.parse_command({"type": "checkpoint", "id": CP.id}, known) == ar.PageCommand(
         "checkpoint", None, CP.id
     )
     assert ar.parse_command({"type": "menu", "x": 1, "y": True}, known) is None
     assert ar.parse_command("nope", known) is None
+
+
+def test_a_row_whose_tab_has_the_checkpoints_text_says_so() -> None:
+    row = ar.FileRow(path="/p/a.py", rel="a.py", kind="modified", added=1, removed=1)
+    plain = row.wire()
+    assert plain["in_tab"] is False and plain["state"] == ""
+    wired = row.wire(in_tab=True)
+    assert wired["in_tab"] is True and wired["state"] == ar.IN_TAB and not wired["failed"]
+    # a failure is what the row shows, not "in the tab"
+    failed = row.wire("locked", in_tab=True)
+    assert failed["state"] == "locked" and failed["failed"] and failed["in_tab"] is False
+    m = ar.PaneModel(root="/p")
+    m.set_rows([row], truncated=False, history_enabled=True)
+    assert m.wire()["rows"][0]["in_tab"] is False
+    m.in_tab = {path_key("/p/a.py")}
+    assert m.wire()["rows"][0]["state"] == ar.IN_TAB
+
+
+def test_summary_counts_the_tabs_saved_by_a_revert() -> None:
+    assert ar.revert_summary(1, 0, 0, 0, saved=1) == (
+        "Agent changes: 1 reverted, 1 saved from an open tab"
+    )
+    assert ar.revert_summary(0, 0, 0, 0, saved=2) == "Agent changes: 2 saved from open tabs"
+    # a saved tab is something done: the single failure is not the whole story
+    assert ar.revert_status(0, 0, 0, {"/p/a.py": "locked"}, saved=1) == ar.revert_summary(
+        0, 0, 0, 1, saved=1
+    )
 
 
 def test_summaries() -> None:

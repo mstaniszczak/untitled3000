@@ -148,3 +148,27 @@ def test_on_executed_listener() -> None:
     reg.execute("app.hello", {"name": "a"})
     reg.execute("app.boom")
     assert seen == [("app.hello", {"name": "a"})]
+
+
+def test_an_alias_runs_the_command_while_the_id_is_free() -> None:
+    from untitled3000.core.commands import CommandInfo
+
+    reg = CommandRegistry()
+    ran: list[tuple[str, dict[str, object]]] = []
+    reg.on_executed(lambda cid, args, ctx: ran.append((cid, args)))
+    reg.register(CommandInfo("cpp.switch", lambda ctx, n=0: None, "C++: Switch", "application"))
+    reg.register(CommandInfo("core.thing", lambda ctx: None, "Thing"))
+    handle = reg.alias("lsp.switch_header_source", "cpp.switch")
+    assert handle is not None
+    assert reg.alias("core.thing", "cpp.switch") is None  # an existing command wins
+    assert reg.alias("lsp.switch_header_source", "other.cmd") is None  # the first wins
+    assert "lsp.switch_header_source" in reg
+    info = reg.get("lsp.switch_header_source")
+    assert info is not None and info.id == "cpp.switch"
+    assert reg.execute("lsp.switch_header_source", {"n": 1}, CommandContext())
+    assert ran == [("cpp.switch", {"n": 1})]
+    assert [c.id for c in reg.palette_commands(CommandContext())].count("cpp.switch") == 1
+    handle.dispose()
+    assert "lsp.switch_header_source" not in reg
+    with pytest.raises(CommandNotFound):
+        reg.execute("lsp.switch_header_source")

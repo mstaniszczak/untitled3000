@@ -36,7 +36,7 @@ from untitled3000.core.reload import (
     file_hash,
     line_map_for,
 )
-from untitled3000.core.syntax import detect_syntax
+from untitled3000.core.syntax import detect_syntax, first_line_of
 from untitled3000.core.textfile import (
     BinaryFileError,
     FileTooLargeError,
@@ -350,7 +350,8 @@ class DocumentController:
         from untitled3000.core import startup_trace as trace
 
         settings = self.app.settings
-        syntax = detect_syntax(path, settings.get("files.associations") or {})
+        first = first_line_of(loaded.raw if loaded.raw is not None else loaded.text)
+        syntax = detect_syntax(path, settings.get("files.associations") or {}, first)
         buffer = Buffer(path=path, syntax=syntax, preview_only=preview_only)
         with trace.span("tab_add_view"):
             if place is None:
@@ -393,6 +394,8 @@ class DocumentController:
         with trace.span("tab_debug_forge_attach"):
             self.window.debug.attach(view)
             self.window.forge.update_view(view)
+        if place is None and not preview and not missing:  # an unknown language: offer a pack
+            self.app.plugins.pack_offers.consider(view, first)
         return self._opened(view, then=then, focus=focus)
 
     def _opened(
@@ -525,7 +528,11 @@ class DocumentController:
 
         syntax = view.buffer.syntax
         if syntax == "plain" and target != view.buffer.path:  # first save as .py …
-            syntax = detect_syntax(target, self.app.settings.get("files.associations") or {})
+            syntax = detect_syntax(
+                target,
+                self.app.settings.get("files.associations") or {},
+                view.first_line(),
+            )
         run = self.app.plugins.saves.will_save(
             view,
             path=target,
@@ -738,7 +745,7 @@ class DocumentController:
                 view.SetSavePoint()
             if old_syntax == "plain":  # e.g. untitled buffer saved as .py → pick up Python
                 assoc = self.app.settings.get("files.associations") or {}
-                new_syntax = detect_syntax(target, assoc)
+                new_syntax = detect_syntax(target, assoc, view.first_line())
                 if new_syntax != old_syntax:
                     view.buffer.syntax = new_syntax
                     win.configure_view(view)

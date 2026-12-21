@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import dataclasses
 import functools
 import itertools
 import logging
@@ -86,8 +87,11 @@ class DebugManager:
         self._ids = itertools.count(1)
         self._sessions: dict[int, DebugSession] = {}
         self._launches: dict[int, tuple[LaunchConfig, LaunchVariables | None]] = {}
+        self._trusted: dict[int, bool] = {}  # the folder's trust as each session started
         self._starting = 0
-        self._build_stops: set[asyncio.Event] = set()  # one per "build" step running
+        # one per start in progress (build and prepare): set by terminate() / shutdown()
+        self._start_stops: dict[asyncio.Event, str] = {}  # event → configuration type
+        self._active_types: frozenset[str] = frozenset()  # replaced, never mutated (any thread)
         self._breakpoints: dict[str, tuple[str, tuple[Breakpoint, ...]]] = {}
         self._function_bps: tuple[FunctionBreakpoint, ...] = ()
         self._exc_choices: dict[str, bool] = {}
@@ -107,6 +111,12 @@ class DebugManager:
     def active_session(self) -> SessionInfo | None:
         infos = self._infos
         return infos[max(infos)] if infos else None
+
+    def types_running(self) -> frozenset[str]:
+        """Any thread: the configuration types of the sessions started and not yet ended
+        and of the starts in progress (a language pack being uninstalled stops its own
+        first)."""
+        return self._active_types
 
     @staticmethod
     def known_types() -> tuple[str, ...]:
@@ -147,14 +157,20 @@ class DebugManager:
 
     # == sessions ===========================================================================
     def start(
-        self, config: LaunchConfig, variables: LaunchVariables | None = None
+        self,
+        config: LaunchConfig,
+        variables: LaunchVariables | None = None,
+        *,
+        trusted: bool = False,
     ) -> concurrent.futures.Future[int]:
         """Start ``config`` (variables substituted here). The future gives the session id
         once the handshake is done (running or stopped on entry); it raises
         :class:`~untitled3000.core.launch.LaunchError` (bad configuration, missing input,
         interpreter not found), :class:`SessionActive`, ``DapError`` (the adapter refused
-        the launch), ``TimeoutError`` or ``OSError`` (adapter not startable)."""
-        return self._submit(self._start(config, variables))
+        the launch), ``TimeoutError`` or ``OSError`` (adapter not startable). ``trusted``:
+        the project folder is trusted as the session starts (after the UI's trust gate):
+        a language pack's ``project_dirs`` are searched for its adapter only then."""
+        return self._submit(self._start(config, variables, trusted))
 
     def terminate(self, session_id: int | None = None) -> concurrent.futures.Future[None]:
         """Stop debugging (launch: end the debuggee; attach: detach). No-op without a
@@ -337,7 +353,9 @@ class DebugManager:
         for s in self._live():
             s.update_exception_filters(choices, conditions)
 
-    async def _start(self, config: LaunchConfig, variables: LaunchVariables | None) -> int:
+    async def _start(
+        self, config: LaunchConfig, variables: LaunchVariables | None, trusted: bool = False
+    ) -> int:
         if self._closed:
             raise RuntimeError("the debug manager was shut down")
         if len(self._live()) + self._starting >= self._max_sessions:
@@ -346,16 +364,22 @@ class DebugManager:
         if adapter is None:
             raise LaunchError(f"no debug adapter for type {config.type!r}", config=config.name)
         self._starting += 1
+        stop = asyncio.Event()
+        self._start_stops[stop] = config.type
+        self._refresh_types()
         try:
             resolved = resolve(config, variables or LaunchVariables())
             sid = next(self._ids)
             if resolved.build:
-                await self._build(sid, resolved)
+                await self._build(sid, resolved, stop)
                 self._check_open(config)
-            prepared = await asyncio.to_thread(
-                adapter.prepare, resolved, self._settings, self._project
+            project = dataclasses.replace(
+                self._project, trusted=trusted, file=variables.file if variables else None
             )
+            prepared = await asyncio.to_thread(adapter.prepare, resolved, self._settings, project)
             self._check_open(config)
+            if stop.is_set():  # Stop while the adapter was being prepared: start nothing
+                raise LaunchError("the start was stopped", config=config.name)
             session = DebugSession(
                 sid,
                 resolved,
@@ -371,9 +395,12 @@ class DebugManager:
             )
             self._sessions[sid] = session
             self._launches[sid] = (config, variables)
+            self._trusted[sid] = trusted
             self._session_changed(session)
         finally:
             self._starting -= 1
+            self._start_stops.pop(stop, None)
+            self._refresh_types()
         for note in prepared.notes:
             log.info("debug session %s (%s): %s", sid, config.name, note)
         await session.start()
@@ -385,7 +412,12 @@ class DebugManager:
         if self._closed:
             raise LaunchError("the window was closed", config=config.name)
 
-    async def _build(self, sid: int, config: LaunchConfig) -> None:
+    def _refresh_types(self) -> None:
+        self._active_types = frozenset(
+            [c.type for c, _ in self._launches.values()] + list(self._start_stops.values())
+        )
+
+    async def _build(self, sid: int, config: LaunchConfig, stop: asyncio.Event) -> None:
         """Run the configuration's ``"build"`` command (``build.py``); raise
         :class:`LaunchError` when it fails or is stopped (``terminate()`` while it runs)."""
         assert config.build
@@ -395,8 +427,6 @@ class DebugManager:
             self._emit(OutputEvent(sid, category, text))
 
         emit("console", f"> {build.describe(command)}\n")
-        stop = asyncio.Event()
-        self._build_stops.add(stop)
         t0 = time.perf_counter()
         try:
             rc = await build.run_build(
@@ -404,8 +434,6 @@ class DebugManager:
             )
         except OSError as e:
             raise LaunchError(f"cannot run the build command: {e}", config=config.name) from e
-        finally:
-            self._build_stops.discard(stop)
         if rc is None:
             raise LaunchError("the build was stopped", config=config.name)
         if rc != 0:
@@ -416,8 +444,8 @@ class DebugManager:
         s = self._find(session_id)
         if s is not None:
             await s.terminate()
-        elif self._build_stops:
-            for stop in list(self._build_stops):
+        elif session_id is None:  # a start on its way (build, prepare): its stop event
+            for stop in list(self._start_stops):
                 stop.set()
 
     async def _disconnect(self, session_id: int | None, terminate_debuggee: bool | None) -> None:
@@ -428,12 +456,13 @@ class DebugManager:
     async def _restart(self, session_id: int | None) -> int:
         s = self._session(session_id)
         config, variables = self._launches[s.id]
+        trusted = self._trusted.get(s.id, False)
         await s.terminate()
         await s.closed.wait()
-        return await self._start(config, variables)
+        return await self._start(config, variables, trusted)
 
     async def _shutdown(self) -> None:
-        for stop in list(self._build_stops):  # a start still building: stop it (_check_open)
+        for stop in list(self._start_stops):  # a start on its way: stop it (_check_open)
             stop.set()
         live = self._live()
         if not live:
@@ -457,7 +486,9 @@ class DebugManager:
             infos.pop(session.id, None)
             self._sessions.pop(session.id, None)
             self._launches.pop(session.id, None)
+            self._trusted.pop(session.id, None)
         self._infos = infos
+        self._refresh_types()
 
     def _find(self, session_id: int | None) -> DebugSession | None:
         if session_id is not None:

@@ -1,9 +1,9 @@
 # Debugging
 
 Untitled 3000 debugs Python programs with **debugpy**, which comes with the editor — your
-project does not need to install it. C and C++ programs are debugged with **lldb-dap** (or
-gdb): see [C and C++](cpp.md#debugging); everything below about breakpoints, panes and keys
-applies to them too. The program runs with your project's Python (see
+project does not need to install it. Language packs add debuggers for other languages
+(C and C++: the `cpp` pack with **lldb-dap** or gdb, see [C and C++](cpp.md)); everything
+below about breakpoints, panes and keys applies to them too. The program runs with your project's Python (see
 "Which Python?" below). Everything is in the **Debug** menu; the keys are the ones VS Code
 uses.
 
@@ -132,9 +132,9 @@ these built-in ones:
 | Django: runserver | `manage.py runserver --noreload` (only when the project has `manage.py`) |
 | Attach (localhost:5678) | connects to a program started with `python -m debugpy --listen 5678 …` |
 
-In a C / C++ project (a `CMakeLists.txt`, `compile_commands.json` or C / C++ sources) two
-more come first: *C++: Launch program (lldb-dap)* (asks for the program) and *C++: Attach
-to process (lldb-dap)* (asks for the process id) — see [C and C++](cpp.md#debugging).
+A language pack's configurations come first in a project it recognises (with the `cpp`
+pack, a C / C++ project gets *C++: Launch program (lldb-dap)* and *C++: Attach to process
+(lldb-dap)*).
 
 To define your own, run **Debug → Open launch.json**: it creates `.untitled/launch.json` in
 the project folder with the built-in configurations (commented) and opens it. It is JSON
@@ -169,7 +169,7 @@ offered.
 | Key | Meaning |
 |---|---|
 | `name` | shown in the configuration list; required and unique |
-| `type` | the debugger: `"python"` (default), `"lldb-dap"` or `"gdb"` (C / C++, [details](cpp.md#debugging)) |
+| `type` | the debugger: `"python"` (default), or a language pack's (`"lldb-dap"` / `"gdb"` with the `cpp` pack) |
 | `request` | `"launch"` (default) starts the program; `"attach"` connects to a running one |
 | `program` | the script to run (launch) |
 | `module` | or a module to run as `python -m module` (launch) |
@@ -306,8 +306,7 @@ See the `debug` section in the [settings reference](reference/settings.md):
 `debug.just_my_code`, `debug.stop_on_entry`, `debug.show_return_values`,
 `debug.save_before_start`, `debug.open_panes_on_start`, `debug.focus_on_stop`,
 `debug.breakpoint_margin`, `debug.hover`, `debug.console_max_lines`,
-`debug.adapter_timeout_s`, `debug.request_timeout_s`; C / C++: `debug.lldb_dap_path`,
-`debug.lldb_python_dir`, `debug.gdb_path`; Docker: `debug.docker_port`,
+`debug.adapter_timeout_s`, `debug.request_timeout_s`; Docker: `debug.docker_port`,
 `debug.docker_start_timeout_s`, `debug.docker_after_stop`.
 
 ## Sessions started by plugins
@@ -327,4 +326,4 @@ Debugging child processes (`multiprocessing`, Django's auto-reloader — hence
 function breakpoints in the UI, an expandable tree for results in the Debug Console,
 disassembly (sources without a file are shown read-only — e.g. libraries inside a
 container), a task system (only a
-configuration's `"build"` command, see [C and C++](cpp.md#debugging)).
+configuration's `"build"` command, which runs before the session starts).

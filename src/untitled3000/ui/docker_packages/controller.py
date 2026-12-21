@@ -98,11 +98,9 @@ def read_project_config(root: Path) -> dict[str, Any]:
     ``"docker": {"service": …}`` (blocking: reads project.json and the compose files)."""
     import os
 
-    from untitled3000.core.docker import compose_file_present, project_docker
-    from untitled3000.core.project import CONFIG_DIR, CONFIG_FILE, load_project_config
+    from untitled3000.core.docker import compose_file_present, read_project_docker
 
-    cfg, _err = load_project_config(root / CONFIG_DIR / CONFIG_FILE)
-    docker = project_docker(cfg.raw)
+    _raw, docker = read_project_docker(root)
     return {
         "compose": compose_file_present(root, docker, os.environ),
         "service": docker.service,

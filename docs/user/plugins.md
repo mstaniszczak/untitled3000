@@ -272,6 +272,62 @@ With **hot exit** (the default) closing the window saves no files — your unsav
 kept in the session — so nothing is formatted then. A file type no participant asks for
 is saved exactly as before, without any delay.
 
+## Language packs
+
+A **language pack** is a plugin that teaches the editor a language: which files belong to
+it (extensions, file names, a `#!` line), their colours, and the programs that help with
+it — a language server (completion, problems, go to definition), a debugger and
+formatters. A pack is installed, updated, disabled and removed like any plugin, and
+everything takes effect **at once, without a restart**: open tabs of its files switch to
+the new language (a tab whose syntax you picked yourself with **View: Set Syntax** keeps
+it), and go back to the editor's own definition when you disable or remove the pack.
+
+- **Programs are not included** unless the pack says so: its language server or formatter
+  is a program you install (the status bar and the **Language Servers** tab say how when it
+  is missing). A pack's servers and formatters run only in **trusted** folders by default.
+- **Change or turn off** what a pack brings in your settings, like the editor's own:
+  `"lsp": {"servers": {"phpactor": {"enabled": false}}}`, `"format": {"formatters":
+  {"clang-format": {"on_save": false}}}`.
+- **Two packs for the same language**: the one first in `plugins.pack_order`, else the one
+  whose name sorts first, wins; **Plugins: Manage Installed Plugins** shows a *Conflicts*
+  entry for both.
+- **Formatters**: **Format: Format File** runs a formatter of the tab's language (a list
+  when there are several); formatters marked to run on save do so with the other save
+  participants (see above). `format.on_save: false` (also per syntax) turns that off. You
+  can add your own in `format.formatters` (e.g. `{"prettier": {"command": ["prettier",
+  "--stdin-filepath", "${file}"], "languages": ["css"], "on_save": true}}`).
+- **Debugging**: without a `launch.json`, **Debug: Select and Start Configuration…** offers
+  the pack's ready-made configurations when the active tab is one of its languages or the
+  project has one of the files the pack looks for (e.g. a build file), and **Debug: Open
+  launch.json** writes them into a new file — some packs fill in the program they guess
+  for your project and add commented examples. The pack's own debugger programs inside
+  the project folder are used only when the folder is trusted.
+- **Settings and commands a pack took over** from the editor keep working under their old
+  names: your `lsp.…` setting or key binding is read as the pack's one; **Settings
+  Problems** shows a note with the new name.
+- Removing or updating a pack first lets its running programs end (at most 5 s).
+- A pack's file extensions are not registered with Windows / macOS / Linux: double-clicking
+  such a file does not open the editor unless you set that up yourself.
+
+- **Finding a pack.** Open a file the editor has no language for and, when a pack from the
+  editor's built-in list handles it, a bar appears above the file: "C / C++ support is
+  available as a plugin" — **Install** (asks first, naming where the plugin comes from, then
+  installs it like **Plugins: Install from URL**, and the file switches to the new language),
+  **Not now**, or **Never for .ext** (that extension is not offered again). A file extension
+  is offered at most once per session. **Plugins: Find a Language Pack for This File** does
+  the same for the active file at any time, **Plugins: Reset Ignored Pack Offers** forgets
+  the "Never" answers, and the setting `plugins.offer_packs: false` turns the bars off.
+  **Plugins: Manage Installed Plugins** also lists the known packs you have not installed.
+- A plugin can **need** a pack (`requires_packs`): it stays off, with a message naming the
+  pack, until the pack is installed and enabled; after installing such a plugin the editor
+  offers the missing packs (never installs them without asking). Disabling or uninstalling
+  a pack later does not stop the plugins that need it: they keep running until their next
+  reload or the next start of the editor, when they wait for the pack again.
+- **"Never for .ext"** is written to the editor's saved state when a window closes; a second
+  editor started separately remembers it for that session only (the status bar says so).
+
+Writing a pack: [Language packs](../dev/language-packs.md).
+
 ## Plugin panes and dialogs
 
 Plugins written for editor 0.4.0 or newer can bring their own UI — a results table, a

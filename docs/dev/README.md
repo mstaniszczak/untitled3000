@@ -142,7 +142,8 @@ Web views (what the preview, the terminal and plugin pages share; serving a plug
 
 Git (CLI runner, command log, status / diff / staging patches / blame / branches /
 remotes, gutter line changes, conflict markers; the UI side: repository hub, per-window
-bridge, Changes pane): [git](git.md).
+bridge, Changes pane): [git](git.md). The one runner that starts git, gh / glab and docker
+(timeout, tree kill, command log, credential redaction): [cli-runner](cli-runner.md).
 
 Debugger (DAP client, sessions, debugpy, launch.json, breakpoint store, adapter abstraction;
 the UI side: per-window bridge, breakpoint margin, debug panes, keys): [debugger](debugger.md).
@@ -150,9 +151,10 @@ the UI side: per-window bridge, breakpoint margin, debug panes, keys): [debugger
 Docker (debugging Python in compose containers: the `"docker"` launch block, the generated
 override, the runner, the bridge hooks; tests with the fake docker): [docker](docker.md).
 
-C / C++ (clangd options and compile_commands discovery: [lsp → clangd](lsp.md#clangd-c--c);
-lldb-dap / gdb adapters, the Python DLL lldb needs on Windows, PDB vs DWARF, the launch
-`build` step: [debugger → C / C++](debugger.md#c--c-nativepy)).
+C / C++ is the `cpp` language pack (plugins repository): what the editor keeps for it is in
+[lsp → C / C++](lsp.md#c--c-clangd-the-cpp-language-pack) and
+[debugger → C / C++](debugger.md#c--c-the-cpp-language-pack); the launch `build` step is the
+editor's ([debugger → build](debugger.md#build-before-the-session-buildpy)).
 
 Integrated terminal (ConPTY / openpty, job objects, the xterm.js view, profiles and WSL
 launches, key routing, pinned terminals, Claude Code targets, the PromptSink heuristic):
@@ -184,7 +186,9 @@ Plugins (the API `untitled3000.api`, manifests, the host: lazy activation, contr
 isolation, the Plugins log; the manager: install from git at a semver tag, update check,
 `plugins.json`; built-in plugins in `untitled3000/plugins/`): [plugins](plugins.md). A
 plugin's out-of-process worker (JSON-RPC runner, lifecycle, WSL / Docker transports):
-[plugin backends](plugin-backends.md).
+[plugin backends](plugin-backends.md). Plugins that add languages as data (detection,
+lexers, language servers, debug adapters, formatters; API 1.8.0):
+[language packs](language-packs.md).
 
 Packaging (PyInstaller spec, Windows installer, Linux AppImage, macOS .dmg, updates in
 place, `--self-test`, what is OS-specific and where; releases: changelog, tags,

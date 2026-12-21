@@ -265,8 +265,45 @@ html.busy .act {
 }
 
 /* -- the scroll area ---------------------------------------------------------------------- */
+#area {
+  flex: 1 1 auto;
+  display: flex;
+  min-height: 0;
+}
+/* the minimap (minimap.js): a strip at the right edge, one canvas + the box of the visible part */
+#mm {
+  flex: none;
+  position: relative;
+  width: 56px;
+  border-left: 1px solid var(--dv-border);
+  background: var(--dv-bg);
+  cursor: default;
+  user-select: none;
+  touch-action: none;
+}
+#mm-cv {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+#mm-box {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  background: rgba(127, 127, 127, 0.22);
+  border-top: 1px solid rgba(127, 127, 127, 0.55);
+  border-bottom: 1px solid rgba(127, 127, 127, 0.55);
+  pointer-events: none;
+}
+:root.mm-on #find {
+  right: 72px;
+}
 #scroller {
   flex: 1 1 auto;
+  min-width: 0;
   position: relative;
   overflow-x: hidden;
   overflow-y: auto;

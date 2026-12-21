@@ -119,7 +119,6 @@
   { "keys": ["f12"], "command": "lsp.goto_definition", "when": "editor_focus" },
   { "keys": ["ctrl+f12"], "command": "lsp.goto_implementation", "when": "editor_focus" },
   { "keys": ["shift+f12"], "command": "lsp.find_references", "when": "editor_focus" },
-  { "keys": ["alt+o"], "command": "lsp.switch_header_source", "when": "editor_focus" },
   { "keys": ["f2"], "command": "lsp.rename", "when": "editor_focus" },
   { "keys": ["shift+alt+f"], "command": "lsp.format_document", "when": "editor_focus" },
   { "keys": ["ctrl+."], "command": "lsp.code_actions", "when": "editor_focus" },

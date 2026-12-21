@@ -20,10 +20,10 @@ from untitled3000.core.review.annotations import DiffFacts
 from untitled3000.core.semantic_diff.model import CancelCheck, Options, Verdict
 from untitled3000.core.semantic_diff.python import PythonAnalyzer
 from untitled3000.core.semantic_diff.whitespace import WhitespaceAnalyzer
-from untitled3000.core.syntax import detect_syntax
+from untitled3000.core.syntax import REGISTRY, detect_syntax
 
 #: languages whose leading whitespace is layout only (the whitespace rule may ignore it)
-INDENT_FREE = frozenset({"json", "javascript", "css", "cpp", "sql"})
+INDENT_FREE = frozenset({"json", "javascript", "css", "sql"})
 
 
 class Analyzer(Protocol):
@@ -47,6 +47,8 @@ _TRAILING_AWARE = {
     lang: WhitespaceAnalyzer(keep_indent=True, language=lang)
     for lang in ("markdown", "yaml", "shell")
 }
+#: the languages with a whitespace rule of their own (a pack language extending one gets it)
+_KNOWN = frozenset({"json", *_TRAILING_AWARE, *INDENT_FREE})
 
 
 def register(language: str, analyzer: Analyzer) -> Disposable:
@@ -69,6 +71,15 @@ def analyzer_for(language: str) -> Analyzer:
     got = _ANALYZERS.get(language)
     if got is not None:
         return got
+    # a language pack's language says it itself (``diff_ignores_indentation``), else it is
+    # treated like the language it extends
+    for x in REGISTRY.family(language):
+        flag = REGISTRY.get(x).diff_ignores_indentation if REGISTRY.known(x) else None
+        if flag is not None:
+            return _LOOSE if flag else _STRICT
+        if x in _KNOWN:
+            language = x
+            break
     if language == "json":
         return _JSON
     if language in _TRAILING_AWARE:

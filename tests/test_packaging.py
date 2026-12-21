@@ -277,7 +277,9 @@ def test_installer_extension_list_follows_syntax_and_exclusions() -> None:
     assert listed == sorted(listed) and len(set(listed)) == len(listed)
     assert tuple(listed) == fa.associated_extensions()
     known = {ext for s in SYNTAXES for ext in s.extensions}
-    assert set(listed) <= known  # nothing the editor has no syntax for
+    assert set(listed) <= known | fa.EXTRA_EXTENSIONS  # nothing unknown, but C / C++ (a pack)
+    assert not known & fa.EXTRA_EXTENSIONS  # a stale extra would hide a syntax of its own
+    assert {"c", "cpp", "h", "hpp"} <= set(listed)  # kept for the cpp pack (0.10.0)
     assert not set(listed) & fa.RUN_ON_DOUBLE_CLICK
     for ext in ("bat", "cmd", "ps1", "psm1", "psd1", "pyw"):
         assert ext not in listed, ext

@@ -103,7 +103,7 @@ Deleted Files**), `always_show_minimap_viewport`, `show_encoding`, `show_line_en
 `Packages\User\<Syntax>.sublime-settings` goes to `syntax\<id>.jsonc` when the syntax is one
 of ours: Python, JSON, Markdown (also MultiMarkdown), TOML, YAML, INI, HTML, XML, CSS (SCSS,
 Sass, Less), JavaScript (also JavaScript (Babel), TypeScript, TypeScriptReact, JSX), C / C++
-(Arduino), Shell (Bash, Shell-Unix-Generic), Batch File, PowerShell, SQL, Makefile, Diff, Dockerfile,
+(Arduino; with the `cpp` pack installed), Shell (Bash, Shell-Unix-Generic), Batch File, PowerShell, SQL, Makefile, Diff, Dockerfile,
 Git Ignore, Plain text. Other files in `Packages\User` (`LSP.sublime-settings`,
 `Package Control.sublime-settings` …) belong to packages and are listed as skipped.
 A `color_scheme` per syntax is not supported (our themes are global).

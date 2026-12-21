@@ -323,7 +323,10 @@ def install_ask(app: Any, registry: ProviderRegistry) -> None:
     def ask(facts: Any, hunk: Any) -> None:  # on the runtime's loop
         app.dispatcher.post(lambda: ask_in_active_window(app, facts, hunk))
 
-    registry.register(AskProvider(app.review_questions, lambda: on[0], ask), order=ORDER)
+    def resolved() -> None:  # on the runtime's loop
+        app.dispatcher.post(lambda: threads_changed(app))
+
+    registry.register(AskProvider(app.review_threads, lambda: on[0], ask, resolved), order=ORDER)
 
     def changed(keys: set[str]) -> None:
         if any(k in (ENABLED_SETTING, AGENT_GUIDE_SETTING, "review") for k in keys):
@@ -374,6 +377,15 @@ def ask_in_active_window(app: Any, facts: Any, hunk: Any) -> None:
     frame = app.active_window()
     if frame is not None:
         ask.ask_hunk(frame, facts, hunk, diffview.active_tab(frame))
+
+
+def threads_changed(app: Any) -> None:
+    """A review thread was created, replied to or resolved (GUI thread): the open agent diff
+    tabs and the Agent changes list show them again (``ThreadStore.notify``)."""
+    store = getattr(app, "_review_threads", None)
+    if store is not None:
+        store.notify()
+    ask_changed(app)  # the notes of the questions on the other diffs
 
 
 def ask_changed(app: Any) -> None:

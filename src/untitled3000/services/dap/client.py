@@ -27,11 +27,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Callable
 from typing import Any, Protocol
 
 from untitled3000.services import process
 from untitled3000.services.dap import protocol
-from untitled3000.services.dap.adapters import AdapterCommand, AdapterSocket
+from untitled3000.services.dap.adapters import AdapterCommand, AdapterServer, AdapterSocket
 from untitled3000.services.rpc import PendingRequests, StreamTransport
 
 log = logging.getLogger(__name__)
@@ -58,7 +59,7 @@ class AdapterNotRunning(ConnectionError):
 
 class DebugAdapterClient:
     def __init__(
-        self, name: str, target: AdapterCommand | AdapterSocket, hooks: AdapterHooks
+        self, name: str, target: AdapterCommand | AdapterSocket | AdapterServer, hooks: AdapterHooks
     ) -> None:
         self.name = name
         self.target = target
@@ -106,6 +107,9 @@ class DebugAdapterClient:
         connected (the new process is killed at once: Stop during start must not leave a
         debuggee without a debugger)."""
         self._eof = asyncio.Event()
+        if isinstance(self.target, AdapterServer):
+            await self._start_server(self.target)
+            return
         if isinstance(self.target, AdapterSocket):
             reader, writer = await _connect(self.target)
             if self._stopping:
@@ -121,6 +125,37 @@ class DebugAdapterClient:
             raise AdapterNotRunning(f"{self.name}: stopped while starting")
         self.pid = proc.pid
         self._io.open_process()
+
+    async def _start_server(self, t: AdapterServer) -> None:
+        """Spawn a listening adapter, connect while it lives (``OSError`` with its stderr
+        tail when it exits or never listens; it is killed then)."""
+        proc = await self._io.spawn_server(t.argv, cwd=t.cwd, env=t.env)
+        self.pid = proc.pid
+        target = AdapterSocket(t.host, t.port, t.connect_timeout)
+        try:
+            reader, writer = await _connect(
+                target,
+                alive=lambda: proc.returncode is None,
+                stopping=lambda: self._stopping,
+                name=self.name,
+            )
+        except BaseException as e:
+            await self._io.kill()
+            self.returncode = proc.returncode
+            assert self._eof is not None
+            self._eof.set()
+            if isinstance(e, OSError) and not isinstance(e, AdapterNotRunning):
+                tail = "\n".join(self._io.stderr_tail)
+                raise OSError(f"{e}" + (f"\n{tail}" if tail else "")) from e
+            raise
+        if self._stopping:
+            writer.close()
+            await self._io.kill()
+            self.returncode = proc.returncode
+            assert self._eof is not None
+            self._eof.set()
+            raise AdapterNotRunning(f"{self.name}: stopped while connecting")
+        self._io.open_socket(reader, writer)
 
     async def wait_closed(self, timeout: float | None = None) -> bool:
         """Wait until the adapter closed its end (it exited). True if it did in time."""
@@ -171,7 +206,14 @@ class DebugAdapterClient:
         proc = self._io.proc
         if proc is not None:
             self.returncode = proc.returncode
-        what = f"exited (code {self.returncode})" if proc is not None else "closed the connection"
+        if proc is not None and proc.returncode is not None:
+            what = f"exited (code {self.returncode})"
+        elif isinstance(self.target, AdapterServer):  # a TCP adapter we started
+            what = "closed the connection"
+        elif proc is not None:  # stdout closed, the process is not reaped yet
+            what = "exited"
+        else:
+            what = "closed the connection"
         err = AdapterNotRunning(f"{self.name}: debug adapter {what}")
         self._pending.fail_all(err)
         if self._eof is not None:
@@ -220,13 +262,27 @@ class DebugAdapterClient:
         self._io.flush()
 
 
-async def _connect(target: AdapterSocket) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
-    """``open_connection`` with retries for ``target.connect_timeout`` seconds."""
+async def _connect(
+    target: AdapterSocket,
+    *,
+    alive: Callable[[], bool] | None = None,
+    stopping: Callable[[], bool] | None = None,
+    name: str = "",
+) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    """``open_connection`` with retries for ``target.connect_timeout`` seconds; with
+    ``alive`` (the adapter process we started) only while it runs; ``stopping``: a Stop
+    meanwhile ends the attempts at once (:class:`AdapterNotRunning`)."""
     deadline = time.monotonic() + target.connect_timeout
     while True:
         try:
             return await asyncio.open_connection(target.host, target.port, limit=1 << 20)
         except OSError as e:
+            if stopping is not None and stopping():
+                raise AdapterNotRunning(f"{name}: stopped while connecting") from e
+            if alive is not None and not alive():
+                raise OSError(
+                    f"the debug adapter exited before it listened on port {target.port}"
+                ) from e
             if time.monotonic() >= deadline:
                 raise OSError(
                     f"cannot connect to the debug adapter at {target.host}:{target.port}: {e}"

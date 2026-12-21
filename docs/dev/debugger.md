@@ -2,8 +2,8 @@
 
 Own Debug Adapter Protocol client, wx-free and asyncio, in `src/untitled3000/services/dap/`;
 the pure models it uses live in `core/`. Python debugging goes through **debugpy** (a
-dependency of the editor); C / C++ through **lldb-dap** (or gdb's DAP) — see "C / C++"
-below. The UI ("UI side" below) builds on the `DebugManager` API.
+dependency of the editor); other languages through language packs (C / C++: the `cpp`
+pack, see "C / C++" below). The UI ("UI side" below) builds on the `DebugManager` API.
 
 ## Layers
 
@@ -17,9 +17,7 @@ below. The UI ("UI side" below) builds on the `DebugManager` API.
 | `services/dap/models.py` | frozen result dataclasses (`Thread`, `StackFrame`, `StackPage`, `Scope`, `Variable`, `EvaluateResult`, `ExceptionFilter`, `ExceptionInfo`, `Completion`, `Source`) + conversion from DAP (to **0-based** lines/columns) |
 | `services/dap/python.py` | interpreter lookup for the debuggee, `debuggee_env` (swap the editor's venv for the project's) |
 | `services/dap/adapters.py` | `DebugAdapter` protocol + registry by launch `type`; `PythonAdapter` (debugpy); `AdapterCommand` (process, stdio) / `AdapterSocket` (TCP); `PreparedLaunch` |
-| `services/dap/native.py` | `LldbDapAdapter` (`lldb-dap`), `GdbAdapter` (`gdb`): lookup, launch / attach arguments, the Python DLL lldb needs on Windows; registered on first use of the registry |
 | `services/dap/build.py` | the configuration's `"build"` command: run, stream output, stop (`run_build`) |
-| `core/toolchain.py` | `find_program`, `llvm_bin_dirs`, `pe_imports` / `python_dll_needed` / `find_dll_dir` (shared with clangd) |
 | `services/rpc/` | shared with the LSP client: `StreamTransport` (spawned process — stdout read loop, stderr drain + tail — or a connected TCP stream pair; writes, end of stream, kill / close) and `PendingRequests` (request futures, timeout / cancel hook, `fail_all`) |
 | `services/dap/client.py` | `DebugAdapterClient`: one adapter connection on a `StreamTransport` + `PendingRequests` (composition): spawn or connect with retries, `seq` requests, `cancel`, events, reverse requests, wait-for-EOF then kill on stop |
 | `services/dap/session.py` | `DebugSession`: handshake, state machine, breakpoints, execution control, inspection; `SessionInfo` snapshot |
@@ -236,9 +234,9 @@ commented file for a "create launch.json" command.
 
 `DebugAdapter` protocol: `type`, `adapter_id`, `label`, `prepare(config, settings, project)
 -> PreparedLaunch(command, request, arguments, interpreter, notes)`. Register more with
-`register_adapter()` — only a new class; session, manager and UI are adapter-agnostic (the
-C / C++ adapters below needed no session or UI change besides the breakpoint margin for the
-`cpp` syntax and `->` in hover expressions).
+`register_adapter()` — only a new class; session, manager and UI are adapter-agnostic (a
+language pack's debugger gets the breakpoint margin for its languages; hover expressions
+also follow `->`).
 
 **Python / debugpy decision.** The adapter always runs from the *editor's* environment:
 `sys.executable -m debugpy.adapter` over stdio — the debugpy version we ship and test,
@@ -271,64 +269,20 @@ breakpoint paths inside a Linux container ("Breakpoint in file that does not exi
 come back with the debuggee's path in client separators and `sourceReference > 0`.
 Debugging in docker compose containers: [docker](docker.md#debugging-in-a-container).
 
-## C / C++ (`native.py`)
+## C / C++: the `cpp` language pack
 
-| `type` | Adapter process | Found via |
-|---|---|---|
-| `lldb-dap` | `lldb-dap` (stdio; `lldb-vscode` for LLVM ≤ 17) | `"debuggerPath"` → `debug.lldb_dap_path` → `PATH` → LLVM folders |
-| `gdb` | `gdb --interpreter=dap --quiet` (GDB ≥ 14 with Python) | `"debuggerPath"` → `debug.gdb_path` → `PATH` |
-
-A configured path is never a fallback: missing → `LaunchError`. Arguments sent: `name`,
-`type`, `request`; launch: `program` (Windows: `.exe` appended when only that exists; must
-exist → else "program not found … build it first"), `args`, `cwd`, `env` (only set values),
-`stopOnEntry` (config, else `debug.stop_on_entry`); attach: `pid` (from `pid` /
-`processId`, an int or a numeric string such as `${input:pid}`), `program`; then every
-extra key unchanged (`initCommands`, `sourceMap`, `waitFor`, gdb's `target`,
-`stopAtBeginningOfMainSubprogram` …) except ours (`debuggerPath`, `processId`). lldb-dap
-attach needs `pid` or `waitFor`, gdb attach `pid` or `target`. `"env": {"X": null}` removes
-`X` from the *adapter's* environment (`AdapterCommand.env`): both adapters start the
-debuggee with their own environment plus `env`. `core/launch.py` skips the Python attach
-check (`connect` / `processId`) for `NATIVE_TYPES`.
-
-**Python DLL (Windows).** LLVM's Windows `liblldb.dll` imports `python310.dll` (LLVM 21.1.4;
-the version changes with LLVM releases) — without it `lldb-dap.exe` exits with
-0xC0000135 before speaking DAP (bash: "error while loading shared libraries"). `prepare`
-reads `liblldb.dll`'s PE import table (`core/toolchain.pe_imports`, headers + import
-directory only, cached per folder), then looks for the DLL: `debug.lldb_python_dir` (only
-there when set) → `PATH` (nothing to do) → `%LOCALAPPDATA%/Programs/Python/Python3XY`,
-`%ProgramFiles%/Python3XY` (not `C:/Python3XY`: any user can create a folder at the root of `C:`), uv-managed `%APPDATA%/uv/python/cpython-3.XY.*`,
-pyenv-win, Scoop. Found → prepended to the adapter's `PATH`, and `PYTHONHOME` is set when the
-folder is a regular install (`Lib/os.py`; an embeddable one with `python3XY._pth` finds its
-zip itself). Not found → a `LaunchError` naming the DLL and the setting. Verified with an
-embeddable 3.10; a python.org 3.10 install is the documented route for users.
-
-**Debug info on Windows** (verified with lldb-dap 21.1.4, all stop at line breakpoints,
-show locals / struct children / `std::string`, evaluate, step, exit code):
-
-| Build | Debug info | Notes |
-|---|---|---|
-| `clang++ -g -O0` (MSVC target, link.exe) | CodeView → PDB | CMake + Ninja + clang default (`-g -Xclang -gcodeview`); CRT frames named |
-| `clang-cl /Z7 /Od` | PDB | same |
-| `cl /Zi /Od /EHsc` (MSVC) | PDB | same; lldb's native PDB reader handles MSVC PDBs |
-| `clang++ -g -gdwarf -O0 -fuse-ld=lld` | DWARF in the PE | works, has column info; CRT frames without names (no DWARF for them) |
-
-Limits seen with the MSVC STL (lldb 21 has no formatters for it beyond `std::string`):
-`std::vector` shows `size=0` and no children, member calls (`v.size()`) fail ("couldn't look
-up symbols"), `pts[1]` is an "ambiguous operator[]"; raw members work
-(`v._Mypair._Myval2._Myfirst[1]`, `` `parray 3 … ``). Evaluating some expressions prints
-NativePDB "does not have a complete definition" warnings as `important` output. Program
-output arrives as `console` output events (no `runInTerminal`). lldb's `repl` evaluation
-treats a leading backtick as an lldb command (`` `bt ``). lldb-dap 21 **ignores `noDebug`**
-(Run Without Debugging still stopped at breakpoints), so `DebugSession` sends no
-breakpoints, function breakpoints or exception filters at all when the launch arguments
-have `noDebug` (for every adapter: debugpy needs none either).
-
-Measured: `start()` → stopped at the first breakpoint ≈ 0.6 s; a step ≈ 1-5 ms; the five
-`test_dap_lldb.py` tests incl. building two programs ≈ 8 s.
-
-**gdb** is declared and unit-tested only (no gdb on the development machine). GDB's DAP:
-launch `program`, `args`, `cwd`, `env`, `stopAtBeginningOfMainSubprogram`, `stopOnEntry`;
-attach `pid`, `program`, `target` (passed to `target remote`: gdbserver, OpenOCD for ESP32).
+Since 0.10.0 the editor has no C / C++ adapter: the `cpp` pack (plugins repository)
+declares the debuggers `lldb-dap` and `gdb` (`contributes.debuggers`) and its start hooks do
+what `services/dap/native.py` did — the lookup (`"debuggerPath"` → `cpp.debug.*` → `PATH` →
+the LLVM folders), the launch / attach arguments, `.exe` on Windows, `"env": {"X": null}`,
+and the Python DLL `liblldb.dll` needs on Windows. Its configurations are raw (every key
+goes to the adapter; the editor keeps `build`, and reads `cwd` / `env` only for that
+step; a `docker` block is refused with a `LaunchError`), so `core/launch.py` has no
+C / C++ case any more. The pack's README keeps the notes on debug info on Windows and the
+limits seen with lldb-dap. The retired `debug.lldb_dap_path` / `lldb_python_dir` /
+`gdb_path` are aliases of the pack's settings and stay machine scope
+(`settings_scope.RETIRED_MACHINE`). `DebugSession` still sends no breakpoints when the
+launch arguments have `noDebug` (lldb-dap 21 ignores it; debugpy needs none either).
 
 ## "build" before the session (`build.py`)
 
@@ -378,22 +332,8 @@ handshake done ≈ 0.8 s, **stopped at the first breakpoint ≈ 0.95 s** after `
   Polish locals → evaluate → step → exit code; logpoint + condition + hit count in a bare
   project venv; exception breakpoint; justMyCode on/off; terminate a running program;
   attach to `debugpy --listen`. ≈ 12 s in total.
-- `tests/services/dap/test_dap_lldb.py` — real lldb-dap on programs built with `clang++ -g
-  -O0` into a temp folder (marker `dap_integration`; skipped without clang++ / lldb-dap, or
-  on Windows without the Python DLL: the adapter's lookup, then `U3K_TEST_LLDB_PYTHON_DIR`,
-  then known bundles): breakpoint → stack → locals → watch / struct / `std::string` → lldb
-  command → step / step out → exit code; condition + logpoint; stop on entry + terminate
-  kills the debuggee; attach by pid + detach keeps it running; missing program. On macOS
-  the four that stop a program in the debugger (and the C++ GUI test) skip when
-  `DevToolsSecurity -status` says Developer Mode is disabled — lldb-dap may not control a
-  process then, and they would only time out (`tests/lldb_helpers.py`, asked once per run).
-- `tests/services/dap/test_dap_units.py` (native part) — lookup order, launch / attach
-  arguments, `env: null`, errors, gdb command line and `target`, the Python DLL logic
-  (monkeypatched); `test_dap_session.py` — the `build` step with the fake adapter (output,
+- `test_dap_session.py` — the `build` step with the fake adapter (output,
   shell line, failure, missing program, stop while building).
-- `tests/ui/test_debug_cpp_ui.py` — the GUI path: launch.json with `build` (clang++) →
-  breakpoint in the `.cpp` margin → stop marks, Call Stack, Variables, Watch, step, continue,
-  exit code in the console.
 
 ## UI side (`src/untitled3000/ui/debug/`)
 
@@ -403,7 +343,17 @@ handshake done ≈ 0.8 s, **stopped at the first breakpoint ≈ 0.95 s** after `
 | `ui/debug/model.py` | pure helpers (no wx, `tests/ui/test_debug_model.py`): `ProjectDebug` (per-project state + JSON), labels, status text, `hover_expression`, console `History`, paging `chunks` |
 | `ui/debug/icons.py` | pure RGBA rasteriser of the gutter icons (circle, ring, "=", diamond, arrows), supersampled, sized to the line height |
 | `ui/debug/gutter.py` | the breakpoint margin + markers on an `EditorView` (`define` / `paint` / `markers_on`) |
-| `ui/debug/bridge.py` | `DebugBridge`, one per window (`frame.debug`): state, manager, events, launching, inspection, hover |
+| `ui/debug/bridge.py` | `DebugBridge`, one per window (`frame.debug`): the facade — it is the class every other module uses (`frame.debug`, `ui/commands/debug_cmds.py`, `ui/plugins/debug.py`, `ui/docker_debug`, the panes); assembled from the parts below, plus the pane registration, status field, theme and `close()` |
+| `ui/debug/host.py` | `BridgeHost`: the state every part shares (session fields, per-project `ProjectDebug`, the lazily created `DebugManager`, persistence, project switch) and the cross-part method declarations; `when_done` (future → GUI thread) |
+| `ui/debug/views.py` | `ViewsMixin`: `attach` / `detach` / `reconfigured` / `saved`, file renames and deletes, `repaint*` (markers, margin, execution marks), `_on_lines_changed` (edits shift breakpoints and marks) |
+| `ui/debug/breakpoint_ops.py` | `BreakpointsMixin`: toggle / edit / enable / remove breakpoints, exception filters, the margin menu, the debounced `_send` of breakpoints to the manager |
+| `ui/debug/launch.py` | `LaunchMixin`: **session start** — `start` (launch.json, picker), `_launch` (trust, inputs, save-before-start, project binding), `start_config` (plugins), Docker hand-off, `_start_session` (**the seam where a configuration becomes an adapter**: `manager.start`), `_start_failed`, panes opened at start |
+| `ui/debug/control.py` | `ControlMixin`: continue / step / pause / stop / restart / run to line |
+| `ui/debug/events.py` | `EventsMixin`: manager events → UI (session state, stops, `_ended`, listeners) |
+| `ui/debug/frames.py` | `FramesMixin`: call stack paging, `select_frame`, revealing a frame's file or an adapter-held source |
+| `ui/debug/inspection.py` | `InspectionMixin`: scopes / variables, watches, console evaluate, completions |
+| `ui/debug/hover.py` | `HoverMixin`: the debugger value under the mouse while stopped, the mouse dwell |
+| `core/debug_lifecycle.py` | `Phase` / `SessionLifecycle`: the session lifecycle state machine (wx-free, `tests/core/test_debug_lifecycle.py`) |
 | `ui/debug/panes.py` | Variables / Watch / Call Stack / Breakpoints panes + `DebugPanes` (registration) |
 | `ui/debug/console.py` | Debug Console pane (STC output by category, input with history / completion) |
 | `ui/debug/dialogs.py` | modal dialogs (breakpoint editor, text input, confirm, launch.json problems) — tests monkeypatch them |
@@ -415,6 +365,42 @@ update); the `DebugManager` is created on the first start (`bridge.manager`), co
 in `close()` (window closing; waits up to 6 s only when a session is live). Nothing of
 `services/dap` is imported at startup; the session's breakpoint data is parsed only when
 first needed (`_raw` → `ProjectDebug`).
+
+**Bridge parts.** `DebugBridge` is assembled from mixins that share `BridgeHost`'s
+state through `self` (a pure split of the former 2000-line `bridge.py`; names imported from
+`ui.debug.bridge` keep working). Responsibilities: views and marks (`views`), breakpoints
+(`breakpoint_ops`), session start (`launch`), execution control (`control`), manager events
+(`events`), frames and sources (`frames`), variables / watches / console (`inspection`),
+hover (`hover`). Calls between parts go through `self`; each is declared once in `BridgeHost`
+(`if TYPE_CHECKING`). **Seam for debug adapters** (language packs): everything before
+`LaunchMixin._start_session` is configuration (launch.json, trust, inputs, project binding,
+the Docker prepare step); `_start_session` hands the finished `LaunchConfig` +
+`LaunchVariables` to `DebugManager.start`, which looks the adapter up by the configuration's
+`type` in `services/dap/adapters.py`. A new adapter registers there and needs no change in
+the bridge.
+
+**Session lifecycle** (`core/debug_lifecycle.py`, `bridge.life`). One `Phase` replaces three
+booleans; the adapter-reported debuggee state (`sstate`: initializing / running / stopped /
+exited / terminated) stays a separate field, it is data from the adapter:
+
+```
+IDLE --begin--> STARTING --start_answered--> LIVE --ended--> IDLE
+                   |                          |
+          restart_requested           restart_requested
+                   v                          v
+        RESTARTING_STARTING --start_answered--> RESTARTING --ended--> AWAITING_RESTART
+                   `-----------------ended-----------------------------^      |
+AWAITING_RESTART --announced--> LIVE      AWAITING_RESTART --begin--> STARTING
+restart_failed: RESTARTING -> LIVE, RESTARTING_STARTING -> STARTING, AWAITING_RESTART -> IDLE
+```
+
+`open` / `starting` / `restarting` are derived from the phase; every event is defined for
+every phase (an unexpected one changes nothing). Events: `begin` (`_launch`, also a Docker
+relaunch), `announced` (the manager's new session of a restart), `start_answered` (start
+future, running / stopped / terminated), `restart_requested` / `restart_failed`,
+`ended` (`_ended`). `_gen` is not lifecycle: it counts stops / resumes / ends so answers of
+requests sent earlier (stack, scopes, variables, watches, hover) are dropped when they
+arrive late; it stays.
 
 **Per-project state.** `ProjectDebug` = `BreakpointStore` + `WatchList` + last configuration
 + panes the user closed while debugging + the exception filters seen last (shown before a
@@ -430,7 +416,7 @@ same interpreter) and breakpoints. Breakpoint statuses, the exit's `clear_status
 exception filters seen and the unmapped-files check use `session_store`. Each pending send
 remembers its store (`_unsent: path → store`) and the run-to-cursor breakpoint is
 `(store, id)` — ids start at 1 in every project. `_ended` unbinds (unless `debug.restart`
-is replacing the session: `_restarting`) and, after a switch, configures the manager for
+is replacing the session: `life.restarting`) and, after a switch, configures the manager for
 the shown project. A Docker restart relaunches with `root=` its own project
 (`_Session.root`), also for `restore` / the after-stop question.
 
@@ -562,10 +548,10 @@ Plugins start and follow sessions through `ctx.debug` (guide: [plugins](plugins.
   `AdapterEvent`), progress events.
 - A frozen (packaged) editor has no `python -m debugpy.adapter`: packaging must ship an
   interpreter for the adapter (`PythonAdapter(adapter_python=…)` is the hook).
-- C / C++: disassembly / instruction stepping, memory and register views, data breakpoints
-  (lldb-dap supports them), a process picker for attach (`${input:pid}` asks for a number),
-  `runInTerminal` (programs that read stdin), problem matchers for build output, gdb tested
-  against a real GDB (≥ 14, e.g. in WSL or ESP-IDF's `xtensa-esp32-elf-gdb`).
+- Native debugging (the `cpp` pack's adapters): disassembly / instruction stepping, memory
+  and register views, data breakpoints (lldb-dap supports them), a process picker for
+  attach (`${input:pid}` asks for a number), `runInTerminal` (programs that read stdin),
+  problem matchers for build output.
 - UI: switching projects while a session runs keeps the session but hands it the shown
   project's breakpoints; one session per window; no function-breakpoint editor (the store
   supports them); console results are text (no expandable tree); frames without a local

@@ -177,6 +177,25 @@ def install_from_url(
     _host(ctx).manager.install(spec.url, ref=to_ref, kind=kind, subdir=subdir, tag_prefix=prefix)
 
 
+@commands.command("plugins.find_language_pack", title="Plugins: Find a Language Pack for This File")
+def find_language_pack(ctx: CommandContext) -> None:
+    """Look in the editor's list of known language packs for one that handles the active
+    file (also when the file already has a syntax: a pack may be better) and offer to install
+    it in a bar above the file. Says so when none is known."""
+    _host(ctx).pack_offers.find_for(ctx.window)
+
+
+@commands.command("plugins.reset_pack_offers", title="Plugins: Reset Ignored Pack Offers")
+def reset_pack_offers(ctx: CommandContext) -> None:
+    """Forget the extensions you answered "Never" to in the bar that offers a language pack
+    for a file no installed language handles (and the offers made in this session), so they
+    are offered again."""
+    n = _host(ctx).pack_offers.reset(ctx.window)
+    ctx.window.set_status_message(
+        f"Pack offers reset ({n} ignored)" if n else "No ignored pack offers"
+    )
+
+
 @commands.command("plugins.list", title="Plugins: Manage Installed Plugins")
 def list_plugins(ctx: CommandContext) -> None:
     """List the built-in and installed plugins (version, source: repository, folder and tag,
@@ -207,11 +226,21 @@ def list_plugins(ctx: CommandContext) -> None:
                     lambda: frame.run_command("plugins.check_updates"),
                 )
             )
-    if not records and not items:
+    offers = host.pack_offers
+    packs = offers.available()
+    if not records and not items and not packs:
         frame.set_status_message("No plugins")
         return
     for r in records:
         items.append(QuickItem(r.title, _describe(r, host), lambda r=r: _actions(ctx, r)))
+    for p in packs:  # the "Language packs" section: known packs that are not installed
+        items.append(
+            QuickItem(
+                f"Language pack: {p.display_name}",
+                f"not installed — {p.description}",
+                lambda p=p: offers.install(frame, p),
+            )
+        )
     frame.quick_panel().show(
         items, lambda it: it.payload(), placeholder="Plugins (built-in and installed)…"
     )
@@ -300,6 +329,10 @@ def _actions(ctx: CommandContext, rec: PluginRecord) -> None:
     )
     if rec.error:
         acts.append(("Show Log", rec.error, lambda: frame.run_command("plugins.show_log")))
+    if rec.notes:  # language pack conflicts (API 1.8.0)
+        acts.append(
+            ("Conflicts", "; ".join(rec.notes), lambda: frame.run_command("plugins.show_log"))
+        )
     items = [QuickItem(t, h, fn) for t, h, fn in acts]
     frame.quick_panel().show(items, lambda it: it.payload(), placeholder=f"{rec.title}: …")
 

@@ -67,12 +67,14 @@ class PluginSaves:
         return Disposable(remove)
 
     def participants(self, syntax: str) -> list[WillSaveEntry]:
-        """The participants for a file of ``syntax``, in run order (cheap when none)."""
-        if not self._will_save:
+        """The participants for a file of ``syntax``, in run order (cheap when none): the
+        plugins' and the ``on_save`` formatters (``format.formatters``, API 1.8.0)."""
+        formatters = self.host.formatters.save_entries(syntax)
+        if not self._will_save and not formatters:
             return []
         from untitled3000.core.save_participants import parse_save_order, run_order
 
-        live = [e for e in self._will_save if e.alive]
+        live = [e for e in self._will_save if e.alive] + formatters
         order = parse_save_order(self.host.app.settings.get("plugins.save_order"))
         return run_order(live, lambda e: e.spec, syntax, order)
 

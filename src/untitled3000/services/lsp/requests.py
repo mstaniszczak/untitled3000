@@ -11,17 +11,17 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import Any, cast
 
 from untitled3000.core.jsonrpc import ErrorCode, ResponseError
+from untitled3000.services.lsp import capabilities as caps_mod
 from untitled3000.services.lsp import convert
 from untitled3000.services.lsp import types as T
 from untitled3000.services.lsp.client import LanguageClient
 from untitled3000.services.lsp.convert import PositionMapper
 from untitled3000.services.lsp.mapping import Positions
 from untitled3000.services.lsp.routing import first, gather
-from untitled3000.services.lsp.servers import SWITCH_SOURCE_HEADER
 from untitled3000.services.lsp.state import Doc, Origin, Server
 from untitled3000.services.lsp.uris import uri_key
 
@@ -70,8 +70,10 @@ class Requests:
         changes (of ``uri``, or of all documents) last."""
         doc = self._doc(uri) if uri is not None else None
         if doc is not None:
+            await self._settle(self._servers_for(doc.language_id, doc.uri))
             candidates = self._servers_for(doc.language_id, doc.uri)
         else:
+            await self._settle(list(self._servers.values()))
             candidates = [s for s in self._servers.values() if s.client is not None]
         clients = [(s, s.client) for s in candidates if s.client is not None]
         ready = await asyncio.gather(*(self._wait_ready(c) for _s, c in clients))
@@ -82,6 +84,20 @@ class Requests:
         ]
         self._flush_for(doc)
         return out
+
+    async def _settle(self, servers: list[Server]) -> None:
+        """Wait (at most ``request_timeout``) while the programs of ``servers`` are being
+        looked up before their start (``Server.preparing``)."""
+        loop = asyncio.get_running_loop()
+        end = loop.time() + self._timeout
+        while True:
+            pending = [
+                s.preparing for s in servers if s.preparing is not None and not s.preparing.done()
+            ]
+            left = end - loop.time()
+            if not pending or left <= 0:
+                return
+            await asyncio.wait(pending, timeout=left)
 
     async def _wait_ready(self, client: LanguageClient) -> bool:
         """A starting server delays a request by at most ``request_timeout``."""
@@ -315,6 +331,7 @@ class Requests:
 
     async def execute_command(self, command: str, arguments: list[Any] | None) -> Any:
         target: LanguageClient | None = None
+        await self._settle(list(self._servers.values()))
         for srv in self._servers.values():
             c = srv.client
             if c is None or not await self._wait_ready(c) or not c.supports("execute_command"):
@@ -355,33 +372,64 @@ class Requests:
         servers = await self._capable(None, "workspace_symbols")
         return await gather(servers, ask)
 
-    async def switch_source_header(self, uri: str) -> str | None:
+    async def custom(
+        self,
+        uri: str,
+        method: str,
+        params: Mapping[str, Any] | None,
+        *,
+        server: str | None,
+        owned: Collection[str],
+        pos: T.Position | None,
+        timeout: float | None,
+        text_document: bool = True,
+    ) -> tuple[str, Any, str]:
+        """A plugin's request (``ctx.lsp.request``, API 1.8.0): ``(server, raw result,
+        position encoding)``. ``server`` None = the first of ``owned`` serving ``uri``.
+        ``text_document`` False: ``params`` are sent as they are (no ``textDocument``).
+        Raises :class:`LookupError` (no such server / file), ``ResponseError``,
+        ``TimeoutError``."""
+        limit = self._timeout if timeout is None else max(0.0, timeout)
+        async with asyncio.timeout(limit):  # the whole call: settle, ready, the answer
+            return await self._custom(uri, method, params, server, owned, pos, text_document)
+
+    async def _custom(
+        self,
+        uri: str,
+        method: str,
+        params: Mapping[str, Any] | None,
+        server: str | None,
+        owned: Collection[str],
+        pos: T.Position | None,
+        text_document: bool = True,
+    ) -> tuple[str, Any, str]:
         doc = self._doc(uri)
         if doc is None:
-            return None
-        clients = [
-            (s, s.client)
-            for s in self._servers_for(doc.language_id, doc.uri)
-            if s.client is not None and SWITCH_SOURCE_HEADER not in s.spec.disabled_features
-        ]
-        ready = await asyncio.gather(*(self._wait_ready(c) for _s, c in clients))
-        servers = [
-            (s, c) for (s, c), ok in zip(clients, ready, strict=True) if ok and s.client is c
-        ]
+            raise LookupError("the file is not open in a language server")
+        await self._settle(self._servers_for(doc.language_id, doc.uri))
+        candidates = self._servers_for(doc.language_id, doc.uri)
+        if server is not None:
+            srv = next((s for s in candidates if s.name == server), None)
+            if srv is None:
+                raise LookupError(f"the language server {server} does not serve this file")
+        else:
+            srv = next((s for s in candidates if s.name in owned), None)
+            if srv is None:
+                raise LookupError("no language server of this plugin serves this file")
+        off = caps_mod.method_disabled(method, srv.spec.disabled_features)
+        if off is not None:
+            raise LookupError(f"{method} is disabled for {srv.name} (disabled_features: {off})")
+        c = srv.client
+        if c is None or not await self._wait_ready(c) or srv.client is not c:
+            raise LookupError(f"the language server {srv.name} is not running")
         self._flush_for(doc)
-
-        async def ask(srv: Server, c: LanguageClient) -> str | None:
-            try:
-                raw = await c.request(
-                    "textDocument/switchSourceHeader", {"uri": uri}, timeout=self._timeout
-                )
-            except ResponseError as e:
-                if e.code == ErrorCode.METHOD_NOT_FOUND:
-                    return None
-                raise
-            return self._pos.ui_uri(raw) if isinstance(raw, str) and raw else None
-
-        return await first(servers, ask, lambda r: not r, None)
+        out: dict[str, Any] = dict(params or {})
+        if text_document and method.startswith("textDocument/"):
+            out.setdefault("textDocument", {"uri": uri})
+        if pos is not None:
+            out["position"] = self._pos.from_utf8(c).pos(uri, pos)
+        raw = await c.request(method, out, timeout=None)
+        return srv.name, raw, c.encoding
 
 
 def _hover_empty(h: T.Hover) -> bool:

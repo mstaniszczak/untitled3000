@@ -94,7 +94,8 @@ def revert_file(ctx: CommandContext) -> None:
     at the checkpoint — including your own later edits of it. An open file changes in its
     tab (Undo reverts it, Save writes it); a file that is not open is written (a file the
     agent created is deleted, after a question); the replaced content goes to the local
-    history."""
+    history. A file whose open tab already has the checkpoint's text (an earlier revert put
+    it there) is saved."""
     rv = _review(ctx)
     if rv is not None:
         rv.revert_file()
@@ -112,7 +113,8 @@ def accept_all(ctx: CommandContext) -> None:
 @commands.command("agent.revert_all", title="Agent: Revert All Changes…", is_enabled=_has_changes)
 def revert_all(ctx: CommandContext) -> None:
     """Revert every file the Agent changes pane lists to the checkpoint (see
-    `agent.revert_file`); files created by the agent are deleted after one question."""
+    `agent.revert_file`); files created by the agent are deleted after one question, and
+    open tabs that already have the checkpoint's text are saved."""
     rv = _review(ctx)
     if rv is not None:
         rv.run_action("revert_all")

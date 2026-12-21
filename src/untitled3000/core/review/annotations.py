@@ -261,6 +261,8 @@ class DiffFacts:
     others: tuple[FileTexts, ...] = ()
     encoding: str = "utf-8"
     checkpoint: str | None = None
+    #: ``(start checkpoint id, turn end id | None)`` of an agent diff, a turn included
+    agent_range: tuple[str, str | None] | None = None
 
     def hunk(self, index: int) -> HunkFacts | None:
         return self.hunks[index] if 0 <= index < len(self.hunks) else None
@@ -278,6 +280,7 @@ def facts_of(
     others: tuple[FileTexts, ...] = (),
     encoding: str = "utf-8",
     checkpoint: str | None = None,
+    agent_range: tuple[str, str | None] | None = None,
 ) -> DiffFacts:
     """The :class:`DiffFacts` of ``doc`` (cost: the rows of its hunks)."""
     hunks: list[HunkFacts] = []
@@ -327,6 +330,7 @@ def facts_of(
         others=others,
         encoding=encoding,
         checkpoint=checkpoint,
+        agent_range=agent_range,
     )
 
 

@@ -16,6 +16,9 @@ Resolution chain for ``get(key, syntax=s)``, lowest to highest priority:
     default  →  plugins  →  user  →  default[syntax]  →  user[syntax]  →  project  →
     project[syntax]
 
+A language pack's language that ``extends`` another (API 1.8.0) reads the parent's section
+just below its own in each layer: ``default[parent] → default[syntax] → user[parent] → …``.
+
 The ``plugins`` layer holds the setting defaults plugins contribute in their manifests
 (``contributes.settings``, set by the plugin host — never loaded from a file).
 
@@ -43,7 +46,7 @@ from __future__ import annotations
 
 import copy
 import logging
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -52,6 +55,7 @@ from untitled3000.core import jsonc
 from untitled3000.core.disposable import Disposable
 from untitled3000.core.project import exclude_patterns
 from untitled3000.core.settings_scope import split_tree
+from untitled3000.core.syntax import REGISTRY
 
 log = logging.getLogger(__name__)
 
@@ -159,6 +163,57 @@ def _changed_keys(old: LayerData, new: LayerData) -> set[str]:
     return changed
 
 
+def _aliased_tree(tree: Tree, aliases: Mapping[str, str]) -> Tree:
+    """``tree`` with each alias's value copied to its target where the tree sets the alias
+    but not the target (the same tree when nothing applies; else a copy)."""
+    out = tree
+    for alias, target in aliases.items():
+        v = lookup(tree, alias)
+        if v is _MISSING or v is _SHADOWED or lookup(out, target) is not _MISSING:
+            continue
+        if out is tree:
+            out = copy.deepcopy(tree)
+        _set_path(out, target.split("."), copy.deepcopy(v))
+    return out
+
+
+def pick_aliases(
+    claims: Iterable[tuple[str, Mapping[str, str]]], editor_defaults: Tree
+) -> tuple[dict[str, str], list[tuple[str, str]]]:
+    """The setting aliases in force from the plugins' ``(plugin, {alias: target})`` in
+    plugin order, and ``(plugin, warning)`` for the refused ones: an alias of a key the
+    editor still has (a plugin cannot take over an editor setting), or one an earlier
+    plugin claimed (the first wins)."""
+    out: dict[str, str] = {}
+    owner: dict[str, str] = {}
+    warnings: list[tuple[str, str]] = []
+    for plugin, aliases in claims:
+        for alias, target in aliases.items():
+            if lookup(editor_defaults, alias) is not _MISSING:
+                warnings.append(
+                    (plugin, f"setting alias {alias} ignored: the editor has that setting")
+                )
+            elif alias in out:
+                warnings.append(
+                    (plugin, f"setting alias {alias} ignored: the plugin {owner[alias]} has it")
+                )
+            else:
+                out[alias], owner[alias] = target, plugin
+    return out, warnings
+
+
+def apply_aliases(data: LayerData, aliases: Mapping[str, str]) -> LayerData:
+    """One layer with setting aliases (old key → new key, Plugin API 1.8.0) applied to its
+    general tree and every per-syntax section separately: an alias the layer sets gives the
+    new key the layer does not set its value. The alias stays (nothing reads it)."""
+    if not aliases:
+        return data
+    return LayerData(
+        general=_aliased_tree(data.general, aliases),
+        syntax={s: _aliased_tree(t, aliases) for s, t in data.syntax.items()},
+    )
+
+
 def _resolve_chain(chain: list[Tree], parts: list[str]) -> Any:
     """The value at the key path ``parts`` seen through ``chain`` (lowest priority first),
     ``_MISSING`` when no layer has it."""
@@ -188,6 +243,8 @@ def _resolve_chain(chain: list[Tree], parts: list[str]) -> Any:
 class Settings:
     def __init__(self) -> None:
         self._layers: dict[str, LayerData] = {name: LayerData() for name in LAYERS}
+        self._raw: dict[str, LayerData] = dict(self._layers)  # as set, before the aliases
+        self._aliases: dict[str, str] = {}
         self._listeners: list[Callable[[set[str]], None]] = []
 
     # -- reading ---------------------------------------------------------------------------
@@ -195,14 +252,15 @@ class Settings:
         d, pl, u, p = (self._layers[n] for n in LAYERS)
         if syntax is None:
             return [d.general, pl.general, u.general, p.general]
+        ids = REGISTRY.family(syntax)[::-1]  # the parent (if any) below the syntax itself
         return [
             d.general,
             pl.general,
             u.general,
-            d.syntax.get(syntax, {}),
-            u.syntax.get(syntax, {}),
+            *(d.syntax.get(s, {}) for s in ids),
+            *(u.syntax.get(s, {}) for s in ids),
             p.general,
-            p.syntax.get(syntax, {}),
+            *(p.syntax.get(s, {}) for s in ids),
         ]
 
     def get(self, key: str, default: Any = None, *, syntax: str | None = None) -> Any:
@@ -247,14 +305,44 @@ class Settings:
         return out
 
     def layer(self, name: str) -> LayerData:
+        """A layer as the settings read it (setting aliases applied)."""
         return self._layers[name]
+
+    @property
+    def aliases(self) -> dict[str, str]:
+        return dict(self._aliases)
 
     # -- writing ---------------------------------------------------------------------------
     def set_layer(self, name: str, data: LayerData) -> set[str]:
         if name not in self._layers:
             raise KeyError(name)
-        changed = _changed_keys(self._layers[name], data)
-        self._layers[name] = data
+        self._raw[name] = data
+        new = apply_aliases(data, self._aliases)
+        changed = _changed_keys(self._layers[name], new)
+        self._layers[name] = new
+        if changed:
+            self._notify(changed)
+        return changed
+
+    def set_aliases(
+        self, aliases: Mapping[str, str], *, layers: Mapping[str, LayerData] | None = None
+    ) -> set[str]:
+        """Setting aliases (old key → new key, a language pack's ``aliases``, API 1.8.0),
+        replacing the earlier ones, and ``layers`` replaced with them; every layer is read
+        again, listeners hear one notification. Returns the changed keys."""
+        aliases = dict(aliases)
+        for name in layers or {}:
+            if name not in self._layers:
+                raise KeyError(name)
+        if aliases == self._aliases and not layers:
+            return set()
+        self._aliases = aliases
+        self._raw.update(layers or {})
+        changed: set[str] = set()
+        for name, raw in self._raw.items():
+            new = apply_aliases(raw, aliases)
+            changed |= _changed_keys(self._layers[name], new)
+            self._layers[name] = new
         if changed:
             self._notify(changed)
         return changed

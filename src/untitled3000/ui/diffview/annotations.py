@@ -151,6 +151,7 @@ class AnnotationChannel:
             "others": loaded.others,
             "encoding": loaded.encoding,
             "checkpoint": getattr(src, "checkpoint_id", None),
+            "agent_range": getattr(src, "agent_range", None),
         }
 
         later = loaded.others_later

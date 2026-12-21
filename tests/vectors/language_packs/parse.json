@@ -1,0 +1,1335 @@
+{
+  "description": "The language-pack keys of a manifest's \"contributes\" (API 1.8.0, docs/dev/language-packs.md): languages, lexers, lsp_servers, debuggers, formatters. Each case's manifest is merged into {\"name\": \"p\", \"version\": \"1.0.0\", \"min_editor_version\": \"0.10.0\"} (no entry: a data-only plugin); the result is the parsed pack {languages, lexers, servers, debuggers, formatters, warnings} or {problems} — the messages are what a pack author reads.",
+  "cases": [
+    {
+      "id": "full",
+      "description": "every kind, every field",
+      "input": {
+        "manifest": {
+          "contributes": {
+            "languages": [
+              {
+                "id": "toy",
+                "name": "Toy",
+                "extensions": [
+                  "toy",
+                  "toy.txt"
+                ],
+                "filenames": [
+                  "Toyfile"
+                ],
+                "patterns": [
+                  "toyfile.*"
+                ],
+                "shebangs": [
+                  "toy"
+                ],
+                "first_line_prefixes": [
+                  "%toy"
+                ],
+                "line_comment": "#",
+                "block_comment": [
+                  "(*",
+                  "*)"
+                ],
+                "brackets": [
+                  [
+                    "(",
+                    ")"
+                  ],
+                  [
+                    "<",
+                    ">"
+                  ]
+                ],
+                "word_chars": "$-",
+                "extends": "shell",
+                "lsp_ids": {
+                  "toy.txt": "toytext"
+                }
+              }
+            ],
+            "lexers": [
+              {
+                "language": "toy",
+                "lexer": "STC_LEX_BASH",
+                "keywords": [
+                  "",
+                  "let fn"
+                ],
+                "styles": {
+                  "STC_SH_WORD": "keyword",
+                  "STC_SH_STRING": "string.heredoc"
+                },
+                "properties": {
+                  "fold": "1"
+                }
+              }
+            ],
+            "lsp_servers": [
+              {
+                "name": "toy-ls",
+                "command": {
+                  "windows": [
+                    "${node}",
+                    "${plugin_dir}/ls.js",
+                    "--stdio"
+                  ],
+                  "default": [
+                    "toy-ls",
+                    "--stdio"
+                  ],
+                  "project_dirs": [
+                    "node_modules/.bin"
+                  ]
+                },
+                "languages": [
+                  "toy"
+                ],
+                "settings": {
+                  "toy": {
+                    "strict": true
+                  }
+                },
+                "install_hint": "npm i -g toy-ls",
+                "replaces": [
+                  "typescript"
+                ]
+              }
+            ],
+            "debuggers": [
+              {
+                "type": "toy",
+                "label": "Toy",
+                "transport": "tcp",
+                "command": [
+                  "${python}",
+                  "${plugin_dir}/bridge.py",
+                  "--port",
+                  "${port}"
+                ],
+                "languages": [
+                  "toy"
+                ],
+                "launch_templates": [
+                  {
+                    "name": "Toy: Run",
+                    "program": "${file}"
+                  }
+                ],
+                "inputs": [
+                  {
+                    "id": "x",
+                    "description": "X"
+                  }
+                ],
+                "default_arguments": {
+                  "attach": {
+                    "pathMappings": {
+                      "/app": "${workspaceFolder}"
+                    }
+                  }
+                }
+              }
+            ],
+            "formatters": [
+              {
+                "name": "toyfmt",
+                "languages": [
+                  "toy"
+                ],
+                "mode": "temp_file",
+                "command": [
+                  "toyfmt",
+                  "--write",
+                  "${file}"
+                ],
+                "exit_codes": [
+                  0,
+                  1
+                ],
+                "on_save": true
+              }
+            ]
+          }
+        }
+      },
+      "expected": {
+        "languages": [
+          {
+            "id": "toy",
+            "name": "Toy",
+            "extensions": [
+              "toy",
+              "toy.txt"
+            ],
+            "filenames": [
+              "Toyfile"
+            ],
+            "patterns": [
+              "toyfile.*"
+            ],
+            "shebangs": [
+              "toy"
+            ],
+            "first_line_prefixes": [
+              "%toy"
+            ],
+            "line_comment": "#",
+            "block_comment": [
+              "(*",
+              "*)"
+            ],
+            "brackets": [
+              [
+                "(",
+                ")"
+              ],
+              [
+                "<",
+                ">"
+              ]
+            ],
+            "word_chars": "$-",
+            "extends": "shell",
+            "lsp_ids": {
+              "toy.txt": "toytext"
+            }
+          }
+        ],
+        "lexers": [
+          {
+            "language": "toy",
+            "lexer": "STC_LEX_BASH",
+            "keywords": [
+              "",
+              "let fn"
+            ],
+            "styles": {
+              "STC_SH_WORD": "keyword",
+              "STC_SH_STRING": "string.heredoc"
+            },
+            "properties": {
+              "fold": "1"
+            }
+          }
+        ],
+        "servers": [
+          {
+            "name": "toy-ls",
+            "command": {
+              "argv": {
+                "windows": [
+                  "${node}",
+                  "${plugin_dir}/ls.js",
+                  "--stdio"
+                ],
+                "default": [
+                  "toy-ls",
+                  "--stdio"
+                ]
+              },
+              "project_dirs": [
+                "node_modules/.bin"
+              ]
+            },
+            "languages": [
+              "toy"
+            ],
+            "settings": {
+              "toy": {
+                "strict": true
+              }
+            },
+            "initialization_options": null,
+            "env": {},
+            "disabled_features": [],
+            "enabled": true,
+            "install_hint": "npm i -g toy-ls",
+            "replaces": [
+              "typescript"
+            ],
+            "trusted_only": true
+          }
+        ],
+        "debuggers": [
+          {
+            "type": "toy",
+            "label": "Toy",
+            "command": {
+              "argv": {
+                "default": [
+                  "${python}",
+                  "${plugin_dir}/bridge.py",
+                  "--port",
+                  "${port}"
+                ]
+              },
+              "project_dirs": []
+            },
+            "transport": "tcp",
+            "languages": [
+              "toy"
+            ],
+            "adapter_id": "toy",
+            "launch_templates": [
+              {
+                "name": "Toy: Run",
+                "program": "${file}",
+                "type": "toy",
+                "request": "launch"
+              }
+            ],
+            "inputs": [
+              {
+                "id": "x",
+                "description": "X",
+                "default": ""
+              }
+            ],
+            "default_arguments": {
+              "attach": {
+                "pathMappings": {
+                  "/app": "${workspaceFolder}"
+                }
+              }
+            },
+            "install_hint": ""
+          }
+        ],
+        "formatters": [
+          {
+            "name": "toyfmt",
+            "title": "toyfmt",
+            "languages": [
+              "toy"
+            ],
+            "command": {
+              "argv": {
+                "default": [
+                  "toyfmt",
+                  "--write",
+                  "${file}"
+                ]
+              },
+              "project_dirs": []
+            },
+            "mode": "temp_file",
+            "exit_codes": [
+              0,
+              1
+            ],
+            "cwd": "project",
+            "env": {},
+            "on_save": true,
+            "order": 100,
+            "timeout_ms": null,
+            "enabled": true,
+            "install_hint": "",
+            "trusted_only": true
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "not_a_pack",
+      "description": "no language keys: an empty pack",
+      "input": {
+        "manifest": {
+          "entry": "m:f"
+        }
+      },
+      "expected": {
+        "languages": [],
+        "lexers": [],
+        "servers": [],
+        "debuggers": [],
+        "formatters": [],
+        "warnings": []
+      }
+    },
+    {
+      "id": "defaults",
+      "description": "the defaults of every optional field",
+      "input": {
+        "manifest": {
+          "contributes": {
+            "languages": [
+              {
+                "id": "toy",
+                "name": "Toy"
+              }
+            ],
+            "lexers": [
+              {
+                "language": "toy",
+                "lexer": "STC_LEX_NULL"
+              }
+            ],
+            "lsp_servers": [
+              {
+                "name": "toy_ls",
+                "command": [
+                  "toy-ls"
+                ],
+                "languages": [
+                  "toy"
+                ]
+              }
+            ],
+            "debuggers": [
+              {
+                "type": "toy",
+                "label": "Toy",
+                "command": [
+                  "toy-dap"
+                ]
+              }
+            ],
+            "formatters": [
+              {
+                "name": "toyfmt",
+                "languages": [
+                  "toy"
+                ],
+                "command": [
+                  "toyfmt"
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "expected": {
+        "languages": [
+          {
+            "id": "toy",
+            "name": "Toy",
+            "extensions": [],
+            "filenames": [],
+            "patterns": [],
+            "shebangs": [],
+            "first_line_prefixes": [],
+            "line_comment": null,
+            "block_comment": null,
+            "brackets": [
+              [
+                "(",
+                ")"
+              ],
+              [
+                "[",
+                "]"
+              ],
+              [
+                "{",
+                "}"
+              ]
+            ],
+            "word_chars": "",
+            "extends": null,
+            "lsp_ids": {}
+          }
+        ],
+        "lexers": [
+          {
+            "language": "toy",
+            "lexer": "STC_LEX_NULL",
+            "keywords": [],
+            "styles": {},
+            "properties": {}
+          }
+        ],
+        "servers": [
+          {
+            "name": "toy_ls",
+            "command": {
+              "argv": {
+                "default": [
+                  "toy-ls"
+                ]
+              },
+              "project_dirs": []
+            },
+            "languages": [
+              "toy"
+            ],
+            "settings": {},
+            "initialization_options": null,
+            "env": {},
+            "disabled_features": [],
+            "enabled": true,
+            "install_hint": "",
+            "replaces": [],
+            "trusted_only": true
+          }
+        ],
+        "debuggers": [
+          {
+            "type": "toy",
+            "label": "Toy",
+            "command": {
+              "argv": {
+                "default": [
+                  "toy-dap"
+                ]
+              },
+              "project_dirs": []
+            },
+            "transport": "stdio",
+            "languages": [],
+            "adapter_id": "toy",
+            "launch_templates": [],
+            "inputs": [],
+            "default_arguments": {},
+            "install_hint": ""
+          }
+        ],
+        "formatters": [
+          {
+            "name": "toyfmt",
+            "title": "toyfmt",
+            "languages": [
+              "toy"
+            ],
+            "command": {
+              "argv": {
+                "default": [
+                  "toyfmt"
+                ]
+              },
+              "project_dirs": []
+            },
+            "mode": "stdin",
+            "exit_codes": [
+              0
+            ],
+            "cwd": "project",
+            "env": {},
+            "on_save": false,
+            "order": 100,
+            "timeout_ms": null,
+            "enabled": true,
+            "install_hint": "",
+            "trusted_only": true
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "old_min_editor_version",
+      "description": "language keys need 0.10.0",
+      "input": {
+        "manifest": {
+          "min_editor_version": "0.9.1",
+          "contributes": {
+            "languages": [
+              {
+                "id": "toy",
+                "name": "Toy"
+              }
+            ]
+          }
+        }
+      },
+      "expected": {
+        "problems": [
+          "\"min_editor_version\": \"0.9.1\" — languages, lexers, language servers, debuggers and formatters need \"0.10.0\" or newer (older editors would load the plugin without them)"
+        ]
+      }
+    },
+    {
+      "id": "dev_build_version_counts",
+      "description": "0.10.0-rc.1 is older than 0.10.0",
+      "input": {
+        "manifest": {
+          "min_editor_version": "0.10.0-rc.1",
+          "contributes": {
+            "languages": [
+              {
+                "id": "toy",
+                "name": "Toy"
+              }
+            ]
+          }
+        }
+      },
+      "expected": {
+        "problems": [
+          "\"min_editor_version\": \"0.10.0-rc.1\" — languages, lexers, language servers, debuggers and formatters need \"0.10.0\" or newer (older editors would load the plugin without them)"
+        ]
+      }
+    },
+    {
+      "id": "data_only_with_code_keys",
+      "description": "commands / activation / backends need an entry",
+      "input": {
+        "manifest": {
+          "activation": [
+            "on_startup"
+          ],
+          "backends": {
+            "main": {
+              "module": "b"
+            }
+          },
+          "contributes": {
+            "commands": [
+              {
+                "id": "p.run",
+                "title": "Run"
+              }
+            ]
+          }
+        }
+      },
+      "expected": {
+        "problems": [
+          "\"contributes.commands\" needs an \"entry\" (\"module:function\"): without one the plugin has no code to run",
+          "\"activation\" needs an \"entry\" (\"module:function\"): without one the plugin has no code to run",
+          "\"backends\" needs an \"entry\" (\"module:function\"): without one the plugin has no code to run"
+        ]
+      }
+    },
+    {
+      "id": "plugin_python_with_env",
+      "description": "${plugin_python} with a private environment",
+      "input": {
+        "manifest": {
+          "requires": [
+            "toy-ls>=1"
+          ],
+          "contributes": {
+            "lsp_servers": [
+              {
+                "name": "toy_ls",
+                "command": [
+                  "${plugin_python}",
+                  "-m",
+                  "toy_ls"
+                ],
+                "languages": [
+                  "toy"
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "expected": {
+        "languages": [],
+        "lexers": [],
+        "servers": [
+          {
+            "name": "toy_ls",
+            "command": {
+              "argv": {
+                "default": [
+                  "${plugin_python}",
+                  "-m",
+                  "toy_ls"
+                ]
+              },
+              "project_dirs": []
+            },
+            "languages": [
+              "toy"
+            ],
+            "settings": {},
+            "initialization_options": null,
+            "env": {},
+            "disabled_features": [],
+            "enabled": true,
+            "install_hint": "",
+            "replaces": [],
+            "trusted_only": true
+          }
+        ],
+        "debuggers": [],
+        "formatters": [],
+        "warnings": []
+      }
+    },
+    {
+      "id": "reserved_ids",
+      "description": "plain and python are the editor's own",
+      "input": {
+        "manifest": {
+          "contributes": {
+            "languages": [
+              {
+                "id": "plain",
+                "name": "P"
+              },
+              {
+                "id": "python",
+                "name": "Py"
+              }
+            ],
+            "lexers": [
+              {
+                "language": "python",
+                "lexer": "STC_LEX_PYTHON"
+              }
+            ]
+          }
+        }
+      },
+      "expected": {
+        "problems": [
+          "languages[0]: \"id\": \"plain\" is the editor's own language (no pack replaces it)",
+          "languages[1]: \"id\": \"python\" is the editor's own language (no pack replaces it)",
+          "lexers[0]: \"language\": \"python\" is the editor's own language"
+        ]
+      }
+    },
+    {
+      "id": "python_protected",
+      "description": "Python's extensions, file names, servers and debugger",
+      "input": {
+        "manifest": {
+          "contributes": {
+            "languages": [
+              {
+                "id": "snake",
+                "name": "Snake",
+                "extensions": [
+                  "py",
+                  "pyi"
+                ],
+                "filenames": [
+                  "SConstruct"
+                ]
+              }
+            ],
+            "lsp_servers": [
+              {
+                "name": "ruff",
+                "command": [
+                  "ruff"
+                ],
+                "languages": [
+                  "python"
+                ]
+              },
+              {
+                "name": "other",
+                "command": [
+                  "x"
+                ],
+                "languages": [
+                  "python"
+                ],
+                "replaces": [
+                  "basedpyright"
+                ]
+              }
+            ],
+            "debuggers": [
+              {
+                "type": "python",
+                "label": "Py",
+                "command": [
+                  "x"
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "expected": {
+        "problems": [
+          "languages[0]: \"extensions\": \"py\" is a Python extension: Python is the editor's own",
+          "languages[0]: \"extensions\": \"pyi\" is a Python extension: Python is the editor's own",
+          "languages[0]: \"filenames\": \"SConstruct\" is a Python file name: Python is the editor's own",
+          "lsp_servers[0]: \"name\": \"ruff\" is one of the editor's Python servers (Python is the editor's own)",
+          "lsp_servers[1]: \"replaces\": \"basedpyright\" is one of the editor's Python servers (Python is the editor's own)",
+          "debuggers[0]: \"type\": \"python\" is the editor's own Python debugger"
+        ]
+      }
+    },
+    {
+      "id": "bad_language_fields",
+      "input": {
+        "manifest": {
+          "contributes": {
+            "languages": [
+              {
+                "id": "Toy",
+                "name": "",
+                "extensions": [
+                  ".toy",
+                  "TOY",
+                  "a b",
+                  "toy",
+                  "toy"
+                ],
+                "filenames": [
+                  "a/b"
+                ],
+                "patterns": [
+                  "*.TOY"
+                ],
+                "shebangs": [
+                  "/usr/bin/toy"
+                ],
+                "first_line_prefixes": [
+                  "",
+                  "a\nb"
+                ],
+                "line_comment": "",
+                "block_comment": [
+                  "/*"
+                ],
+                "brackets": [
+                  [
+                    "(",
+                    "]"
+                  ]
+                ],
+                "word_chars": "a",
+                "extends": "plain",
+                "lsp_ids": {
+                  ".x": "y"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "expected": {
+        "problems": [
+          "languages[0]: \"id\": \"Toy\" must be lower case letters, digits, _ and - (starting with a letter, at most 64)",
+          "languages[0]: \"name\" must be a non-empty string, not \"\"",
+          "languages[0]: \"extensions\": \".toy\" — write extensions without the dot",
+          "languages[0]: \"extensions\": \"TOY\" must be a lower-case file extension (e.g. \"php\" or \"blade.php\")",
+          "languages[0]: \"extensions\": \"a b\" must be a lower-case file extension (e.g. \"php\" or \"blade.php\")",
+          "languages[0]: \"extensions\": \"toy\" is listed twice",
+          "languages[0]: \"filenames\": \"a/b\" must be a file name (no folders)",
+          "languages[0]: \"patterns\": \"*.TOY\" must be a lower-case file name glob of at most 128 characters",
+          "languages[0]: \"shebangs\": \"/usr/bin/toy\" must be a program name (e.g. \"php\")",
+          "languages[0]: \"first_line_prefixes\": \"\" must be a non-empty text of at most 128 characters on one line",
+          "languages[0]: \"first_line_prefixes\": \"a\\nb\" must be a non-empty text of at most 128 characters on one line",
+          "languages[0]: \"line_comment\" must be a non-empty string, not \"\"",
+          "languages[0]: \"block_comment\" must be two non-empty strings ([\"/*\", \"*/\"]), not [\"/*\"]",
+          "languages[0]: \"brackets\" must be a list of pairs from [[\"(\", \")\"], [\"[\", \"]\"], [\"{\", \"}\"], [\"<\", \">\"]], not [[\"(\", \"]\"]]",
+          "languages[0]: \"word_chars\" must be printable ASCII characters other than letters and digits, not \"a\"",
+          "languages[0]: \"extends\": \"plain\" cannot be a parent language",
+          "languages[0]: \"lsp_ids\" must map file extensions (no dot) to language ids ({\"tsx\": \"typescriptreact\"}), not {\".x\": \"y\"}"
+        ]
+      }
+    },
+    {
+      "id": "bad_lexer_fields",
+      "input": {
+        "manifest": {
+          "contributes": {
+            "lexers": [
+              {
+                "language": "toy",
+                "lexer": "SCLEX_CPP",
+                "keywords": [
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a"
+                ],
+                "styles": {
+                  "STC_C_WORD": "Keyword",
+                  "wordstyle": "keyword"
+                },
+                "properties": {
+                  "fold": 1
+                }
+              }
+            ]
+          }
+        }
+      },
+      "expected": {
+        "problems": [
+          "lexers[0]: \"lexer\": \"SCLEX_CPP\" must be a Scintilla lexer name like \"STC_LEX_CPP\"",
+          "lexers[0]: \"keywords\" must be a list of at most 9 strings (one per keyword set, \"\" for an empty one), not [\"a\", \"a\", \"a\", \"a\", \"a\", \"a\", \"a\", \"a\", \"a\", \"a\"]",
+          "lexers[0]: \"styles\"[\"STC_C_WORD\"]: \"Keyword\" must be a theme scope like \"keyword\" or \"string.heredoc\"",
+          "lexers[0]: \"styles\": \"wordstyle\" must be a Scintilla style name like \"STC_C_WORD\"",
+          "lexers[0]: \"properties\" must be an object of strings ({\"fold\": \"1\"}), not {\"fold\": 1}"
+        ]
+      }
+    },
+    {
+      "id": "bad_tool_commands",
+      "input": {
+        "manifest": {
+          "contributes": {
+            "lsp_servers": [
+              {
+                "name": "a",
+                "command": [
+                  "bin/toy-ls"
+                ],
+                "languages": [
+                  "toy"
+                ]
+              },
+              {
+                "name": "b",
+                "command": [
+                  "toy-ls",
+                  "${home}",
+                  "${plugin_bin}/x",
+                  "${oops"
+                ],
+                "languages": [
+                  "toy"
+                ]
+              },
+              {
+                "name": "c",
+                "command": {
+                  "windows": [],
+                  "project_dirs": [
+                    "../x",
+                    "/abs",
+                    "ok/dir"
+                  ]
+                },
+                "languages": [
+                  "toy"
+                ]
+              },
+              {
+                "name": "d",
+                "command": {
+                  "project_dirs": []
+                },
+                "languages": [
+                  "toy"
+                ]
+              },
+              {
+                "name": "e",
+                "command": "toy-ls --stdio",
+                "languages": []
+              }
+            ]
+          }
+        }
+      },
+      "expected": {
+        "problems": [
+          "lsp_servers[0]: \"command\": \"bin/toy-ls\": a relative path — write ${plugin_dir}/… for a file of the pack, or a program name with \"project_dirs\" for a program of the project",
+          "lsp_servers[1]: \"command\": \"${home}\": unknown placeholder \"${home}\" (allowed: ${node}, ${plugin_bin}, ${plugin_dir}, ${plugin_python}, ${python})",
+          "lsp_servers[1]: \"command\": \"${plugin_bin}/x\": ${plugin_bin} needs a private environment (\"requires\" and \"env\": \"plugin\")",
+          "lsp_servers[1]: \"command\": \"${oops\": an unfinished placeholder",
+          "lsp_servers[2]: \"command\": \"windows\" must be a non-empty list of strings, not []",
+          "lsp_servers[2]: \"command\": \"project_dirs\": \"../x\" must be a folder relative to the project, without ..",
+          "lsp_servers[2]: \"command\": \"project_dirs\": \"/abs\" must be a folder relative to the project, without ..",
+          "lsp_servers[3]: \"command\": needs an argv for \"windows\", \"macos\", \"linux\" or \"default\"",
+          "lsp_servers[4]: \"command\": must be a list of strings or an object with argv per OS, not \"toy-ls --stdio\"",
+          "lsp_servers[4]: \"languages\" must be a non-empty list of language ids"
+        ]
+      }
+    },
+    {
+      "id": "bad_servers",
+      "input": {
+        "manifest": {
+          "contributes": {
+            "lsp_servers": [
+              {
+                "name": "toy",
+                "command": [
+                  "t"
+                ],
+                "languages": [
+                  "Toy"
+                ],
+                "settings": [],
+                "env": {
+                  "1X": "a"
+                },
+                "enabled": "yes",
+                "replaces": [
+                  "toy"
+                ],
+                "trusted_only": 1,
+                "install_hint": 3
+              }
+            ]
+          }
+        }
+      },
+      "expected": {
+        "problems": [
+          "lsp_servers[0]: \"languages\": \"Toy\" is not a language id (lower case letters, digits, _ and -)",
+          "lsp_servers[0]: \"settings\" must be an object, not []",
+          "lsp_servers[0]: \"env\" must be an object of variable names to strings, not {\"1X\": \"a\"}",
+          "lsp_servers[0]: \"enabled\" must be true or false, not \"yes\"",
+          "lsp_servers[0]: \"install_hint\" must be a non-empty string, not 3",
+          "lsp_servers[0]: \"replaces\": \"toy\" is this server itself",
+          "lsp_servers[0]: \"trusted_only\" must be true or false, not 1"
+        ]
+      }
+    },
+    {
+      "id": "bad_debuggers",
+      "input": {
+        "manifest": {
+          "contributes": {
+            "debuggers": [
+              {
+                "type": "toy",
+                "label": "Toy",
+                "transport": "tcp",
+                "command": {
+                  "windows": [
+                    "x",
+                    "${port}"
+                  ],
+                  "default": [
+                    "x"
+                  ]
+                }
+              },
+              {
+                "type": "toy2",
+                "label": "",
+                "transport": "pipe",
+                "command": [
+                  "x",
+                  "${port}"
+                ],
+                "launch_templates": [
+                  {
+                    "name": "a",
+                    "type": "other",
+                    "request": "run"
+                  },
+                  {
+                    "name": "a"
+                  },
+                  {
+                    "program": "x"
+                  },
+                  3
+                ],
+                "inputs": [
+                  {
+                    "id": ""
+                  }
+                ],
+                "default_arguments": {
+                  "run": {}
+                }
+              }
+            ]
+          }
+        }
+      },
+      "expected": {
+        "problems": [
+          "debuggers[0]: \"command\": \"default\": a \"tcp\" adapter needs ${port} in its command",
+          "debuggers[1]: \"label\" must be a non-empty string, not \"\"",
+          "debuggers[1]: \"transport\": \"pipe\" must be \"stdio\" or \"tcp\"",
+          "debuggers[1]: \"command\": \"${port}\": unknown placeholder \"${port}\" (allowed: ${node}, ${plugin_bin}, ${plugin_dir}, ${plugin_python}, ${python})",
+          "debuggers[1]: launch_templates[0]: \"type\": \"other\" must be the debugger's own \"toy2\" (or left out)",
+          "debuggers[1]: launch_templates[0]: \"request\": \"run\" must be \"launch\" or \"attach\"",
+          "debuggers[1]: launch_templates[1]: \"a\" is named twice",
+          "debuggers[1]: launch_templates[2]: \"name\" must be a non-empty string, not null",
+          "debuggers[1]: launch_templates[3]: must be an object (a launch.json configuration)",
+          "debuggers[1]: inputs[0]: must be {\"id\", \"description\", \"default\"} (strings)",
+          "debuggers[1]: \"default_arguments\" must be {\"launch\": {…}, \"attach\": {…}}, not {\"run\": {}}"
+        ]
+      }
+    },
+    {
+      "id": "bad_formatters",
+      "input": {
+        "manifest": {
+          "contributes": {
+            "formatters": [
+              {
+                "name": "f",
+                "languages": [
+                  "toy"
+                ],
+                "command": [
+                  "fmt"
+                ],
+                "mode": "temp_file",
+                "exit_codes": [],
+                "cwd": "home",
+                "on_save": "no",
+                "order": 1.5,
+                "timeout_ms": 0
+              },
+              {
+                "name": "g",
+                "languages": [
+                  "toy"
+                ],
+                "command": [
+                  "fmt",
+                  "${port}"
+                ],
+                "mode": "pipe"
+              }
+            ]
+          }
+        }
+      },
+      "expected": {
+        "problems": [
+          "formatters[0]: \"command\": a \"temp_file\" formatter must pass ${file} (the copy it formats)",
+          "formatters[0]: \"exit_codes\" must be a non-empty list of exit codes (0 to 255), not []",
+          "formatters[0]: \"cwd\": \"home\" must be \"project\" or \"file\"",
+          "formatters[0]: \"on_save\" must be true or false, not \"no\"",
+          "formatters[0]: \"order\" must be a whole number, not 1.5",
+          "formatters[0]: \"timeout_ms\" must be a positive whole number, not 0",
+          "formatters[1]: \"command\": \"${port}\": unknown placeholder \"${port}\" (allowed: ${file}, ${fileBasename}, ${fileDirname}, ${node}, ${plugin_bin}, ${plugin_dir}, ${plugin_python}, ${python}, ${workspaceFolder})",
+          "formatters[1]: \"mode\": \"pipe\" must be \"stdin\" or \"temp_file\""
+        ]
+      }
+    },
+    {
+      "id": "duplicates_in_one_pack",
+      "input": {
+        "manifest": {
+          "contributes": {
+            "languages": [
+              {
+                "id": "toy",
+                "name": "A",
+                "extensions": [
+                  "t"
+                ],
+                "filenames": [
+                  "T"
+                ]
+              },
+              {
+                "id": "toy",
+                "name": "B",
+                "extensions": [
+                  "t"
+                ],
+                "filenames": [
+                  "T"
+                ]
+              }
+            ],
+            "lexers": [
+              {
+                "language": "toy",
+                "lexer": "STC_LEX_CPP"
+              },
+              {
+                "language": "toy",
+                "lexer": "STC_LEX_CPP"
+              }
+            ],
+            "lsp_servers": [
+              {
+                "name": "s",
+                "command": [
+                  "s"
+                ],
+                "languages": [
+                  "toy"
+                ]
+              },
+              {
+                "name": "s",
+                "command": [
+                  "s"
+                ],
+                "languages": [
+                  "toy"
+                ]
+              }
+            ],
+            "debuggers": [
+              {
+                "type": "d",
+                "label": "D",
+                "command": [
+                  "d"
+                ]
+              },
+              {
+                "type": "d",
+                "label": "D",
+                "command": [
+                  "d"
+                ]
+              }
+            ],
+            "formatters": [
+              {
+                "name": "f",
+                "languages": [
+                  "toy"
+                ],
+                "command": [
+                  "f"
+                ]
+              },
+              {
+                "name": "f",
+                "languages": [
+                  "toy"
+                ],
+                "command": [
+                  "f"
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "expected": {
+        "problems": [
+          "languages: the language id \"toy\" is defined twice",
+          "lexers: the lexer for the language \"toy\" is defined twice",
+          "lsp_servers: the server name \"s\" is defined twice",
+          "debuggers: the debugger type \"d\" is defined twice",
+          "formatters: the formatter name \"f\" is defined twice",
+          "languages: the extension \"t\" is defined twice",
+          "languages: the file name \"T\" is defined twice"
+        ]
+      }
+    },
+    {
+      "id": "unknown_keys_are_warnings",
+      "input": {
+        "manifest": {
+          "contributes": {
+            "languages": [
+              {
+                "id": "toy",
+                "name": "Toy",
+                "indentation": {}
+              }
+            ],
+            "lsp_servers": [
+              {
+                "name": "s",
+                "command": {
+                  "default": [
+                    "s"
+                  ],
+                  "freebsd": [
+                    "s"
+                  ]
+                },
+                "languages": [
+                  "toy"
+                ],
+                "trace": {}
+              }
+            ],
+            "snippets": []
+          }
+        }
+      },
+      "expected": {
+        "languages": [
+          {
+            "id": "toy",
+            "name": "Toy",
+            "extensions": [],
+            "filenames": [],
+            "patterns": [],
+            "shebangs": [],
+            "first_line_prefixes": [],
+            "line_comment": null,
+            "block_comment": null,
+            "brackets": [
+              [
+                "(",
+                ")"
+              ],
+              [
+                "[",
+                "]"
+              ],
+              [
+                "{",
+                "}"
+              ]
+            ],
+            "word_chars": "",
+            "extends": null,
+            "lsp_ids": {}
+          }
+        ],
+        "lexers": [],
+        "servers": [
+          {
+            "name": "s",
+            "command": {
+              "argv": {
+                "default": [
+                  "s"
+                ]
+              },
+              "project_dirs": []
+            },
+            "languages": [
+              "toy"
+            ],
+            "settings": {},
+            "initialization_options": null,
+            "env": {},
+            "disabled_features": [],
+            "enabled": true,
+            "install_hint": "",
+            "replaces": [],
+            "trusted_only": true
+          }
+        ],
+        "debuggers": [],
+        "formatters": [],
+        "warnings": [
+          "unknown contribution \"snippets\" ignored",
+          "languages[0]: unknown key \"indentation\" ignored",
+          "lsp_servers[0]: unknown key \"trace\" ignored",
+          "lsp_servers[0]: \"command\": unknown key \"freebsd\" ignored"
+        ]
+      }
+    },
+    {
+      "id": "not_lists",
+      "input": {
+        "manifest": {
+          "contributes": {
+            "languages": {},
+            "lexers": "x",
+            "lsp_servers": [
+              1
+            ],
+            "debuggers": null,
+            "formatters": 3
+          }
+        }
+      },
+      "expected": {
+        "problems": [
+          "\"contributes.languages\" must be a list, not {}",
+          "\"contributes.lexers\" must be a list, not \"x\"",
+          "lsp_servers[0]: must be an object",
+          "\"contributes.debuggers\" must be a list, not null",
+          "\"contributes.formatters\" must be a list, not 3"
+        ]
+      }
+    }
+  ]
+}

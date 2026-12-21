@@ -16,9 +16,10 @@ with ``connect`` talks TCP to the adapter that ``python -m debugpy --listen …`
 ``debugpy.listen()``) started next to the debuggee (:class:`AdapterSocket`); debugpy's stdio
 adapter cannot connect out to it.
 
-C/C++: ``lldb-dap`` and ``gdb`` (:mod:`~untitled3000.services.dap.native`, added on first
-use). More adapters: implement the protocol (``adapter_id``, ``prepare``) and
-:func:`register_adapter` it; nothing else in the service is language-specific.
+Other languages come from language packs (``contributes.debuggers``, API 1.8.0; C / C++ is
+the ``cpp`` pack). More adapters in the editor: implement the protocol (``adapter_id``,
+``prepare``) and :func:`register_adapter` it; nothing else in the service is
+language-specific.
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from untitled3000.core.launch import LaunchConfig, LaunchError
+from untitled3000.core.pack_tools import PACK_DEBUGGERS
 from untitled3000.services.dap.config import DebugSettings
 from untitled3000.services.dap.python import Interpreter, debuggee_env, resolve_interpreter
 
@@ -55,10 +57,24 @@ class AdapterSocket:
 
 
 @dataclass(frozen=True, slots=True)
+class AdapterServer:
+    """Start the adapter as a process that listens on ``host:port`` (a language pack's
+    ``"transport": "tcp"``) and connect to it, retrying only while that process is alive;
+    the process belongs to the session like a stdio adapter."""
+
+    argv: tuple[str, ...]
+    port: int
+    host: str = "127.0.0.1"
+    cwd: str | None = None
+    env: Mapping[str, str] | None = None
+    connect_timeout: float = 10.0
+
+
+@dataclass(frozen=True, slots=True)
 class PreparedLaunch:
     """Everything a :class:`~untitled3000.services.dap.session.DebugSession` needs."""
 
-    command: AdapterCommand | AdapterSocket
+    command: AdapterCommand | AdapterSocket | AdapterServer
     request: str  # "launch" | "attach"
     arguments: dict[str, Any]
     interpreter: Interpreter | None = None
@@ -70,6 +86,8 @@ class ProjectContext:
     root: Path | None = None
     project_python: Any = None  # project.json "python"
     search_path: str | None = None  # PATH override (tests)
+    trusted: bool = False  # the folder is trusted: a pack's project_dirs are searched
+    file: str | None = None  # the active tab's file as the session starts (pack hooks)
 
 
 class DebugAdapter(Protocol):
@@ -202,32 +220,23 @@ class PythonAdapter:
 
 
 _ADAPTERS: dict[str, DebugAdapter] = {"python": PythonAdapter()}
-_native_loaded = False
-
-
-def _load_native() -> None:
-    """Add the C/C++ adapters (``lldb-dap``, ``gdb``: ``native.py``) on first use."""
-    global _native_loaded
-    if _native_loaded:
-        return
-    _native_loaded = True
-    from untitled3000.services.dap.native import NATIVE_ADAPTERS
-
-    for adapter in NATIVE_ADAPTERS:
-        _ADAPTERS.setdefault(adapter.type, adapter)
 
 
 def register_adapter(adapter: DebugAdapter) -> None:
     """Add (or replace) the adapter for ``adapter.type``."""
-    _load_native()
     _ADAPTERS[adapter.type] = adapter
 
 
 def get_adapter(type_: str) -> DebugAdapter | None:
-    _load_native()
+    """The adapter of a configuration ``type``: a language pack's first (API 1.8.0; it
+    replaces the editor's own of that type while the pack is enabled)."""
+    pack = PACK_DEBUGGERS.get(type_)
+    if pack is not None:
+        from untitled3000.services.dap.packs import PackAdapter
+
+        return PackAdapter(pack)
     return _ADAPTERS.get(type_)
 
 
 def known_types() -> tuple[str, ...]:
-    _load_native()
-    return tuple(_ADAPTERS)
+    return (*_ADAPTERS, *(t for t in PACK_DEBUGGERS.snapshot() if t not in _ADAPTERS))

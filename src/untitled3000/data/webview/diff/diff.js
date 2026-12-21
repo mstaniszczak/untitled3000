@@ -165,6 +165,9 @@
       case "find":
         onFind(msg.action);
         break;
+      case "minimap":
+        MM.enable(msg.value !== false);
+        break;
       case "openFolds":
         openAllFolds();
         break;
@@ -303,6 +306,8 @@
     update();
     decorate();
     syncHbars();
+    MM.enable(msg.minimap !== false);
+    MM.dirty();
     if (discarded) toast(discarded === 1 ? "An unsent comment was discarded." : "Unsent comments were discarded.");
     S.stats.initMs = performance.now() - t0;
     var inits = S.stats.inits;
@@ -426,6 +431,7 @@
    *  (hunk bar, notes) re-rendered. The marks on its lines are no block: see marksIn. */
   function setAnnotations(list) {
     S.ann = R.normalize(list, S.hunks.length);
+    mmRows = null;
     S.marked = false;
     var json = {};
     Object.keys(S.ann).forEach(function (i) {
@@ -455,6 +461,7 @@
         marksIn(S.rendered[k]);
       });
     }
+    MM.dirty();
     openFoldsAtCaret();
   }
 
@@ -719,6 +726,7 @@
     S.nav = null;
     vbox.style.height = S.heights.total() + "px";
     vbox.setAttribute("data-mode", S.L.mode);
+    MM.dirty();
   }
 
   /** Blocks changed (threads, composers, review state): re-render what changed, keep the view. */
@@ -781,6 +789,7 @@
     applyPositions();
     keepAnchor(anchor);
     update();
+    MM.dirty();
   }
 
   function update() {
@@ -1756,7 +1765,9 @@
       if (bar.scrollLeft !== S.sx[i]) bar.scrollLeft = S.sx[i];
       any = true;
     }
+    var was = hbarBox.classList.contains("on");
     hbarBox.classList.toggle("on", any);
+    if (was !== any && MM) MM.dirty(); // the scroll area got taller / shorter
   }
 
   function setSx(i, x) {
@@ -3012,6 +3023,7 @@
     resizeTimer = setTimeout(function () {
       update();
       syncHbars();
+      MM.dirty();
     }, 50);
   });
 
@@ -3025,7 +3037,105 @@
     if (anchor.line >= 0) scrollToLine(anchor.line, "top", anchor.off);
     decorate();
     syncHbars();
+    MM.dirty();
   }
+
+  // -- minimap (minimap.js) ------------------------------------------------------------------------
+  // the strip at the right edge: the whole diff scaled to the page, the line marks on top; the
+  // page's logic is in minimap.js, this only tells it about the shown lines
+  var mmRows = null; // row -> {bar, sign} of the strip's marks; null: made at the next draw
+
+  function mmKind(l) {
+    var p = S.L.pair(l);
+    var k = 0;
+    if (p[0] >= 0 && S.rows[p[0]][K] === "-") k |= MMAP.REMOVED;
+    if (p[1] >= 0 && S.rows[p[1]][K] === "+") k |= MMAP.ADDED;
+    return k;
+  }
+
+  /** The marks per row, once per set of annotations (they are the same in both layouts). */
+  function mmPrepare() {
+    if (mmRows) return;
+    mmRows = S.marked ? MMAP.rowMarks({ rows: S.rows, hunks: S.hunks, ann: S.ann, old: OLD, new: NEW, info: R.MARKS }) : {};
+  }
+
+  function mmMark(l) {
+    var p = S.L.pair(l);
+    var m = MMAP.mergeMark(R.MARKS, p[0] >= 0 ? mmRows[p[0]] : null, p[1] >= 0 && p[1] !== p[0] ? mmRows[p[1]] : null);
+    return m || null;
+  }
+
+  /** A computed custom property the canvas accepts (`color-mix()` on an engine without it
+   *  would be silently ignored by `fillStyle`): else the literal fallback. */
+  function mmColors() {
+    var cs = getComputedStyle(root);
+    var ctx = $("mm-cv").getContext("2d");
+    function v(name, fb) {
+      var val = cs.getPropertyValue(name).trim();
+      if (!val) return fb;
+      ctx.fillStyle = "#010203";
+      ctx.fillStyle = val;
+      var a = ctx.fillStyle;
+      ctx.fillStyle = "#040506";
+      ctx.fillStyle = val;
+      return a === "#010203" && ctx.fillStyle === "#040506" ? fb : val; // refused both times
+    }
+    var sign = { error: v("--dv-error", "#f14c4c"), warning: v("--dv-warning", "#cca700"), info: v("--dv-accent", "#4fa6ff") };
+    return {
+      added: v("--dv-added-word", "rgba(46, 160, 67, 0.4)"),
+      removed: v("--dv-removed-word", "rgba(248, 81, 73, 0.4)"),
+      "diag-error": sign.error,
+      "diag-warning": sign.warning,
+      "diag-info": sign.info,
+      uncovered: sign.warning,
+      "uncovered-stale": v("--dv-muted", "#8b8f97"),
+      info: sign.info,
+    };
+  }
+
+  var MMAP = window.DiffMinimap;
+  var MM = MMAP.create({
+    scroller: scroller,
+    strip: $("mm"),
+    canvas: $("mm-cv"),
+    box: $("mm-box"),
+    chunk: CHUNK,
+    n: function () {
+      return S.L ? S.L.n : 0;
+    },
+    count: function () {
+      return S.L ? S.chunks.length : 0;
+    },
+    top: function (ci) {
+      return S.heights.top(ci);
+    },
+    size: function (ci) {
+      return S.heights.h[ci];
+    },
+    offset: function () {
+      return vbox.offsetTop;
+    },
+    kind: mmKind,
+    hidden: function (l) {
+      return S.hidden[l] !== undefined;
+    },
+    mark: mmMark,
+    split: function () {
+      return !!S.L && S.L.mode === "split";
+    },
+    prepare: mmPrepare,
+    colors: mmColors,
+    focus: function () {
+      focusQuietly(scroller);
+    },
+    onShown: function (shown) {
+      root.classList.toggle("mm-on", shown);
+      if (S.loaded) {
+        update(); // the page got narrower / wider
+        syncHbars();
+      }
+    },
+  });
 
   // -- tests / debugging ----------------------------------------------------------------------------
   window.diffview = {
@@ -3052,6 +3162,7 @@
         initMs: S.stats.initMs,
         paintMs: S.stats.paintMs,
         inits: S.stats.inits,
+        minimap: MM.state(),
         find: { open: S.find.open, matches: S.find.list.length, cur: S.find.cur, marks: vbox.querySelectorAll("mark.fm").length },
       };
     },

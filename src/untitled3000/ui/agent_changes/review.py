@@ -72,11 +72,17 @@ class AgentReview:
         #: terminal ids whose console wants the user while their tab shows the list
         self._marks: set[str] = set()
         self._tab_files = 0  # the number in the tab's label
+        self._threads_off: Callable[[], None] | None = None
+        self._closed = False
+        self._threads_loading = ""
         #: the last listing was for the label only: list again when the list is shown
         self._unscanned = False
         self._retiring = False  # hiding the pane of its own is on its way
         self.changeset: ChangeSet | None = None
         self.by_key: dict[str, Change] = {}
+        #: path_key -> the text a revert put into that open tab (or found there): the row is
+        #: "in the tab" while the tab is open, unsaved and still has exactly this text
+        self._in_tab: dict[str, str] = {}
         self._timer: Any = None
         #: the one listing job (``flight.py``): scan, rows at once, then the counts in batches
         self._listing = SingleFlight()
@@ -282,6 +288,43 @@ class AgentReview:
         if self.frame and path_key(ev.path) in self.by_key:
             self.request_refresh()
 
+    def tabs_changed(self) -> None:
+        """A tab was closed / saved / its dirty state or the active tab changed: a row that is
+        "reverted in the open tab" may not be any more (typing is seen at the next event or
+        listing; a revert checks the tab's text again)."""
+        if self.frame and self._in_tab and self._in_tab_keys() != self.model.in_tab:
+            self.push()
+
+    def _in_tab_keys(self) -> set[str]:
+        """The listed rows whose open tab has the text a revert gave it, not saved."""
+        if not self._in_tab:
+            return set()
+        from untitled3000.ui.history.actions import find_open_view
+
+        listed = {path_key(r.path): r.path for r in self.model.rows}
+        keys: set[str] = set()
+        for key, text in list(self._in_tab.items()):
+            path = listed.get(key)
+            view = find_open_view(self.frame, Path(path)) if path else None
+            if view is not None and view.dirty and view.get_text() == text:
+                keys.add(key)
+            elif path is None or view is None or not view.dirty:
+                del self._in_tab[key]  # closed / saved (or not listed any more): over for good
+        return keys
+
+    def save_reverted(self, path: str) -> None:
+        """A row's Save button: save the open tab a revert gave the checkpoint's text (a
+        revert of that file, which saves such a tab). The page may be behind the tab — typing
+        is seen only at the next event — so a tab that does not have that text any more is
+        not touched: the row is shown again as it is now."""
+        if path_key(path) in self._in_tab_keys():
+            self.run_action("revert_file", path)
+            return
+        self.frame.set_status_message(
+            f"Agent changes: {Path(path).name} changed in its tab since the revert: not saved", 8
+        )
+        self.push()
+
     def _retire_pane(self) -> None:
         """Hide the pane of its own while the Terminal pane shows a Claude Code terminal
         (the list is in its tab)."""
@@ -304,6 +347,13 @@ class AgentReview:
         if self.is_shown() or self.label_shown():
             self.push()
             self.request_refresh(0)
+
+    def close(self) -> None:
+        """The window closes: let go of the app-wide thread store (it would keep this object)."""
+        self._closed = True
+        off, self._threads_off = self._threads_off, None
+        if off is not None:
+            off()
 
     def refresh_now(self) -> None:
         """List again. One listing runs at a time (``flight.py``): a refresh asked while it
@@ -480,6 +530,16 @@ class AgentReview:
             self._tour_guide, self.tour_index = src.id, None
         self.model.tour = tour_wire(src.guide, self.tour_index) if src is not None else None
         self.model.warn_lines, self.model.warn_files = self.turn_limits()
+        root = self.frame.project_root
+        store = getattr(self.app, "_review_threads", None)  # none before the first thread
+        if root is not None and self._threads_loading != str(root):
+            self._threads_loading = str(root)  # the first counts: read the files, then push again
+            self.app.load_review_threads(root, self.push)
+            store = getattr(self.app, "_review_threads", None)
+        self.model.threads = store.open_counts(root) if store is not None and root else {}
+        if store is not None and self._threads_off is None and not self._closed:
+            self._threads_off = store.subscribe(self.push)
+        self.model.in_tab = self._in_tab_keys()
         state = self.model.wire()
         self.risk.decorate(state)
         for view in self.views():
@@ -552,6 +612,8 @@ class AgentReview:
             self.refresh_now()
         elif cmd.type == "action" and cmd.value:
             self.run_action(cmd.value, cmd.path)
+        elif cmd.type == "save" and cmd.path:
+            self.save_reverted(cmd.path)
         elif cmd.type == "menu":
             if cmd.path:
                 self.model.selected = path_key(cmd.path)
@@ -846,10 +908,22 @@ class AgentReview:
         failures: dict[str, str] = {}
         written = 0
         in_tabs = 0
+        saved = 0
         on_disk: list[work.Planned] = []
         for p in planned:
             path = p.target.change.path
-            if p.plan.action == "none":
+            if p.plan.action == "none" and p.plan.reason == ar.TAB_AT_CHECKPOINT:
+                # the tab already has the checkpoint's text: only saving it is missing
+                try:
+                    why = self._save_tab(p)
+                except Exception as e:
+                    log.exception("agent changes: saving the tab of %s failed", path)
+                    why = str(e) or type(e).__name__
+                if why:
+                    failures[path] = why
+                else:
+                    saved += 1
+            elif p.plan.action == "none":
                 failures[path] = ar.none_reason(p.plan.reason, dirty_tab=self._dirty_tab(path))
             elif p.plan.action == "write" and p.target.buffer is not None:
                 try:
@@ -892,7 +966,7 @@ class AgentReview:
                     run(no_backup, True)
                     return
                 skipped += len(no_backup)
-            self._reverted(written, deleted, skipped, failures, in_tabs)
+            self._reverted(written, deleted, skipped, failures, in_tabs, saved)
 
         def run(todo: list[work.Planned], without_backup: bool) -> None:
             run_async(
@@ -923,6 +997,27 @@ class AgentReview:
         view.replace_all_text(new)
         if view.get_text() != new:
             return "the tab did not take the text (is it read-only?)"
+        key = path_key(p.target.change.path)
+        self._in_tab[key] = new
+        self.model.failures.pop(key, None)
+        return None
+
+    def _save_tab(self, p: work.Planned) -> str | None:
+        """Save the open tab of ``p`` (it has the checkpoint's text): the normal save, so the
+        plugins' save participants run. The write is asynchronous: its end is the
+        ``BufferSaved`` event, which lists again (a write that fails is told by the save
+        itself). Returns why it was not started (None: started)."""
+        from untitled3000.ui.history.actions import find_open_view
+
+        assert p.target.buffer is not None
+        view = find_open_view(self.frame, Path(p.target.change.path))
+        if view is None or view.get_text() != p.target.buffer[0]:
+            return ar.CHANGED_WHILE_PLANNED
+        if view.GetReadOnly():
+            return "its open tab is read-only: cannot save it"
+        if not self.frame.save_view(view):
+            return "the tab was not saved"
+        self.model.failures.pop(path_key(p.target.change.path), None)
         return None
 
     def _dirty_tab(self, path: str) -> bool:
@@ -938,6 +1033,7 @@ class AgentReview:
         skipped: int,
         failures: dict[str, str],
         in_tabs: int = 0,
+        saved: int = 0,
     ) -> None:
         self.model.busy = ""
         if not self.frame:
@@ -946,17 +1042,18 @@ class AgentReview:
         for path, why in failures.items():
             self.model.failures[path_key(path)] = why
         log.info(
-            "agent changes: revert: %d reverted (%d in open tabs), %d deleted, %d skipped, "
-            "%d not reverted%s",
+            "agent changes: revert: %d reverted (%d in open tabs), %d saved from open tabs, "
+            "%d deleted, %d skipped, %d not reverted%s",
             written,
             in_tabs,
+            saved,
             deleted,
             skipped,
             len(failures),
             "".join(f"; {path}: {why}" for path, why in failures.items()),
         )
         self.frame.set_status_message(
-            ar.revert_status(written, deleted, skipped, failures, in_tabs=in_tabs), 8
+            ar.revert_status(written, deleted, skipped, failures, in_tabs=in_tabs, saved=saved), 8
         )
         self.refresh_now()
         self._refresh_diffs()

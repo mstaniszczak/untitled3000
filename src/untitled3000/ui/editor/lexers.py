@@ -12,6 +12,9 @@ from dataclasses import dataclass, field
 
 import wx.stc as stc
 
+from untitled3000.core.language_packs import LexerContribution
+from untitled3000.core.owned_registry import OwnedRegistry
+
 _PY_KEYWORDS = " ".join(sorted({*keyword.kwlist, *keyword.softkwlist}))
 _PY_BUILTINS = " ".join([*sorted(n for n in dir(builtins) if not n.startswith("_")), "self", "cls"])
 
@@ -21,16 +24,6 @@ _JS_KEYWORDS = (
     "this throw try typeof var void while with yield of get set"
 )
 _JS_WORD2 = "true false null undefined NaN Infinity console window document"
-_CPP_KEYWORDS = (
-    "alignas alignof and asm auto bool break case catch char char8_t char16_t char32_t class "
-    "concept const consteval constexpr constinit const_cast continue co_await co_return "
-    "co_yield decltype default delete do double dynamic_cast else enum explicit export extern "
-    "false float for friend goto if inline int long mutable namespace new noexcept not nullptr "
-    "operator or private protected public register reinterpret_cast requires return short "
-    "signed sizeof static static_assert static_cast struct switch template this thread_local "
-    "throw true try typedef typeid typename union unsigned using virtual void volatile wchar_t "
-    "while xor"
-)
 
 
 @dataclass(frozen=True)
@@ -194,12 +187,6 @@ _C_STYLES = {
     "STC_C_ESCAPESEQUENCE": "keyword2",
     "STC_C_TASKMARKER": "keyword2",
 }
-LEXERS["cpp"] = LexerDef(
-    "STC_LEX_CPP",
-    (_CPP_KEYWORDS, "std size_t"),
-    _C_STYLES,
-    {"fold": "1", "fold.preprocessor": "1", "fold.comment": "1"},
-)
 LEXERS["javascript"] = LexerDef(
     "STC_LEX_CPP",
     (_JS_KEYWORDS, _JS_WORD2),
@@ -284,8 +271,36 @@ LEXERS["powershell"] = LexerDef("STC_LEX_POWERSHELL", (), {}, {"fold": "1"})
 LEXERS["sql"] = LexerDef("STC_LEX_SQL", (), {}, {"fold": "1"})
 
 
+#: lexers of language packs (API 1.8.0): one per language, the first pack by rank wins; a
+#: pack's lexer for one of the editor's languages replaces the built-in one while registered
+PACK_LEXERS: OwnedRegistry[LexerDef] = OwnedRegistry("lexer")
+
+
 def lexer_for(syntax: str) -> LexerDef | None:
-    return LEXERS.get(syntax)
+    return PACK_LEXERS.get(syntax) or LEXERS.get(syntax)
+
+
+def check_contribution(c: LexerContribution) -> tuple[LexerDef | None, list[str], list[str]]:
+    """A pack's lexer checked against this wxPython's Scintilla: ``(definition, problems,
+    warnings)``. An unknown ``STC_LEX_*`` is a problem (the pack is refused); an unknown
+    style constant only a warning (builds differ: the style is skipped)."""
+    problems: list[str] = []
+    warnings: list[str] = []
+    if resolve(c.lexer) is None:
+        problems.append(
+            f'lexers ({c.language}): "lexer": "{c.lexer}" is not a lexer of this editor\'s '
+            "Scintilla"
+        )
+        return None, problems, warnings
+    styles: dict[str, str] = {}
+    for name, scope in c.styles.items():
+        if resolve(name) is None:
+            warnings.append(
+                f'lexers ({c.language}): style "{name}" is not in this editor\'s Scintilla: skipped'
+            )
+        else:
+            styles[name] = scope
+    return LexerDef(c.lexer, tuple(c.keywords), styles, dict(c.properties)), problems, warnings
 
 
 def resolve(name: str) -> int | None:

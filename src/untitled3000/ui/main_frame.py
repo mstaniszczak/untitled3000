@@ -1232,7 +1232,11 @@ class MainFrame(wx.Frame):
         the main window's; lazy_tabs.py)."""
         from untitled3000.ui.workspace import apply_view_state, restored_buffer
 
-        buf = buffer if buffer is not None else restored_buffer(state, fmt)
+        if buffer is not None:
+            buf = buffer
+        else:
+            assoc = self.app.settings.get("files.associations") or {}
+            buf = restored_buffer(state, fmt, assoc, text)
         if place is None:
             view = self._add_view(buf)
         else:

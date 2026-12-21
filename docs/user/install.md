@@ -68,7 +68,7 @@ editor never lose your packages).
 
 Still needed from your system: **git** on macOS and Linux, the **gh** / **glab** CLIs for
 [code review](code-review.md), **clangd** / a C/C++ toolchain and debugger for
-[C and C++](cpp.md), and on Linux GTK 3 / WebKitGTK 4.1.
+[C and C++](cpp.md) (with the `cpp` language pack), and on Linux GTK 3 / WebKitGTK 4.1.
 
 **Licences**: the bundled programs keep their own licences — ruff (MIT), basedpyright (MIT;
 its typeshed stubs Apache-2.0 / MIT), Node.js (MIT plus the licences of the code it

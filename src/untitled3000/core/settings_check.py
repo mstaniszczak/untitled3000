@@ -138,6 +138,8 @@ class Schema:
     syntaxes: frozenset[str] = frozenset()
     #: every known path (namespaces and settings) → node, for "did you mean …" lookups
     paths: dict[tuple[str, ...], SchemaNode] = field(default_factory=dict)
+    #: setting aliases of plugins (API 1.8.0): old key → the plugin's key
+    aliases: dict[tuple[str, ...], str] = field(default_factory=dict)
 
     def node(self, path: Sequence[str]) -> SchemaNode | None:
         n: SchemaNode | None = self.root
@@ -188,6 +190,7 @@ def build_schema(
     plugin_tree: Mapping[str, Any] | None = None,
     open_namespaces: Iterable[str] = (),
     syntaxes: Iterable[str] = (),
+    aliases: Mapping[str, str] | None = None,
 ) -> Schema:
     """The schema of the default settings tree (without its ``"syntax"`` section) plus the
     plugins' setting defaults (``{plugin: {key: default}}``); ``open_namespaces``: top-level
@@ -211,6 +214,7 @@ def build_schema(
         for n in _at(root, pattern):
             n.also = types
     schema = Schema(root, frozenset(syntaxes))
+    schema.aliases = {tuple(a.split(".")): t for a, t in (aliases or {}).items()}
 
     def index(n: SchemaNode, path: tuple[str, ...]) -> None:
         if path:
@@ -412,7 +416,8 @@ class _Checker:
             nxt = node.child(part) if node.is_namespace else None
             if nxt is None:
                 rest = path[i + 1 :]
-                self.unknown(m, (*here, part), rest, node, shown=shown)
+                if not self.aliased(m, (*here, part, *rest), shown):
+                    self.unknown(m, (*here, part), rest, node, shown=shown)
                 return
             node, here = nxt, (*here, part)
         assert node is not None
@@ -514,6 +519,35 @@ class _Checker:
         )
 
     # -- unknown keys ----------------------------------------------------------------------
+    def aliased(self, m: Member, full: tuple[str, ...], shown: tuple[str, ...]) -> bool:
+        """``full`` is a plugin's setting alias (a note), or an object holding only aliases
+        (each a note): True when reported."""
+        aliases = self.schema.aliases
+        target = aliases.get(full)
+        if target is not None:
+            s, e = self.key_span(m)
+            plugin = target.split(".", 1)[0]
+            self.report(
+                f"{_fmt(shown)} is now {_fmt(tuple(target.split('.')))} (plugin {plugin})",
+                shown,
+                s,
+                e,
+                code="alias",
+                severity=INFO,
+            )
+            return True
+        n = len(full)
+        if m.value.kind != "object" or not any(a[:n] == full for a in aliases):
+            return False
+        for inner in m.value.members:
+            if not self.aliased(inner, (*full, inner.key), (*shown, inner.key)):
+                s, e = self.key_span(inner)
+                self.report(
+                    f"{_fmt((*shown, inner.key))} is not a setting", (*shown, inner.key), s, e,
+                    code="unknown",
+                )  # fmt: skip
+        return True
+
     def unknown(
         self,
         m: Member,

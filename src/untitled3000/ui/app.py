@@ -42,8 +42,8 @@ if TYPE_CHECKING:
     from untitled3000.services.local_history.recorder import HistoryRecorder
     from untitled3000.services.review import ProviderRegistry
     from untitled3000.services.review.guides import GuideStore
-    from untitled3000.services.review.questions import QuestionStore
     from untitled3000.services.review.state_store import ReviewService
+    from untitled3000.services.review.thread_store import ThreadStore
     from untitled3000.ui.main_frame import MainFrame
 
 log = logging.getLogger(__name__)
@@ -195,7 +195,7 @@ class Application:
         self._review_providers: ProviderRegistry | None = None
         self._review_state: ReviewService | None = None
         self._review_guides: GuideStore | None = None
-        self._review_questions: QuestionStore | None = None
+        self._review_threads: ThreadStore | None = None
         #: the open project roots for the history's threads (made on the GUI thread)
         self._history_roots_snapshot: tuple[Path, ...] = ()
         self.recent_commands: list[str] = []
@@ -407,6 +407,8 @@ class Application:
             self.sync_native_appearance()
         if any(k.startswith("files.watch.") for k in keys) and hasattr(self, "watcher"):
             self.watcher.configure(**self._watch_options())
+        if hasattr(self, "plugins"):
+            self.plugins.hooks.settings_changed(keys)  # before the servers read them
         if hasattr(self, "lsp"):
             self.lsp.settings_changed(keys)
         if hasattr(self, "git"):
@@ -509,7 +511,49 @@ class Application:
                 local_state=self.local_state,
                 git_runner=git_runner,
             )
+            svc.on_pruned = self._checkpoints_pruned
         return svc
+
+    def load_review_threads(self, root: Path | str, done: Callable[[], None] | None = None) -> None:
+        """Read ``root``'s review thread files once, off the GUI thread, reconciled with the
+        agent changes checkpoints that exist (threads of trimmed ones are detached / dropped);
+        ``done()`` on the GUI thread. Nothing is read twice (``ThreadStore.ensure_loaded``)."""
+        import asyncio
+
+        from untitled3000.core.async_bridge import run_async
+
+        store = self.review_threads
+        project = Path(root)
+        if store.is_loaded(project):
+            if done is not None:
+                done()
+            return
+        changes = self.agent_changes_if_used  # a plain diff never creates the review store
+
+        async def work() -> None:
+            live: set[str] | None = None
+            if changes is not None:
+                try:
+                    found = {cp.id for cp in await changes.checkpoints(project)}
+                    live = found or None  # no checkpoint known: do not detach anything
+                except Exception:
+                    log.exception("review threads: listing the checkpoints failed")
+            await asyncio.to_thread(store.ensure_loaded, project, live)
+
+        def finished(_: object) -> None:
+            if done is not None:
+                done()
+
+        run_async(self.runtime, self.dispatcher, work(), on_done=finished)
+
+    def _checkpoints_pruned(self, root: str, ids: set[str]) -> None:
+        """Checkpoints were dropped (writer thread): open review threads of them are detached,
+        resolved ones deleted. Threads not loaded yet are reconciled when they load."""
+        store = self._review_threads
+        if store is not None and store.checkpoints_pruned(root, ids):
+            from untitled3000.ui.review_assist import threads_changed
+
+            self.dispatcher.post(lambda: threads_changed(self))
 
     @property
     def agent_changes_if_used(self) -> AgentChanges | None:
@@ -529,14 +573,17 @@ class Application:
         return store
 
     @property
-    def review_questions(self) -> QuestionStore:
-        """The questions asked the agent about hunks (``docs/dev/review-assist.md``), in
-        memory and bounded; made on first use."""
-        store = self._review_questions
+    def review_threads(self) -> ThreadStore:
+        """The agent review threads (``docs/dev/review-assist.md``): kept per project in
+        ``.untitled/local/review-threads/`` (or the data folder); made on first use. Dropped
+        checkpoints of the agent changes store prune it."""
+        store = self._review_threads
         if store is None:
-            from untitled3000.services.review.questions import QuestionStore
+            from untitled3000.services.review.thread_store import ThreadStore
 
-            store = self._review_questions = QuestionStore()
+            store = self._review_threads = ThreadStore(
+                self.local_state, self.paths.data_dir / "review-threads"
+            )
         return store
 
     @property
@@ -711,6 +758,11 @@ class Application:
         if self._history_recorder is not None:  # before the runtime cancels its tasks
             self._history_recorder.drain(HISTORY_DRAIN_S)
         self.runtime.shutdown()
+        if self._review_threads is not None:  # after the runtime: no late reply queues a save
+            try:
+                self._review_threads.close()
+            except Exception:
+                log.exception("closing the review threads failed")
         if self._review_state is not None:
             self._review_state.shutdown()  # the last marks reach the disk
         if self._agent_changes is not None:

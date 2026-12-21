@@ -340,15 +340,6 @@ class ClaudeBridgeService:
 
         return ask_scope(self.frame)
 
-    def question_answered(self, bridge: Bridge, question: Any) -> None:
-        """BridgeHost: the agent answered a question about a hunk (GUI thread): the open
-        diff tabs show the answer."""
-        if self._closed or not self.frame:
-            return
-        from untitled3000.ui.review_assist import ask_changed
-
-        ask_changed(self.frame.app)
-
     def hook_event(
         self,
         bridge: Bridge,
@@ -394,17 +385,26 @@ class ClaudeBridgeService:
             guides=app.review_guides,
             guide_turns=checkpoint_ids,
             guide_enabled=self.guide_wanted,
-            questions=app.review_questions,
             question_scope=ask_scope(self.frame),
+            threads=app.review_threads,
         )
 
-    def _target_removed(self, target: ClaudeTarget) -> None:
-        if self.frame.app.review_questions.drop_terminal(
-            target.terminal_id, target.project_root, scope=self._scope()
-        ):
-            from untitled3000.ui.review_assist import ask_changed
+    def thread_replied(self, bridge: Bridge, thread: Any) -> None:
+        """BridgeHost: the agent replied in a review thread (GUI thread): the open diff tabs
+        show the reply."""
+        if self._closed or not self.frame:
+            return
+        from untitled3000.ui.review_assist import threads_changed
 
-            ask_changed(self.frame.app)
+        threads_changed(self.frame.app)
+
+    def _target_removed(self, target: ClaudeTarget) -> None:
+        if self.frame.app.review_threads.drop_terminal(
+            target.terminal_id, target.project_root, scope=self._scope()
+        ):  # the open diffs stop showing "Asked - the answer will appear here"
+            from untitled3000.ui.review_assist import threads_changed
+
+            threads_changed(self.frame.app)
         if self.frame.app.review_guides.drop_terminal(
             target.terminal_id, target.project_root, scope=self._scope()
         ):

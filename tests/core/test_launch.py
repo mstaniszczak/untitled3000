@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import sys
 from pathlib import Path
 
 import pytest
@@ -16,7 +15,6 @@ from untitled3000.core.launch import (
     default_configs,
     load_launch_file,
     parse_launch,
-    quote_for_shell,
     resolve,
     starter_text,
     substitute,
@@ -190,67 +188,25 @@ def test_resolve_defaults_cwd_and_absolutises(tmp_path: Path) -> None:
     ).python == ("python3.12")
 
 
-NATIVE = """{
-  "configurations": [
-    {"name": "Run", "type": "lldb-dap", "program": "build/app.exe", "args": ["-v"],
-     "build": "cmake --build ${workspaceFolder}/build", "initCommands": ["version"]},
-    {"name": "Make", "type": "gdb", "program": "app", "build": ["make", "-C", "${fileDirname}"]},
-    {"name": "Pid", "type": "lldb-dap", "request": "attach", "pid": "${input:pid}"},
-    {"name": "OpenOCD", "type": "gdb", "request": "attach", "program": "app.elf",
-     "target": "localhost:3333"},
-    {"name": "Wait", "type": "lldb-dap", "request": "attach", "program": "a", "waitFor": true},
-  ],
-}"""
-
-
-def test_native_configurations(tmp_path: Path) -> None:
-    lf = parse_launch(NATIVE, known_types=("python", "lldb-dap", "gdb"))
-    assert lf.errors == ()
-    run, make, pid, ocd, wait = lf.configs
-    assert run.build == "cmake --build ${workspaceFolder}/build"
-    assert run.extra == {"initCommands": ["version"]}  # "build" is ours, not the adapter's
-    assert make.build == ("make", "-C", "${fileDirname}")
-    assert make.needs_file and not run.needs_file  # ${fileDirname} only in the build
-    assert pid.summary() == "attach to process ${input:pid}"
-    assert [i.id for i in pid.inputs] == ["pid"]
-    assert ocd.summary() == "attach to localhost:3333"
-    assert wait.summary() == "attach"
-    v = LaunchVariables(str(tmp_path), str(tmp_path / "src" / "a.c"))
-    r = resolve(run, v)
-    # a shell command line: the substituted folder is quoted for the shell
-    q = quote_for_shell(str(tmp_path), None, windows=sys.platform == "win32")
-    assert r.build == f"cmake --build {q}/build"
-    assert r.program == str(tmp_path / "build" / "app.exe")
-    assert resolve(make, v).build == ("make", "-C", str(tmp_path / "src"))
-    # a Python attach still needs "connect"
+def test_an_attach_needs_connect_or_a_pack_type() -> None:
+    """A Python attach needs "connect" (or "processId"); "lldb-dap" / "gdb" are the cpp
+    pack's types since 0.10.0, unknown without it."""
     bad = parse_launch(
         '{"configurations": [{"name": "x", "request": "attach", "pid": 3}]}',
-        known_types=("python", "lldb-dap"),
+        known_types=("python",),
     )
     assert bad.configs == () and '"connect"' in bad.errors[0].message
+    native = parse_launch(
+        '{"configurations": [{"name": "y", "type": "lldb-dap", "request": "attach", "pid": 3}]}',
+        known_types=("python",),
+    )
+    assert native.configs == () and native.errors
 
 
-def test_cpp_project_defaults_and_starter(tmp_path: Path) -> None:
+def test_defaults_and_starter_without_a_pack(tmp_path: Path) -> None:
     (tmp_path / "CMakeLists.txt").write_text("project(x)\n", encoding="utf-8")
-    configs = default_configs(tmp_path)
-    launch, attach = configs[0], configs[1]
-    assert launch.type == attach.type == "lldb-dap"
-    assert launch.program == "${input:program}" and launch.builtin
-    (program_input,) = launch.inputs
-    exe = ".exe" if os.name == "nt" else ""
-    assert program_input.default == f"build/{tmp_path.name}{exe}"
-    assert attach.request == "attach" and [i.id for i in attach.inputs] == ["pid"]
-    assert configs[2].name == "Python: Current File"  # the Python ones follow
-    text = starter_text(tmp_path)
-    lf = parse_launch(text, known_types=("python", "lldb-dap", "gdb"))
-    assert lf.errors == ()
-    assert [c.name for c in lf.configs] == [c.name for c in configs]
-    assert lf.configs[0].program == f"${{workspaceFolder}}/build/{tmp_path.name}{exe}"
-    assert '"type": "gdb"' in text  # the commented ESP32 / OpenOCD example
-    plain = tmp_path / "py"
-    plain.mkdir()
-    assert default_configs(plain)[0].name == "Python: Current File"
-    assert "lldb-dap" not in starter_text(plain)
+    assert default_configs(tmp_path)[0].name == "Python: Current File"
+    assert "lldb-dap" not in starter_text(tmp_path)
 
 
 def test_env_variables_ignore_case_on_windows() -> None:

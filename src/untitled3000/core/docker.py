@@ -369,6 +369,15 @@ PROJECT_DOCKER_KEYS = (
 )
 
 
+def read_project_docker(root: Path) -> tuple[dict[str, Any], ProjectDocker]:
+    """The project's ``.untitled/project.json`` (raw object) and its ``"docker"`` section
+    (blocking: reads the file; run it off the GUI thread)."""
+    from untitled3000.core.project import CONFIG_DIR, CONFIG_FILE, load_project_config
+
+    cfg, _err = load_project_config(root / CONFIG_DIR / CONFIG_FILE)
+    return cfg.raw, project_docker(cfg.raw)
+
+
 def project_docker(project: Any) -> ProjectDocker:
     """``ProjectDocker`` from a project.json object (``ProjectConfig.raw``); anything
     malformed is ignored."""

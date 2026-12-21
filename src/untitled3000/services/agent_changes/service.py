@@ -389,6 +389,8 @@ class AgentChanges:
         self._clock = clock
         self._find_repos = find_repos
         self._monotonic = monotonic
+        #: ``on_pruned(root, ids)``: checkpoints were dropped (any thread; must not block)
+        self.on_pruned: Callable[[str, set[str]], None] | None = None
         self._lock = threading.Lock()
         self._chains: dict[str, _Chain] = {}  # file_key(root) -> chain
         self._cp_locks: dict[str, asyncio.Lock] = {}  # file_key(root) -> checkpoint order
@@ -711,6 +713,11 @@ class AgentChanges:
                 pass
             except OSError as e:
                 log.warning("agent changes: cannot delete %s: %s", f, e)
+        if self.on_pruned is not None:
+            try:
+                self.on_pruned(chain.root, set(drop))
+            except Exception:
+                log.exception("agent changes: the prune listener failed")
         return len(drop)
 
     def _memory_users_locked(self) -> dict[str, int]:

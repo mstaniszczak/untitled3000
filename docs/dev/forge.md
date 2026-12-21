@@ -23,7 +23,7 @@ service it builds on. Authentication is always the CLI's own login (`gh auth log
 | `services/forge/service.py` | `ForgeService`: owns both CLIs and the command log, detects the provider, caches one `ForgeRepo` per (worktree, remote) |
 | `services/forge/reviews.py` | the review inbox (M9): `ReviewInbox` polls every logged-in host for review requests waiting for me; the "waiting" rules per host, back-off, sorting — see "Review requests waiting for me" |
 | `services/forge/config.py` | `ForgeSettings` / `settings_from(get)` for the `"forge"` settings section |
-| `services/forge/fake.py` | the fake `gh` / `glab` (stdlib-only script) + `FakeForgeCli` + API-shaped builders, for tests and UI tests |
+| `tests/fake_forge.py` (not shipped) | the fake `gh` / `glab` (stdlib-only script) + `FakeForgeCli` + API-shaped builders, for tests and UI tests |
 
 ## Threading
 
@@ -404,7 +404,7 @@ line per host).
 
 ## Testing with the fakes
 
-`services/forge/fake.py` is a **standard-library-only script**: `python -I fake.py
+`tests/fake_forge.py` is a **standard-library-only script**: `python -I fake.py
 <state.json> <args…>` behaves like `gh` / `glab` for the commands we use, answering from a
 scripted state file and appending every call (argv, stdin, parsed body / GraphQL variables,
 cwd, selected env vars) to a JSON-lines file — under a lock file, because the editor runs
@@ -475,7 +475,14 @@ when it is installed and logged in (auth status, listing PRs of the project repo
 | Module | Role |
 |---|---|
 | `ui/forge/hub.py` | `ForgeHub` = `Application.forge`: one `ForgeService` (created on first use, `log=app.git.runner.log`), one `ForgeState` per git repository (keyed like the git hub's `RepoState`) |
-| `ui/forge/bridge.py` | `ForgeBridge` = `MainFrame.forge`: follows the window's repository, status bar, review threads in the editor, every operation behind the commands and the pane |
+| `ui/forge/bridge.py` | `ForgeBridge` = `MainFrame.forge`: follows the window's repository (tick), status bar, the pane and Problems entries; the rest is in mixins over `ForgeHost`. `ThreadItem`, `PatchTab`, `ReviewDoc` are re-exported |
+| `ui/forge/host.py` | `ForgeHost`: fields, the per-view records (`ThreadItem`, `PatchTab`, `ReviewDoc`), constants, cross-part method declarations (type-check only) |
+| `ui/forge/threads.py` | `ThreadsMixin`: review threads in the editor and in diff tabs (mapping, bubbles, menus, next thread) |
+| `ui/forge/comments.py` | `CommentsMixin`: replies, resolve, edit / delete, suggestions, new comments, pending reviews (`_post_with_review` is the one "ask, start a review if wanted, post" path) |
+| `ui/forge/patches.py` | `PatchesMixin`: diff tabs of a change request (open, refresh, jump to a thread) |
+| `ui/forge/requests.py` | `RequestsMixin`: open in browser, refresh, draft, checkout, merge, create |
+
+The hub's reload (`ForgeState.reload`, a `core.hub_ops.ReloadGate`) and `run()` share their skeleton with the git hub.
 | `ui/forge/pane.py` | `ReviewPane` (AUI pane `review`, right of the minimap, layer 1; caption by provider) |
 | `ui/forge/decor.py` | Scintilla painting: bubble marker, anchors, annotations with extended styles |
 | `ui/forge/dialogs.py` | every modal question (comment box, text, submit, create, merge, confirm) + `open_url`; tests monkeypatch the module |

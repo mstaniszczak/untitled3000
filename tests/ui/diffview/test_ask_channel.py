@@ -15,12 +15,12 @@ import pytest
 
 from tests.ui.diffview.test_annotations_channel import Harness, TextSource, by_hunk
 from untitled3000.core.async_bridge import AsyncRuntime
-from untitled3000.core.paths import path_key
 from untitled3000.core.review import ask as A
+from untitled3000.core.review import threads as T
 from untitled3000.core.review.annotations import DiffFacts, HunkFacts
 from untitled3000.services.review.ask_provider import AskProvider
-from untitled3000.services.review.ask_tool import AskContext, handle
-from untitled3000.services.review.questions import QuestionStore
+from untitled3000.services.review.thread_store import ThreadStore
+from untitled3000.services.review.thread_tool import ThreadContext, handle
 from untitled3000.ui.diffview import ask
 
 OLD = "".join(f"line {i}\n" for i in range(1, 41))
@@ -51,7 +51,7 @@ class FileSource(TextSource):
 class Rig:
     def __init__(self, runtime: AsyncRuntime, tmp_path: Path) -> None:
         self.root = tmp_path / "proj"
-        self.store = QuestionStore()
+        self.store = ThreadStore(None, tmp_path / "data")
         self.asked: list[tuple[DiffFacts, HunkFacts]] = []
         self.provider = AskProvider(
             self.store, on_ask=lambda facts, hunk: self.asked.append((facts, hunk))
@@ -99,22 +99,25 @@ def test_the_pending_note_becomes_the_answer(rig: Rig) -> None:
     rig.start()
     f = h.channel.facts()
     assert f is not None
-    path = rig.root / "src/app.py"
-    qid = rig.store.new_id()
     span = A.hunk_span(f.hunks[1])
     assert span is not None
-    rig.store.add(
-        A.Question(qid, "t1", path_key(rig.root), path_key(path), "src/app.py", span.side,
-                   span.start, span.end, A.G.hunk_digest(f.hunks[1]), rig.store.now())
+    qid = rig.store.new_question_id()
+    lines = (T.side_lines(f.new_text) or [])[span.start - 1 : span.end]
+    th = T.make_thread(
+        qid, "ask", "src/app.py", T.Scope("file"), span.side, span.start, lines,
+        T.Message("m1", "user", 1, "why?"),
     )  # fmt: skip
+    rig.store.create(rig.root, th)
+    rig.store.arm(qid, "t1")
     h.registry.changed("ask")
     h.pump(lambda: bool(h.ops("annotations")))
     h.pump(lambda: by_hunk(h.last_annotations()["hunks"])[1]["notes"] != [])
     note = by_hunk(h.last_annotations()["hunks"])[1]["notes"][0]
     assert note == {"author": "agent", "text": A.PENDING_NOTE, "outdated": False}
     # the agent answers through the tool; the UI tells the registry
-    ctx = AskContext(rig.root, lambda raw, cwd=None: Path(raw), str(rig.root), "t1", rig.store)
-    assert not handle({"question_id": qid, "answer": "Thirty is special."}, ctx).is_error
+    ctx = ThreadContext(rig.root, lambda raw, cwd=None: Path(raw), str(rig.root), "t1", rig.store)
+    args = {"question_id": qid, "answer": "Thirty is special."}
+    assert not handle(args, ctx, legacy=True).is_error
     h.registry.changed("ask")
     h.pump(
         lambda: by_hunk(h.last_annotations()["hunks"])[1]["notes"][0]["text"].startswith("Answer")
@@ -124,13 +127,49 @@ def test_the_pending_note_becomes_the_answer(rig: Rig) -> None:
     assert hunks[0]["notes"] == []  # the other hunk is untouched
 
 
+def test_the_resolve_action_resolves_the_answered_question(rig: Rig) -> None:
+    import asyncio
+
+    rig.start()
+    f = rig.h.channel.facts()
+    assert f is not None and f.worktree is not None
+    lines = (T.side_lines(f.new_text) or [])[29:30]
+    th = T.make_thread(
+        "q777777", "ask", "src/app.py", T.Scope("file"), "new", 30, lines,
+        T.Message("m1", "user", 1, "why?"),
+    )  # fmt: skip
+    rig.store.create(rig.root, th, arm=("t1", ""))
+    rig.store.reply(rig.root, "t1", T.Reply("q777777", "because"))
+    done: list[int] = []
+    provider = AskProvider(rig.store, on_resolved=lambda: done.append(1))
+    msg = asyncio.run(provider.on_action("resolve", f.hunks[1], None, f))
+    assert msg == "Resolved 1 question" and done == [1]
+    assert rig.store.get("q777777").resolved  # type: ignore[union-attr]
+    with pytest.raises(ValueError):
+        asyncio.run(provider.on_action("resolve", f.hunks[1], None, f))
+
+
+def test_the_resolve_action_without_a_worktree_says_so(rig: Rig) -> None:
+    import asyncio
+    from dataclasses import replace
+
+    rig.start()
+    f = rig.h.channel.facts()
+    assert f is not None
+    provider = AskProvider(rig.store)
+    with pytest.raises(ValueError, match="no project folder"):
+        asyncio.run(provider.on_action("resolve", f.hunks[1], None, replace(f, worktree=None)))
+
+
 # -- the command's helper ----------------------------------------------------------------------
 class FakeActions:
     def __init__(self) -> None:
-        self.calls: list[tuple[Path, A.HunkSpan, str, Any]] = []
+        self.calls: list[tuple[Path, A.HunkSpan, list[str], str | None, Any]] = []
 
-    def ask_review(self, path: Path, span: A.HunkSpan, digest: str, focus: Any) -> None:
-        self.calls.append((path, span, digest, focus))
+    def ask_review(
+        self, path: Path, span: A.HunkSpan, lines: Any, checkpoint: str | None, focus: Any
+    ) -> None:
+        self.calls.append((path, span, list(lines), checkpoint, focus))
 
 
 class FakeFrame:
@@ -157,10 +196,9 @@ def test_the_command_asks_about_the_hunk_at_the_cursor(rig: Rig) -> None:
     tab = rig.tab()
     ask.ask_cursor_hunk(frame, tab)
     assert frame.said == []
-    [(path, span, digest, focus)] = actions.calls
+    [(path, span, lines, checkpoint, focus)] = actions.calls
     assert path == rig.root / "src/app.py" and span == A.HunkSpan("new", 30, 30)
-    f = h.channel.facts()
-    assert f is not None and digest == A.G.hunk_digest(f.hunks[1]) and focus is tab
+    assert lines == ["line thirty"] and checkpoint is None and focus is tab
 
 
 def test_the_command_says_why_it_cannot(rig: Rig) -> None:

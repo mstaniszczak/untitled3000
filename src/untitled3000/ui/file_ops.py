@@ -211,7 +211,8 @@ class FileOps:
         b.path = target
         watcher.watch_file(target, mtime_ns=b.disk_mtime_ns, size=b.disk_size)
         assoc = w.app.settings.get("files.associations") or {}
-        old_auto, new_auto = detect_syntax(old, assoc), detect_syntax(target, assoc)
+        first = v.first_line()
+        old_auto, new_auto = detect_syntax(old, assoc, first), detect_syntax(target, assoc, first)
         if new_auto != old_auto and b.syntax != new_auto:  # a manual choice survives a.py → b.py
             b.syntax = new_auto
             w.configure_view(v)

@@ -151,13 +151,6 @@ Defaults from `src/untitled3000/data/default_settings.jsonc`. Put overrides in y
 | `lsp.servers.ruff.settings` | `{}` | *language servers.* the server's own settings (workspace/configuration) |
 | `lsp.servers.ruff.initialization_options` | `null` | *language servers.* ruff reads its client settings from here, e.g. {"settings": {"lineLength": 100}} |
 | `lsp.servers.ruff.env` | `{}` | *language servers.* extra environment variables for the server process |
-| `lsp.servers.clangd.command` | `["clangd"]` | *language servers.* C / C++ language server (LLVM); looked up on PATH, then in the LLVM install folder (C:/Program Files/LLVM/bin, Homebrew llvm, /usr/lib/llvm-N/bin); its options are the lsp.clangd settings |
-| `lsp.servers.clangd.languages` | `["cpp", "c"]` | *language servers.* syntaxes this server is started for (.c files are announced to it as C) |
-| `lsp.servers.clangd.enabled` | `true` | *language servers.* false = never start clangd |
-| `lsp.servers.clangd.disabled_features` | `[]` | *language servers.* features not to take from clangd (see basedpyright's list; also "switch_source_header") |
-| `lsp.servers.clangd.settings` | `{}` | *language servers.* clangd has no workspace/configuration settings; per-project options go into a .clangd file |
-| `lsp.servers.clangd.initialization_options` | `null` | *language servers.* passed to clangd as initializationOptions (lsp.clangd.fallback_flags is added here) |
-| `lsp.servers.clangd.env` | `{}` | *language servers.* extra environment variables for clangd |
 | `lsp.servers.typescript.command` | `["tsc", "--lsp", "--stdio"]` | *language servers.* TypeScript 7's own language server (JavaScript, TypeScript, JSX, TSX); looked up in the project's node_modules/.bin (trusted folders only), then on PATH. Install it with `npm install --save-dev typescript` (a tsc older than 7 has no --lsp). For TypeScript 6 or tsserver plugins (Vue, Svelte) use typescript-language-server instead, see the language servers guide |
 | `lsp.servers.typescript.languages` | `["javascript"]` | *language servers.* syntaxes this server is started for (the one syntax covers .js .mjs .cjs .jsx .ts .tsx; the server is told each file's own language id) |
 | `lsp.servers.typescript.enabled` | `true` | *language servers.* false = never start this server |
@@ -165,14 +158,13 @@ Defaults from `src/untitled3000/data/default_settings.jsonc`. Put overrides in y
 | `lsp.servers.typescript.settings` | `{}` | *language servers.* the server's own settings (workspace/configuration); project options go into tsconfig.json / jsconfig.json |
 | `lsp.servers.typescript.initialization_options` | `null` | *language servers.* passed as initializationOptions when the server starts |
 | `lsp.servers.typescript.env` | `{}` | *language servers.* extra environment variables for the server process |
-| `lsp.clangd.path` | `""` | *C / C++ (clangd) --- (per project: "settings" in .untitled/project.json).* clangd executable; empty = the lsp.servers.clangd command (PATH, then the LLVM install folder) |
-| `lsp.clangd.compile_commands_dir` | `""` | *C / C++ (clangd) --- (per project: "settings" in .untitled/project.json).* folder with compile_commands.json, relative to the project (e.g. "build/debug"); empty = clangd's own search (each file's folders and their build/ subfolder) plus out/build/*, build/*, cmake-build-* … (the newest one wins) |
-| `lsp.clangd.query_driver` | `[]` | *C / C++ (clangd) --- (per project: "settings" in .untitled/project.json).* globs of compilers clangd may run to learn their system include folders, needed for cross compilers (e.g. ["**/xtensa-esp32*-elf-*", "**/arm-none-eabi-*"], best set per project: "settings": {"lsp.clangd.query_driver": [...]} in .untitled/project.json); empty = only clang / MSVC are understood |
-| `lsp.clangd.background_index` | `true` | *C / C++ (clangd) --- (per project: "settings" in .untitled/project.json).* index the whole project in the background (go to definition / references across files that are not open); the index is kept in .cache/clangd in the project |
-| `lsp.clangd.header_insertion` | `"never"` | *C / C++ (clangd) --- (per project: "settings" in .untitled/project.json).* completing a symbol adds the #include it needs: "iwyu" = yes, "never" = no |
-| `lsp.clangd.clang_tidy` | `false` | *C / C++ (clangd) --- (per project: "settings" in .untitled/project.json).* also report clang-tidy checks (configured in a .clang-tidy file) |
-| `lsp.clangd.fallback_flags` | `[]` | *C / C++ (clangd) --- (per project: "settings" in .untitled/project.json).* compiler flags for files that are not in compile_commands.json (e.g. ["-std=c++20", "-Iinclude"]) |
-| `lsp.clangd.args` | `[]` | *C / C++ (clangd) --- (per project: "settings" in .untitled/project.json).* more clangd command-line arguments (e.g. ["--log=verbose", "-j=4"]) |
+
+## `format`
+
+| Key | Default | Description |
+|---|---|---|
+| `format.on_save` | `true` | *external formatters --- (Format: Format File, and formatting on save; language packs add theirs; see docs/user/plugins.md).* run the formatters marked "on_save" when a file of their language is saved (also per syntax: "syntax": {"cpp": {"format": {"on_save": false}}}); false = never on save, Format: Format File still works |
+| `format.formatters` | `{}` | *external formatters --- (Format: Format File, and formatting on save; language packs add theirs; see docs/user/plugins.md).* your own formatters by name, merged field by field with the language packs' (e.g. {"prettier": {"command": ["prettier", "--stdin-filepath", "${file}"], "languages": ["css"], "on_save": true}} or {"clang-format": {"on_save": false}}); fields: command, languages, title, mode ("stdin" / "temp_file"), exit_codes, cwd ("project" / "file"), env, on_save, order, timeout_ms, enabled, trusted_only (default true: runs only for files of a trusted folder; false only in your own settings). A project's .untitled/project.json can change only title, exit_codes, order and timeout_ms of a formatter unless the folder is trusted |
 
 ## `git`
 
@@ -198,6 +190,7 @@ Defaults from `src/untitled3000/data/default_settings.jsonc`. Put overrides in y
 | `diff.layout` | `"unified"` | *repository.* how a new diff tab starts: "unified" (one column, removed lines above the added ones) or "split" (old file left, new file right); Diff: Toggle Layout switches a tab |
 | `diff.ignore_whitespace` | `false` | *repository.* new diff tabs hide changes that only touch whitespace or line endings (lines and hunks cannot be staged one by one then; Diff: Toggle Ignore Whitespace) |
 | `diff.word_diff` | `true` | *repository.* highlight the changed words inside a changed line |
+| `diff.minimap` | `true` | *repository.* a narrow strip at the right edge of a diff tab that shows the whole diff (added lines green, removed red, the review assist's marks on top) with a box for the visible part: click or drag to scroll; only there when the diff is longer than the page |
 | `diff.max_lines` | `50000` | *repository.* a side with more lines than this shows only the changed parts (hunks) and no syntax colours |
 
 ## `review`
@@ -233,14 +226,11 @@ Defaults from `src/untitled3000/data/default_settings.jsonc`. Put overrides in y
 | `debug.open_panes_on_start` | `true` | *debugger window.* show the debug panes (Variables, Watch, Call Stack, Breakpoints, Debug Console) when a session starts; a pane you close while debugging stays closed next time |
 | `debug.hide_panes_on_end` | `true` | *debugger window.* hide the debug panes when the session ends; they come back in the same places next time (a run that ends with an error keeps the Debug Console open) |
 | `debug.focus_on_stop` | `true` | *debugger window.* bring the editor window to the front when the program stops (breakpoint, exception, step) |
-| `debug.breakpoint_margin` | `true` | *debugger window.* show the breakpoint margin left of the line numbers in Python and C / C++ files (and in any file with breakpoints); click it to add or remove a breakpoint, right click for more |
+| `debug.breakpoint_margin` | `true` | *debugger window.* show the breakpoint margin left of the line numbers in Python files, in the files of a language pack's debugger (and in any file with breakpoints); click it to add or remove a breakpoint, right click for more |
 | `debug.hover` | `true` | *debugger window.* while the program is paused, resting the mouse on a name shows its value (with a language server, above the server's information) |
 | `debug.console_max_lines` | `10000` | *debug console.* the debug console keeps at most this many lines of program output (older lines are dropped) |
 | `debug.adapter_timeout_s` | `30` | *debug adapter.* give up starting a debug session (adapter start, handshake, launch) after this many seconds |
 | `debug.request_timeout_s` | `10` | *debug adapter.* stop waiting for the debugger's answer (stack, variables, evaluate, step …) after this many seconds |
-| `debug.lldb_dap_path` | `""` | *C / C++.* lldb-dap executable for launch configurations with "type": "lldb-dap"; empty = PATH, then the LLVM install folder (C:/Program Files/LLVM/bin, Homebrew llvm, Xcode) |
-| `debug.lldb_python_dir` | `""` | *C / C++.* Windows: folder with the python3XY.dll that LLVM's lldb is built against (LLVM 21: python310.dll from Python 3.10); empty = PATH and the usual Python install folders |
-| `debug.gdb_path` | `""` | *C / C++.* gdb executable for "type": "gdb" (GDB 14 or newer, built with Python; e.g. a cross gdb such as "xtensa-esp32-elf-gdb"); empty = gdb on PATH |
 | `debug.docker_port` | `5678` | *Docker (debugging Python inside docker compose containers).* debugpy's port in the container for new Docker debug configurations; published on 127.0.0.1 with the same number (one-off pytest / script runs use the next one, 5679) |
 | `debug.docker_start_timeout_s` | `120` | *Docker (debugging Python inside docker compose containers).* after starting the debug container, wait this long for debugpy to listen in it (the first start may also build the image: that time does not count) |
 | `debug.docker_after_stop` | `"ask"` | *Docker (debugging Python inside docker compose containers).* when debugging a compose service in debug mode stops: "ask" whether to run it normally again, "restore" (always run it normally again: docker compose up -d without the debug override), "keep" (it stays in debug mode; Docker: Run Service Normally Again later) |
@@ -413,6 +403,8 @@ Defaults from `src/untitled3000/data/default_settings.jsonc`. Put overrides in y
 | `plugins.save_budget_ms` | `10000` | *save participants --- (plugins that change a file just before it is saved, e.g. a formatter; see docs/user/plugins.md).* all save participants of one save together, in milliseconds; the ones that don't get a turn in time are skipped — the file is always saved |
 | `plugins.save_close_budget_ms` | `5000` | *save participants --- (plugins that change a file just before it is saved, e.g. a formatter; see docs/user/plugins.md).* the same for saves that must finish before the editor goes on (closing a tab or the window, Save before a rename or a debug session): the editor waits at most this long, painting but not taking input |
 | `plugins.save_order` | `[]` | *save participants --- (plugins that change a file just before it is saved, e.g. a formatter; see docs/user/plugins.md).* plugin names whose save participants run first, in this order (e.g. ["isort_format", "black_format"]); the others follow in the order the plugins ask for |
+| `plugins.pack_order` | `[]` | *language packs --- (plugins that add languages, lexers, language servers, debuggers and formatters; see docs/user/plugins.md).* when two language packs claim the same language, lexer, server, debugger type or formatter, the one listed here first wins (e.g. ["php_pack"]); the others follow by plugin name |
+| `plugins.offer_packs` | `true` | *language packs --- (plugins that add languages, lexers, language servers, debuggers and formatters; see docs/user/plugins.md).* opening a file that no installed language handles, when a known language pack (the list shipped with the editor) does, shows a bar above the file: Install · Not now · Never for .ext; one bar per extension and session; false = never offer (Plugins: Find a Language Pack for This File still works) |
 | `plugins.web_dev_tools` | `false` | *web views --- (plugins' own HTML pages in panes and dialogs; see docs/dev/plugins.md).* for plugin authors: plugin pages get the web view's right-click menu with "Inspect" (developer tools: console, network, elements); applies to pages created after the change |
 | `plugins.text_changed_delay_ms` | `300` | *editor events --- (plugins that follow typing; see docs/dev/plugins.md).* plugins hear "text_changed" this many milliseconds after the last edit of a tab (one event per pause in typing, not one per key); only while some plugin listens |
 

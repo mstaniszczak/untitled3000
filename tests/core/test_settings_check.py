@@ -97,7 +97,7 @@ def test_project_file_config_keys_are_not_settings(schema: Schema) -> None:
       "terminal": {"default_profile": "wsl"}, "my_plugin_section": {"x": 1},
       "claude": {"config_dir": "~/.claude-cp"},
       "review": {"critical_paths": ["src/auth/**"], "sensitive_calls": ["send_email"]},
-      "settings": {"editor": {"tab_size": 2}, "lsp.clangd.query_driver": ["**/gcc"]},
+      "settings": {"editor": {"tab_size": 2}, "search.rg_path": "/opt/rg"},
       "syntax": {"python": {"editor": {"rulers": [88]}}},
     }"""
     assert messages(text, schema, kind="project") == []

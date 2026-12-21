@@ -13,7 +13,7 @@ from typing import Any
 
 from untitled3000.core.paths import is_inside
 from untitled3000.core.review.annotations import DiffFacts, HunkFacts
-from untitled3000.core.review.ask import hunk_span
+from untitled3000.core.review.ask import HunkSpan, hunk_span
 
 ACTIONS_SERVICE = "claude_actions"
 
@@ -64,6 +64,12 @@ def ask_hunk(frame: Any, facts: DiffFacts, hunk: HunkFacts, focus: Any = None) -
     if actions is None or not claude_shown(frame):
         _say(frame, "Claude Code is not available in this window")
         return
-    from untitled3000.core.review.guide import hunk_digest
+    from untitled3000.core.review.threads import MAX_ANCHOR_LINES, side_lines
 
-    actions.ask_review(path, span, hunk_digest(hunk), focus)
+    text = side_lines(facts.new_text if span.side == "new" else facts.old_text)
+    lines = (text or [])[span.start - 1 : span.end][:MAX_ANCHOR_LINES]
+    if not lines:
+        _say(frame, "The lines of this hunk are not available")
+        return
+    span = HunkSpan(span.side, span.start, span.start + len(lines) - 1)
+    actions.ask_review(path, span, lines, facts.agent_range, focus)

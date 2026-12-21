@@ -1,0 +1,295 @@
+{
+  "description": "Which pack wins (API 1.8.0): packs registered in pack order (pack_order = plugins.pack_order, then by name); the result is each id's owner (\"\" for the editor's own) and name, each server name's owner, and the conflicts [kind, key, winner, loser], sorted.",
+  "cases": [
+    {
+      "id": "same_id_by_name",
+      "description": "two packs, one language id: the first by name wins, both get the conflict",
+      "input": {
+        "packs": [
+          {
+            "name": "b_pack",
+            "contributes": {
+              "languages": [
+                {
+                  "id": "toy",
+                  "name": "Toy B",
+                  "extensions": [
+                    "toy"
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "name": "a_pack",
+            "contributes": {
+              "languages": [
+                {
+                  "id": "toy",
+                  "name": "Toy A",
+                  "extensions": [
+                    "toy"
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "ids": [
+          "toy"
+        ]
+      },
+      "expected": {
+        "owners": {
+          "toy": "a_pack"
+        },
+        "names": {
+          "toy": "Toy A"
+        },
+        "servers": {},
+        "conflicts": [
+          [
+            "language",
+            "toy",
+            "a_pack",
+            "b_pack"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "pack_order_first",
+      "description": "plugins.pack_order puts b_pack first",
+      "input": {
+        "pack_order": [
+          "b_pack"
+        ],
+        "packs": [
+          {
+            "name": "b_pack",
+            "contributes": {
+              "languages": [
+                {
+                  "id": "toy",
+                  "name": "Toy B"
+                }
+              ],
+              "lsp_servers": [
+                {
+                  "name": "toy_ls",
+                  "command": [
+                    "x"
+                  ],
+                  "languages": [
+                    "toy"
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "name": "a_pack",
+            "contributes": {
+              "languages": [
+                {
+                  "id": "toy",
+                  "name": "Toy A"
+                }
+              ],
+              "lsp_servers": [
+                {
+                  "name": "toy_ls",
+                  "command": [
+                    "x"
+                  ],
+                  "languages": [
+                    "toy"
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "ids": [
+          "toy"
+        ],
+        "servers": [
+          "toy_ls"
+        ]
+      },
+      "expected": {
+        "owners": {
+          "toy": "b_pack"
+        },
+        "names": {
+          "toy": "Toy B"
+        },
+        "servers": {
+          "toy_ls": "b_pack"
+        },
+        "conflicts": [
+          [
+            "language",
+            "toy",
+            "b_pack",
+            "a_pack"
+          ],
+          [
+            "server name",
+            "toy_ls",
+            "b_pack",
+            "a_pack"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "pack_order_not_a_list",
+      "description": "an invalid plugins.pack_order is ignored (by name)",
+      "input": {
+        "pack_order": "b_pack",
+        "packs": [
+          {
+            "name": "b_pack",
+            "contributes": {
+              "languages": [
+                {
+                  "id": "toy",
+                  "name": "Toy B"
+                }
+              ]
+            }
+          },
+          {
+            "name": "a_pack",
+            "contributes": {
+              "languages": [
+                {
+                  "id": "toy",
+                  "name": "Toy A"
+                }
+              ]
+            }
+          }
+        ],
+        "ids": [
+          "toy"
+        ]
+      },
+      "expected": {
+        "owners": {
+          "toy": "a_pack"
+        },
+        "names": {
+          "toy": "Toy A"
+        },
+        "servers": {},
+        "conflicts": [
+          [
+            "language",
+            "toy",
+            "a_pack",
+            "b_pack"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "core_replaced_without_conflict",
+      "description": "replacing the editor's language is not a conflict",
+      "input": {
+        "packs": [
+          {
+            "name": "js_pack",
+            "contributes": {
+              "languages": [
+                {
+                  "id": "javascript",
+                  "name": "JS (pack)",
+                  "extensions": [
+                    "js"
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "ids": [
+          "javascript",
+          "css"
+        ]
+      },
+      "expected": {
+        "owners": {
+          "javascript": "js_pack",
+          "css": ""
+        },
+        "names": {
+          "javascript": "JS (pack)",
+          "css": "CSS"
+        },
+        "servers": {},
+        "conflicts": []
+      }
+    },
+    {
+      "id": "shared_extension_note",
+      "description": "two packs, one extension: a conflict note",
+      "input": {
+        "packs": [
+          {
+            "name": "a_pack",
+            "contributes": {
+              "languages": [
+                {
+                  "id": "smarty",
+                  "name": "Smarty",
+                  "extensions": [
+                    "tpl"
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "name": "b_pack",
+            "contributes": {
+              "languages": [
+                {
+                  "id": "twig",
+                  "name": "Twig",
+                  "extensions": [
+                    "tpl"
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "ids": [
+          "smarty",
+          "twig"
+        ]
+      },
+      "expected": {
+        "owners": {
+          "smarty": "a_pack",
+          "twig": "b_pack"
+        },
+        "names": {
+          "smarty": "Smarty",
+          "twig": "Twig"
+        },
+        "servers": {},
+        "conflicts": [
+          [
+            "extension",
+            "tpl",
+            "a_pack",
+            "b_pack"
+          ]
+        ]
+      }
+    }
+  ]
+}

@@ -111,7 +111,8 @@ Files that are not Python, Python files that do not parse (a syntax error, Pytho
 template) and big Python files (over 120 000 characters — parsing them would make the
 editor stutter) get a simpler, strict rule: a hunk is cosmetic only when its lines differ
 in trailing whitespace, in line endings (CRLF / LF) and — for languages where it does not
-matter (JSON, JavaScript / TypeScript, CSS, C / C++, SQL) — in indentation. Blank lines count as lines: adding or removing one is not
+matter (JSON, JavaScript / TypeScript, CSS, SQL, and the languages of packs that say so,
+such as C / C++) — in indentation. Blank lines count as lines: adding or removing one is not
 cosmetic here. Whitespace
 *inside* a line is never ignored: it can be part of a string, a regex or a `content:`
 value, or separate two words (`/tmp /foo` is not `/tmp/foo`, `"a b"` is not `"a  b"`); in
@@ -331,19 +332,53 @@ while Claude Code is busy, `claude.auto_submit`); without a Claude Code terminal
 bar says so and nothing else happens.
 
 - The agent answers in the terminal as usual. If it calls its `answer_review_question` tool
-  (it is asked to), the answer also appears as a note next to the hunk, labelled *Agent* and
-  *local only*; until then the hunk shows "Asked - the answer will appear here; see the
-  terminal". An agent that never calls the tool leaves the answer in the terminal only.
-- A note marked *Outdated* was written for a hunk whose content changed since.
-- "Asked" appears only once the prompt went out (or waits for a busy Claude Code); a prompt that
-  is cancelled, replaced by a newer waiting one or refused leaves no note. If you delete the
+  (it is asked to), the answer is added to the question's **review thread**: on an agent diff
+  the question is a thread of the page (reply, resolve, copy as Markdown - see below), on any
+  other diff the hunk shows a note, labelled *Agent* and *local only*: "Asked - the answer will
+  appear here; see the terminal" until then. An agent that never calls the tool leaves the
+  answer in the terminal only.
+- A note marked *Outdated* was written for lines whose content changed since.
+- The question appears only once the prompt went out (or waits for a busy Claude Code); a prompt
+  that is cancelled, replaced by a newer waiting one or refused leaves nothing. If you delete the
   question id from the text, the prompt is still sent but the answer cannot be linked to the hunk.
-- The editor keeps the questions in memory only (at most 30 per terminal, for 12 hours); an
-  answer for an unknown or old question, or from another terminal, is refused and the agent is
-  told to answer in the terminal. Answers are untrusted text, shown as plain text and never
-  posted to a pull request.
+- A question the agent answered is kept per project (`.untitled/local/review-threads/`) until you
+  resolve it (the hunk's *Resolve question* button, or the thread's *Resolve*). A question nobody
+  can answer any more - asked more than 12 hours ago, its terminal closed, or the editor
+  restarted - is dropped, and "Asked" shows only while the agent can still answer. An answer
+  for an unknown or old question, or from another terminal, is refused and the agent is told to
+  answer in the terminal. Each editor window keeps its own record of what you took back, so
+  another window of the same project can drop a question that is still waiting. Answers are untrusted text, shown as plain text
+  and never posted to a pull request.
 - It uses the same local MCP server as the review guide, so `review.agent_guide` (and
   `review.enabled`) must be on.
+
+## Review threads with the agent
+
+In the diff of an agent change (the *Agent changes* list: a file's diff since a checkpoint, or a
+turn) you can talk with Claude Code the way you would in a merge request: comment on any lines,
+the agent answers in the same thread, you answer back, and you resolve it when you are satisfied.
+
+* **Start a thread.** Select lines (or put the cursor on one) and use *Comment...* in the context
+  menu or *Review: Comment on Lines with the Agent...*. Type the comment; the prompt box of
+  Claude Code opens with the thread id, the file and lines and, for a reply, the thread so far.
+  Press Enter to send it. The thread appears in the diff only when the prompt went out. It
+  needs a Claude Code started by the editor's terminal; without one the command says so.
+* **The agent's reply** arrives through its `reply_review_thread` tool and shows in the thread
+  as "Claude". It may answer up to three times to one prompt (answer, fix, say so). It cannot
+  resolve a thread. If it only answers in the terminal, nothing shows in the diff.
+* **Reply, resolve, reopen** with the buttons of the thread. Your next message is a new prompt.
+* **Outdated.** When the lines changed, the thread stays where it was and says *the code
+  changed* with the lines as they are now. Threads are found again by their lines' content, so
+  they also show in other diffs of the same file (another checkpoint, a turn).
+* **Kept per project** in `.untitled/local/review-threads/` until you resolve them. When the
+  history of checkpoints is trimmed, open threads stay, resolved ones go with their checkpoint.
+* **The list.** The Agent changes list shows the number of open threads of each file; *Review:
+  Show Review Threads* lists the threads of the open diff.
+* **Export.** *Review: Copy Thread as Markdown* puts a thread on the clipboard for a merge
+  request comment or a commit message. Nothing is posted.
+
+The questions of *Ask the agent about a hunk* are threads too (kept until you resolve them).
+*Review: Next Review Thread* / *Previous Review Thread* move over the open threads of a diff.
 
 ## The agent's review guide
 

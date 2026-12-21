@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from tests.fake_forge import review_comment_node, thread_node, viewed_files
 from tests.ui.conftest import pump
 from tests.ui.diffview.test_diff_tab import Probe, diff_tab, loaded
 from tests.ui.test_forge_ui import (
@@ -22,7 +23,6 @@ from tests.ui.test_forge_ui import (
     wait_calls,
 )
 from tests.ui.test_forge_ui import loaded as forge_loaded
-from untitled3000.services.forge.fake import review_comment_node, thread_node, viewed_files
 
 pytestmark = pytest.mark.needs_webview
 _ = _git_isolation  # autouse: the user's git config stays out

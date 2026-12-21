@@ -411,6 +411,7 @@ def test_tool_hooks_reach_the_host_with_the_editors_path(
         port, request("/post-tool", _tool_body("PostToolUse", root, "src/a.py"), token=tok)
     )
     assert code == 200 and took < 3
+    assert wait(lambda: len(host.hooks) == 3)  # the answer does not wait for the delivery
     assert host.hooks[-1][2].kind == "post_tool"
     assert Path(host.hooks[-1][2].path) == root / "src" / "a.py"
     assert len(host.hooks) == 3

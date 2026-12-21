@@ -1535,9 +1535,11 @@ class PluginContext(abc.ABC):
         Files the project ignores (``.gitignore``, ``exclude``) are not listed, so
         ``vendor/`` and ``node_modules`` usually are not. Added in API 1.9.0.
 
-        ``root``: the project folder to ask about; default the active window's
-        (:attr:`Window.project_root`). Returns None when there is no such project (no
-        folder open, or ``root`` is not a folder some window has open).
+        ``root``: default the active window's project folder (:attr:`Window.project_root`).
+        Pass a path to ask about another window's project: it must be the **project
+        folder itself** of a window (an absolute path; case and separators are compared
+        as the editor compares paths) — not a sub-folder or parent of it, not a folder no
+        window has open. None in every other case (and when no folder is open).
         """
 
     # -- API 1.3: completion

@@ -123,7 +123,9 @@ def test_matching_by_syntax_and_plugin_name(host: PluginHost) -> None:
 
 def test_registering_and_disposing_tell_the_windows_once_per_burst(host: PluginHost) -> None:
     calls: list[str] = []
-    frame = SimpleNamespace(symbols=SimpleNamespace(providers_changed=lambda: calls.append("x")))
+    frame = SimpleNamespace(
+        symbols=SimpleNamespace(providers_changed=lambda syntaxes: calls.append("x"))
+    )
     host.app.windows.append(cast(Any, frame))
     d1 = add(host, "a", lambda s: None)
     add(host, "b", lambda s: None)
@@ -407,19 +409,21 @@ def test_disposing_drops_the_cache_and_answers_on_their_way(host: PluginHost) ->
     assert src.cached(cast(Any, view)) is not None
     d.dispose()
     disp(host).run_pending()  # the registry told the windows … (none here): call it ourselves
-    src.providers_changed()
+    src.providers_changed({"php"})
     assert src.cached(cast(Any, view)) is None  # same text version, but not the dead provider's
     assert names(host, src, view) == []
     # an answer already on its way when the provider goes away is not delivered
-    add(host, "php", lambda s: (release.wait(10), one("Zombie"))[1])
+    d2 = add(host, "php", lambda s: (release.wait(10), one("Zombie"))[1])
     got: list[list[Symbol]] = []
     view.change_counter += 1
     src.request(cast(Any, view), lambda v, s: got.append(s))
-    src.providers_changed()  # waiting request is asked again, from scratch
-    host.provider_hub.registry.entries.clear()
+    d2.dispose()
+    src.providers_changed({"php"})  # the waiting request is asked again, from scratch
     release.set()
     wait_for(host, lambda: bool(got))
-    assert all(s.name != "Zombie" for s in got[0])
+    time.sleep(0.1)
+    disp(host).run_pending()
+    assert got == [[]]  # the dead provider's answer was dropped, the request answered once
 
 
 # -- ctx.project_files -----------------------------------------------------------------------
@@ -483,3 +487,175 @@ def test_fallback_is_a_definition_only_bool(host: PluginHost) -> None:
         reg.add(cast(Any, FakeRuntime("a")), "hover", lambda v, p: None, fallback=True, **kw)
     reg.add(cast(Any, FakeRuntime("a")), "definition", lambda v, p: None, fallback=True, **kw)
     assert [e.fallback for e in reg.entries] == [True]
+
+
+# -- coalescing: typing during a slow call ---------------------------------------------------
+def started(host: PluginHost, gate: Any) -> None:
+    """Pump the dispatcher until the provider's next call has started."""
+    end = time.monotonic() + 5
+    while not gate.started.acquire(timeout=0.01):
+        disp(host).run_pending()
+        assert time.monotonic() < end, "the provider was not called"
+
+
+class Gate:
+    """A provider whose calls wait for the test to let them go; records the texts it got."""
+
+    def __init__(self) -> None:
+        self.texts: list[str] = []
+        self.started = threading.Semaphore(0)
+        self.release = threading.Semaphore(0)
+
+    def __call__(self, source: api.OutlineSource) -> list[api.OutlineItem]:
+        self.texts.append(source.text)
+        self.started.release()
+        assert self.release.acquire(timeout=10)
+        return one(source.text)
+
+
+def test_typing_during_a_slow_call_is_coalesced_and_never_answers_empty(host: PluginHost) -> None:
+    gate = Gate()
+    add(host, "php", gate, timeout=5.0)
+    runner = host.provider_hub.outlines
+    (entry,) = host.provider_hub.registry.entries
+    f1 = runner.ask(entry, "doc", "v1", "php", None)
+    assert gate.started.acquire(timeout=5)
+    f2 = runner.ask(entry, "doc", "v2", "php", None)  # typing while the first call runs …
+    f3 = runner.ask(entry, "doc", "v3", "php", None)  # … the newest text wins
+    disp(host).run_pending()
+    assert not (f1.done() or f2.done() or f3.done())  # nothing answered "empty" meanwhile
+    gate.release.release()
+    wait_for(host, f1.done)
+    assert [s.name for s in f1.result()] == ["v1"]
+    assert not f2.done()
+    assert gate.started.acquire(timeout=5)  # the queued call started with the newest text
+    gate.release.release()
+    wait_for(host, lambda: f2.done() and f3.done())
+    assert [s.name for s in f2.result()] == ["v3"] == [s.name for s in f3.result()]
+    assert gate.texts == ["v1", "v3"]  # two calls, not three
+    wait_for(host, lambda: not runner.busy(entry, "doc"))
+
+
+def test_the_timeout_of_a_queued_call_starts_when_it_starts(host: PluginHost) -> None:
+    gate = Gate()
+    add(host, "php", gate, timeout=5.0)
+    runner = host.provider_hub.outlines
+    (entry,) = host.provider_hub.registry.entries
+    f1 = runner.ask(entry, "doc", "v1", "php", None)
+    assert gate.started.acquire(timeout=5)
+    f2 = runner.ask(entry, "doc", "v2", "php", None)
+    disp(host).advance(4.0)
+    gate.release.release()
+    wait_for(host, f1.done)
+    assert gate.started.acquire(timeout=5)
+    disp(host).advance(4.0)  # 8 s since the request, 4 s since the call started
+    assert not f2.done()
+    gate.release.release()
+    wait_for(host, f2.done)
+    assert [s.name for s in f2.result()] == ["v2"]
+    assert "timed out" not in host.log.text()
+
+
+def test_a_queued_call_behind_a_timed_out_one_is_skipped(host: PluginHost) -> None:
+    gate = Gate()
+    add(host, "php", gate, timeout=2.0)
+    runner = host.provider_hub.outlines
+    (entry,) = host.provider_hub.registry.entries
+    f1 = runner.ask(entry, "doc", "v1", "php", None)
+    assert gate.started.acquire(timeout=5)
+    f2 = runner.ask(entry, "doc", "v2", "php", None)
+    disp(host).advance(2.5)
+    assert f1.result(timeout=2) == [] and f2.result(timeout=2) == []
+    assert gate.texts == ["v1"]  # the queued call never started: its thread is taken
+    assert runner.ask(entry, "doc", "v3", "php", None).result(timeout=2) == []
+    gate.release.release()
+    wait_for(host, lambda: not runner.busy(entry, "doc"))
+    assert host.log.text().count("timed out") == 1
+
+
+def test_a_stopped_plugin_is_not_called(host: PluginHost) -> None:
+    calls: list[int] = []
+    rt = FakeRuntime("php")
+    add(host, "php", lambda s: calls.append(1) or one(), rt=rt)
+    (entry,) = host.provider_hub.registry.entries
+    rt.stopped = True
+    assert host.provider_hub.outlines.ask(entry, "doc", "x", "php", None).result(timeout=2) == []
+    assert calls == []
+
+
+@pytest.mark.parametrize("prefer", [True, False])
+def test_typing_never_flips_the_outline(host: PluginHost, prefer: bool) -> None:
+    gate = Gate()
+    add(host, "php", gate, prefer=prefer)
+    src = make_source(host)
+    src.lsp = server([])  # the server has nothing: the provider decides in both orders
+    view = FakeView("v1")
+    seen: list[list[str]] = []
+    src.listeners.append(lambda v, symbols: seen.append([s.name for s in symbols]))
+    got: list[list[str]] = []
+    src.request(cast(Any, view), lambda v, s: got.append([x.name for x in s]))
+    started(host, gate)
+    view.text, view.change_counter = "v2", 2  # typing while the first call runs
+    src.request(cast(Any, view), lambda v, s: got.append([x.name for x in s]))
+    disp(host).run_pending()
+    gate.release.release()
+    started(host, gate)
+    gate.release.release()
+    wait_for(host, lambda: len(got) == 2)
+    assert got == [["v2"], ["v2"]]  # both asks were served by the newest text
+    assert seen == [["v2"]]  # the pane never saw an empty or an older outline
+    assert [s.name for s in cast(Any, src.cached(cast(Any, view)))] == ["v2"]
+
+
+def test_a_raising_source_is_skipped_and_the_next_asked(host: PluginHost) -> None:
+    add(host, "php", lambda s: one("FromPlugin"))
+    src = make_source(host)
+
+    def broken(view: Any) -> Any:
+        raise RuntimeError("bridge exploded")
+
+    src.lsp = broken
+    assert names(host, src, FakeView("x")) == ["FromPlugin"]
+
+
+def test_providers_changed_forgets_only_the_syntaxes_it_covers(host: PluginHost) -> None:
+    d = add(host, "php", lambda s: one("Php"))
+    add(host, "py", lambda s: one("Py"), syntaxes=["ruby"])
+    src = make_source(host)
+    php, ruby = FakeView("x"), FakeView("y", syntax="ruby")
+    ruby.buffer.path = Path("b.rb")
+    assert names(host, src, php) == ["Php"] and names(host, src, ruby) == ["Py"]
+    d.dispose()
+    disp(host).run_pending()
+    src.providers_changed({"php"})
+    assert src.cached(cast(Any, php)) is None
+    assert src.cached(cast(Any, ruby)) is not None  # not touched
+
+
+def test_the_registry_tells_which_syntaxes_changed(host: PluginHost) -> None:
+    reg = host.provider_hub.registry
+    d = add(host, "a", lambda s: None, syntaxes=["php", "twig"])
+    assert reg.outline_changed == {"php", "twig"}
+    reg.outline_changed.clear()
+    d.dispose()
+    assert reg.outline_changed == {"php", "twig"}
+
+
+def test_project_files_reads_ready_before_the_snapshot(host: PluginHost, tmp_path: Path) -> None:
+    order: list[str] = []
+
+    class Idx:
+        @property
+        def ready(self) -> bool:
+            order.append("ready")
+            return True
+
+        def snapshot(self) -> tuple[int, tuple[str, ...]]:
+            order.append("snapshot")
+            return 3, ("a",)
+
+    root = tmp_path / "p"
+    host.app.active_window = lambda: SimpleNamespace(project_root=root)  # type: ignore[attr-defined]
+    host.app.index_of = lambda r: SimpleNamespace(root=root, index=Idx())  # type: ignore[attr-defined]
+    got = _runtime(host, tmp_path).project_files()
+    assert order == ["ready", "snapshot"] and got.version == 3 and got.ready  # type: ignore[union-attr]

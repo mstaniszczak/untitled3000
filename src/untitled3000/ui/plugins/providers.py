@@ -79,6 +79,8 @@ class ProviderRegistry:
     def __init__(self, on_change: Callable[[Kind], None] | None = None) -> None:
         self.entries: list[ProviderEntry] = []
         self.on_change = on_change
+        # syntaxes of the outline providers that came or went since the host last looked
+        self.outline_changed: set[str] = set()
         self._seq = 0
 
     def add(
@@ -125,16 +127,18 @@ class ProviderRegistry:
             prefer=prefer,
         )
         self.entries.append(entry)
-        self._changed(kind)
+        self._changed(kind, entry)
 
         def remove() -> None:
             if entry in self.entries:
                 self.entries.remove(entry)
-                self._changed(kind)
+                self._changed(kind, entry)
 
         return Disposable(remove)
 
-    def _changed(self, kind: Kind) -> None:
+    def _changed(self, kind: Kind, entry: ProviderEntry | None = None) -> None:
+        if kind == "outline" and entry is not None:
+            self.outline_changed.update(entry.selector.syntaxes or ())
         if self.on_change is not None:
             self.on_change(kind)
 

@@ -140,6 +140,10 @@ def outline_symbols(
             if isinstance(kids, str | bytes) or not isinstance(kids, Sequence):
                 raise TypeError(f"OutlineItem.children must be a list, not {type(kids).__name__}")
             here = len(flat) - 1
+            room = max(0, max_items - len(flat) - len(pending))  # never queue more than fits
+            if len(kids) > room:
+                capped = f"more than {max_items} items"
+                kids = kids[:room]
             pending.extend((k, here, depth + 1) for k in reversed(kids))
     # 2. positions: one sorted sweep over all the offsets
     offsets: list[int] = []

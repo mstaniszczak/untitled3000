@@ -690,8 +690,11 @@ ctx.outline_provider(outline, syntaxes=["php"], prefer=True)
   (green public, amber protected, red private).
 - **Trouble** — an exception, a result that is not a list of `OutlineItem`, or a timeout skips
   your provider for that answer (the next source is asked) and is noted in the Plugins log
-  once per kind. A thread cannot be stopped: a provider that timed out is not asked again for
-  that file while its old call still runs, so threads never pile up. At most 20000 items and
+  once per kind. While you type, calls are **coalesced**: at most one call runs per file and
+  one waits with the newest text, so a slow provider never makes the pane empty and an older
+  answer never replaces a newer one; the `timeout` counts from the start of a call. A thread
+  cannot be stopped: a provider that timed out is not asked again for that file while its old
+  call still runs, so threads never pile up. At most 20000 items and
   64 nesting levels are used; offsets outside the text are clamped.
 - **Refresh** — registering and disposing (the plugin is enabled, disabled, reloaded) drop
   the cached outlines and refresh a visible Outline pane; an answer for an older text is

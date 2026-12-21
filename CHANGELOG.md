@@ -23,6 +23,8 @@ minor versions may still change settings, commands and the plugin API.
   `$this->items`), as PHP needs; Python and C++ expressions are unchanged.
 
 ### Changed
+- The Outline pane now also shows a language server's symbol detail that starts with `": "`
+  (a type) or `" = "` (a value) after the name, not only one that starts with `(`.
 - When a language server answers the outline with no symbols at all, the editor's own outline
   (Python, Markdown) is used, as it already was when the server failed.
 

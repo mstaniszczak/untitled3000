@@ -28,6 +28,21 @@ def test_the_kinds_of_the_api_and_the_core_agree() -> None:
     assert len(set(api.OUTLINE_KINDS)) == len(api.OUTLINE_KINDS)
 
 
+def test_the_visibilities_of_the_api_and_the_core_agree() -> None:
+    from untitled3000.core.plugin_outline import VISIBILITIES
+
+    assert set(api.OUTLINE_VISIBILITIES) == set(VISIBILITIES)
+
+
+def test_a_huge_children_list_is_cut_before_it_is_queued() -> None:
+    kid = item("k", 0, 1, 0, 1)
+    parent = item("p", 0, 1, 0, 1, children=[kid] * 500_000)
+    t0 = time.perf_counter()
+    got = outline_symbols("abc", [parent], max_items=10)
+    assert time.perf_counter() - t0 < 2
+    assert len(got.symbols[0].children) == 9 and "more than 10" in got.capped
+
+
 def test_unknown_kind_or_visibility_is_a_value_error() -> None:
     with pytest.raises(ValueError):
         api.OutlineItem("x", "widget", 0, 1, 0, 1)

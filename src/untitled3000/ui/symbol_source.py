@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import TYPE_CHECKING, Any
 
 from untitled3000.core.document import live_view
@@ -55,9 +55,11 @@ class SymbolSource:
         # keyed by the document (``view.owner``, core/document.py: a tab moved to another
         # window keeps its symbols): id(document) → (document, version, symbols); the
         # document is kept to rule out a reused id
-        self._cache: dict[int, tuple[object, int, list[Symbol]]] = {}
+        self._cache: dict[int, tuple[object, int, list[Symbol], str]] = {}  # … and its syntax
         self._pending: dict[int, tuple[int, list[SymbolsCallback], EditorView]] = {}
-        self._generation = 0  # bumped when the plugins' outline providers change
+        # syntax → counter, bumped when the outline providers for it change: a chain started
+        # before is dropped (``providers_changed`` asks again)
+        self._generations: dict[str, int] = {}
         # id(document) → (document, syntax, hash of the text, symbols) of the last own
         # outline: the same text again (an undo, typing and deleting) is not parsed again
         self._parsed: dict[int, tuple[object, str, int, list[Symbol]]] = {}
@@ -117,14 +119,17 @@ class SymbolSource:
             if callback is not None:
                 pending[1].append(callback)
             return
-        self._pending[key] = (version, [callback] if callback is not None else [], view)
-        generation = self._generation
+        waiting = list(pending[1]) if pending is not None else []  # asked for an older text:
+        if callback is not None:  # the new answer serves them too (the old one is dropped)
+            waiting.append(callback)
+        self._pending[key] = (version, waiting, view)
+        syntax = view.buffer.syntax
+        generation = self._generations.get(syntax, 0)
 
         large = view.is_large()
         own = _OWN_OUTLINES.get(view.buffer.syntax) if not large else None
         entries = self.plugin_entries(view) if not large else []
         text = view.GetText() if own is not None or entries else ""
-        syntax = view.buffer.syntax
 
         def own_outline() -> concurrent.futures.Future[Any] | None:
             if own is None:
@@ -160,10 +165,14 @@ class SymbolSource:
 
         def advance(i: int) -> None:
             """Ask source ``i`` (or the next that has anything to ask); GUI thread."""
-            if generation != self._generation:
+            if generation != self._generations.get(syntax, 0):
                 return  # the providers changed meanwhile: ``providers_changed`` asked again
             while i < len(sources):
-                fut = sources[i]()
+                try:
+                    fut = sources[i]()
+                except Exception:  # a source that raises is skipped, the next one is asked
+                    log.exception("document symbols: source %d failed", i)
+                    fut = None
                 if fut is not None:
                     fut.add_done_callback(lambda f, i=i: finished(f, i))
                     return
@@ -190,31 +199,39 @@ class SymbolSource:
     def _deliver_if_current(
         self, view: EditorView, version: int, generation: int, symbols: list[Symbol]
     ) -> None:
-        if generation == self._generation:
+        if generation == self._generations.get(view.buffer.syntax, 0):
             self._deliver(view, version, symbols)
 
-    def providers_changed(self) -> None:
-        """A plugin's outline provider came or went (API 1.9.0): forget every cached
-        outline (an answer still on its way is dropped), ask again for what was waiting and
-        refresh the Outline pane."""
-        self._generation += 1
-        waiting = list(self._pending.values())
-        self._cache.clear()
-        self._pending.clear()
-        self._parsed.clear()
-        for _version, callbacks, view in waiting:
-            if not view:
-                continue
-            for cb in callbacks or [None]:
-                self.request(view, cb)
+    def providers_changed(self, syntaxes: Collection[str]) -> None:
+        """A plugin's outline provider for ``syntaxes`` came or went (API 1.9.0): forget the
+        cached outlines of the tabs of those syntaxes, drop answers still on their way, ask
+        again for what was waiting and refresh the Outline pane if it shows such a tab."""
+
+        def covered(syntax: str) -> bool:
+            return syntax in syntaxes
+
+        for syntax in syntaxes:
+            self._generations[syntax] = self._generations.get(syntax, 0) + 1
+        for key in [k for k, hit in self._cache.items() if covered(hit[3])]:
+            del self._cache[key]
+        waiting = [(k, v) for k, v in self._pending.items() if covered(v[2].buffer.syntax)]
+        for key, _ in waiting:
+            del self._pending[key]
+        for _key, (_version, callbacks, view) in waiting:
+            if view:
+                for cb in callbacks or [None]:
+                    self.request(view, cb)
         outline = getattr(self.frame, "outline", None)
-        if outline is not None:
+        shown = getattr(outline, "view", None)
+        if outline is not None and shown is not None and covered(shown.buffer.syntax):
             outline.refresh()
 
     def _deliver(self, view: EditorView, version: int, symbols: list[Symbol]) -> None:
         doc = _document(view)
         key = id(doc)
         view = live_view(view) or view  # the tab may have moved to another window meanwhile
+        if view and version != view.change_counter:
+            return  # an answer for an older text never replaces (or ends as) a newer one
         pending = self._pending.get(key)
         callbacks: list[SymbolsCallback] = []
         if pending is not None and pending[0] == version:
@@ -223,7 +240,7 @@ class SymbolSource:
         if not view:  # closed meanwhile
             self._cache.pop(key, None)
             return
-        self._cache[key] = (doc, version, symbols)
+        self._cache[key] = (doc, version, symbols, view.buffer.syntax)
         for cb in [*callbacks, *self.listeners]:
             try:
                 cb(view, symbols)

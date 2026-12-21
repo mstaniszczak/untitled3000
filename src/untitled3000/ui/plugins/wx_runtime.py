@@ -285,8 +285,9 @@ class PluginRuntime(api.PluginContext):
             if idx is None:
                 return None
             where = Path(root)
+        ready = bool(idx.index.ready)  # before the snapshot: a scan ending between is not "ready"
         version, paths = idx.index.snapshot()
-        return ProjectFiles(where, paths, version, bool(idx.index.ready))
+        return ProjectFiles(where, paths, version, ready)
 
     # -- API 1.3: completion
     def completion_provider(

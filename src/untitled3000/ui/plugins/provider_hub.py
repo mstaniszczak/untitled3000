@@ -80,9 +80,11 @@ class PluginProviders:
         if kind == "outline":
 
             def outlines_changed() -> None:
+                syntaxes = set(self.registry.outline_changed)
+                self.registry.outline_changed.clear()
                 for frame in list(getattr(app, "windows", ())):
                     if frame:
-                        frame.symbols.providers_changed()
+                        frame.symbols.providers_changed(syntaxes)
 
             app.dispatcher.post_latest(("plugins", "outline-providers"), outlines_changed)
             return

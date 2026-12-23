@@ -278,8 +278,17 @@ class Scenario:
         # with the next layout event, past the hold below: have it now
         rv.pane_shown()
         assert pump(lambda: idle() and not rv._dirty and not rv._unscanned, 20)
+        disp = rv.app.dispatcher
+        later = disp.call_later
+
+        def no_timed_refresh(delay: float, fn: Any) -> Any:
+            # a refresh timer is the one way a file event can still reach the list here
+            # (seen on a busy machine: it fired between the write and the press)
+            return later(delay, (lambda: None) if fn == rv.refresh_now else fn)
+
         with monkeypatch.context() as m:
             m.setattr(rv, "request_refresh", lambda *_a, **_kw: None)
+            m.setattr(disp, "call_later", no_timed_refresh)
             yield
 
     def wait_said(self, text: str) -> None:

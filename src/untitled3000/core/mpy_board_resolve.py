@@ -35,7 +35,7 @@ _IMPORT_MACHINE = re.compile(
 # D0WD / PICO-D4 / WROOM-32 / WROVER are packages and modules of the plain ESP32)
 _CHIP = re.compile(r"esp32(?:[-_ ]?([schp]\d+))?")
 _PICO_W = re.compile(r"\bpico[ _-]?wh?\b")
-_PICO2_W = re.compile(r"\bpico[ _-]?2[ _-]?wh?\b")
+_PICO2_W = re.compile(r"\bpico(?:[ _-]?[a-z]+)*[ _-]?2[ _-]?wh?\b")  # Pico 2 W, Pico Plus 2 W
 
 
 @dataclass(frozen=True, slots=True)

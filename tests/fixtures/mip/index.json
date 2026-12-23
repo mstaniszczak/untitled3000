@@ -1,0 +1,5 @@
+{"v":2,"updated":1766500000,"packages":[
+{"name":"aioble","version":"0.6.3","description":"","author":"","license":"MIT","path":"micropython/bluetooth/aioble","versions":{"6":["0.2.0","0.6.3"],"py":["0.2.0","0.6.3"]}},
+{"name":"unittest","version":"0.11.0","description":"","author":"","license":"MIT","path":"python-stdlib/unittest","versions":{"6":["0.10.0","0.11.0"],"py":["0.10.0","0.11.0"]}},
+{"name":"umqtt.simple","version":"1.4.0","description":"Lightweight MQTT client for MicroPython","author":"","license":"MIT","path":"micropython/umqtt.simple","versions":{"6":["1.4.0"],"py":["1.4.0"]}}
+]}

@@ -8,6 +8,8 @@ minor versions may still change settings, commands and the plugin API.
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-23
+
 ### Added
 - **Plugin API 1.9.0** (additive): `ctx.outline_provider(fn, *, syntaxes, prefer=False,
   timeout=5.0)` (`OutlineSource`, `OutlineItem`, `api.OUTLINE_KINDS`) gives the Outline pane,

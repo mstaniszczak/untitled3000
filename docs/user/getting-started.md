@@ -424,6 +424,10 @@ Right-click an item:
 
 ![The context menu of a file in the Files pane: Open, New File…, New Folder…, Rename… (F2), Delete File… (Delete), Copy Path, Reveal in Explorer](images/file-tree-menu.png)
 
+The menu entries are commands too: *Sidebar: Open File*, *Copy Full Path* and *Reveal in File
+Manager* (the bar's buttons: *File: Reload from Disk*, *Keep My Version*, *Show Diff Against
+the File on Disk*).
+
 The project root itself can't be renamed or deleted here.
 
 - **New File / New Folder / Rename** edit the name right in the tree: type it, **Enter**

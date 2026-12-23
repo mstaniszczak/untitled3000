@@ -289,6 +289,11 @@ the service under debugpy and attaches — see
 
 ## Exception breakpoints
 
+The check boxes and the condition buttons of the Breakpoints pane are the commands *Debug:
+Toggle Exception Breakpoint…* and *Debug: Set Exception Breakpoint Condition…*; the Watch pane's
+edit / remove buttons and *Set Value…* are *Debug: Edit Watch Expression…*, *Remove Watch*,
+*Remove All Watches* and *Set Variable Value…* (palette and keybindings work too).
+
 The Breakpoints pane lists the ones debugpy offers (they appear once a session has started,
 then stay; the choices are kept per project):
 

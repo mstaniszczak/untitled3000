@@ -34,7 +34,7 @@ class Fetcher:
         return self.docs[url]
 
 
-# -- specs -----------------------------------------------------------------------------------
+# -- specs ----------------------------------------------------------------------------------
 def test_parse_index_specs() -> None:
     assert mp.parse_spec("aioble") == mp.PackageSpec("index", name="aioble")
     s = mp.parse_spec(" umqtt.simple@1.4.0 ")
@@ -138,7 +138,7 @@ def test_index_url_must_be_https() -> None:
             mp.check_index_url(bad)
 
 
-# -- target paths ----------------------------------------------------------------------------
+# -- target paths ---------------------------------------------------------------------------
 @pytest.mark.parametrize("path", ["aioble/core.mpy", "x.py", "a/b/c/d.py", "umqtt/simple.py"])
 def test_good_paths(path: str) -> None:
     assert mp.check_target_path(path) == path
@@ -175,7 +175,7 @@ def test_bad_paths(path: object) -> None:
         mp.check_target_path(path)
 
 
-# -- package.json ----------------------------------------------------------------------------
+# -- package.json ---------------------------------------------------------------------------
 def test_validate_recorded_jsons() -> None:
     pj = mp.validate_package_json(fixture("aioble-latest.json"))
     assert pj.version == "0.6.3"
@@ -221,7 +221,7 @@ def test_hash_matches() -> None:
     assert not mp.hash_matches(b"hellO", h[:8])
 
 
-# -- resolve ---------------------------------------------------------------------------------
+# -- resolve --------------------------------------------------------------------------------
 def u(name: str, flavour: str = "6", version: str = "latest") -> str:
     return mp.index_package_url(IDX, name, None if version == "latest" else version, flavour)
 
@@ -358,7 +358,7 @@ def test_resolve_uses_the_spec_index() -> None:
     assert plan.files[0].url == "https://mirror.example.org/v2/file/aa/aaaaaaaa"
 
 
-# -- records ---------------------------------------------------------------------------------
+# -- records --------------------------------------------------------------------------------
 SHA = "a" * 64
 
 
@@ -411,7 +411,7 @@ def test_record_spec_pins_version() -> None:
         mp.PackageRecord("p", "", "index:http://x.org/v2").spec()
 
 
-# -- index -----------------------------------------------------------------------------------
+# -- index ----------------------------------------------------------------------------------
 def test_parse_and_search_index() -> None:
     index = mp.parse_index(fixture("index.json"))
     assert set(index) == {"aioble", "unittest", "umqtt.simple"}
@@ -424,3 +424,93 @@ def test_parse_and_search_index() -> None:
         mp.parse_index({"v": 1, "packages": []})
     with pytest.raises(PackageError):
         mp.parse_index([])
+
+
+# -- review fixes ---------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    "path",
+    [
+        "com1 .py",
+        "COM1.txt.py",
+        "a/Aux .x",
+        "COM\u00b9",
+        "lpt\u00b2.py",
+        "CONIN$",
+        "conout$.txt",
+        "a\u202eb.py",
+        "x\u2066y",
+        "nul. ",
+        "dir/\u202a/x.py",
+    ],
+)
+def test_more_unsafe_names(path: str) -> None:
+    with pytest.raises(PackageError):
+        mp.check_target_path(path)
+
+
+def test_default_names_are_always_valid_record_names() -> None:
+    for text in (
+        "https://example.org/my%20pkg/_pkg",
+        "https://example.org/\u00e9t\u00e9/package.json",
+        "github:org/repo/__x__/package.json",
+        "https://example.org/..%2f/x.py",
+        "https://example.org/-/",
+    ):
+        spec = mp.parse_spec(text)
+        assert mp._NAME.match(mp.default_name(spec)), text
+    assert mp.default_name(mp.parse_spec("github:org/repo/pkg")) == "pkg"
+
+
+def test_nested_404_is_an_error_not_a_silent_fallback() -> None:
+    docs = {
+        u("top"): {"v": 1, "hashes": [["top.mpy", "aaaaaaaa"]], "deps": [["base", "latest"]]},
+        u("top", "py"): {"v": 1, "hashes": [["top.py", "bbbbbbbb"]]},  # no deps: the old fallback
+    }
+    with pytest.raises(PackageNotFound):
+        mp.resolve(mp.parse_spec("top"), fetch_json=Fetcher(docs), mpy=6)
+
+
+def test_a_dependency_may_exist_only_as_py() -> None:
+    docs = {
+        u("top"): {"v": 1, "deps": [["base", "latest"]]},
+        u("base", "py"): {"v": 1, "hashes": [["base.py", "cccccccc"]]},
+    }
+    plan = mp.resolve(mp.parse_spec("top"), fetch_json=Fetcher(docs), mpy=6)
+    assert [(p.name, p.mpy) for p in plan.packages] == [("base", "py"), ("top", "6")]
+
+
+def test_pins_replace_latest_for_dependencies() -> None:
+    docs = {
+        u("top"): {"v": 1, "deps": [["base", "latest"]]},
+        u("base", version="1.0.0"): {"v": 1, "hashes": [["base.mpy", "cccccccc"]]},
+    }
+    plan = mp.resolve(mp.parse_spec("top"), fetch_json=Fetcher(docs), mpy=6, pins={"base": "1.0.0"})
+    assert plan.packages[0].name == "base"
+
+
+def test_paths_that_differ_only_in_case_or_nest_into_a_file() -> None:
+    def plan(paths: list[str]) -> None:
+        doc = {"v": 1, "hashes": [[p, "aaaaaaaa"] for p in paths]}
+        mp.resolve(mp.parse_spec("x"), fetch_json=Fetcher({u("x"): doc}), mpy=6)
+
+    plan(["a.py", "b/c.py"])
+    with pytest.raises(PackageError, match="letter case"):
+        plan(["Lib.py", "lib.py"])
+    with pytest.raises(PackageError, match="also a folder"):
+        plan(["a", "a/b.py"])
+    with pytest.raises(PackageError, match="also a folder"):
+        plan(["A", "a/b.py"])
+
+
+def test_update_raw_records_keeps_what_it_does_not_own() -> None:
+    odd = {"name": "x y", "files": 1}
+    keep = {"name": "keep", "version": "1", "source": "s", "files": {}, "future": True}
+    old = {"name": "a", "version": "1", "source": "s", "files": {}, "extra": [1]}
+    raw: list[Any] = [odd, old, "text", keep]
+    new = mp.PackageRecord("a", "2", "s", {"a.py": "a" * 64})
+    new_b = mp.PackageRecord("b", "1", "s")
+    out = mp.update_raw_records(raw, {"a": new, "b": new_b})
+    assert out[0] is odd and out[2] == "text" and out[3] is keep
+    assert out[1]["version"] == "2" and out[1]["extra"] == [1]
+    assert out[4]["name"] == "b"
+    assert mp.update_raw_records(raw, {"a": None}) == [odd, "text", keep]

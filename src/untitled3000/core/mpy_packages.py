@@ -62,9 +62,14 @@ _URL_PATH_SEGMENT = re.compile(r"^[A-Za-z0-9._~%+@=-]+$")
 _SHORT_HASH = re.compile(r"^[0-9a-f]{8,64}$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _RESERVED = frozenset(
-    {"con", "prn", "aux", "nul"}
-    | {f"com{i}" for i in range(1, 10)}
-    | {f"lpt{i}" for i in range(1, 10)}
+    {"con", "prn", "aux", "nul", "conin$", "conout$"}
+    | {f"{dev}{d}" for dev in ("com", "lpt") for d in "123456789\u00b9\u00b2\u00b3"}
+)
+#: bidirectional controls and marks: a path that reads differently from what it is
+_BIDI = frozenset(
+    {chr(c) for c in range(0x202A, 0x202F)}
+    | {chr(c) for c in range(0x2066, 0x206A)}
+    | {"\u200e", "\u200f", "\u061c"}
 )
 
 
@@ -101,7 +106,10 @@ def check_target_path(path: object) -> str:
             raise PackageError(f"target path {shown} has an empty, '.' or '..' segment")
         if any(ord(c) < 0x20 or ord(c) == 0x7F for c in seg) or any(c in '<>:"|?*' for c in seg):
             raise PackageError(f"target path {shown} has a character that is not allowed")
-        if seg != seg.rstrip(" .") or seg.split(".")[0].lower() in _RESERVED:
+        if any(c in _BIDI for c in seg):
+            raise PackageError(f"target path {shown} has a character that is not allowed")
+        base = seg.split(".")[0].rstrip(" .").casefold()
+        if seg != seg.rstrip(" .") or base in _RESERVED:
             raise PackageError(f"target path {shown} has a name Windows does not allow")
     return path
 
@@ -246,18 +254,26 @@ def mpy_flavour(mpy: int | None, *, no_mpy: bool = False) -> str:
     return str(mpy & 0xFF) if mpy > 0xFF else str(mpy)
 
 
+def valid_name(raw: str) -> str:
+    """``raw`` as a package name the records accept: ASCII letters, digits, ``.``, ``_``
+    and ``-``, starting with a letter or digit (anything else becomes ``-``); ``package``
+    when nothing is left."""
+    name = re.sub(r"[^A-Za-z0-9._-]+", "-", raw).strip("-._")[:100]
+    return name if _NAME.match(name) else "package"
+
+
 def default_name(spec: PackageSpec) -> str:
     """A name for a package that has none: the folder of its package.json, else the
-    repository, else the file name without its extension."""
+    repository, else the file name without its extension (always a valid record name)."""
     if spec.kind == "index":
         return spec.name
     url = spec.url.split("?", 1)[0]
     parts = [p for p in url.replace("://", "/").split("/")[1:] if p]
     if spec.kind == "file":
-        return parts[-1].rsplit(".", 1)[0] if parts else "package"
+        return valid_name(parts[-1].rsplit(".", 1)[0]) if parts else "package"
     if len(parts) >= 2 and parts[-1] == "package.json":
-        return parts[-2]
-    return parts[-1].rsplit(".", 1)[0] if parts else "package"
+        return valid_name(parts[-2])
+    return valid_name(parts[-1].rsplit(".", 1)[0]) if parts else "package"
 
 
 # == package.json =============================================================================
@@ -359,6 +375,24 @@ def index_source(index: str) -> str:
 type FetchJson = Callable[[str], Any]
 
 
+def _collisions(files: list[PlannedFile]) -> None:
+    """No two files whose names differ only in case (they would be one file on Windows and
+    macOS), and no path that is a folder prefix of another (``a`` and ``a/b``)."""
+    seen: dict[str, str] = {}
+    for f in files:
+        key = f.path.casefold()
+        if key in seen and seen[key] != f.path:
+            raise PackageError(f"lib/{f.path} and lib/{seen[key]} differ only in letter case")
+        seen[key] = f.path
+    keys = set(seen)
+    for key in keys:
+        parts = key.split("/")
+        for i in range(1, len(parts)):
+            if "/".join(parts[:i]) in keys:
+                outer = seen["/".join(parts[:i])]
+                raise PackageError(f"lib/{outer} is a file and also a folder of lib/{seen[key]}")
+
+
 def resolve(
     spec: PackageSpec,
     *,
@@ -366,23 +400,31 @@ def resolve(
     index: str = DEFAULT_INDEX,
     mpy: int | None = None,
     no_mpy: bool = False,
+    pins: Mapping[str, str] | None = None,
 ) -> Plan:
     """Walk ``spec`` and its dependencies. Packages come dependencies first. A package seen
-    before (a cycle or a shared dependency) is taken once. Raises :class:`PackageError`:
-    a bad package.json, a depth over :data:`MAX_DEPTH`, more than :data:`MAX_PACKAGES`
-    packages / :data:`MAX_FILES_TOTAL` files, one target path from two different sources."""
+    before (a cycle or a shared dependency) is taken once. ``pins`` (name → version): a
+    dependency on the index named there is taken at that version, not at the one the
+    package.json asks for (restore). The ``.mpy`` flavour falls back to ``py`` only when the
+    package's *own* JSON is a 404; a missing dependency is an error. Raises
+    :class:`PackageError`: a bad package.json, a depth over :data:`MAX_DEPTH`, more than
+    :data:`MAX_PACKAGES` packages / :data:`MAX_FILES_TOTAL` files, one target path from two
+    different sources, names that differ only in case, a file that is also a folder."""
     idx = check_index_url(spec.index or index)
     flavour = mpy_flavour(mpy, no_mpy=no_mpy)
+    pinned = dict(pins or {})
     seen: set[tuple[str, str, str]] = set()
     out: list[PlannedPackage] = []
-    owners: dict[str, tuple[str, str | None]] = {}  # path → (url, hash) of the file
+    owners: dict[str, tuple[str, str, str | None]] = {}  # casefolded path → (path, url, hash)
 
     def add(pkg: PlannedPackage) -> None:
         for f in pkg.files:
-            prev = owners.get(f.path)
-            if prev is not None and prev != (f.url, f.short_hash):
+            prev = owners.get(f.path.casefold())
+            if prev is not None and prev[0] != f.path:
+                raise PackageError(f"lib/{f.path} and lib/{prev[0]} differ only in letter case")
+            if prev is not None and prev != (f.path, f.url, f.short_hash):
                 raise PackageError(f"two packages want to write lib/{f.path}")
-            owners[f.path] = (f.url, f.short_hash)
+            owners[f.path.casefold()] = (f.path, f.url, f.short_hash)
         if len(out) >= MAX_PACKAGES or len(owners) > MAX_FILES_TOTAL:
             raise PackageError(
                 f"the dependencies are too many (more than {MAX_PACKAGES} packages "
@@ -390,10 +432,10 @@ def resolve(
             )
         out.append(pkg)
 
-    def from_json(
-        json_url: str, ref: str | None, name: str, source: str, fl: str, depth: int
+    def build(
+        doc: Any, json_url: str, ref: str | None, name: str, source: str, fl: str, depth: int
     ) -> None:
-        pj = validate_package_json(fetch_json(rewrite_url(json_url, ref)))
+        pj = validate_package_json(doc)
         base = json_url.rpartition("/")[0]
         files: list[PlannedFile] = [PlannedFile(p, index_file_url(idx, h), h) for p, h in pj.hashes]
         for p, u in pj.urls:
@@ -405,7 +447,7 @@ def resolve(
                 full = f"{base}/{u}" if base else u
             files.append(PlannedFile(p, rewrite_url(full, ref)))
         for dep, dep_version in pj.deps:  # dependencies first
-            visit_index(dep, dep_version, depth + 1)
+            visit_index(dep, pinned.get(dep) or dep_version, depth + 1)
         add(PlannedPackage(name, pj.version or (ref or ""), source, fl, tuple(files)))
 
     def visit_index(name: str, version: str | None, depth: int) -> None:
@@ -415,23 +457,29 @@ def resolve(
         if key in seen:
             return
         seen.add(key)
-        ref = None if version in (None, "latest") else version
-        source = index_source(idx)
         try:
-            from_json(
-                index_package_url(idx, name, version, flavour), ref, name, source, flavour, depth
-            )
-        except PackageNotFound:
-            if flavour == "py":
-                raise
-            from_json(index_package_url(idx, name, version, "py"), ref, name, source, "py", depth)
+            ref = None if version in (None, "latest") else version
+            url = index_package_url(idx, name, version, flavour)
+            fl = flavour
+            try:
+                doc = fetch_json(rewrite_url(url, ref))
+            except PackageNotFound:
+                if flavour == "py":
+                    raise
+                fl = "py"
+                url = index_package_url(idx, name, version, "py")
+                doc = fetch_json(rewrite_url(url, ref))
+            build(doc, url, ref, name, index_source(idx), fl, depth)
+        except BaseException:
+            seen.discard(key)
+            raise
 
     if spec.kind == "index":
-        visit_index(spec.name, spec.version, 0)
+        visit_index(spec.name, pinned.get(spec.name) or spec.version, 0)
     elif spec.kind == "json":
-        key = ("json", spec.url, spec.version or "")
-        seen.add(key)
-        from_json(spec.url, spec.version, default_name(spec), spec.text, "", 0)
+        seen.add(("json", spec.url, spec.version or ""))
+        url = rewrite_url(spec.url, spec.version)
+        build(fetch_json(url), spec.url, spec.version, default_name(spec), spec.text, "", 0)
     else:
         name = default_name(spec)
         target = spec.url.rsplit("/", 1)[-1]
@@ -445,7 +493,9 @@ def resolve(
                 (PlannedFile(target, rewrite_url(spec.url, spec.version)),),
             )
         )
-    return Plan(tuple(out))
+    plan = Plan(tuple(out))
+    _collisions(plan.files)
+    return plan
 
 
 # == records in project.json ==================================================================
@@ -525,6 +575,32 @@ def _record(item: object) -> PackageRecord:
             raise PackageError(f"{name}: bad sha256 for {path!r}")
         clean[path] = digest
     return PackageRecord(name, version, source, clean, mpy)
+
+
+def update_raw_records(raw: list[Any], updates: Mapping[str, PackageRecord | None]) -> list[Any]:
+    """The raw ``packages`` list of project.json with the records in ``updates`` (name →
+    record, or ``None`` to remove) applied. Every other entry stays exactly as it is: also
+    one that failed validation, and keys this version does not know inside a record that is
+    replaced. A replaced record keeps its place; a new one goes to the end."""
+    out: list[Any] = []
+    done: set[str] = set()
+    for item in raw:
+        name = item.get("name") if isinstance(item, Mapping) else None
+        if not isinstance(name, str) or name not in updates:
+            out.append(item)
+            continue
+        rec = updates[name]
+        if rec is None or name in done:
+            continue
+        done.add(name)
+        extra = {
+            k: v for k, v in item.items() if k not in ("name", "version", "source", "files", "mpy")
+        }
+        out.append({**rec.to_json(), **extra})
+    for name, rec in updates.items():
+        if rec is not None and name not in done:
+            out.append(rec.to_json())
+    return out
 
 
 def records_to_json(records: list[PackageRecord]) -> list[dict[str, Any]]:

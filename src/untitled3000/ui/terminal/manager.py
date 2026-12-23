@@ -744,11 +744,12 @@ class TerminalManager:
         view = self.view
         if t is None or view is None:
             return
-        self.select(tid, focus=False)  # the commands act on the shown terminal
         frame = self.frame
 
         def run(command: str) -> None:
-            frame.run_command(command, None, "menu")
+            frame.run_command(
+                command, {"terminal": tid} if command != "terminal.new_default" else None, "menu"
+            )
 
         entries: list[tuple[str, Any]] = [
             ("Copy", (lambda: run("terminal.copy")) if has_selection else None),
@@ -814,7 +815,9 @@ class TerminalManager:
         elif action == "close" and t is not None:
             self.kill(t)
         elif action == "menu" and t is not None:
-            self.select(t.id, focus=False)
+            cur = self.current()
+            if cur is None or cur.id != t.id:  # the menu acts on the clicked tab by id
+                self.select(t.id, focus=False)
             self.page_menu(t.id, False)
         elif action == "view" and tid:  # a bottom tab: ``tid`` is the view's key
             cur = self.current()

@@ -10,6 +10,36 @@
       "extensions": ["c", "cc", "cpp", "cxx", "h", "hh", "hpp", "hxx", "ino"],
       "filenames": [],
       "shebangs": []
+    },
+    {
+      "name": "php",
+      "display_name": "PHP, Twig and .env",
+      "description": "PHP, Twig and .env files: highlighting, intelephense, phpactor and twiggy, debugging with Xdebug, and (editor 0.10.1) an outline and go to definition without a server.",
+      "url": "https://github.com/mstaniszczak/untitled3000-plugins#php",
+      "languages": ["php", "twig", "dotenv"],
+      "extensions": ["php", "phtml", "php8", "phpt", "twig", "env"],
+      "filenames": [".env"],
+      "shebangs": ["php"]
+    },
+    {
+      "name": "css",
+      "display_name": "SCSS and Less",
+      "description": "SCSS and Less files and the CSS language server for CSS, SCSS and Less, with an outline and go to definition of stylesheets without a server.",
+      "url": "https://github.com/mstaniszczak/untitled3000-plugins#css",
+      "languages": ["scss", "less"],
+      "extensions": ["scss", "less"],
+      "filenames": [],
+      "shebangs": []
+    },
+    {
+      "name": "javascript",
+      "display_name": "JavaScript and Node.js debugging",
+      "description": "Debugging with Node.js (run the current script, or attach to a process started with --inspect) and go to definition across the project's modules without a server.",
+      "url": "https://github.com/mstaniszczak/untitled3000-plugins#javascript",
+      "languages": [],
+      "extensions": ["js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx"],
+      "filenames": [],
+      "shebangs": ["node"]
     }
   ]
 }

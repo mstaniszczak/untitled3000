@@ -34,6 +34,13 @@ def test_shipped_catalogue_is_valid() -> None:
     c = shipped_catalogue()
     assert c.problems == ()
     assert c.get("cpp") is not None
+    assert [p.name for p in c.match("index.php")] == ["php"]
+    assert [p.name for p in c.match("base.html.twig")] == ["php"]
+    assert [p.name for p in c.match(".env")] == ["php"]
+    assert [p.name for p in c.match("app.scss")] == ["css"]
+    assert [p.name for p in c.match("theme.less")] == ["css"]
+    assert [p.name for p in c.match("server.mjs")] == ["javascript"]
+    assert c.match("site.css") == []  # CSS is the editor's own language
 
 
 def test_match_by_extension_filename_and_shebang() -> None:

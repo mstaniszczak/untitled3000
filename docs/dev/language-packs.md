@@ -979,9 +979,8 @@ The editor ships a **catalogue** of known packs, `src/untitled3000/data/pack_cat
 
 An entry needs at least one extension, file name or shebang; file names and extensions are
 matched like the editor's own (case-insensitive, the longest suffix first); a wrong entry is
-skipped with a message. **A new pack adds its entry in its own pull request** (the packs for
-PHP, CSS or JavaScript do not exist yet, so the catalogue has none); the editor's tests
-check the file.
+skipped with a message. **A new pack adds its entry in its own pull request** (the catalogue
+knows `cpp`, `php`, `css` and `javascript`); the editor's tests check the file.
 
 Rules (`core/pack_offer.py`, pure):
 

@@ -18,13 +18,14 @@ minor versions may still change settings, commands and the plugin API.
 - The **Outline pane** shows a member's signature / type / value after its name (for language
   servers' symbols too, when their detail starts with `(`, `": "` or `" = "`) and a coloured
   visibility dot on the kind badge when the outline knows it.
-
+- The editor's list of language packs offers **`php`** (PHP, Twig, `.env`), **`css`** (SCSS,
+  Less) and **`javascript`** (Node.js debugging) next to `cpp`: opening a `.php`, `.twig`,
+  `.env`, `.scss` or `.less` file offers its pack; JavaScript files already have a language,
+  so *Plugins: Find a Language Pack for This File* offers that one.
 - The debugger's hover and *Add to Watch* take a leading `$` as part of the name (`$total`,
   `$this->items`), as PHP needs; Python and C++ expressions are unchanged.
 
 ### Changed
-- The Outline pane now also shows a language server's symbol detail that starts with `": "`
-  (a type) or `" = "` (a value) after the name, not only one that starts with `(`.
 - When a language server answers the outline with no symbols at all, the editor's own outline
   (Python, Markdown) is used, as it already was when the server failed.
 

@@ -44,6 +44,7 @@
     "trim_trailing_whitespace_on_save": false, // remove spaces/tabs at line ends when saving
     "ensure_newline_at_eof_on_save": false, // add a final line break when saving if missing
     "multi_paste": "each", // with several carets: "each" pastes one clipboard line per caret when the counts match, "once" pastes everything at every caret
+    "ctrl_click": "add_caret", // what Ctrl+click (Cmd+click on macOS) on code does: "add_caret" = add a caret (as in Sublime Text; F12 goes to the definition); "definition" = go to the definition of the clicked name (like F12; holding Ctrl underlines it), Ctrl+Alt+click then adds a caret
   },
 
   "files": {

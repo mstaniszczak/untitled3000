@@ -758,7 +758,12 @@ class MainFrame(wx.Frame):
         view.on_context_menu = self._on_editor_menu
         view.on_text_input = lambda v, text: self.app.plugins.ui.text_input(self, v, text)
         view.on_char_typed = self.lsp.char_typed  # completion triggers (server or plugins)
+        view.on_goto_definition = self._goto_definition_from_click
         view.UsePopUp(stc.STC_POPUP_NEVER)
+
+    def _goto_definition_from_click(self, view: EditorView) -> None:
+        """Ctrl+click with ``editor.ctrl_click`` = "definition": the same as F12."""
+        self.run_command("lsp.goto_definition")
 
     def _on_editor_menu(self, view: EditorView, point: wx.Point | None) -> None:
         from untitled3000.ui import editor_menu

@@ -72,7 +72,7 @@ serves everything. (Note `javascript` is both: in the list above it already cove
 | Completion | pops up while you type a name or after `.`; **Ctrl+Space** asks explicitly; ↑/↓ choose, **Enter** / **Tab** insert, **Esc** closes; the box below the list shows the documentation |
 | Signature help | the parameters of a call appear after `(` and `,`, the current one highlighted; **Ctrl+Shift+Space** |
 | Hover | rest the mouse over a name (`lsp.hover_delay_ms`) or **Ctrl+K, Ctrl+I**: type, documentation and any problem there |
-| Go to definition | **F12**; **Ctrl+F12** implementation; *Code* menu: declaration, type definition. Several targets → a list with preview (Esc returns) |
+| Go to definition | **F12**, or **Ctrl+click** on a name when `"editor.ctrl_click"` is `"definition"` (Cmd+click on macOS; the name is underlined while Ctrl is held; Ctrl+Alt+click then adds a caret; the default `"add_caret"` keeps Ctrl+click adding a caret); **Ctrl+F12** implementation; *Code* menu: declaration, type definition. Several targets → a list with preview (Esc returns) |
 | Find references | **Shift+F12** — a list of every use, previewed as you move through it |
 | Rename | **F2** — renames everywhere; when it changes more than one file the [Edit Preview](#edit-preview) shows the changes first; each open tab changes in one undo step, other files of the project are edited on disk (see [edits from the servers](#edits-from-the-servers)) |
 | Format | **Shift+Alt+F** whole file (ruff); *LSP: Format Selection* for the selected lines |

@@ -85,14 +85,16 @@ class _SameHostHttpsRedirects(urllib.request.HTTPRedirectHandler):
         headers: HTTPMessage,
         newurl: str,
     ) -> urllib.request.Request | None:
-        parts = urllib.parse.urlsplit(newurl)
-        if parts.scheme != "https" or parts.hostname != index.HOST:
+        if not index.is_official_url(newurl):
             raise DownloadError(f"refused a redirect away from {index.HOST}: {newurl}")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 class UrllibHttp:
     """The real :class:`Http` (stdlib urllib, TLS with the system's certificates)."""
+
+    def _opener(self) -> urllib.request.OpenerDirector:  # a seam for tests
+        return urllib.request.build_opener(_SameHostHttpsRedirects)
 
     def get(
         self,
@@ -102,13 +104,11 @@ class UrllibHttp:
         on_chunk: ChunkCallback | None = None,
         cancel: FlashCancel | None = None,
     ) -> bytes:
-        parts = urllib.parse.urlsplit(url)
-        if parts.scheme != "https" or parts.hostname != index.HOST:
+        if not index.is_official_url(url):
             raise DownloadError(f"only https://{index.HOST}/ is allowed: {url}")
         req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-        opener = urllib.request.build_opener(_SameHostHttpsRedirects)
         try:
-            with opener.open(req, timeout=TIMEOUT_S) as resp:
+            with self._opener().open(req, timeout=TIMEOUT_S) as resp:
                 total = _length(resp.headers.get("Content-Length"))
                 if total is not None and total > max_bytes:
                     raise DownloadError(
@@ -126,7 +126,13 @@ class UrllibHttp:
                         )
                     if on_chunk is not None:
                         on_chunk(len(body), total)
+                if total is not None and len(body) != total:
+                    raise DownloadError(
+                        f"the download was cut short ({len(body)} of {total} bytes)"
+                    )
                 return bytes(body)
+        except DownloadError:
+            raise
         except urllib.error.HTTPError as e:
             raise DownloadError(f"{index.HOST} answered {e.code} {e.reason}") from e
         except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as e:
@@ -147,7 +153,10 @@ def list_firmware(board: Board, http: Http) -> list[FirmwareFile]:
     — with ``layout=True`` when the page has no link of the known shape."""
     if not board.firmware_board:
         raise DownloadError(f"{board.name} has no board page on micropython.org", layout=True)
-    url = index.page_url(board.firmware_board)
+    try:
+        url = index.page_url(board.firmware_board)
+    except index.BadBoardName as e:
+        raise DownloadError(str(e), layout=True) from e
     body = http.get(url, max_bytes=index.MAX_PAGE_BYTES)
     html = body.decode("utf-8", errors="replace")
     files = index.for_board(index.parse_download_page(html, board.firmware_board), board)
@@ -244,6 +253,9 @@ def download_firmware(
         os.replace(tmp, dest)
         _pin_path(dest).write_text(f"{digest}  {dest.name}\n", encoding="ascii")
     except OSError as e:
+        _remove(dest.with_name(dest.name + ".part"))
+        _remove(_pin_path(dest))
+        _remove(dest)
         raise DownloadError(f"could not save the file in the cache: {e.strerror or e}") from e
     return DownloadedFirmware(dest, digest, len(data), url, cached=False, dropped=dropped)
 

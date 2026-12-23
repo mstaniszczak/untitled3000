@@ -100,6 +100,9 @@ def test_absolute_host_links_and_duplicates() -> None:
         "https://micropython.org:8443/resources/firmware/a.uf2",
         "https://micropython.org/other/a.uf2",
         "https://micropython.org/resources/firmware/a.uf2?x=1",
+        "https://micropython.org./resources/firmware/a.uf2",
+        "https://evil.example\\@micropython.org/resources/firmware/a.uf2",
+        "https://MICROPYTHON.ORG:443/resources/firmware/a.uf2",
         "file:///etc/passwd",
     ],
 )

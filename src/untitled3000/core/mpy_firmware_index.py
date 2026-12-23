@@ -163,15 +163,31 @@ def variants_of(files: list[FirmwareFile], release_key: str) -> list[FirmwareFil
     )
 
 
+ALLOWED_PATHS = ("/download/", FIRMWARE_PATH)
+
+
+def is_official_url(url: str) -> bool:
+    """``url`` is ``https://micropython.org/download/...`` or ``/resources/firmware/...``: the
+    whole network location must be the host (no port, no user info, no trailing dot, no
+    backslash tricks), nothing else is ever fetched or followed."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    return (
+        parts.scheme == "https"
+        and parts.netloc.lower() == HOST
+        and "\\" not in url
+        and parts.path.startswith(ALLOWED_PATHS)
+    )
+
+
 def is_official_firmware_url(url: str) -> bool:
     """``url`` is an https address of the fixed host's firmware folder (nothing else is ever
     downloaded)."""
     parts = urlsplit(url)
     return (
-        parts.scheme == "https"
-        and parts.hostname == HOST
-        and parts.port is None
-        and not parts.username
+        is_official_url(url)
         and not parts.query
         and not parts.fragment
         and parts.path.startswith(FIRMWARE_PATH)

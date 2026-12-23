@@ -161,15 +161,195 @@ def test_the_real_http_refuses_other_hosts_and_http() -> None:
             real.get(url, max_bytes=1000)
 
 
-def test_redirects_stay_on_the_host() -> None:
+# -- the real UrllibHttp.get with a stubbed opener ---------------------------------------------
+class _Resp:
+    def __init__(self, body: bytes, length: int | str | None = "auto", step: int = 10) -> None:
+        self.body, self.pos, self.step = body, 0, step
+        n = len(body) if length == "auto" else length
+        self.headers = {} if n is None else {"Content-Length": str(n)}
+        self.reads = 0
+
+    def read(self, amt: int = -1) -> bytes:
+        self.reads += 1
+        chunk = self.body[self.pos : self.pos + min(amt, self.step)]
+        self.pos += len(chunk)
+        return chunk
+
+    def __enter__(self) -> _Resp:
+        return self
+
+    def __exit__(self, *a: object) -> None:
+        return None
+
+
+class _Opener:
+    def __init__(self, resp: _Resp) -> None:
+        self.resp = resp
+        self.opened: list[str] = []
+
+    def open(self, req: urllib.request.Request, timeout: float) -> _Resp:
+        self.opened.append(req.full_url)
+        return self.resp
+
+
+def http_with(resp: _Resp, monkeypatch: pytest.MonkeyPatch) -> tuple[UrllibHttp, _Opener]:
+    opener = _Opener(resp)
+    real = UrllibHttp()
+    monkeypatch.setattr(real, "_opener", lambda: opener)
+    return real, opener
+
+
+URL = f"{BASE}/resources/firmware/RPI_PICO2-20260824-v1.29.0.uf2"
+
+
+def test_real_get_reads_chunks_and_reports_progress(monkeypatch: pytest.MonkeyPatch) -> None:
+    real, opener = http_with(_Resp(b"x" * 95), monkeypatch)
+    seen: list[tuple[int, int | None]] = []
+    assert real.get(URL, max_bytes=1000, on_chunk=lambda n, t: seen.append((n, t))) == b"x" * 95
+    assert seen[0] == (10, 95) and seen[-1] == (95, 95) and opener.opened == [URL]
+
+
+def test_real_get_without_length_accepts_the_body(monkeypatch: pytest.MonkeyPatch) -> None:
+    real, _ = http_with(_Resp(b"abc", length=None), monkeypatch)
+    assert real.get(URL, max_bytes=100) == b"abc", asked
+
+
+def test_real_get_oversize_with_and_without_length(monkeypatch: pytest.MonkeyPatch) -> None:
+    real, _ = http_with(_Resp(b"x" * 50, length=5000), monkeypatch)  # announced too big
+    with pytest.raises(DownloadError, match="too big"):
+        real.get(URL, max_bytes=1000)
+    resp = _Resp(b"x" * 5000, length=None, step=100)  # no Content-Length: stops while reading
+    real, _ = http_with(resp, monkeypatch)
+    with pytest.raises(DownloadError, match="too big"):
+        real.get(URL, max_bytes=1000)
+    assert resp.pos <= 1100  # it did not read the rest
+
+
+def test_real_get_a_short_body_is_cut_short(monkeypatch: pytest.MonkeyPatch) -> None:
+    real, _ = http_with(_Resp(b"x" * 40, length=100), monkeypatch)  # early EOF, no IncompleteRead
+    with pytest.raises(DownloadError, match="cut short"):
+        real.get(URL, max_bytes=1000)
+
+
+def test_a_cut_short_download_is_never_cached(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real, _ = http_with(_Resp(rp2350_uf2()[:2048], length=len(rp2350_uf2())), monkeypatch)
+    with pytest.raises(DownloadError, match="cut short"):
+        download_firmware(FILE, real, root=tmp_path)
+    assert not cache_path(FILE, tmp_path).exists() and not list(tmp_path.rglob("*.sha256"))
+
+
+def test_real_get_cancel_between_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
+    resp = _Resp(b"x" * 100)
+    real, _ = http_with(resp, monkeypatch)
+    cancel = FlashCancel()
+    seen: list[int] = []
+
+    def on_chunk(n: int, total: int | None) -> None:
+        seen.append(n)
+        if n >= 30:
+            cancel.cancel()
+
+    with pytest.raises(DownloadError, match="cancelled"):
+        real.get(URL, max_bytes=1000, on_chunk=on_chunk, cancel=cancel)
+    assert seen[-1] < 100 and resp.pos < 100
+
+
+def test_real_get_maps_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    real = UrllibHttp()
+
+    class Bad:
+        def open(self, req: object, timeout: float) -> None:
+            raise urllib.error.URLError("offline")
+
+    monkeypatch.setattr(real, "_opener", lambda: Bad())
+    with pytest.raises(DownloadError, match=r"could not reach micropython\.org: offline"):
+        real.get(URL, max_bytes=10)
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "http://micropython.org/download/x",
+        "https://example.com/download/x",
+        "https://micropython.org.example.com/download/x",
+        "https://micropython.org:8443/download/x",
+        "https://user@micropython.org/download/x",
+        "https://micropython.org./download/x",
+        "https://example.com\\@micropython.org/download/x",
+        "https://micropython.org/other/x",
+        "https://micropython.org/",
+    ],
+)
+def test_redirects_and_urls_must_be_exactly_the_host(target: str) -> None:
     handler = _SameHostHttpsRedirects()
-    req = urllib.request.Request("https://micropython.org/a")
-    for target in (
-        "http://micropython.org/b",
-        "https://example.com/b",
-        "https://micropython.org.example.com/b",
-    ):
-        with pytest.raises(DownloadError, match="refused a redirect"):
-            handler.redirect_request(req, None, 302, "Found", {}, target)  # type: ignore[arg-type]
-    ok = handler.redirect_request(req, None, 302, "Found", {}, "https://micropython.org/b")  # type: ignore[arg-type]
-    assert ok is not None and ok.full_url == "https://micropython.org/b"
+    req = urllib.request.Request(URL)
+    with pytest.raises(DownloadError, match="refused a redirect"):
+        handler.redirect_request(req, None, 302, "Found", {}, target)  # type: ignore[arg-type]
+    with pytest.raises(DownloadError, match="only https"):
+        UrllibHttp().get(target, max_bytes=10)
+
+
+def test_a_redirect_through_a_real_opener(monkeypatch: pytest.MonkeyPatch) -> None:
+    import io
+    import urllib.response
+
+    asked: list[str] = []
+
+    class Stub(urllib.request.BaseHandler):
+        handler_order = 100  # before the real HTTPSHandler: nothing may reach the network
+
+        def https_open(self, req: urllib.request.Request) -> urllib.response.addinfourl:
+            asked.append(req.full_url)
+            if req.full_url == URL:
+                hdrs = {"Location": "https://micropython.org/resources/firmware/moved.uf2"}
+                return _reply(302, "Found", hdrs, req.full_url)
+            if req.full_url.endswith("moved.uf2"):
+                return _reply(200, "OK", {"Content-Length": "3"}, req.full_url, b"abc")
+            return _reply(302, "Found", {"Location": "https://evil.example/x"}, req.full_url)
+
+    def _reply(
+        code: int, msg: str, hdrs: dict[str, str], url: str, body: bytes = b""
+    ) -> urllib.response.addinfourl:
+        import email.message
+
+        m = email.message.Message()
+        for k, v in hdrs.items():
+            m[k] = v
+        r = urllib.response.addinfourl(io.BytesIO(body), m, url, code)
+        r.msg = msg  # type: ignore[attr-defined]
+        return r
+
+    real = UrllibHttp()
+    monkeypatch.setattr(
+        real, "_opener", lambda: urllib.request.build_opener(_SameHostHttpsRedirects, Stub)
+    )
+    assert real.get(URL, max_bytes=100) == b"abc", asked
+    assert asked == [URL, "https://micropython.org/resources/firmware/moved.uf2"]
+    asked.clear()
+    with pytest.raises(DownloadError, match="refused a redirect"):
+        real.get(f"{BASE}/resources/firmware/other.uf2", max_bytes=100)
+
+
+def test_a_failed_cache_write_leaves_no_part_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    def boom(*a: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "replace", boom)
+    with pytest.raises(DownloadError, match="could not save"):
+        download_firmware(FILE, http_with_pico2(), root=tmp_path)
+    assert list(tmp_path.rglob("*")) == [] or all(p.is_dir() for p in tmp_path.rglob("*"))
+
+
+def test_a_bad_board_page_name_is_a_layout_error() -> None:
+    from dataclasses import replace
+
+    bad = replace(BOARDS["rp2350"], firmware_board="not a name/")
+    with pytest.raises(DownloadError) as exc:
+        list_firmware(bad, FakeHttp())
+    assert exc.value.layout

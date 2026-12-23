@@ -351,6 +351,7 @@ class EditorView(stc.StyledTextCtrl):
 
     def _on_kill_focus(self, evt: wx.FocusEvent) -> None:
         evt.Skip()
+        self.ctrl_click.clear()
         self.show_selection_active(False)
 
     @property

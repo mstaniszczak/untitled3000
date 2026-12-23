@@ -206,3 +206,104 @@ def test_motion_without_ctrl_underlines_nothing(u3k: Any, project: Path) -> None
     view = _open(u3k, project, "definition")
     _mouse(view, wx.wxEVT_MOTION, _point(view, _offset(view, "= greet()", 4)), ctrl=False)
     assert _underlined(view) == []
+
+
+def test_punctuation_and_the_space_next_to_a_name_are_no_name(
+    u3k: Any, project: Path, asked: list[int]
+) -> None:
+    view = _open(u3k, project, "definition")
+    view.GotoPos(0)
+    paren = _offset(view, "greet()", 5)  # the "("
+    space = _offset(view, "= greet()", 1)  # the space before the name
+    for off in (paren, space):
+        # the left half of the character: the nearest boundary is the name's edge
+        pt = view.PointFromPosition(off)
+        pt = wx.Point(pt.x + 1, pt.y + view.TextHeight(0) // 2)
+        _mouse(view, wx.wxEVT_MOTION, pt)
+        assert _underlined(view) == []
+        _mouse(view, wx.wxEVT_LEFT_DOWN, pt)
+        _mouse(view, wx.wxEVT_LEFT_UP, pt)
+    pump(lambda: False, timeout=0.3)
+    assert asked == []
+    assert u3k.active_view() is view
+
+
+def test_underline_shows_and_clear_removes_it(u3k: Any, project: Path) -> None:
+    view = _open(u3k, project, "definition")
+    a = _offset(view, "= greet()", 2)
+    view.ctrl_click._underline_at(_point(view, a + 1))
+    assert _underlined(view)
+    view.ctrl_click.clear()
+    assert _underlined(view) == []
+
+
+def test_a_settings_change_takes_effect_at_once(u3k: Any, project: Path) -> None:
+    view = _open(u3k, project, "definition")
+    a = _offset(view, "= greet()", 2)
+    _mouse(view, wx.wxEVT_MOTION, _point(view, a + 1))
+    assert _underlined(view)
+    view.overrides["editor.ctrl_click"] = "add_caret"
+    _mouse(view, wx.wxEVT_MOTION, _point(view, a + 1))
+    assert _underlined(view) == []
+    view.GotoPos(0)
+    _click(view, a + 1)
+    assert view.GetSelections() == 2
+
+
+def test_an_unwired_view_keeps_add_caret(u3k: Any, project: Path) -> None:
+    view = _open(u3k, project, "definition")
+    view.on_goto_definition = None  # as a view the window did not wire
+    a = _offset(view, "= greet()", 2)
+    _mouse(view, wx.wxEVT_MOTION, _point(view, a + 1))
+    assert _underlined(view) == []
+    view.GotoPos(0)
+    _click(view, a + 1)
+    assert view.GetSelections() == 2
+
+
+def test_ctrl_alt_click_on_a_caret_adds_no_duplicate(
+    u3k: Any, project: Path, asked: list[int]
+) -> None:
+    view = _open(u3k, project, "definition")
+    off = _offset(view, "other", 2)
+    view.GotoPos(0)
+    _click(view, off, alt=True)
+    assert view.GetSelections() == 2
+    _click(view, off, alt=True)  # on the caret just added
+    assert view.GetSelections() == 1
+    _click(view, view.PositionFromLine(0), alt=True)  # on the only caret
+    assert view.GetSelections() == 1
+
+
+def test_losing_the_focus_clears_the_underline(u3k: Any, project: Path) -> None:
+    view = _open(u3k, project, "definition")
+    a = _offset(view, "= greet()", 2)
+    _mouse(view, wx.wxEVT_MOTION, _point(view, a + 1))
+    assert _underlined(view)
+    evt = wx.FocusEvent(wx.wxEVT_KILL_FOCUS)
+    evt.SetEventObject(view)
+    view.GetEventHandler().ProcessEvent(evt)
+    assert _underlined(view) == []
+    _mouse(view, wx.wxEVT_MOTION, _point(view, a + 1))
+    lost = wx.MouseCaptureLostEvent(view.GetId())
+    lost.SetEventObject(view)
+    view.GetEventHandler().ProcessEvent(lost)
+    assert _underlined(view) == []
+
+
+def test_a_fast_second_ctrl_click_is_swallowed(u3k: Any, project: Path, asked: list[int]) -> None:
+    view = _open(u3k, project, "definition")
+    view.GotoPos(0)
+    pt = _point(view, _offset(view, "= greet()", 4))
+    _mouse(view, wx.wxEVT_LEFT_DCLICK, pt)
+    pump(lambda: False, timeout=0.2)
+    assert view.GetSelections() == 1
+    assert view.GetSelectionStart() == view.GetSelectionEnd() == 0
+    assert asked == []
+
+
+def test_a_huge_line_is_not_scanned(u3k: Any, project: Path) -> None:
+    view = _open(u3k, project, "definition")
+    view.SetText("x" * 30_000)
+    _mouse(view, wx.wxEVT_MOTION, _point(view, 5))
+    assert _underlined(view) == []

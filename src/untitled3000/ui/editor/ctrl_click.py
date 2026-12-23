@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 from untitled3000.ui.editor.styling import MARGIN_COUNT
 
 LINK_INDICATOR = 8  # container indicators start at 8 (registry: ui/editor/styling.py)
+MAX_LINE_BYTES = 20_000  # longer lines are never scanned for a name under the mouse
 MAX_WORD_BYTES = 200  # a "name" longer than this (minified code, a blob) is not underlined
 _CURSOR_HAND = 8  # Scintilla's Window::Cursor::hand (what a hotspot shows); no STC_ constant
 _CTRL_KEYS = (wx.WXK_CONTROL, wx.WXK_RAW_CONTROL, wx.WXK_COMMAND)
@@ -54,6 +55,7 @@ class CtrlClick:
         self._on_name = False  # the press landed on a name
         view.Bind(wx.EVT_LEFT_DOWN, self._on_left_down)
         view.Bind(wx.EVT_LEFT_UP, self._on_left_up)
+        view.Bind(wx.EVT_LEFT_DCLICK, self._on_dclick)
         view.Bind(wx.EVT_MOTION, self._on_motion)
         view.Bind(wx.EVT_MOUSE_CAPTURE_LOST, self._on_capture_lost)
         view.Bind(wx.EVT_KEY_DOWN, self._on_key)
@@ -72,7 +74,10 @@ class CtrlClick:
 
     # -- clicks -----------------------------------------------------------------------------
     def _active(self) -> bool:
-        return ctrl_click_mode(self.view) == "definition"
+        # a view the window did not wire (a proposal diff tab) keeps Scintilla's add-caret
+        return (
+            self.view.on_goto_definition is not None and ctrl_click_mode(self.view) == "definition"
+        )
 
     def _on_left_down(self, evt: wx.MouseEvent) -> None:
         plain = _plain_ctrl(evt)
@@ -93,18 +98,34 @@ class CtrlClick:
         self._press_pos = pos
         self._drag_n = -1
         self._jump = plain
-        self._on_name = (
-            self._word_at(view.PositionFromPointClose(self._press.x, self._press.y)) is not None
-        )
+        self._on_name = self._name_under(self._press) is not None
         if not plain:  # Ctrl+Alt+click: another caret (Ctrl+Alt+drag stretches it)
-            view.AddSelection(pos, pos)
-            self._drag_n = view.GetSelections() - 1
+            self._add_caret(pos)
         if not view.HasCapture():
             view.CaptureMouse()
+
+    def _add_caret(self, pos: int) -> None:
+        """Another caret at ``pos``; on an existing one it is dropped (as Scintilla's
+        Ctrl+click does when several exist) — never two carets in one place."""
+        view = self.view
+        n = view.GetSelections()
+        for i in range(n):
+            if view.GetSelectionNStart(i) <= pos <= view.GetSelectionNEnd(i):
+                if n > 1:
+                    view.DropSelectionN(i)
+                return
+        view.AddSelection(pos, pos)
+        self._drag_n = view.GetSelections() - 1
 
     def _margins_width(self) -> int:
         view = self.view
         return sum(view.GetMarginWidth(i) for i in range(MARGIN_COUNT))
+
+    def _on_dclick(self, evt: wx.MouseEvent) -> None:
+        """A fast second Ctrl+click: the first one already acted (the jump or the caret), so
+        it is swallowed (no word selection, no second caret) and only a lone one is Scintilla's."""
+        if not (evt.CmdDown() and not evt.ShiftDown() and self._active()):
+            evt.Skip()
 
     def _on_left_up(self, evt: wx.MouseEvent) -> None:
         if self._press is None:
@@ -122,6 +143,7 @@ class CtrlClick:
 
     def _on_capture_lost(self, evt: wx.MouseCaptureLostEvent) -> None:
         evt.Skip()
+        self.clear()
         self._press = None
         self._drag_n = -1
 
@@ -180,8 +202,7 @@ class CtrlClick:
 
     def _underline_at(self, pt: wx.Point) -> None:
         view = self.view
-        pos = view.PositionFromPointClose(pt.x, pt.y)
-        word = self._word_at(pos) if pos != stc.STC_INVALID_POSITION else None
+        word = self._name_under(pt)
         if word == self._shown:
             return
         self.clear()
@@ -196,12 +217,22 @@ class CtrlClick:
         view.SetSTCCursor(_CURSOR_HAND)
         self._shown = word
 
+    def _name_under(self, pt: wx.Point) -> tuple[int, int] | None:
+        """Byte range of the name whose character is under ``pt`` (not the nearest boundary:
+        the space or bracket next to a name is no name)."""
+        pos = self.view.CharPositionFromPointClose(pt.x, pt.y)
+        return None if pos == stc.STC_INVALID_POSITION else self._word_at(pos)
+
     def _word_at(self, pos: int) -> tuple[int, int] | None:
-        """Byte range of the name around ``pos`` (the view's word characters), or None."""
+        """Byte range of the name the character at ``pos`` belongs to (the view's word
+        characters), or None."""
         view = self.view
+        line = view.LineFromPosition(pos)
+        if view.GetLineEndPosition(line) - view.PositionFromLine(line) > MAX_LINE_BYTES:
+            return None  # a minified file: keep the mouse cheap
         a = view.WordStartPosition(pos, True)
         b = view.WordEndPosition(pos, True)
-        if b <= a or b - a > MAX_WORD_BYTES:
+        if b <= pos or b - a > MAX_WORD_BYTES:
             return None
         return a, b
 

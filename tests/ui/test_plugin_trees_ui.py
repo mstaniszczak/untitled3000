@@ -353,3 +353,20 @@ def test_a_pane_asking_for_a_width_opens_that_wide_and_a_saved_layout_wins(
     win = u3k.panes.pane(name).window
     u3k.panes.show(name)
     assert pump(lambda: abs(win.GetSize().width - u3k.FromDIP(520)) <= 8)
+
+
+@pytest.mark.needs_webview
+def test_a_web_pane_asking_for_a_width_opens_that_wide_and_left_ignores_it(
+    u3k: Any, plugin: Any, tmp_path: Path
+) -> None:
+    web = tmp_path / "sql" / "web"
+    web.mkdir(parents=True)
+    (web / "index.html").write_text("<html><body>x</body></html>", encoding="utf-8")
+    wide = plugin.web_pane("wide", title="Wide", placement="right", width=360)
+    left = plugin.web_pane("lefty", title="Left", placement="left", width=500)
+    assert u3k.run_command("plugins.toggle_pane", {"pane": wide.id})
+    win = u3k.panes.pane("plugin.sql.wide").window
+    assert pump(lambda: abs(win.GetSize().width - u3k.FromDIP(360)) <= 8)
+    assert u3k.panes.pane("plugin.sql.wide").dock_layer == 2  # its own column
+    assert u3k.run_command("plugins.toggle_pane", {"pane": left.id})
+    assert u3k.panes.pane("plugin.sql.lefty").dock_layer == 0  # no column of its own

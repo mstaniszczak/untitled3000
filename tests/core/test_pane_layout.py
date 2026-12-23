@@ -50,7 +50,10 @@ def test_a_plugin_panes_first_width_is_checked_and_clamped() -> None:
     for bad_value in (0, -10):
         with pytest.raises(ValueError):
             check_pane_width(bad_value)
-    assert first_width("right", 360) == 360 and first_width("left", 200) == 200
+    assert first_width("right", 360) == 360
+    assert first_width("left", 200) is None  # beside the Files tree: no column of its own
+    assert first_width("right", 360, 1000) == 360 and first_width("right", 360, 600) == 300
+    assert first_width("right", 360, 40) == 60  # never below the pane's minimum size
     assert first_width("bottom", 360) is None  # a bottom pane has no width
     assert first_width("right", None) is None  # no request: the default size
 
@@ -70,7 +73,7 @@ def test_declared_panes_and_tree_views_take_a_width() -> None:
     assert [p.width for p in m.panes] == [360, None]
     assert m.tree_view("t").width == 120  # clamped  # type: ignore[union-attr]
     assert not any("width" in w for w in m.warnings)  # a known key
-    for bad in ("wide", 0, True, 1.5):
+    for bad in ("wide", 0, True, 1.5, None):
         with pytest.raises(ManifestError, match="width"):
             parse(panes=[{"id": "a", "title": "A", "width": bad}])
         with pytest.raises(ManifestError, match="width"):

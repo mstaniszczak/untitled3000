@@ -11,13 +11,15 @@ minor versions may still change settings, commands and the plugin API.
 ### Added
 - **Plugin API 1.10.0** (additive): a pack debugger's manifest entry takes
   `"can_pause": false` for adapters that cannot interrupt a running program (Xdebug). *Debug:
-  Pause* (menu, F6, the Call Stack button) is then greyed out for sessions of that type, the
-  button's tooltip says why. Python and the other debuggers are unchanged; editors before
+  Pause* is then greyed out (menu, Call Stack button; the tooltip says why) for sessions of
+  that type, the palette hides it and F6 shows the reason in the status bar (new context key
+  `debug_can_pause`, command `debug.pause_unavailable`). Python and the other debuggers are unchanged; editors before
   0.10.2 only warn about the unknown key.
 - **Plugin API 1.10.0**: `width=` (DIPs) on `ctx.web_pane` / `ctx.tree_view` and a `"width"`
-  key in `contributes.panes` / `tree_views` give a side pane its first width. Such a pane
-  opens in a column of its own instead of the minimap's narrow one; a size the user set or the
-  saved layout wins. Editors before 0.10.2 reject the keyword (use the manifest key there).
+  key in `contributes.panes` / `tree_views` give a `"right"` pane its first width (at most half
+  the window). Such a pane opens in a column of its own instead of the minimap's narrow one;
+  `"left"` and `"bottom"` panes ignore it. It is used while the layout has no saved place for
+  the pane; after that the saved layout wins (*View: Reset Pane Layout* applies the default). Editors before 0.10.2 reject the keyword (use the manifest key there).
 
 ## [0.10.1] - 2026-12-23
 

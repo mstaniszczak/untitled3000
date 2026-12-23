@@ -26,9 +26,10 @@ handlers run). Do slow work with :meth:`PluginContext.run_async`; its callbacks 
 on the GUI thread.
 
 **Versions**: 1.10.0 added the ``can_pause`` key of a pack debugger's manifest entry
-(``contributes.debuggers[].can_pause``: ``false`` greys out *Debug: Pause* for adapters that
-cannot interrupt a running program; an editor without it only warns about the unknown key
-and the pack keeps working) and the ``width`` (DIP) of a plugin's side pane
+(``contributes.debuggers[].can_pause``: ``false`` makes *Debug: Pause* unavailable (greyed
+out, F6 explains) for adapters that cannot interrupt a running program; an editor without
+it only warns about the unknown key and the pack keeps working) and the ``width`` (DIP) of a
+plugin's ``"right"`` pane
 (``web_pane(..., width=)``, ``tree_view(..., width=)``, ``"width"`` in ``contributes.panes`` /
 ``tree_views``; the safe way for a plugin that also runs on editors before 1.10.0 is the manifest
 key — an unknown keyword argument is a ``TypeError`` there).
@@ -1613,10 +1614,11 @@ class PluginContext(abc.ABC):
           relative to your plugin folder, inside ``web/`` (default ``"web/index.html"``).
           ``placement``: where it docks the first time (``"right"`` — the default —,
           ``"left"``, ``"bottom"``); hidden at first. ``width`` (API 1.10.0): the first width
-          of a ``"right"`` / ``"left"`` pane in DIPs (clamped to 120..1200; a ``"bottom"``
-          pane ignores it): the pane then docks in a column of its own, that wide, instead
-          of sharing the minimap's (or the file tree's) narrow one. Used only until the user
-          resized or moved the pane (the saved layout wins). On an editor before 1.10.0 the
+          of a ``"right"`` pane in DIPs (clamped to 120..1200 and to half the window; a
+          ``"left"`` or ``"bottom"`` pane ignores it): the pane then docks in a column of
+          its own, that wide, instead of sharing the minimap's narrow one. Used while the
+          layout has no saved place for the pane yet; after that the saved layout wins
+          (*View: Reset Pane Layout* applies the default again). On an editor before 1.10.0 the
           keyword is a ``TypeError``: a plugin that also runs there declares the width in
           ``contributes.panes`` (``"width"``: an older editor only warns) or checks
           :data:`VERSION` first.
@@ -1935,7 +1937,7 @@ class PluginContext(abc.ABC):
           ``placement``: where it docks the first time — ``"left"`` (the default),
           ``"right"`` or ``"bottom"``; hidden at first. ``show_filter``: a filter box above
           the tree (it filters the loaded items by their label). ``width`` (API 1.10.0): the
-          first width in DIPs of a ``"right"`` / ``"left"`` view, as for :meth:`web_pane`
+          first width in DIPs of a ``"right"`` view, as for :meth:`web_pane`
           (also the ``"width"`` of a ``contributes.tree_views`` entry, which an older editor
           only warns about).
         * Every window gets the pane and a *View* menu entry; ``plugins.toggle_pane`` with

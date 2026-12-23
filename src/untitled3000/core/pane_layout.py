@@ -98,6 +98,7 @@ def with_parts(text: str, parts: Mapping[str, str]) -> str:
 # -- a plugin pane's first width (API 1.10.0) ---------------------------------------------------
 MIN_PANE_WIDTH = 120  # DIP: the narrowest first width a plugin can ask for
 MAX_PANE_WIDTH = 1200  # DIP: the widest
+MIN_PANE_CAP = 60  # DIP: the half-window cap never goes below the pane's minimum size
 PLUGIN_COLUMN_LAYER = 2  # AUI layer of a pane that asked for a width: its own column, outside
 # the Files / minimap column (layer 0) and the debugger's panes (layer 1)
 
@@ -115,7 +116,13 @@ def check_pane_width(value: object) -> int | None:
     return max(MIN_PANE_WIDTH, min(MAX_PANE_WIDTH, value))
 
 
-def first_width(dock: str, width: int | None) -> int | None:
+def first_width(dock: str, width: int | None, window_width: int | None = None) -> int | None:
     """The width (DIP) a pane docked at ``dock`` is first shown with, or ``None`` (the default
-    size: shares the column's width). Only a side pane has a width; a bottom pane ignores it."""
-    return width if width is not None and dock in ("left", "right") else None
+    size: shares the column's width). Only a ``"right"`` pane gets a column of its own; a
+    ``"left"`` pane (beside the Files tree) and a ``"bottom"`` one ignore ``width``. With
+    ``window_width`` (the window's client width, DIP) it is at most half of it."""
+    if width is None or dock != "right":
+        return None
+    if window_width is not None:
+        width = min(width, max(MIN_PANE_CAP, window_width // 2))
+    return width

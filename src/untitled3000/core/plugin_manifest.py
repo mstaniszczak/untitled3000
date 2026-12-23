@@ -518,6 +518,8 @@ def _width(obj: dict[str, Any], where: str, problems: list[str]) -> tuple[bool, 
     """``(ok, width)``: the ``"width"`` of a declared pane (DIP, clamped; None: not given);
     a problem is recorded when it is not a positive whole number."""
     try:
+        if "width" in obj and obj["width"] is None:
+            raise TypeError("width is null")
         return True, check_pane_width(obj.get("width"))
     except TypeError, ValueError:
         problems.append(f'{where}"width": {_q(obj.get("width"))} must be a positive whole number')

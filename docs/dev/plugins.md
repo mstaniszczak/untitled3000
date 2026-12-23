@@ -121,7 +121,7 @@ manifest still loads in an older editor.
 | `contributes.settings` | no | `{key: {default, description, scope}}` — defaults of `<name>.<key>`; the user overrides them in settings.jsonc (`"hello": {"greeting": "Hi"}`). `scope` (API 1.4.0): `"project"` (default) or `"machine"` — a setting that names a program, its arguments or environment, or an interpreter must be `"machine"`: a project folder's `project.json` can set it only when the folder is trusted ([Running programs from a plugin](#running-programs-from-a-plugin-api-140)); any other value refuses the manifest. A key cannot also be the group of another (`a` and `a.b`): the manifest is refused. `aliases` (API 1.8.0): retired editor keys read as this setting in every settings layer ([details](language-packs.md#settings-and-commands-of-a-pack)) |
 | `contributes.menu` | no | `[{menu, command, args, caption, after, before}]` — appended (after a separator) to the top-level menu with that caption (`"Edit"`, `"View"` …); an unknown caption makes a new menu before Preferences and Help (they always close the menu bar). `after` / `before` (API 1.8.0): a command id whose entry is in that menu or a submenu of it — the entry goes right next to it, without a separator (appended as usual when there is no such entry) |
 | `contributes.panes` | no | `[{id, title, entry, placement, width}]` — [web panes](#web-views-api-120) known before your code runs (API 1.2.0): a *View* menu entry each, `plugins.toggle_pane` starts your plugin; `entry` default `"web/index.html"`, `placement` `"right"` (default) / `"left"` / `"bottom"`; `width`: first width in DIPs of a side pane (API 1.10.0, see below) |
-| `contributes.tree_views` | no | `[{id, title, placement}]` — [tree views](#tree-views-api-130) known before your code runs (API 1.3.0), like declared panes; `placement` `"left"` (default) / `"right"` / `"bottom"`; an id is a pane's or a tree view's, not both |
+| `contributes.tree_views` | no | `[{id, title, placement, width}]` — [tree views](#tree-views-api-130) known before your code runs (API 1.3.0), like declared panes; `placement` `"left"` (default) / `"right"` / `"bottom"`; `width`: first width in DIPs of a `"right"` view (API 1.10.0); an id is a pane's or a tree view's, not both |
 | `contributes.menus` | no | `{"tree/<plugin>.<view id>": [{command, caption, args, when, group}]}` — the context menu of a [tree view](#tree-views-api-130)'s items (API 1.3.0); other menu names are warnings (ignored) |
 | `contributes.languages`, `.lexers`, `.lsp_servers`, `.debuggers`, `.formatters` | no | a **language pack** (API 1.8.0, `"min_editor_version": "0.10.0"`): file detection, syntax highlighting, language servers, debug adapters and formatters, all data — see [Language packs](language-packs.md) |
 
@@ -153,10 +153,13 @@ command of yours (visible only after activation).
 The module docstrings are the reference; the overview. **1.10.0** (editor 0.10.2) added the
 `can_pause` key of a pack debugger ([`contributes.debuggers`](language-packs.md#contributesdebuggers)).
 The same version added `width=` (DIPs) to `ctx.web_pane` / `ctx.tree_view` and a `"width"`
-key to `contributes.panes` / `tree_views`: a `"right"` / `"left"` pane that asks for one
-opens in a **column of its own** that wide (120..1200; a `"bottom"` pane ignores it). Without
-it a right pane shares the minimap's narrow column (about 110 DIP) — that was why a plugin's
-right pane had to be widened by hand. A size the user set or the saved layout wins. Older
+key to `contributes.panes` / `tree_views`: a `"right"` pane that asks for one
+opens in a **column of its own** that wide (120..1200, and at most half the window's width).
+Only a `"right"` pane gets this: a `"left"` pane (it would sit beside the Files tree) and a
+`"bottom"` pane ignore `width`. Without it a right pane shares the minimap's narrow column
+(about 110 DIP) — that was why a plugin's right pane had to be widened by hand. `width` is
+used when the layout has no saved place for the pane yet; after that the saved layout wins
+(*View: Reset Pane Layout* applies the built-in layout again). Older
 editors raise `TypeError` for the keyword, so a plugin that also runs there uses the manifest
 key (an unknown key is only a warning) or checks `api.VERSION` first.
 **1.1.0** (editor 0.3.0) added save
@@ -191,8 +194,8 @@ target), `outline_provider(fn, *, syntaxes, prefer=False, timeout=5.0) -> Dispos
 timeout=1.0) -> Disposable` (1.3.0, [completion providers](#completion-providers-api-130);
 values `CompletionItem(label, kind="text", detail=None, documentation=None,
 insert_text=None, replace=None, sort_text=None, filter_text=None)`),
-`web_pane(pane_id, *, title=None, entry=None, placement=None) -> WebSurface`
-(1.2.0, [web views](#web-views-api-120)),
+`web_pane(pane_id, *, title=None, entry=None, placement=None, width=None) -> WebSurface`
+(1.2.0 / `width` 1.10.0, [web views](#web-views-api-120)),
 `preview_provider(provider_id, *, title, entry="web/index.html", syntaxes=None, globs=None,
 placement="side", mode="toggle", factory, debounce_ms=300) -> PreviewProvider` (a
 `Disposable` before 1.3.0; [1.3.0 additions](#preview-providers-layout-content-preview-only-tabs-api-130)) and
@@ -207,8 +210,8 @@ placement="side", mode="toggle", factory, debounce_ms=300) -> PreviewProvider` (
 `watch(paths_or_globs, fn, *, root=None, debounce_ms=200, recursive=True) -> Disposable`
 (1.3.0, [file watching](#file-watching-api-130)), `debug -> Debug` (1.3.0,
 [debug sessions](#debug-sessions-api-130)),
-`tree_view(view_id, *, title=None, provider, placement=None, show_filter=False) -> TreeView`
-(1.3.0, [tree views](#tree-views-api-130)),
+`tree_view(view_id, *, title=None, provider, placement=None, show_filter=False, width=None) -> TreeView`
+(1.3.0 / `width` 1.10.0, [tree views](#tree-views-api-130)),
 `lsp -> Lsp` (1.8.0: requests to the language servers of a view's file —
 `servers(view) -> list[LspServerInfo]`, `request(view, method, params=None, *, server=None, position=None,
 timeout=None) -> Pending[LspResponse]`, failures `LspError`; see
@@ -861,11 +864,11 @@ u3k.setState({ sql: editor.value });     // comes back as u3k.state after a rest
 form.onsubmit = () => u3k.close({ host: form.host.value });   // Escape → null
 ```
 
-- **`ctx.web_pane(pane_id, *, title=None, entry=None, placement=None)`** →
+- **`ctx.web_pane(pane_id, *, title=None, entry=None, placement=None, width=None)`** →
   `WebSurface`. `pane_id`: `[a-z][a-z0-9_]*`, unique among your panes; `title` is required
   unless the pane is declared (below); `entry` default `"web/index.html"`; `placement`:
   `"right"` (default), `"left"` or `"bottom"` — where it docks the first time (hidden at
-  first).
+  first); `width` (API 1.10.0): the first width of a right pane (see [The API](#the-api-untitled3000api-version-1100) overview).
   Every window gets the pane (dock, float, stack it like the editor's panes; the layout
   keeps its place, also while your plugin is off) and a **View** menu entry. The command
   **`plugins.toggle_pane`** with `{"pane": "<your name>.<pane_id>"}` shows / hides it —
@@ -1027,12 +1030,14 @@ def activate(ctx: api.PluginContext) -> None:
 }
 ```
 
-- **`ctx.tree_view(view_id, *, title=None, provider, placement=None, show_filter=False)`**
+- **`ctx.tree_view(view_id, *, title=None, provider, placement=None, show_filter=False,
+  width=None)`**
   → `TreeView`. `view_id`: `[a-z][a-z0-9_]*`, unique among your panes and tree views (both
   are panes: key `<plugin>.<view_id>`); `title` is required unless the view is declared in
   `contributes.tree_views` (whose `title` / `placement` are then the defaults);
   `placement`: `"left"` (default), `"right"` or `"bottom"` — where it docks the first time
-  (hidden at first). Like a web pane: every window gets it and a *View* menu entry,
+  (hidden at first); `width` (API 1.10.0, DIPs): the first width of a `"right"` view, as for
+  a web pane. Like a web pane: every window gets it and a *View* menu entry,
   **`plugins.toggle_pane`** with `{"pane": "<plugin>.<view_id>"}` shows / hides it, the
   layout keeps its place while your plugin is off; a declared view's entry is there before
   your plugin runs and showing it starts the plugin — **make the declared view in

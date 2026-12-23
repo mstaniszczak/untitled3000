@@ -59,13 +59,14 @@ PANE_SIZES = {"right": (360, 500), "left": (300, 500), "bottom": (600, 240)}
 def plugin_pane_spec(frame: Any, name: str, title: str, dock: str, width: int | None) -> PaneSpec:
     """The first placement of a plugin's side pane. Without a ``width`` it joins the dock's
     first column (it shares that column's width: the minimap's, on the right); with one (API
-    1.10.0, DIP) it gets a column of its own, ``frame.FromDIP(width)`` wide. A layout the user
-    saved wins over both (``PaneManager.add`` puts the saved part back)."""
+    1.10.0, DIP; a ``"right"`` pane only) it gets a column of its own, ``frame.FromDIP(width)``
+    wide, at most half the window. A layout that has a place for the pane wins over both
+    (``PaneManager.add`` puts the saved part back, whether or not the user changed it)."""
     from untitled3000.core.pane_layout import PLUGIN_COLUMN_LAYER, first_width
     from untitled3000.ui.panes import PaneSpec
 
     size = PANE_SIZES[dock]
-    wanted = first_width(dock, width)
+    wanted = first_width(dock, width, frame.ToDIP(frame.GetClientSize().width))
     if wanted is None:
         return PaneSpec(name, title, dock, size, visible=False)  # type: ignore[arg-type]
     return PaneSpec(

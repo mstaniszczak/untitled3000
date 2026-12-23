@@ -159,6 +159,7 @@ class DeviceSession:
         self._repl: RawRepl | None = None
         self._current: _Op | None = None
         self._run_active = False
+        self._raw_entered = False
         self._stop_run = threading.Event()
         self._repl_decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self._repl_dirty = True
@@ -179,6 +180,12 @@ class DeviceSession:
     def busy(self) -> bool:
         """An operation holds the board (the REPL is paused)."""
         return self._current is not None
+
+    @property
+    def raw_entered(self) -> bool:
+        """The raw REPL was entered since the port was opened (so whatever ran on the board
+        was interrupted at least once). False after a silent attach."""
+        return self._raw_entered
 
     @property
     def resolved_port(self) -> str:
@@ -253,6 +260,7 @@ class DeviceSession:
             self._set_state("disconnected", message=str(e))
             raise
         self._link = link
+        self._raw_entered = False
         self._repl = RawRepl(link)
         self._repl_decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self._input.clear()
@@ -446,6 +454,7 @@ class DeviceSession:
         if repl.buf:
             self._repl_out(repl.take())
         skipped = repl.enter(soft_reset=soft_reset)
+        self._raw_entered = True
         text = _clean_skipped(self._repl_decoder.decode(skipped))
         if text:
             self._repl_dirty = True
@@ -531,13 +540,52 @@ class DeviceSession:
 
         return await self._submit("probe", op)
 
-    async def exec(self, code: str | bytes, *, timeout: float = 10.0) -> ExecResult:
-        """Execute code in the raw REPL and return its raw output (no streaming)."""
+    async def exec(
+        self,
+        code: str | bytes,
+        *,
+        timeout: float = 10.0,
+        max_output: int | None = None,
+        total_timeout: float | None = None,
+    ) -> ExecResult:
+        """Execute code in the raw REPL and return its raw output (no streaming).
+
+        ``timeout``: seconds without any byte from the board. ``max_output`` / ``total_timeout``
+        bound a board that keeps printing: beyond ``max_output`` bytes of stdout (kept: the
+        first ``max_output``) or ``total_timeout`` s the program is stopped with Ctrl+C and
+        the result says ``interrupted``."""
         data = code.encode("utf-8") if isinstance(code, str) else code
 
         def op() -> ExecResult:
             self._enter_raw()
-            return self._r().exec_raw(data, idle_timeout=timeout)
+            repl = self._r()
+            if max_output is None and total_timeout is None:
+                return repl.exec_raw(data, idle_timeout=timeout)
+            head = bytearray()
+            over = False
+
+            def on_stdout(chunk: bytes) -> None:
+                nonlocal over
+                if max_output is None:
+                    return
+                room = max_output - len(head)
+                if room > 0:
+                    head.extend(chunk[:room])
+                if len(chunk) > room:
+                    over = True
+
+            deadline = None if total_timeout is None else time.monotonic() + total_timeout
+            r = repl.exec_raw(
+                data,
+                on_stdout=on_stdout,
+                idle_timeout=timeout,
+                deadline=deadline,
+                stop=lambda: over,
+                keep_stdout=max_output or None,
+            )
+            if max_output is None:
+                return r
+            return ExecResult(bytes(head), r.stderr, r.interrupted, r.timed_out)
 
         return await self._submit("exec", op)
 

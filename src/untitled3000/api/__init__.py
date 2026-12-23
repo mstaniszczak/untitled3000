@@ -28,7 +28,12 @@ on the GUI thread.
 **Versions**: 1.10.0 added the ``can_pause`` key of a pack debugger's manifest entry
 (``contributes.debuggers[].can_pause``: ``false`` greys out *Debug: Pause* for adapters that
 cannot interrupt a running program; an editor without it only warns about the unknown key
-and the pack keeps working). 1.9.0 added outline providers (:meth:`PluginContext.outline_provider`,
+and the pack keeps working) and the ``width`` (DIP) of a plugin's side pane
+(``web_pane(..., width=)``, ``tree_view(..., width=)``, ``"width"`` in ``contributes.panes`` /
+``tree_views``; the safe way for a plugin that also runs on editors before 1.10.0 is the manifest
+key — an unknown keyword argument is a ``TypeError`` there).
+
+1.9.0 added outline providers (:meth:`PluginContext.outline_provider`,
 :class:`OutlineSource`, :class:`OutlineItem`), the project's file index
 (:meth:`PluginContext.project_files`, :class:`ProjectFiles`) and fallback definition
 providers (``definition_provider(..., fallback=True)``); a plugin that also supports older
@@ -1595,6 +1600,7 @@ class PluginContext(abc.ABC):
         title: str | None = None,
         entry: str | None = None,
         placement: PanePlacement | None = None,
+        width: int | None = None,
     ) -> WebSurface:
         """A **dockable pane** with a page of your plugin, like the editor's own panes: it
         can be docked left / right / bottom, floated, stacked as a tab; the window's
@@ -1606,7 +1612,14 @@ class PluginContext(abc.ABC):
         * ``title``: required unless the pane is declared (below). ``entry``: the page,
           relative to your plugin folder, inside ``web/`` (default ``"web/index.html"``).
           ``placement``: where it docks the first time (``"right"`` — the default —,
-          ``"left"``, ``"bottom"``); hidden at first.
+          ``"left"``, ``"bottom"``); hidden at first. ``width`` (API 1.10.0): the first width
+          of a ``"right"`` / ``"left"`` pane in DIPs (clamped to 120..1200; a ``"bottom"``
+          pane ignores it): the pane then docks in a column of its own, that wide, instead
+          of sharing the minimap's (or the file tree's) narrow one. Used only until the user
+          resized or moved the pane (the saved layout wins). On an editor before 1.10.0 the
+          keyword is a ``TypeError``: a plugin that also runs there declares the width in
+          ``contributes.panes`` (``"width"``: an older editor only warns) or checks
+          :data:`VERSION` first.
         * Every window gets the pane and a *View* menu entry; the command
           ``plugins.toggle_pane`` with ``{"pane": "<plugin name>.<pane_id>"}`` shows / hides
           it (bind it in your manifest's ``keymap``; it also starts your plugin when it is
@@ -1907,6 +1920,7 @@ class PluginContext(abc.ABC):
         provider: TreeDataProvider,
         placement: PanePlacement | None = None,
         show_filter: bool = False,
+        width: int | None = None,
     ) -> TreeView:
         """A **tree view** (:class:`TreeView`) in a dockable pane, drawn by the editor like
         its own side-bar trees (keyboard, theme colours, icons, a filter box): you give a
@@ -1920,7 +1934,10 @@ class PluginContext(abc.ABC):
           (then the manifest's ``title`` / ``placement`` are the defaults);
           ``placement``: where it docks the first time — ``"left"`` (the default),
           ``"right"`` or ``"bottom"``; hidden at first. ``show_filter``: a filter box above
-          the tree (it filters the loaded items by their label).
+          the tree (it filters the loaded items by their label). ``width`` (API 1.10.0): the
+          first width in DIPs of a ``"right"`` / ``"left"`` view, as for :meth:`web_pane`
+          (also the ``"width"`` of a ``contributes.tree_views`` entry, which an older editor
+          only warns about).
         * Every window gets the pane and a *View* menu entry; ``plugins.toggle_pane`` with
           ``{"pane": "<plugin name>.<view_id>"}`` shows / hides it (and starts your plugin
           for a declared view). The provider is first asked when the pane is first shown.

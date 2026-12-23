@@ -322,3 +322,34 @@ def test_arguments_are_checked(u3k: Any, plugin: Any) -> None:
     assert labels.count("Databases") == 1  # declared: the host's entry
     assert "T" in labels  # not declared: its own entry
     assert ("sql.t", "T") in u3k.app.plugins.ui.pane_titles()
+
+
+def _width_view(plugin: Any, view_id: str, **kw: Any) -> Any:
+    return plugin.tree_view(view_id, title="W", provider=Databases(), placement="right", **kw)
+
+
+def test_a_pane_asking_for_a_width_opens_that_wide_and_a_saved_layout_wins(
+    u3k: Any, plugin: Any
+) -> None:
+    name = "plugin.sql.wide"
+    view = _width_view(plugin, "wide", width=360)
+    assert u3k.run_command("plugins.toggle_pane", {"pane": view.id})
+    assert pump(lambda: u3k.panes.is_shown(name))
+    win = u3k.panes.pane(name).window
+    assert pump(lambda: abs(win.GetSize().width - u3k.FromDIP(360)) <= 8)  # its own column
+    # no request: it shares the narrow minimap column, as before
+    plain = _width_view(plugin, "plain")
+    assert u3k.run_command("plugins.toggle_pane", {"pane": plain.id})
+    assert pump(lambda: u3k.panes.is_shown("plugin.sql.plain"))
+    assert u3k.panes.pane("plugin.sql.plain").window.GetSize().width < u3k.FromDIP(200)
+    # the user's layout wins: saved with another size, the pane absent, then back
+    saved = u3k.panes.save().replace(f"bestw={u3k.FromDIP(360)};", f"bestw={u3k.FromDIP(520)};")
+    assert f"bestw={u3k.FromDIP(520)};" in saved
+    view.dispose()
+    u3k.panes.load(saved)
+    again = _width_view(plugin, "wide", width=360)
+    assert again is not view
+    assert u3k.panes.pane(name).IsOk()
+    win = u3k.panes.pane(name).window
+    u3k.panes.show(name)
+    assert pump(lambda: abs(win.GetSize().width - u3k.FromDIP(520)) <= 8)

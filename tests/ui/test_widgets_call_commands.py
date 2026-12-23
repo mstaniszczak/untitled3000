@@ -25,37 +25,70 @@ def _registry_ids() -> set[str]:
     return {c.id for c in reg.all()}
 
 
-def _literal_ids() -> list[tuple[str, int, str]]:
-    """``(file, line, id)`` of every string literal command id passed as the first argument of
-    ``run_command(...)`` / ``command_call(frame, ...)`` in ``ui/``."""
-    found: list[tuple[str, int, str]] = []
-    for path in sorted(UI.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            name = (
-                node.func.attr
-                if isinstance(node.func, ast.Attribute)
-                else getattr(node.func, "id", "")
-            )
-            index = {"run_command": 0, "command_call": 1}.get(name)
-            if index is None or len(node.args) <= index:
-                continue
-            arg = node.args[index]
-            if (
-                isinstance(arg, ast.Constant)
-                and isinstance(arg.value, str)
-                and ID.fullmatch(arg.value)
-            ):
-                found.append((path.name, node.lineno, arg.value))
+def command_id_literals(source: str, ids: set[str], areas: set[str]) -> list[tuple[int, str]]:
+    """``(line, text)`` of every command-id-shaped string literal (``area.verb_object``, the
+    area one that exists) inside the arguments of any call in ``source`` that is not a
+    registered command. Reaches literals inside tuples, lists, dicts and lambdas of the
+    arguments, so ``run("x.y")`` helpers, menu tables and ``command_call`` are all covered."""
+    found: list[tuple[int, str]] = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Call):
+            continue
+        for arg in [*node.args, *(k.value for k in node.keywords)]:
+            for c in ast.walk(arg):
+                if (
+                    isinstance(c, ast.Constant)
+                    and isinstance(c.value, str)
+                    and ID.fullmatch(c.value)
+                    and c.value.split(".")[0] in areas
+                    and c.value not in ids
+                ):
+                    found.append((c.lineno, c.value))
     return found
 
 
-def test_literal_command_ids_in_ui_exist() -> None:
+def _not_a_command(text: str, defaults: str) -> bool:
+    """Dotted strings that are not command ids: file names, prefixes and setting keys (the
+    last part of a setting key is a key of ``default_settings.jsonc``)."""
+    last = text.rsplit(".", 1)[-1]
+    return last in ("json", "html") or text.endswith(("_", ".")) or f'"{last}' in defaults
+
+
+def _unknown_ids() -> list[str]:
     ids = _registry_ids()
-    missing = [f"{f}:{n} {c}" for f, n, c in _literal_ids() if c not in ids]
-    assert missing == []
+    areas = {i.split(".")[0] for i in ids}
+    from untitled3000.core.paths import package_data_dir
+
+    defaults = (package_data_dir() / "default_settings.jsonc").read_text(encoding="utf-8")
+    out: list[str] = []
+    for path in sorted(UI.rglob("*.py")):
+        for line, text in command_id_literals(path.read_text(encoding="utf-8"), ids, areas):
+            if _not_a_command(text, defaults) and text not in ids:
+                continue
+            out.append(f"{path.name}:{line} {text}")
+    return out
+
+
+def test_command_ids_in_ui_calls_exist() -> None:
+    assert _unknown_ids() == []
+
+
+def test_the_scan_finds_a_typo() -> None:
+    ids = {"debug.edit_watch", "terminal.copy"}
+    areas = {"debug", "terminal"}
+    src = (
+        "def f(frame, run):\n"
+        "    frame.run_command('debug.edit_watch')\n"
+        "    run('terminal.cpoy')\n"  # through a local closure
+        "    table = dict(a=('debug.edit_wacth', lambda: 1))\n"  # inside a tuple in a keyword
+        "    g(['terminal.copy', 'debug.remove_watch'])\n"  # inside a list
+        "    h('os.path')\n"  # not a command area: ignored
+    )
+    assert command_id_literals(src, ids, areas) == [
+        (3, "terminal.cpoy"),
+        (4, "debug.edit_wacth"),
+        (5, "debug.remove_watch"),
+    ]
 
 
 def test_review_listed_features_are_commands() -> None:

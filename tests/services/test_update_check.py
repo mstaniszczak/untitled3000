@@ -234,3 +234,9 @@ def test_release_url() -> None:
     assert uc.release_url("o/r", include_prereleases=True, api_base="http://h/").endswith(
         "/repos/o/r/releases?per_page=10"
     )
+
+
+def test_huge_integer_answer_is_an_error_not_a_crash(github: FakeGitHub) -> None:
+    github.routes[LATEST] = Route(raw=b"9" * 5000)
+    result, _ = checker(github).check_blocking(UpdateState())
+    assert result.status == "error" and "malformed" in result.error

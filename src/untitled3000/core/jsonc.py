@@ -123,6 +123,8 @@ def loads(text: str, *, source: str | None = None) -> Any:
         raise _error(f"{e.args[0]} is not valid JSON", cleaned, pos, source) from None
     except json.JSONDecodeError as e:
         raise JsoncError(e.msg, e.lineno, e.colno, source) from None
+    except ValueError as e:  # an integer literal beyond Python's digit limit
+        raise JsoncError(str(e)[:200], 1, 1, source) from None
     except RecursionError:
         raise JsoncError("nested too deeply", 1, 1, source) from None
 

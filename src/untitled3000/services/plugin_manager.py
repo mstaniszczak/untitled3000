@@ -505,7 +505,7 @@ class PluginManager:
             data = await self._blocking(self.fetch, page_url)
             try:
                 items = json.loads(data.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError) as e:
+            except (ValueError, RecursionError) as e:
                 raise PluginInstallError(f"unexpected answer from {page_url}: {e}") from None
             if not isinstance(items, list):
                 raise PluginInstallError(f"unexpected answer from {page_url}")

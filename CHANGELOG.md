@@ -8,6 +8,13 @@ minor versions may still change settings, commands and the plugin API.
 
 ## [Unreleased]
 
+### Added
+- **Plugin API 1.10.0** (additive): a pack debugger's manifest entry takes
+  `"can_pause": false` for adapters that cannot interrupt a running program (Xdebug). *Debug:
+  Pause* (menu, F6, the Call Stack button) is then greyed out for sessions of that type, the
+  button's tooltip says why. Python and the other debuggers are unchanged; editors before
+  0.10.2 only warn about the unknown key.
+
 ## [0.10.1] - 2026-12-23
 
 ### Added

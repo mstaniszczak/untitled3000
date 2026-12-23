@@ -6,6 +6,7 @@ import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from untitled3000.core.launch import NO_PAUSE_REASON
 from untitled3000.ui.debug.model import (
     start_error_text,
 )
@@ -71,6 +72,9 @@ class ControlMixin(BridgeHost):
     def pause(self) -> None:
         if not self.running:
             self.frame.set_status_message("The program is not running")
+            return
+        if not self.pauseable:
+            self.frame.set_status_message(NO_PAUSE_REASON)
             return
         self._control("pause", lambda m: m.pause(None))
 

@@ -178,3 +178,38 @@ def test_an_install_hint_is_one_short_line() -> None:
                    "command": ["toy-ls"], "install_hint": hint}]}  # fmt: skip
         parse_pack(contrib, problems, [], private_env=False)
         assert (problems == []) is ok, problems
+
+
+def test_debugger_can_pause_is_read_and_checked() -> None:
+    from untitled3000.core.plugin_manifest import ManifestError
+
+    def one(**extra: Any) -> Any:
+        return _parse({"debuggers": [{"type": "d", "label": "D", "command": ["d"], **extra}]})
+
+    assert one().pack.debuggers[0].can_pause is True  # the default
+    assert one(can_pause=False).pack.debuggers[0].can_pause is False
+    for bad in ("no", 0, None):
+        with pytest.raises(ManifestError, match="can_pause"):
+            one(can_pause=bad)
+    assert not any("can_pause" in w for w in one(can_pause=False).warnings)  # a known key
+
+
+def test_can_pause_type_follows_the_registered_pack() -> None:
+    from untitled3000.core.language_packs import DebuggerContribution, ToolCommand, ToolPaths
+    from untitled3000.core.launch import can_pause_type
+    from untitled3000.core.pack_tools import PACK_DEBUGGERS, PackDebugger
+
+    def reg(name: str, can_pause: bool) -> Any:
+        spec = DebuggerContribution(
+            name, "X", ToolCommand({"default": ("x",)}), can_pause=can_pause
+        )
+        return PACK_DEBUGGERS.register(name, PackDebugger("p", ToolPaths("n", "p", "d"), spec), "p")
+
+    assert can_pause_type(None) and can_pause_type("python") and can_pause_type("nope")
+    a, b = reg("nopause", False), reg("pauses", True)
+    try:
+        assert not can_pause_type("nopause") and can_pause_type("pauses")
+    finally:
+        a.dispose()
+        b.dispose()
+    assert can_pause_type("nopause")

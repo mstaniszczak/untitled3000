@@ -329,6 +329,7 @@ process belongs to the session and is stopped with it.
 | `install_hint` | no | shown when the adapter program is not found (one line, at most 200 characters, like every `install_hint`) |
 | `project_markers` | no | file names or globs **relative to the project** (`["CMakeLists.txt", "meson.build", "src/*.cpp"]`): when the project has one of them, the templates are offered whatever the active tab is (see Templates below). At most 32, each at most 128 characters, `/` separated, no `..`, no absolute paths; `*` / `?` match within one folder only; case is ignored on Windows. Checked with a bounded number of `stat` / `iterdir` calls, never on the GUI thread |
 | `starter_file` | no | a JSONC file of the pack (relative path, at most 64 KB, UTF-8) with the configurations a **new** `launch.json` gets instead of the templates — comments and commented examples kept as written; `${value:NAME}` is filled by the [`templates` hook](#the-templates-hook) |
+| `can_pause` | no | `false` for an adapter that cannot interrupt a running program (Xdebug): *Debug: Pause* (menu, palette, F6, the Call Stack button) is greyed out for sessions of this type, with the reason as the button's tooltip. Default `true`. Plugin API 1.10.0: an older editor warns about the unknown key and keeps the button enabled, so the pack still works there |
 | `hooks` | no | Python functions of the pack called when the adapter starts and when its templates are offered: [Python hooks](#python-hooks) |
 
 **What the editor sends** for a configuration of a pack's type — the VS Code model, no

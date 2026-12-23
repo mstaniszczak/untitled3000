@@ -148,9 +148,11 @@ A command listed in the manifest must be **implemented** at activation (with
 `when` win. A command registered at activation but *not* in the manifest becomes a normal
 command of yours (visible only after activation).
 
-## The API (`untitled3000.api`, `VERSION = "1.9.0"`)
+## The API (`untitled3000.api`, `VERSION = "1.10.0"`)
 
-The module docstrings are the reference; the overview. **1.1.0** (editor 0.3.0) added save
+The module docstrings are the reference; the overview. **1.10.0** (editor 0.10.2) added the
+`can_pause` key of a pack debugger ([`contributes.debuggers`](language-packs.md#contributesdebuggers)).
+**1.1.0** (editor 0.3.0) added save
 participants (`ctx.on_will_save`, `WillSave`), `View.set_text` and `ctx.environment`
 (`Environment`); a plugin that also runs on older editors checks
 `hasattr(ctx, "on_will_save")` first (or sets `"min_editor_version": "0.3.0"`). What changed in which version: the

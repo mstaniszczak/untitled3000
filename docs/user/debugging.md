@@ -32,7 +32,7 @@ Modified files are saved before the program starts (setting `debug.save_before_s
 | Ctrl+F5 | Run without debugging (breakpoints ignored, output in the Debug Console) |
 | Shift+F5 | Stop |
 | Ctrl+Shift+F5 | Restart (same configuration and inputs) |
-| F6 | Pause the running program |
+| F6 | Pause the running program (not for debuggers that cannot, e.g. PHP with Xdebug: greyed out) |
 | F10 / F11 / Shift+F11 | Step over / into / out |
 | Ctrl+F10 | Run to the caret's line |
 | F9 | Toggle a breakpoint on the caret's line |

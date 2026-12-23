@@ -25,7 +25,10 @@ disabled, reloaded or uninstalled — ``ctx.subscriptions`` holds it.
 handlers run). Do slow work with :meth:`PluginContext.run_async`; its callbacks come back
 on the GUI thread.
 
-**Versions**: 1.9.0 added outline providers (:meth:`PluginContext.outline_provider`,
+**Versions**: 1.10.0 added the ``can_pause`` key of a pack debugger's manifest entry
+(``contributes.debuggers[].can_pause``: ``false`` greys out *Debug: Pause* for adapters that
+cannot interrupt a running program; an editor without it only warns about the unknown key
+and the pack keeps working). 1.9.0 added outline providers (:meth:`PluginContext.outline_provider`,
 :class:`OutlineSource`, :class:`OutlineItem`), the project's file index
 (:meth:`PluginContext.project_files`, :class:`ProjectFiles`) and fallback definition
 providers (``definition_provider(..., fallback=True)``); a plugin that also supports older
@@ -344,7 +347,7 @@ __all__ = [
     "command",
 ]
 
-VERSION = "1.9.0"
+VERSION = "1.10.0"
 """API version (semver): a new major number = a breaking change for plugins."""
 
 type CommandKind = Literal["application", "window", "text"]

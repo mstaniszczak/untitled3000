@@ -80,7 +80,7 @@ def continue_(ctx: CommandContext) -> None:
 
 
 @commands.command(
-    "debug.pause", title="Debug: Pause", is_enabled=lambda c: bool(c.window.debug.running)
+    "debug.pause", title="Debug: Pause", is_enabled=lambda c: bool(c.window.debug.can_pause)
 )
 def pause(ctx: CommandContext) -> None:
     """Pause the running program where it is."""

@@ -27,6 +27,7 @@ import wx
 
 from untitled3000.core.launch import NO_PAUSE_REASON
 from untitled3000.core.theme import Theme
+from untitled3000.ui.command_calls import command_call
 from untitled3000.ui.debug.model import (
     PAGE_SIZE,
     PANES,
@@ -268,7 +269,9 @@ class _VarTree:
         return self.node(self.tree.GetSelection())
 
 
-def _variable_menu(pane: wx.Window, bridge: DebugBridge, node: _Node | None) -> wx.Menu | None:
+def _variable_menu(
+    tree: wx.TreeCtrl, item: wx.TreeItemId, bridge: DebugBridge, node: _Node | None
+) -> wx.Menu | None:
     if node is None or node.var is None:
         return None
     var = node.var
@@ -279,23 +282,18 @@ def _variable_menu(pane: wx.Window, bridge: DebugBridge, node: _Node | None) -> 
         item.Enable(enabled)
         menu.Bind(wx.EVT_MENU, lambda e: fn(), item)
 
-    add("Set Value…", lambda: _set_value(pane, bridge, node), bridge.can_set_variable)
+    def run(command: str) -> Callable[[], None]:
+        def go() -> None:
+            tree.SelectItem(item)  # the commands act on the selected row
+            bridge.frame.run_command(command, None, "menu")
+
+        return go
+
+    add("Set Value…", run("debug.set_variable_value"), bridge.can_set_variable)
     add("Copy Value", lambda: _copy(var.value))
     add("Copy as Expression", lambda: _copy(node.expression or var.name), bool(node.expression))
     add("Add to Watch", lambda: bridge.add_watch(node.expression or var.name))
     return menu
-
-
-def _set_value(parent: wx.Window, bridge: DebugBridge, node: _Node) -> None:
-    from untitled3000.ui.debug import dialogs
-
-    var = node.var
-    if var is None or not bridge.can_set_variable or node.parent_ref <= 0:
-        return
-    value = dialogs.ask_text(parent, f"New value of {var.name}:", var.value, title="Set Value")
-    if value is None or value == var.value:
-        return
-    bridge.set_variable(node.parent_ref, var.name, value)
 
 
 class VariablesPane(_Pane):
@@ -347,15 +345,20 @@ class VariablesPane(_Pane):
 
     def _on_menu(self, evt: wx.TreeEvent) -> None:
         node = self.vt.node(evt.GetItem())
-        menu = _variable_menu(self, self.bridge, node)
+        menu = _variable_menu(self.vt.tree, evt.GetItem(), self.bridge, node)
         if menu is not None:
             self.vt.tree.PopupMenu(menu)
             menu.Destroy()
 
+    def selected_variable(self) -> _Node | None:
+        node = self.vt.selected()
+        return node if node is not None and node.var is not None else None
+
     def _on_activated(self, evt: wx.TreeEvent) -> None:
         node = self.vt.node(evt.GetItem())
         if node is not None and node.var is not None and not node.var.expandable:
-            _set_value(self, self.bridge, node)
+            self.vt.tree.SelectItem(evt.GetItem())
+            self.bridge.frame.run_command("debug.set_variable_value", None, "key")
         else:
             evt.Skip()
 
@@ -363,9 +366,15 @@ class VariablesPane(_Pane):
 class WatchPane(_Pane):
     def build(self) -> None:
         bar = wx.BoxSizer(wx.HORIZONTAL)
-        self.tool_button(bar, "+", "Add a watch expression", self.add)
-        self.tool_button(bar, "-", "Remove the selected watch (Delete)", self.remove_selected)
-        self.tool_button(bar, "Clear", "Remove every watch", self.bridge.clear_watches)
+
+        def run(command: str, args: dict[str, Any] | None = None) -> Callable[[], None]:
+            return command_call(self.bridge.frame, command, args)
+
+        self.tool_button(
+            bar, "+", "Add a watch expression", run("debug.add_watch", {"expression": ""})
+        )
+        self.tool_button(bar, "-", "Remove the selected watch (Delete)", run("debug.remove_watch"))
+        self.tool_button(bar, "Clear", "Remove every watch", run("debug.remove_all_watches"))
         self.vt = _VarTree(self, self.bridge)
         tree = self.vt.tree
         tree.Bind(wx.EVT_TREE_ITEM_ACTIVATED, self._on_activated)
@@ -411,46 +420,35 @@ class WatchPane(_Pane):
             if ref > 0 and node.path in vt.expanded:
                 vt.tree.Expand(it)
 
-    def add(self) -> None:
-        from untitled3000.ui.debug import dialogs
-
-        expr = dialogs.ask_text(self, "Expression to watch:", title="Add Watch")
-        if expr:
-            self.bridge.add_watch(expr)
-
     def _watch_node(self, item: wx.TreeItemId | None = None) -> _Node | None:
         node = self.vt.node(item if item is not None else self.vt.tree.GetSelection())
         return node if node is not None and node.watch_id is not None else None
 
-    def remove_selected(self) -> None:
+    def selected_watch_id(self) -> int | None:
         node = self._watch_node()
-        if node is not None and node.watch_id is not None:
-            self.bridge.remove_watch(node.watch_id)
+        return node.watch_id if node is not None else None
 
-    def edit(self, node: _Node) -> None:
+    def edit(self, watch_id: int) -> None:
         from untitled3000.ui.debug import dialogs
 
-        if node.watch_id is None:
-            return
-        expr = dialogs.ask_text(self, "Watch expression:", node.expression, title="Edit Watch")
+        current = next((w.expression for w in self.bridge.watches.items() if w.id == watch_id), "")
+        expr = dialogs.ask_text(self, "Watch expression:", current, title="Edit Watch")
         if expr is not None:
-            self.bridge.edit_watch(node.watch_id, expr)
+            self.bridge.edit_watch(watch_id, expr)
 
     def _on_activated(self, evt: wx.TreeEvent) -> None:
         node = self._watch_node(evt.GetItem())
         if node is not None:
-            self.edit(node)
+            self.bridge.frame.run_command("debug.edit_watch", {"watch_id": node.watch_id}, "key")
         else:
             evt.Skip()
 
     def _on_key(self, evt: wx.TreeEvent) -> None:
         code = evt.GetKeyCode()
         if code in (wx.WXK_DELETE, wx.WXK_BACK):
-            self.remove_selected()
+            self.bridge.frame.run_command("debug.remove_watch", None, "key")
         elif code == wx.WXK_F2:
-            node = self._watch_node()
-            if node is not None:
-                self.edit(node)
+            self.bridge.frame.run_command("debug.edit_watch", None, "key")
         else:
             evt.Skip()
 
@@ -459,13 +457,17 @@ class WatchPane(_Pane):
         if node is None:
             return
         if node.watch_id is None:
-            menu = _variable_menu(self, self.bridge, node)
+            menu = _variable_menu(self.vt.tree, evt.GetItem(), self.bridge, node)
         else:
             menu = wx.Menu()
             wid = node.watch_id
+
+            def run(command: str) -> Callable[[], None]:
+                return command_call(self.bridge.frame, command, {"watch_id": wid}, "menu")
+
             for label, fn in (
-                ("Edit Expression…", lambda: self.edit(node)),
-                ("Remove", lambda: self.bridge.remove_watch(wid)),
+                ("Edit Expression…", run("debug.edit_watch")),
+                ("Remove", run("debug.remove_watch")),
                 ("Copy Value", lambda: _copy(self.vt.tree.GetItemText(evt.GetItem()))),
             ):
                 item = menu.Append(wx.ID_ANY, label)
@@ -496,23 +498,41 @@ class CallStackPane(_Pane):
 
         self._pause_tip = tip("Pause", "debug.pause")
         self._pause_tip_shown = self._pause_tip
+
+        def run(command: str) -> Callable[[], None]:
+            return command_call(b.frame, command)
+
+        def pause() -> None:
+            b.frame.run_command(
+                "debug.pause" if b.can_pause else "debug.pause_unavailable", None, "button"
+            )
+
         self.buttons = {
-            "continue": self.tool_button(bar, "▶", tip("Continue", "debug.start"), b.continue_),
-            "pause": self.tool_button(bar, "❚❚", self._pause_tip, b.pause),
+            "continue": self.tool_button(
+                bar, "▶", tip("Continue", "debug.start"), run("debug.continue")
+            ),
+            "pause": self.tool_button(
+                bar,
+                "❚❚",
+                self._pause_tip,
+                pause,
+            ),
             "over": self.tool_button(
-                bar, "↷", tip("Step Over", "debug.step_over"), lambda: b.step("over")
+                bar, "↷", tip("Step Over", "debug.step_over"), run("debug.step_over")
             ),
             "into": self.tool_button(
-                bar, "↓", tip("Step Into", "debug.step_into"), lambda: b.step("into")
+                bar, "↓", tip("Step Into", "debug.step_into"), run("debug.step_into")
             ),
             "out": self.tool_button(
-                bar, "↑", tip("Step Out", "debug.step_out"), lambda: b.step("out")
+                bar, "↑", tip("Step Out", "debug.step_out"), run("debug.step_out")
             ),
-            "restart": self.tool_button(bar, "⟳", tip("Restart", "debug.restart"), b.restart),
-            "stop": self.tool_button(bar, "■", tip("Stop", "debug.stop"), b.stop),
+            "restart": self.tool_button(
+                bar, "⟳", tip("Restart", "debug.restart"), run("debug.restart")
+            ),
+            "stop": self.tool_button(bar, "■", tip("Stop", "debug.stop"), run("debug.stop")),
         }
         self.start_button = self.tool_button(
-            bar, "Start…", tip("Start Debugging", "debug.start"), lambda: b.start()
+            bar, "Start…", tip("Start Debugging", "debug.start"), run("debug.start")
         )
         self.state = wx.StaticText(self, label="")
         bar.Add(self.state, 1, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, 6)
@@ -676,13 +696,19 @@ class BreakpointsPane(_Pane):
     def build(self) -> None:
         bar = wx.BoxSizer(wx.HORIZONTAL)
         b = self.bridge
+
+        def run(command: str) -> Callable[[], None]:
+            return command_call(b.frame, command)
+
         self.tool_button(
-            bar, "Enable All", "Enable every breakpoint", lambda: b.set_all_enabled(True)
+            bar, "Enable All", "Enable every breakpoint", run("debug.enable_all_breakpoints")
         )
         self.tool_button(
-            bar, "Disable All", "Disable every breakpoint", lambda: b.set_all_enabled(False)
+            bar, "Disable All", "Disable every breakpoint", run("debug.disable_all_breakpoints")
         )
-        self.tool_button(bar, "Remove All", "Remove every breakpoint", b.remove_all_breakpoints)
+        self.tool_button(
+            bar, "Remove All", "Remove every breakpoint", run("debug.remove_all_breakpoints")
+        )
         self.filters_panel = wx.Panel(self)
         self.filters_sizer = wx.WrapSizer(wx.HORIZONTAL)
         self.filters_panel.SetSizer(self.filters_sizer)
@@ -746,14 +772,23 @@ class BreakpointsPane(_Pane):
                 cb = wx.CheckBox(self.filters_panel, label=label)
                 cb.Bind(
                     wx.EVT_CHECKBOX,
-                    lambda e, f=fid: self.bridge.set_exception_filter(f, e.IsChecked()),
+                    lambda e, f=fid: self.bridge.frame.run_command(
+                        "debug.set_exception_filter",
+                        {"filter": f, "enabled": e.IsChecked()},
+                        "button",
+                    ),
                 )
                 self.filter_boxes[fid] = cb
                 self.filters_sizer.Add(cb, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 3)
                 if supports:
                     btn = wx.Button(self.filters_panel, label="…", style=wx.BU_EXACTFIT)
                     btn.SetToolTip(f"Condition for {label}")
-                    btn.Bind(wx.EVT_BUTTON, lambda e, f=fid, lb=label: self._ask_condition(f, lb))
+                    btn.Bind(
+                        wx.EVT_BUTTON,
+                        lambda e, f=fid: self.bridge.frame.run_command(
+                            "debug.set_exception_condition", {"filter": f}, "button"
+                        ),
+                    )
                     self.filters_sizer.Add(btn, 0, wx.RIGHT | wx.ALIGN_CENTER_VERTICAL, 6)
             if self._theme is not None:
                 bg, fg, _ = _colours(self._theme)
@@ -767,15 +802,6 @@ class BreakpointsPane(_Pane):
             if cb is not None:
                 cb.SetValue(on)
                 cb.SetToolTip(f"Condition: {cond}" if cond else "")
-
-    def _ask_condition(self, fid: str, label: str) -> None:
-        from untitled3000.ui.debug import dialogs
-
-        current = self.bridge.store.exception_conditions.get(fid, "")
-        cond = dialogs.ask_text(self, f"Condition for {label} (empty: always):", current)
-        if cond is not None:
-            self.bridge.set_exception_condition(fid, cond)
-            self.refresh()
 
     def _checked(self, index: int, on: bool) -> None:
         if self._updating or not 0 <= index < len(self.rows):

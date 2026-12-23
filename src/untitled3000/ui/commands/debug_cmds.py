@@ -196,6 +196,177 @@ def add_watch(ctx: CommandContext, expression: str | None = None) -> None:
         _dbg(ctx).add_watch(expr)
 
 
+def _watch_pane(ctx: CommandContext) -> Any:
+    return _dbg(ctx).panes.watch
+
+
+@commands.command(
+    "debug.edit_watch",
+    title="Debug: Edit Watch Expression…",
+    is_enabled=lambda c: bool(c.window.debug.watches.items()),
+)
+def edit_watch(ctx: CommandContext, watch_id: int | None = None) -> None:
+    """Change the expression of a watch: the one selected in the Watch pane (or `watch_id`);
+    with several watches and none selected, pick it from a list."""
+    from untitled3000.ui.palette import QuickItem
+
+    w = ctx.window
+    pane = _watch_pane(ctx)
+    wid = watch_id if watch_id is not None else pane.selected_watch_id() if pane.built else None
+    if wid is not None:
+        pane.edit(wid)
+        return
+    items = [QuickItem(x.expression, "", x.id) for x in _dbg(ctx).watches.items()]
+    if not items:
+        w.set_status_message("No watch expressions")
+        return
+    w.quick_panel().show(
+        items,
+        lambda it: w.run_command("debug.edit_watch", {"watch_id": it.payload}),
+        placeholder="Edit which watch…",
+    )
+
+
+@commands.command(
+    "debug.remove_watch",
+    title="Debug: Remove Watch",
+    is_enabled=lambda c: bool(c.window.debug.watches.items()),
+)
+def remove_watch(ctx: CommandContext, watch_id: int | None = None) -> None:
+    """Remove the watch selected in the Watch pane (or `watch_id`)."""
+    pane = _watch_pane(ctx)
+    wid = watch_id if watch_id is not None else pane.selected_watch_id() if pane.built else None
+    if wid is None:
+        ctx.window.set_status_message("Select a watch in the Watch pane first")
+        return
+    _dbg(ctx).remove_watch(wid)
+
+
+@commands.command(
+    "debug.remove_all_watches",
+    title="Debug: Remove All Watches",
+    is_enabled=lambda c: bool(c.window.debug.watches.items()),
+)
+def remove_all_watches(ctx: CommandContext) -> None:
+    """Remove every watch expression of the project."""
+    _dbg(ctx).clear_watches()
+
+
+def _variable_node(ctx: CommandContext) -> Any:
+    """The variable row selected in the Variables or Watch pane (the focused one first)."""
+    import wx
+
+    panes = _dbg(ctx).panes
+    order = [panes.variables, panes.watch]
+    focus = wx.Window.FindFocus()
+    if focus is not None and panes.watch.built and panes.watch.vt.tree is focus:
+        order.reverse()
+    for pane in order:
+        if pane.built:
+            node = pane.selected_variable()
+            if node is not None:
+                return node
+    return None
+
+
+@commands.command(
+    "debug.set_variable_value",
+    title="Debug: Set Variable Value…",
+    is_enabled=lambda c: bool(c.window.debug.stopped and c.window.debug.can_set_variable),
+)
+def set_variable_value(ctx: CommandContext) -> None:
+    """Change the value of the variable selected in the Variables (or Watch) pane while the
+    program is paused; asks for the new value (an expression of the debugged language).
+    Only for debuggers that support it."""
+    from untitled3000.ui.debug import dialogs
+
+    dbg = _dbg(ctx)
+    node = _variable_node(ctx)
+    if node is None or node.var is None or node.parent_ref <= 0:
+        ctx.window.set_status_message("Select a variable in the Variables pane first")
+        return
+    var = node.var
+    value = dialogs.ask_text(ctx.window, f"New value of {var.name}:", var.value, title="Set Value")
+    if value is None or value == var.value:
+        return
+    dbg.set_variable(node.parent_ref, var.name, value)
+
+
+def _filter_rows(ctx: CommandContext) -> list[tuple[str, str, bool, bool, str]]:
+    return list(_dbg(ctx).exception_filter_rows())
+
+
+@commands.command(
+    "debug.set_exception_filter",
+    title="Debug: Toggle Exception Breakpoint…",
+    is_enabled=lambda c: bool(c.window.debug.exception_filter_rows()),
+)
+def set_exception_filter(
+    ctx: CommandContext, filter: str | None = None, enabled: bool | None = None
+) -> None:
+    """Break (or stop breaking) when the program raises an exception of a kind the debugger
+    offers (Raised, Uncaught, ...). Without `filter` pick the kind from a list; without
+    `enabled` the setting flips."""
+    from untitled3000.ui.palette import QuickItem
+
+    w = ctx.window
+    rows = _filter_rows(ctx)
+    if filter is None:
+        items = [
+            QuickItem(f"{label}  ({'on' if on else 'off'})", "", fid)
+            for fid, label, on, _s, _c in rows
+        ]
+        w.quick_panel().show(
+            items,
+            lambda it: w.run_command("debug.set_exception_filter", {"filter": it.payload}),
+            placeholder="Exception breakpoint…",
+        )
+        return
+    row = next((r for r in rows if r[0] == filter), None)
+    if row is None:
+        w.set_status_message(f"No exception breakpoint {filter!r}")
+        return
+    _dbg(ctx).set_exception_filter(filter, (not row[2]) if enabled is None else bool(enabled))
+    w.debug.panes.breakpoints.refresh()
+
+
+@commands.command(
+    "debug.set_exception_condition",
+    title="Debug: Set Exception Breakpoint Condition…",
+    is_enabled=lambda c: any(r[3] for r in c.window.debug.exception_filter_rows()),
+)
+def set_exception_condition(
+    ctx: CommandContext, filter: str | None = None, condition: str | None = None
+) -> None:
+    """Break on an exception only when a condition holds (an expression of the debugged
+    language; empty: always). `filter` picks the kind of exception (a list when omitted),
+    `condition` skips the question."""
+    from untitled3000.ui.debug import dialogs
+    from untitled3000.ui.palette import QuickItem
+
+    w = ctx.window
+    dbg = _dbg(ctx)
+    rows = [r for r in _filter_rows(ctx) if r[3]]
+    if filter is None:
+        items = [QuickItem(label, cond, fid) for fid, label, _on, _s, cond in rows]
+        w.quick_panel().show(
+            items,
+            lambda it: w.run_command("debug.set_exception_condition", {"filter": it.payload}),
+            placeholder="Condition for…",
+        )
+        return
+    row = next((r for r in rows if r[0] == filter), None)
+    if row is None:
+        w.set_status_message(f"No exception breakpoint {filter!r} accepts a condition")
+        return
+    if condition is None:
+        condition = dialogs.ask_text(w, f"Condition for {row[1]} (empty: always):", row[4])
+        if condition is None:
+            return
+    dbg.set_exception_condition(filter, condition)
+    dbg.panes.breakpoints.refresh()
+
+
 @commands.command("debug.evaluate_selection", title="Debug: Evaluate in Debug Console")
 def evaluate_selection(ctx: CommandContext) -> None:
     """Evaluate the selection (or the name at the caret) in the paused frame; the result is

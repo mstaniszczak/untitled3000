@@ -38,6 +38,15 @@ minor versions may still change settings, commands and the plugin API.
   (`.babelrc`, `.eslintrc`, `.stylelintrc`, `*.jsonc`, `*.json5`, `*.code-workspace`) is
   announced to language servers as `jsonc`. Based on untitled3000#10 by bstaniszczak.
 
+### Fixed
+- Programs that are batch files (`.cmd` / `.bat`: npm shims such as `prettier.cmd`,
+  `claude.cmd`, Composer's `phpstan.bat`) now start from a project folder with `%`, `(`, `)`,
+  `,`, `;`, `=` or `!` in its path (`C:\Work\100% (x)\node_modules\.bin\prettier.cmd`); they
+  used to fail. The same holds for terminals (`claude.cmd` in the Claude terminal). A folder with `&`, `^`, `|`, `<` or `>` in its name works through its 8.3 short
+  path when that has none of them; otherwise it cannot work (the batch file would run the name
+  as commands), so the editor now says so, naming the folder, instead
+  of a garbled `cmd.exe` message.
+
 ## [0.10.1] - 2026-12-23
 
 ### Added

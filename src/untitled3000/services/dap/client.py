@@ -102,7 +102,9 @@ class DebugAdapterClient:
 
     # -- lifecycle -------------------------------------------------------------------------
     async def start(self) -> None:
-        """Spawn / connect. Raises ``OSError`` if the adapter cannot be reached, and
+        """Spawn / connect. Raises ``OSError`` if the adapter cannot be reached, ``ValueError``
+        (``BatchFolderError``: a ``.cmd`` adapter in a folder cmd.exe would run) when it cannot be
+        started at all — the session shows ``str(e)`` — and
         :class:`AdapterNotRunning` when :meth:`stop` came while it was being spawned /
         connected (the new process is killed at once: Stop during start must not leave a
         debuggee without a debugger)."""

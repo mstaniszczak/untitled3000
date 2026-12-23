@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import sys
 import time
 from pathlib import Path
@@ -226,8 +227,167 @@ def test_batch_detection() -> None:
 
 def test_batch_line_quotes_only_what_cmd_would_read() -> None:
     assert process.batch_line(["C:\\p\\tsc.cmd", "--lsp", "--stdio", "--path=a/b.c"]) == (
-        '"C:\\p\\tsc.cmd" --lsp --stdio --path=a/b.c'
+        "C:\\p\\tsc.cmd --lsp --stdio --path=a/b.c"
     )
     assert process.batch_line(["t.cmd", "a&b", "x y", "", "50%"]) == (
-        '"t.cmd" "a&b" "x y" "" "50"^%""'
+        't.cmd "a&b" "x y" "" "50"^%""'
     )
+
+
+def test_batch_line_escapes_the_program_path_bare() -> None:
+    """The batch file reads its own path as %0 / %~dp0: no quotes, no ``"``-closing around %."""
+    assert process.batch_line([r"C:\100% (x)\a,b;c=d\t.cmd", "x"]) == (
+        r"C:\100^%^ ^(x^)\a^,b^;c^=d\t.cmd x"
+    )
+
+
+@pytest.mark.parametrize("char", list("&^|<>"))
+def test_batch_line_refuses_a_folder_the_batch_file_would_run(char: str) -> None:
+    with pytest.raises(ValueError, match=r"folder name contains .*" + re.escape(repr(char)[1:-1])):
+        process.batch_line([f"C:\\a{char}b\\t.cmd", "x"])
+
+
+#: what a Windows folder name may contain that cmd.exe reads specially (``"`` ``<`` ``>`` ``|``
+#: are not allowed in a file name)
+_FOLDER_NAMES = [
+    "zażółć app more",
+    "100% (x)",
+    "p%PATH%x",
+    "100%",
+    "e!f",
+    "h'i",
+    "a,b;c=d",
+    "(g) [h] {i}",
+    "two  spaces",
+]
+_SHIM = (
+    "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\n"
+    "SETLOCAL\r\nCALL :find_dp0\r\n"
+    '"{py}" "%dp0%\\..\\x\\cli.py" %*\r\n'
+)
+_NASTY_ARGS = ["a&b", "50%PATH%", "x^y", "!z!", "q (1)", 'say "hi"', "t\\", "a|b>c<d", "-x.php"]
+
+
+def _npm_shim(folder: Path) -> Path:
+    """An npm-shaped shim in ``<folder>/.bin`` and the program it starts in ``<folder>/x``."""
+    (folder / "x").mkdir(parents=True)
+    (folder / "x" / "cli.py").write_text(
+        "import sys, pathlib\npathlib.Path(sys.argv[1]).write_text("
+        "repr(sys.argv[2:]), encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    (folder / ".bin").mkdir()
+    shim = folder / ".bin" / "tool.cmd"
+    shim.write_text(_SHIM.format(py=sys.executable), encoding="utf-8")
+    return shim
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="batch files are a Windows thing")
+@pytest.mark.parametrize("name", _FOLDER_NAMES)
+def test_a_batch_file_in_a_folder_with_special_characters_runs(tmp_path: Path, name: str) -> None:
+    """The program folder, the file argument and other arguments may all hold cmd's special
+    characters: the shim finds its program through %~dp0 and gets every argument unchanged."""
+    shim = _npm_shim(tmp_path / name)
+    out = tmp_path / "out.txt"
+    res = asyncio.run(process.run([str(shim), str(out), *_NASTY_ARGS], cwd=tmp_path, timeout=30))
+    assert res.returncode == 0, res.stderr
+    assert out.read_text(encoding="utf-8") == repr(_NASTY_ARGS)
+    assert res.stderr == b""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="batch files are a Windows thing")
+@pytest.mark.parametrize("name", ["a&b", "c^d", "x&cd&y"])
+def test_a_batch_file_in_a_folder_without_a_short_name_is_refused(
+    tmp_path: Path, name: str
+) -> None:
+    """``SET dp0=%~dp0`` in the shim would run the folder name as commands; these names are
+    valid 8.3 names themselves, so there is no safer short form: refused with a readable
+    message, nothing runs."""
+    shim = _npm_shim(tmp_path / name)
+    out = tmp_path / "out.txt"
+    with pytest.raises(ValueError, match="folder name contains"):
+        asyncio.run(process.run([str(shim), str(out), "a"], cwd=tmp_path, timeout=30))
+    assert not out.exists()
+    assert not (tmp_path / "marker").exists()
+    assert not (tmp_path / name / "marker").exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="batch files are a Windows thing")
+@pytest.mark.parametrize(
+    "name", ["documents x&md marker&y", "zażółć documents & more", "documents a^b"]
+)
+def test_a_batch_file_in_a_folder_with_an_ampersand_runs_by_its_short_name(
+    tmp_path: Path, name: str
+) -> None:
+    from untitled3000.platform.winshort import short_path
+
+    shim = _npm_shim(tmp_path / name)
+    short = short_path(str(shim))
+    if short is None or "&" in short or "^" in short:
+        pytest.skip("this volume has no short (8.3) names without & or ^")
+    out = tmp_path / "out.txt"
+    res = asyncio.run(process.run([str(shim), str(out), *_NASTY_ARGS], cwd=tmp_path, timeout=30))
+    assert res.returncode == 0, res.stderr
+    assert out.read_text(encoding="utf-8") == repr(_NASTY_ARGS)
+    assert res.stderr == b""
+    assert not (tmp_path / "marker").exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="batch files are a Windows thing")
+def test_a_short_name_keeps_an_early_ampersand_so_the_folder_is_still_refused(
+    tmp_path: Path,
+) -> None:
+    """8.3 names keep ``&`` and ``^`` (``Tom & Jerry`` -> ``TOM&JE~1``): no way out."""
+    from untitled3000.platform.winshort import short_path
+
+    shim = _npm_shim(tmp_path / "Tom & Jerry")
+    short = short_path(str(shim))
+    assert short is None or "&" in short
+    with pytest.raises(ValueError, match="no short"):
+        asyncio.run(process.run([str(shim), "x"], cwd=tmp_path, timeout=30))
+
+
+def test_batch_line_uses_the_short_path_for_an_unsafe_folder() -> None:
+    short = {r"C:\Tom & Jerry\t.cmd": r"C:\TOMJER~1\t.cmd"}.get
+    assert process.batch_line([r"C:\Tom & Jerry\t.cmd", "x"], short) == r"C:\TOMJER~1\t.cmd x"
+    with pytest.raises(ValueError, match="no short"):
+        process.batch_line([r"C:\Tom & Jerry\t.cmd"], lambda _p: r"C:\Tom & Jerry\t.cmd")
+    # a safe path never asks for a short one
+    asked: list[str] = []
+
+    def never(p: str) -> str | None:
+        asked.append(p)
+        return None
+
+    assert process.batch_line(["C:\\a b\\t.cmd"], never) == r"C:\a^ b\t.cmd"
+    assert asked == []
+
+
+#: cmd.exe splits words on these as on a space
+_UNICODE_SPACES = ["\t", "\u00a0", "\u0085", "\u1680", "\u2003", "\u2028", "\u202f", "\u3000"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="batch files are a Windows thing")
+@pytest.mark.parametrize("space", _UNICODE_SPACES)
+def test_a_batch_file_in_a_folder_with_a_unicode_space_runs(tmp_path: Path, space: str) -> None:
+    try:
+        shim = _npm_shim(tmp_path / f"a{space}b")
+    except OSError:
+        pytest.skip("the file system refuses this character in a name")
+    out = tmp_path / "out.txt"
+    res = asyncio.run(process.run([str(shim), str(out), "x"], cwd=tmp_path, timeout=30))
+    assert res.returncode == 0, res.stderr
+    assert out.read_text(encoding="utf-8") == "['x']"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="batch files are a Windows thing")
+@pytest.mark.parametrize("folder", ["100% rel", "@x", "a b"])
+def test_a_relative_batch_program_is_taken_from_the_cwd(tmp_path: Path, folder: str) -> None:
+    (tmp_path / "sub").mkdir()
+    _npm_shim(tmp_path / folder)
+    out = tmp_path / "out.txt"
+    for prog in (f"{folder}\\.bin\\tool.cmd", f"sub\\..\\{folder}\\.bin\\tool.cmd"):
+        out.unlink(missing_ok=True)
+        res = asyncio.run(process.run([prog, str(out), "x"], cwd=tmp_path, timeout=30))
+        assert res.returncode == 0, (prog, res.stderr)
+        assert out.read_text(encoding="utf-8") == "['x']"

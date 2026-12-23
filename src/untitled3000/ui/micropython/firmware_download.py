@@ -216,8 +216,12 @@ class FirmwareDownloadDialog(wx.Dialog):
         )
 
     def _progress(self, done: int, total: int | None) -> None:
-        if self._alive and total:
+        if not self._alive:
+            return
+        if total:
             self.gauge.SetValue(min(100, int(100 * done / total)))
+        else:
+            self.gauge.Pulse()  # the size is not known: show that something happens
 
     def _downloaded(self, done: DownloadedFirmware) -> None:
         self._cancel = None

@@ -77,6 +77,17 @@ def _same_port(a: str, b: str) -> bool:
     return bool(a.strip()) and a.strip().casefold() == b.strip().casefold()
 
 
+def _has_page(board: Board) -> bool:
+    """The board has a valid micropython.org page name (the Download… button needs it)."""
+    from untitled3000.core.mpy_firmware_index import BadBoardName, page_url
+
+    try:
+        page_url(board.firmware_board or "")
+    except BadBoardName:
+        return False
+    return True
+
+
 # == the controller ===========================================================================
 class FlashController:
     """Runs one flash at a time for a window (see the module doc)."""
@@ -691,7 +702,7 @@ class FlashDialog(wx.Dialog):
         uf2 = self._is_uf2()
         has = self.selected_board() is not None
         board = self.selected_board()
-        self.download.Enable(board is not None and bool(board.firmware_board))
+        self.download.Enable(board is not None and _has_page(board))
         self.esp_panel.Show(has and not uf2)
         self.uf2_panel.Show(has and uf2)
         self.Layout()
@@ -839,7 +850,7 @@ class FlashDialog(wx.Dialog):
         from untitled3000.ui.micropython.firmware_download import FirmwareDownloadDialog
 
         board = self.selected_board()
-        if board is None or not board.firmware_board:
+        if board is None or not _has_page(board):
             return
         dlg = FirmwareDownloadDialog(self, self.ctl, board)
         self.download_dialog = dlg

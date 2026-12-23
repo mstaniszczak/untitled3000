@@ -565,3 +565,22 @@ def test_a_failed_download_says_why_and_changes_nothing(rig: Rig, tmp_path: Path
         assert not (tmp_path / "fwcache").exists()
     finally:
         dlg.Destroy()
+
+
+def test_download_button_stays_off_for_an_invalid_page_name(rig: Rig) -> None:
+    from untitled3000.core.mpy_boards import BOARDS, register
+    from untitled3000.core.mpy_boards.data import RP2350
+    from untitled3000.ui.micropython.flash import FlashDialog
+
+    register({**RP2350, "id": "badpage", "aliases": (), "firmware_board": "no good/name"})
+    try:
+        dlg = FlashDialog(rig.frame, rig.ctl)
+        try:
+            dlg.board.SetSelection(1 + [b.id for b in dlg._boards].index("badpage"))  # pyright: ignore[reportPrivateUsage]
+            dlg._board_changed()  # pyright: ignore[reportPrivateUsage]
+            assert not dlg.download.IsEnabled()
+            dlg._download()  # pyright: ignore[reportPrivateUsage]  # a no-op, no exception
+        finally:
+            dlg.Destroy()
+    finally:
+        BOARDS.pop("badpage", None)

@@ -252,6 +252,17 @@ the link). Choose:
   checked right away (extension, size, UF2 structure and chip family): a file for another chip
   is rejected, and the Flash button stays off until the file is fine. The folder you browsed is
   remembered.
+- **Download…** (optional; choosing a file stays the default) - fetches the firmware from the
+  official page of the board, `https://micropython.org/download/<BOARD>/` (a fixed address, not
+  a setting). Nothing is read from the internet until you open this window, and nothing is
+  downloaded until you click **Download**. Pick a version (previews only when you tick the box)
+  and, when the page offers them, a variant (for example RISC-V for the Pico 2, 1 MiB flash for
+  the ESP8266). The file is kept in the editor's cache and then checked like any chosen file.
+  micropython.org publishes **no checksums**, so the window says what protects the file: https
+  to micropython.org only, a size limit (32 MB), the image checks, and a sha256 that is pinned in
+  the cache at the first download and shown to you (a cached copy that no longer matches it is
+  fetched again). If the page does not look as the editor expects (its layout changed), the
+  window says so and offers **Open the download page** instead of guessing addresses.
 
 You are asked once before anything is written. The status bar shows the progress ("Flashing
 ESP32-S3: writing 43 %"; click it, or run **MicroPython: Cancel Firmware Flashing**, to stop).

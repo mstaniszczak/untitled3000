@@ -470,6 +470,8 @@ reopening the device session are the UI step's job). Two methods, chosen by
 | `flash/esp.py` | `flash_esp(...)` |
 | `flash/uf2.py` | `list_uf2_drives()`, `flash_uf2(...)` |
 | `flash/firmware.py` | `validate_firmware(board, path)` (reads the file in a worker thread) |
+| `core/mpy_firmware_index.py` | pure: `parse_download_page(html, BOARD)` (strict regex on `/resources/firmware/{BOARD}[-{VARIANT}]-{YYYYMMDD}-v{X.Y.Z}[-preview...].{uf2|bin}` hrefs), `releases`, `variants_of`, `page_url`, `is_official_firmware_url` |
+| `flash/download.py` | `list_firmware` / `download_firmware` (+ `_async`), `Http` seam, `UrllibHttp` (https, host `micropython.org` only, same-host redirects, size cap), cache `<cache>/mpy-firmware/<BOARD>/<file>` + `<file>.sha256` pin, `checks_text` |
 | `flash/models.py` | `FlashProgress`, `FlashResult`, `FlashCancel`, `SessionHook` |
 | `platform/__init__.py` | `removable_roots()`: drive letters (Windows, `GetLogicalDrives`) / FAT mount points (Linux `/proc/self/mounts`, macOS `getmntinfo`), read fresh |
 
@@ -599,6 +601,16 @@ apart and offers *Retry*) then `flash_esp`. Progress goes through `post_latest` 
 `set_status_action` ("... - click to cancel"). Cancel: confirm -> `FlashCancel.cancel()` (+ the
 task is cancelled while the environment is being built). Test seams on the controller: `env`,
 `esptool_cmd`, `extra_env`, `drive_roots`.
+
+**Firmware download.** `FlashDialog` has *Download…* (enabled when the board has a
+`Board.firmware_board`): `ui/micropython/firmware_download.py` (`FirmwareDownloadDialog`) lists
+releases / variants through `ctl.firmware_list_coro`, downloads through
+`ctl.firmware_download_coro` and returns a `DownloadedFirmware`; `FlashDialog.use_download` puts
+the cached path into the firmware box (so the usual validation runs) and shows `checks_text`.
+No checksum is published, hence: fixed host + https + size cap + image checks + a sha256 pinned
+on first download. A page without a link of the known shape raises `DownloadError(layout=True)`
+and the dialog offers the page in the browser. Seams on the controller: `http` (a fake in tests:
+`tests/fake_firmware_http.py`, pages under `tests/fixtures/micropython_org/`), `firmware_cache`.
 
 **Session.** `before` (service hook) disconnects the session when it was connected to the flashed
 port (a UF2 board: when the bridge had a port, connected / reconnecting / lost) and the bridge's

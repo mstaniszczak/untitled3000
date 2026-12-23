@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 import wx
 
+from tests.fake_firmware_http import BASE, FakeHttp, esp_image, page, rp2350_uf2
 from tests.fake_micropython import FakeBoard
 from tests.ui.conftest import pump
 from untitled3000.core import mpy_flash, mpy_flash_ui
@@ -354,3 +355,232 @@ def test_dialog_for_a_pico_lists_the_bootsel_drive(rig: Rig, tmp_path: Path) -> 
         assert not dlg.esp_panel.IsShown() and dlg.uf2_panel.IsShown()
     finally:
         dlg.Destroy()
+
+
+# -- the optional firmware download (the fake HTTP layer; nothing touches the network) ------------
+PICO2_PAGE = f"{BASE}/download/RPI_PICO2/"
+PICO2_ARM = f"{BASE}/resources/firmware/RPI_PICO2-20260824-v1.29.0.uf2"
+PICO2_RISCV = f"{BASE}/resources/firmware/RPI_PICO2-RISCV-20260824-v1.29.0.uf2"
+
+
+def drive_download_dialog(dlg: Any, ready: Any, act: Any, *, limit: float = 20.0) -> list[str]:
+    """While the Download dialog is modal: once ``ready(sub)`` holds run ``act(sub)``. Returns
+    a list that is non-empty when the dialog was never ready (and was closed for it)."""
+    import time
+
+    problems: list[str] = []
+    deadline = time.monotonic() + limit
+    done = False
+
+    def poll() -> None:
+        nonlocal done
+        sub = dlg.download_dialog
+        if sub is None:
+            wx.CallLater(30, poll)
+            return
+        if ready(sub) and not done:
+            done = True
+            act(sub)
+        elif time.monotonic() > deadline:
+            problems.append(f"download dialog never ready: {sub.status.GetLabel()!r}")
+            sub.EndModal(wx.ID_CANCEL)
+        elif not done:
+            wx.CallLater(30, poll)
+
+    wx.CallLater(30, poll)
+    return problems
+
+
+def click(button: wx.Button) -> None:
+    button.Command(wx.CommandEvent(wx.wxEVT_BUTTON, button.GetId()))
+
+
+def pico2_dialog(rig: Rig, tmp_path: Path, http: FakeHttp) -> Any:
+    from untitled3000.ui.micropython.flash import FlashDialog
+
+    rig.ctl.http = http
+    rig.ctl.firmware_cache = tmp_path / "fwcache"
+    rig.ctl.drive_roots = lambda: []
+    dlg = FlashDialog(rig.frame, rig.ctl)
+    dlg.board.SetSelection(1 + [b.id for b in dlg._boards].index("rp2350"))  # pyright: ignore[reportPrivateUsage]
+    dlg._board_changed()  # pyright: ignore[reportPrivateUsage]
+    return dlg
+
+
+def test_download_button_needs_a_board(rig: Rig) -> None:
+    from untitled3000.ui.micropython.flash import FlashDialog
+
+    dlg = FlashDialog(rig.frame, rig.ctl)
+    try:
+        assert dlg.selected_board() is None and not dlg.download.IsEnabled()
+        dlg.board.SetSelection(1 + [b.id for b in dlg._boards].index("esp8266"))  # pyright: ignore[reportPrivateUsage]
+        dlg._board_changed()  # pyright: ignore[reportPrivateUsage]
+        assert dlg.download.IsEnabled()
+    finally:
+        dlg.Destroy()
+
+
+def test_download_a_pico2_variant_and_use_it(rig: Rig, tmp_path: Path) -> None:
+    drive = tmp_path / "RP2350"
+    drive.mkdir()
+    (drive / "INFO_UF2.TXT").write_text("Model: Raspberry Pi RP2350\nBoard-ID: RP2350\n")
+    http = FakeHttp(
+        {
+            PICO2_PAGE: page("RPI_PICO2"),
+            PICO2_ARM: rp2350_uf2(),
+            PICO2_RISCV: rp2350_uf2(riscv=True),
+        }
+    )
+    dlg = pico2_dialog(rig, tmp_path, http)
+    rig.ctl.drive_roots = lambda: [str(drive)]
+    try:
+        click(dlg.refresh_drives)
+        assert pump(lambda: dlg.drive.GetCount() == 1, timeout=10)
+        seen: dict[str, Any] = {}
+
+        def ready(sub: Any) -> bool:
+            return sub.release.GetCount() > 0 and sub.download_button.IsEnabled()
+
+        def act(sub: Any) -> None:
+            seen["releases"] = [sub.release.GetString(i) for i in range(sub.release.GetCount())]
+            seen["variants"] = [sub.variant.GetString(i) for i in range(sub.variant.GetCount())]
+            seen["variant_shown"] = sub.variant.IsShown()
+            sub.variant.SetSelection(1)  # RISC-V
+            click(sub.download_button)
+
+        problems = drive_download_dialog(dlg, ready, act)
+        click(dlg.download)  # modal: returns when the sub dialog closed
+        assert not problems, problems
+        assert seen["releases"][0].startswith("v1.29.0") and "stable" in seen["releases"][0]
+        assert not any("preview" in r for r in seen["releases"])  # previews are opt-in
+        assert seen["variants"] == ["Standard", "RISC-V"] and seen["variant_shown"]
+        cached = (
+            tmp_path
+            / "fwcache"
+            / "mpy-firmware"
+            / "RPI_PICO2"
+            / "RPI_PICO2-RISCV-20260824-v1.29.0.uf2"
+        )
+        assert dlg.firmware.GetValue() == str(cached) and cached.read_bytes() == rp2350_uf2(True)
+        assert http.log == [PICO2_PAGE, PICO2_RISCV]  # only on the click, the chosen file only
+        assert (
+            "sha256" in dlg.source_note.GetLabel() and "no checksum" in dlg.source_note.GetLabel()
+        )
+        assert pump(lambda: dlg.flash_button.IsEnabled(), timeout=10), dlg.reason.GetLabel()
+        assert "looks right" in dlg.check.GetLabel()
+        req = dlg.build_request()
+        assert req is not None and req.board == "rp2350" and req.firmware == cached
+        assert req.drive == str(drive)
+        dlg.firmware.SetValue(str(tmp_path / "other.uf2"))  # a chosen file: no download note
+        assert dlg.source_note.GetLabel() == ""
+    finally:
+        dlg.Destroy()
+
+
+def test_download_for_the_wrong_chip_is_refused_by_the_file_checks(
+    rig: Rig, tmp_path: Path
+) -> None:
+    from untitled3000.ui.micropython.flash import FlashDialog
+
+    c5_page = f"{BASE}/download/ESP32_GENERIC_C5/"
+    c5_file = f"{BASE}/resources/firmware/ESP32_GENERIC_C5-20260824-v1.29.0.bin"
+    html = b'<a href="/resources/firmware/ESP32_GENERIC_C5-20260824-v1.29.0.bin">c5</a>'
+    http = FakeHttp({c5_page: html, c5_file: esp_image(13)})  # the site's file is a C6 image
+    rig.ctl.http = http
+    rig.ctl.firmware_cache = tmp_path / "fwcache"
+    dlg = FlashDialog(rig.frame, rig.ctl)
+    try:
+        dlg.board.SetSelection(1 + [b.id for b in dlg._boards].index("esp32c5"))  # pyright: ignore[reportPrivateUsage]
+        dlg._board_changed()  # pyright: ignore[reportPrivateUsage]
+        problems = drive_download_dialog(
+            dlg, lambda sub: sub.download_button.IsEnabled(), lambda sub: click(sub.download_button)
+        )
+        click(dlg.download)
+        assert not problems, problems
+        assert pump(lambda: "image for the ESP32-C6" in dlg.check.GetLabel(), timeout=10), (
+            dlg.check.GetLabel()
+        )
+        assert not dlg.flash_button.IsEnabled()
+    finally:
+        dlg.Destroy()
+
+
+def test_changed_page_layout_offers_the_page_in_the_browser(
+    rig: Rig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from untitled3000.ui import external
+
+    opened: list[str] = []
+    monkeypatch.setattr(external, "open_external", lambda url, *a, **k: opened.append(url))
+    http = FakeHttp({PICO2_PAGE: page("CHANGED_LAYOUT")})
+    dlg = pico2_dialog(rig, tmp_path, http)
+    try:
+        seen: dict[str, Any] = {}
+
+        def act(sub: Any) -> None:
+            seen["status"] = sub.status.GetLabel()
+            seen["download"] = sub.download_button.IsEnabled()
+            click(sub.page_button)
+            sub.EndModal(wx.ID_CANCEL)
+
+        problems = drive_download_dialog(dlg, lambda sub: "layout" in sub.status.GetLabel(), act)
+        click(dlg.download)
+        assert not problems, problems
+        assert "layout" in seen["status"] and "open the page" in seen["status"]
+        assert seen["download"] is False
+        assert opened == [PICO2_PAGE]
+        assert http.log == [PICO2_PAGE]  # no guessed URL was tried
+        assert dlg.firmware.GetValue() == ""
+    finally:
+        dlg.Destroy()
+
+
+def test_a_failed_download_says_why_and_changes_nothing(rig: Rig, tmp_path: Path) -> None:
+    http = FakeHttp({PICO2_PAGE: page("RPI_PICO2")})  # the file itself answers 404
+    dlg = pico2_dialog(rig, tmp_path, http)
+    try:
+        seen: dict[str, Any] = {}
+
+        def act(sub: Any) -> None:
+            click(sub.download_button)
+
+            def after() -> None:
+                seen["status"] = sub.status.GetLabel()
+                seen["again"] = sub.download_button.IsEnabled()
+                sub.EndModal(wx.ID_CANCEL)
+
+            def wait() -> None:
+                if "failed" in sub.status.GetLabel():
+                    after()
+                else:
+                    wx.CallLater(30, wait)
+
+            wx.CallLater(30, wait)
+
+        problems = drive_download_dialog(dlg, lambda sub: sub.download_button.IsEnabled(), act)
+        click(dlg.download)
+        assert not problems, problems
+        assert "failed" in seen["status"] and "404" in seen["status"] and seen["again"]
+        assert dlg.firmware.GetValue() == ""
+        assert not (tmp_path / "fwcache").exists()
+    finally:
+        dlg.Destroy()
+
+
+def test_download_button_stays_off_for_an_invalid_page_name(rig: Rig) -> None:
+    from untitled3000.core.mpy_boards import BOARDS, register
+    from untitled3000.core.mpy_boards.data import RP2350
+    from untitled3000.ui.micropython.flash import FlashDialog
+
+    register({**RP2350, "id": "badpage", "aliases": (), "firmware_board": "no good/name"})
+    try:
+        dlg = FlashDialog(rig.frame, rig.ctl)
+        try:
+            dlg.board.SetSelection(1 + [b.id for b in dlg._boards].index("badpage"))  # pyright: ignore[reportPrivateUsage]
+            dlg._board_changed()  # pyright: ignore[reportPrivateUsage]
+            assert not dlg.download.IsEnabled()
+            dlg._download()  # pyright: ignore[reportPrivateUsage]  # a no-op, no exception
+        finally:
+            dlg.Destroy()
+    finally:
+        BOARDS.pop("badpage", None)

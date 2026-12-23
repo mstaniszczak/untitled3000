@@ -1,4 +1,4 @@
-"""RP2040 (and other UF2) boards: find the BOOTSEL drive, copy the ``.uf2`` file to it."""
+"""RP2040 / RP2350 (and other UF2) boards: find the BOOTSEL drive, copy the ``.uf2`` file to it."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ log = logging.getLogger(__name__)
 CHUNK = 64 * 1024
 BOOTSEL_HELP = (
     "Hold the BOOTSEL button while plugging the board in (or press RESET while holding "
-    "BOOTSEL); a drive named RPI-RP2 appears."
+    "BOOTSEL); a drive named RPI-RP2 (Pico) or RP2350 (Pico 2) appears."
 )
 
 

@@ -15,6 +15,20 @@ minor versions may still change settings, commands and the plugin API.
   is parsed or kept while the pane is hidden. New setting `micropython.chart_max_points`
   (default 20000) and commands `micropython.toggle_live_chart`, `micropython.export_chart_csv`,
   `micropython.clear_live_chart`. A comma always separates values (no decimal comma).
+- **MicroPython: new boards.** Pin analysis, the pinout, hovers and *Flash Firmware...* know
+  the **Raspberry Pi Pico 2 / Pico 2 W** (RP2350, ids `rp2350` / `rp2350w`), the **ESP32-C6**
+  (`esp32c6`), the **ESP32-C5** (`esp32c5`, firmware offset `0x2000`) and the **ESP8266**
+  (`esp8266`: GPIO6-11 flash, GPIO16 limits, `ADC(0)` = A0; flashed with `--flash-size
+  detect`). A connected board is recognised from its `machine` string. A Pico 2 `.uf2` (one
+  absolute block + the ARM or RISC-V image) is accepted for an RP2350 board only; Pico and
+  Pico 2 files are no longer mixed up, and an ESP image for another chip is refused before
+  flashing. The `micropython.board` setting takes the new ids.
+- **MicroPython: Flash Firmware... has a Download... button.** It lists the versions (and
+  variants such as RISC-V) of the board's official micropython.org page and fetches the chosen
+  file into the cache, only when you click Download. The site publishes no checksums, so the
+  dialog shows what was checked (https to micropython.org, size limit, image checks) and the
+  sha256 pinned at the first download. If the page layout changed, it offers to open the page
+  in the browser. Choosing a file stays the default.
 
 ## [0.10.2] - 2026-12-23
 

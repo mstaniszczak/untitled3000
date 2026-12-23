@@ -36,8 +36,16 @@ from untitled3000.core.mpy_flash import DEFAULT_BAUD, Uf2Drive, drives_for_board
 from untitled3000.ui.micropython import dialogs
 
 if TYPE_CHECKING:
+    from untitled3000.core.mpy_firmware_index import FirmwareFile
     from untitled3000.services.micropython import PortInfo
-    from untitled3000.services.micropython.flash import EsptoolEnv, FlashProgress, FlashResult
+    from untitled3000.services.micropython.flash import (
+        DownloadedFirmware,
+        EsptoolEnv,
+        FlashProgress,
+        FlashResult,
+    )
+    from untitled3000.services.micropython.flash.download import Http
+    from untitled3000.services.micropython.flash.models import FlashCancel
     from untitled3000.ui.micropython.bridge import DeviceBridge
 
 log = logging.getLogger(__name__)
@@ -69,6 +77,17 @@ def _same_port(a: str, b: str) -> bool:
     return bool(a.strip()) and a.strip().casefold() == b.strip().casefold()
 
 
+def _has_page(board: Board) -> bool:
+    """The board has a valid micropython.org page name (the Download… button needs it)."""
+    from untitled3000.core.mpy_firmware_index import BadBoardName, page_url
+
+    try:
+        page_url(board.firmware_board or "")
+    except BadBoardName:
+        return False
+    return True
+
+
 # == the controller ===========================================================================
 class FlashController:
     """Runs one flash at a time for a window (see the module doc)."""
@@ -83,6 +102,8 @@ class FlashController:
         self.esptool_cmd: Sequence[str] | None = None
         self.extra_env: dict[str, str] | None = None
         self.drive_roots: Callable[[], Iterable[str]] | None = None
+        self.http: Http | None = None  # the firmware download's HTTP layer (None: the real one)
+        self.firmware_cache: Path | None = None  # None: the user cache folder
         self.last_request: FlashRequest | None = None
         self.last_result: FlashResult | None = None
         self.phase = ""  # "", "preparing", "connecting", …, "reconnecting"
@@ -161,6 +182,22 @@ class FlashController:
             return drives_for_board(board, found)
 
         return go()
+
+    def firmware_list_coro(self, board: Board) -> Any:
+        """The files of the board's micropython.org page (create on the GUI thread, await on
+        the loop)."""
+        from untitled3000.services.micropython.flash import list_firmware_async
+
+        return list_firmware_async(board, self.http)
+
+    def firmware_download_coro(
+        self, file: FirmwareFile, on_chunk: Callable[[int, int | None], None], cancel: FlashCancel
+    ) -> Any:
+        from untitled3000.services.micropython.flash import download_firmware_async
+
+        return download_firmware_async(
+            file, self.http, root=self.firmware_cache, on_chunk=on_chunk, cancel=cancel
+        )
 
     @staticmethod
     def validate_coro(board: Board, path: Path) -> Any:
@@ -474,7 +511,16 @@ class FlashDialog(wx.Dialog):
         )
         self.firmware = wx.TextCtrl(self, size=(380, -1))
         self.browse = wx.Button(self, label="Browse…")
+        self.download = wx.Button(self, label="Download…")
+        self.download.SetToolTip(
+            "Fetch the firmware from the official micropython.org page of the board "
+            "(only when you click Download in the next window)"
+        )
+        self.download.Disable()
         self.check = wx.StaticText(self, label="")
+        self.source_note = wx.StaticText(self, label="")  # what protected a downloaded file
+        self._downloaded: Path | None = None
+        self.download_dialog: Any = None  # the open sub-dialog (tests drive it)
         self.link = wx.StaticText(self, label=f"Download firmware: {flash_ui.DOWNLOAD_URL}")
         self.link.SetForegroundColour(wx.Colour(0, 90, 200))
         self.link.SetCursor(wx.Cursor(wx.CURSOR_HAND))
@@ -518,9 +564,15 @@ class FlashDialog(wx.Dialog):
         grid.AddSpacer(0)
         grid.Add(wx.StaticText(self, label="Firmware file:"), 0, wx.ALIGN_CENTER_VERTICAL)
         grid.Add(self.firmware, 1, wx.EXPAND)
-        grid.Add(self.browse)
+        files = wx.BoxSizer(wx.HORIZONTAL)
+        files.Add(self.browse, 0, wx.RIGHT, 4)
+        files.Add(self.download)
+        grid.Add(files)
         grid.AddSpacer(0)
         grid.Add(self.check, 1, wx.EXPAND)
+        grid.AddSpacer(0)
+        grid.AddSpacer(0)
+        grid.Add(self.source_note, 1, wx.EXPAND)
         grid.AddSpacer(0)
 
         esp = wx.FlexGridSizer(0, 3, 6, 8)
@@ -567,6 +619,7 @@ class FlashDialog(wx.Dialog):
         self.board.Bind(wx.EVT_CHOICE, lambda e: self._board_changed())
         self.firmware.Bind(wx.EVT_TEXT, lambda e: self._firmware_edited())
         self.browse.Bind(wx.EVT_BUTTON, lambda e: self._browse())
+        self.download.Bind(wx.EVT_BUTTON, lambda e: self._download())
         self.link.Bind(wx.EVT_LEFT_UP, lambda e: self._open_downloads())
         self.refresh_ports.Bind(wx.EVT_BUTTON, lambda e: self._load_ports())
         self.refresh_drives.Bind(wx.EVT_BUTTON, lambda e: self._load_drives())
@@ -648,6 +701,8 @@ class FlashDialog(wx.Dialog):
     def _board_changed(self) -> None:
         uf2 = self._is_uf2()
         has = self.selected_board() is not None
+        board = self.selected_board()
+        self.download.Enable(board is not None and _has_page(board))
         self.esp_panel.Show(has and not uf2)
         self.uf2_panel.Show(has and uf2)
         self.Layout()
@@ -731,6 +786,9 @@ class FlashDialog(wx.Dialog):
         self._fw_warnings = ()
         self._cancel_timer()
         self.check.SetLabel("")
+        if self._downloaded is None or self.firmware.GetValue().strip() != str(self._downloaded):
+            self._downloaded = None
+            self.source_note.SetLabel("")  # a file the user chose: no download note
         if not self.firmware.GetValue().strip() or self.selected_board() is None:
             self._update()
             return
@@ -785,6 +843,36 @@ class FlashDialog(wx.Dialog):
                 self.firmware.SetValue(str(path))
         finally:
             dlg.Destroy()
+
+    def _download(self) -> None:
+        """Download…: pick a release from the board's micropython.org page, fetch it into the
+        cache and use it as the firmware file (the usual file checks then run on it)."""
+        from untitled3000.ui.micropython.firmware_download import FirmwareDownloadDialog
+
+        board = self.selected_board()
+        if board is None or not _has_page(board):
+            return
+        dlg = FirmwareDownloadDialog(self, self.ctl, board)
+        self.download_dialog = dlg
+        try:
+            if dlg.ShowModal() != wx.ID_OK or dlg.result is None:
+                return
+            self.use_download(dlg.result)
+        finally:
+            self.download_dialog = None
+            dlg.Destroy()
+
+    def use_download(self, done: DownloadedFirmware) -> None:
+        """Take a downloaded file as the firmware: the path goes into the box (so the file is
+        checked like any other), the note says which checks the download had."""
+        from untitled3000.services.micropython.flash.download import checks_text
+
+        self.firmware.SetValue(str(done.path))  # clears the note (a "chosen" file) ...
+        self._downloaded = done.path  # ... so set the note after
+        self.source_note.SetLabel(checks_text(done))
+        self.source_note.Wrap(max(200, self.GetClientSize().width - 40))
+        self.Layout()
+        self.Fit()
 
     def _open_downloads(self) -> None:
         from untitled3000.ui.external import open_external

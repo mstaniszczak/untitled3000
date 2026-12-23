@@ -27,8 +27,13 @@ def test_all_boards_present() -> None:
         "esp32s2",
         "esp32s3",
         "esp32c3",
+        "esp32c6",
+        "esp32c5",
+        "esp8266",
         "rp2040",
         "rp2040w",
+        "rp2350",
+        "rp2350w",
     }
 
 
@@ -141,6 +146,75 @@ def test_pico_w_facts() -> None:
     assert "WL_GPIO0" not in b("pico").named
     assert not p.pins[22].cyw43
     assert p.named["LED"] is None
+
+
+def test_pico2_facts() -> None:
+    p = b("pico2")
+    assert p.id == "rp2350" and p.chip == "RP2350" and sorted(p.pins) == list(range(30))
+    assert [g for g, i in p.pins.items() if i.adc] == [26, 27, 28, 29]
+    assert p.adc_channels == {0: 26, 1: 27, 2: 28, 3: 29} and 4 in p.adc_internal
+    assert p.named["LED"] == 25 and p.esptool_chip is None
+    assert not any(i.cyw43 for i in p.pins.values())
+    w = b("Pico 2 W")
+    assert w.id == "rp2350w" and b("pico2_w") is w and b("pico-2-w") is w
+    assert all(w.pins[g].cyw43 and w.pins[g].worst() == "error" for g in (23, 24, 25))
+    assert w.named["LED"] is None and "WL_GPIO0" in w.named
+    assert "Pico 2 W" in w.name and "Pico 2" in p.name
+    assert b("pico").id == "rp2040"  # "pico" stays the first Pico
+
+
+def test_esp32c6_facts() -> None:
+    c = b("c6")
+    assert c.id == "esp32c6" and sorted(c.pins) == list(range(31))
+    assert all(c.pins[g].flash for g in range(24, 31))
+    assert c.pins[0].adc == "ADC1_CH0" and c.pins[6].adc == "ADC1_CH6" and c.pins[7].adc is None
+    assert not any(p.touch or p.dac for p in c.pins.values())
+    assert all(c.pins[g].strapping for g in (4, 5, 8, 9, 15))
+    assert c.pins[12].usb and c.pins[13].usb
+    assert c.pins[16].uart0 and c.pins[17].uart0
+    assert c.esptool_chip == "esp32c6" and c.firmware_offset == 0
+
+
+def test_esp32c5_facts() -> None:
+    c = b("esp32-c5")
+    assert c.id == "esp32c5" and sorted(c.pins) == list(range(29))
+    assert all(c.pins[g].flash for g in range(16, 23))
+    assert c.pins[1].adc == "ADC1_CH0" and c.pins[6].adc == "ADC1_CH5" and c.pins[0].adc is None
+    assert c.pins[13].usb and c.pins[14].usb
+    assert c.pins[11].uart0 and c.pins[12].uart0
+    assert c.esptool_chip == "esp32c5" and c.firmware_offset == 0x2000
+
+
+def test_esp8266_facts() -> None:
+    e = b("ESP8266")
+    assert b("nodemcu") is e and sorted(e.pins) == list(range(17))
+    assert all(e.pins[g].flash and e.pins[g].worst() == "error" for g in range(6, 12))
+    assert not any(e.pins[g].flash for g in (0, 5, 12, 16))
+    assert not any(p.adc or p.touch or p.dac for p in e.pins.values())  # only A0, not a GPIO
+    assert 0 in e.adc_internal  # ADC(0) is A0
+    assert all(e.pins[g].strapping for g in (0, 2, 15))
+    assert e.pins[1].uart0 and e.pins[3].uart0
+    assert e.pins[16].worst() == "info" and "no interrupts" in e.pins[16].notes[0].text
+    assert e.esptool_chip == "esp8266" and e.firmware_offset == 0
+    assert e.write_flash_args == ("--flash-size", "detect")
+
+
+def test_firmware_board_names() -> None:
+    names = {i: b.firmware_board for i, b in BOARDS.items()}
+    assert names == {
+        "esp32": "ESP32_GENERIC",
+        "esp32-wrover": "ESP32_GENERIC",
+        "esp32s2": "ESP32_GENERIC_S2",
+        "esp32s3": "ESP32_GENERIC_S3",
+        "esp32c3": "ESP32_GENERIC_C3",
+        "esp32c6": "ESP32_GENERIC_C6",
+        "esp32c5": "ESP32_GENERIC_C5",
+        "esp8266": "ESP8266_GENERIC",
+        "rp2040": "RPI_PICO",
+        "rp2040w": "RPI_PICO_W",
+        "rp2350": "RPI_PICO2",
+        "rp2350w": "RPI_PICO2_W",
+    }
 
 
 def test_notes_are_consistent() -> None:

@@ -389,11 +389,14 @@ unplug → auto reconnect / manual reconnect, port picker memory, resets, stub h
 
 ## Boards and pin analysis (`core/mpy_boards/`, `core/mpy_pins.py`; pure, wx-free)
 
-**Board data.** `mpy_boards.BOARDS` maps an id (`esp32`, `esp32s2`, `esp32s3`, `esp32c3`,
-`rp2040` = Pico, `rp2040w` = Pico W) to a `Board`: `pins` (`gpio -> PinInfo`: `adc` label such
+**Board data.** `mpy_boards.BOARDS` maps an id (`esp32`, `esp32-wrover`, `esp32s2`, `esp32s3`,
+`esp32c3`, `esp32c6`, `esp32c5`, `esp8266`, `rp2040` = Pico, `rp2040w` = Pico W, `rp2350` =
+Pico 2, `rp2350w` = Pico 2 W) to a `Board`: `pins` (`gpio -> PinInfo`: `adc` label such
 as `ADC1_CH4` / `ADC2_CH0`, `touch`, `dac`, `rtc`, `input_only`, `no_pull`, `notes`),
 `named` (`Pin("LED")`; `None` = a name that is not a GPIO), rp2 ADC channel maps, and the
-flashing facts (`esptool_chip`, `firmware_offset`). A `Note` has a severity (`error` = does
+flashing facts (`esptool_chip`, `firmware_offset`, `write_flash_args` = extra `write-flash`
+options, `--flash-size detect` for the ESP8266) and `firmware_board`, the board's name on
+micropython.org/download (`RPI_PICO2`, `ESP32_GENERIC_C6` ...). A `Note` has a severity (`error` = does
 not work / crashes, `warning` = works under conditions, `info` = only worth knowing) and a
 tag; the tags `flash`, `psram`, `strap`, `uart0`, `usb`, `wifi` (CYW43) back the
 `PinInfo.flash` / `.psram` / `.strapping` / `.uart0` / `.usb` / `.cyw43` properties.
@@ -436,7 +439,8 @@ pane): `bridge.board_for(view) -> Resolution(board, source, problem)`.
 **Pure part** (wx-free, `tests/core/test_mpy_board_resolve.py`): `board_comment(text)` ->
 `(name, line)` (first 30 lines, `# board: x` / `# board=x`), `imports_machine(text)`,
 `board_from_machine(machine)` (the chip after `with` decides; `spiram` -> `esp32-wrover`;
-`Pico W` -> `rp2040w`; None for chips without data), `resolve_board(comment=, setting=,
+`Pico W` -> `rp2040w`, `Pico2 W` / `Pico 2 W` -> `rp2350w`, `ESP module with ESP8266` ->
+`esp8266`; None for chips without data), `resolve_board(comment=, setting=,
 machine=)`. Precedence: comment, setting, device, `DEFAULT_BOARD` (`source == "default"`,
 `is_fallback`). An unknown name (`find_board` fails) adds `unknown board 'x' in …` to
 `Resolution.problem` and resolution continues; `describe()` / `field_text()` give the tooltip
@@ -512,15 +516,17 @@ hover, untitled tab, closing).
 The non-GUI part of "Flash Firmware…" (the dialog / command / status-bar progress, closing and
 reopening the device session are the UI step's job). Two methods, chosen by
 `core.mpy_flash.flash_method(board)`: `Board.esptool_chip` set (ESP32 family) -> **esptool**;
-`None` (RP2040) -> copy a **`.uf2`** to the BOOTSEL drive.
+`None` (RP2040 / RP2350) -> copy a **`.uf2`** to the BOOTSEL drive.
 
 | Module | Role |
 |---|---|
-| `core/mpy_flash.py` | pure: `plan_esptool` (argv steps), `check_firmware` (extension, size <= 32 MB, UF2 structure + family, ESP magic byte as a *warning*), `EsptoolProgress` (output chunks -> `ProgressEvent`), `classify_failure` (short user message), `find_uf2_drives` / `drives_for_board` (`INFO_UF2.TXT`) |
+| `core/mpy_flash.py` | pure: `plan_esptool` (argv steps), `check_firmware` (extension, size <= 32 MB, UF2 structure + family (RP2350: one "absolute" / "data" block set + exactly one RP2350 family; an RP2040 file for an RP2350 board and the reverse are errors), ESP magic byte as a *warning*, the ESP chip id of the image header (bytes 12-13) as an *error* when it names another chip; the ESP8266 header has none), `EsptoolProgress` (output chunks -> `ProgressEvent`), `classify_failure` (short user message), `find_uf2_drives` / `drives_for_board` (`INFO_UF2.TXT`) |
 | `flash/env.py` | `EsptoolEnv`: managed environment, `ESPTOOL_VERSION` (the ONE pin) |
 | `flash/esp.py` | `flash_esp(...)` |
 | `flash/uf2.py` | `list_uf2_drives()`, `flash_uf2(...)` |
 | `flash/firmware.py` | `validate_firmware(board, path)` (reads the file in a worker thread) |
+| `core/mpy_firmware_index.py` | pure: `parse_download_page(html, BOARD)` (strict regex on `/resources/firmware/{BOARD}[-{VARIANT}]-{YYYYMMDD}-v{X.Y.Z}[-preview...].{uf2|bin}` hrefs), `releases`, `variants_of`, `page_url`, `is_official_firmware_url` |
+| `flash/download.py` | `list_firmware` / `download_firmware` (+ `_async`), `Http` seam, `UrllibHttp` (https, host `micropython.org` only, same-host redirects, size cap), cache `<cache>/mpy-firmware/<BOARD>/<file>` + `<file>.sha256` pin, `checks_text` |
 | `flash/models.py` | `FlashProgress`, `FlashResult`, `FlashCancel`, `SessionHook` |
 | `platform/__init__.py` | `removable_roots()`: drive letters (Windows, `GetLogicalDrives`) / FAT mount points (Linux `/proc/self/mounts`, macOS `getmntinfo`), read fresh |
 
@@ -700,6 +706,16 @@ apart and offers *Retry*) then `flash_esp`. Progress goes through `post_latest` 
 `set_status_action` ("... - click to cancel"). Cancel: confirm -> `FlashCancel.cancel()` (+ the
 task is cancelled while the environment is being built). Test seams on the controller: `env`,
 `esptool_cmd`, `extra_env`, `drive_roots`.
+
+**Firmware download.** `FlashDialog` has *Download…* (enabled when the board has a
+`Board.firmware_board`): `ui/micropython/firmware_download.py` (`FirmwareDownloadDialog`) lists
+releases / variants through `ctl.firmware_list_coro`, downloads through
+`ctl.firmware_download_coro` and returns a `DownloadedFirmware`; `FlashDialog.use_download` puts
+the cached path into the firmware box (so the usual validation runs) and shows `checks_text`.
+No checksum is published, hence: fixed host + https + size cap + image checks + a sha256 pinned
+on first download. A page without a link of the known shape raises `DownloadError(layout=True)`
+and the dialog offers the page in the browser. Seams on the controller: `http` (a fake in tests:
+`tests/fake_firmware_http.py`, pages under `tests/fixtures/micropython_org/`), `firmware_cache`.
 
 **Session.** `before` (service hook) disconnects the session when it was connected to the flashed
 port (a UF2 board: when the bridge had a port, connected / reconnecting / lost) and the bridge's

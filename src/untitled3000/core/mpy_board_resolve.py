@@ -35,6 +35,7 @@ _IMPORT_MACHINE = re.compile(
 # D0WD / PICO-D4 / WROOM-32 / WROVER are packages and modules of the plain ESP32)
 _CHIP = re.compile(r"esp32(?:[-_ ]?([schp]\d+))?")
 _PICO_W = re.compile(r"\bpico[ _-]?wh?\b")
+_PICO2_W = re.compile(r"\bpico(?:[ _-]?[a-z]+)*[ _-]?2[ _-]?wh?\b")  # Pico 2 W, Pico Plus 2 W
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,10 +74,12 @@ def imports_machine(text: str) -> bool:
 def board_from_machine(machine: str) -> str | None:
     """The board id for a ``sys.implementation._machine`` / ``os.uname().machine`` string
     (``"ESP32S3 module (spiram octal) with ESP32S3"`` → ``esp32s3``), None when the data has
-    no such board (an RP2350, ESP32-C6, STM32 ...).
+    no such board (an ESP32-H2, STM32 ...).
 
     The chip after the last `` with `` decides; an ESP32 with ``spiram`` in its name is
-    ``esp32-wrover``; ``Pico W`` is ``rp2040w``, any other RP2040 board ``rp2040``."""
+    ``esp32-wrover``; ``Pico W`` is ``rp2040w``, any other RP2040 board ``rp2040``; ``Pico 2 W``
+    / ``Pico2 W`` is ``rp2350w``, any other RP2350 board ``rp2350``; an ESP8266 (MicroPython
+    says ``ESP module with ESP8266``) is ``esp8266``."""
     low = (machine or "").strip().lower()
     if not low:
         return None
@@ -89,8 +92,15 @@ def board_from_machine(machine: str) -> str | None:
             sub = m.group(1)
             if sub is None:
                 found = "esp32-wrover" if "spiram" in low else "esp32"
-            elif sub in ("s2", "s3", "c3"):
+            elif sub in ("s2", "s3", "c3", "c5", "c6"):
                 found = f"esp32{sub}"
+            break
+        if "esp8266" in norm:
+            found = "esp8266"
+            break
+        if "rp2350" in norm or "pico2" in norm:
+            wireless = _PICO2_W.search(low.rsplit(" with ", 1)[0]) is not None
+            found = "rp2350w" if wireless else "rp2350"
             break
         if "rp2040" in norm or ("pico" in norm and not re.search(r"pico2|rp2350", norm)):
             wireless = _PICO_W.search(low.rsplit(" with ", 1)[0]) is not None
@@ -126,7 +136,13 @@ def resolve_board(
     return Resolution(DEFAULT_BOARD, "default", problem)
 
 
-_SHORT = {"esp32-wrover": "ESP32-WROVER", "rp2040": "Pico", "rp2040w": "Pico W"}
+_SHORT = {
+    "esp32-wrover": "ESP32-WROVER",
+    "rp2040": "Pico",
+    "rp2040w": "Pico W",
+    "rp2350": "Pico 2",
+    "rp2350w": "Pico 2 W",
+}
 
 
 def short_name(board_id: str) -> str:

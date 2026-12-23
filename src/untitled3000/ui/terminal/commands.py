@@ -226,3 +226,37 @@ def kill(ctx: CommandContext) -> None:
 def clear(ctx: CommandContext) -> None:
     """Clear the shown terminal's screen and scrollback (the program keeps running)."""
     _term(ctx).clear()
+
+
+@COMMANDS.command("terminal.copy", title="Terminal: Copy", is_enabled=_has_terminal)
+def copy(ctx: CommandContext) -> None:
+    """Copy the selected text of the shown terminal to the clipboard (nothing happens
+    without a selection). In the terminal itself Ctrl+C stays the program's interrupt."""
+    _term(ctx).copy_selection()
+
+
+@COMMANDS.command("terminal.paste", title="Terminal: Paste", is_enabled=_has_terminal)
+def paste(ctx: CommandContext) -> None:
+    """Paste the clipboard into the shown terminal (control characters removed; text with a
+    line break asks first unless the program accepts bracketed paste)."""
+    _term(ctx).paste_clipboard()
+
+
+@COMMANDS.command("terminal.select_all", title="Terminal: Select All", is_enabled=_has_terminal)
+def select_all(ctx: CommandContext) -> None:
+    """Select everything on the shown terminal's screen and in its scrollback."""
+    _term(ctx).select_all()
+
+
+@COMMANDS.command("terminal.next", title="Terminal: Next Terminal", is_enabled=_has_terminal)
+def next_terminal(ctx: CommandContext) -> None:
+    """Switch to the next terminal tab of the project (the first after the last)."""
+    _term(ctx).cycle(1)
+
+
+@COMMANDS.command(
+    "terminal.previous", title="Terminal: Previous Terminal", is_enabled=_has_terminal
+)
+def previous_terminal(ctx: CommandContext) -> None:
+    """Switch to the previous terminal tab of the project (the last before the first)."""
+    _term(ctx).cycle(-1)

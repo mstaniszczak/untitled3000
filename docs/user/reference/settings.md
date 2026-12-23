@@ -41,6 +41,7 @@ Defaults from `src/untitled3000/data/default_settings.jsonc`. Put overrides in y
 | `editor.trim_trailing_whitespace_on_save` | `false` | *editing.* remove spaces/tabs at line ends when saving |
 | `editor.ensure_newline_at_eof_on_save` | `false` | *editing.* add a final line break when saving if missing |
 | `editor.multi_paste` | `"each"` | *editing.* with several carets: "each" pastes one clipboard line per caret when the counts match, "once" pastes everything at every caret |
+| `editor.ctrl_click` | `"add_caret"` | *editing.* what Ctrl+click (Cmd+click on macOS) on code does: "add_caret" = add a caret (as in Sublime Text; F12 goes to the definition); "definition" = go to the definition of the clicked name (like F12; holding Ctrl underlines it), Ctrl+Alt+click then adds a caret |
 
 ## `files`
 

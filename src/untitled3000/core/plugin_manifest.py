@@ -24,6 +24,7 @@ from untitled3000.core import language_packs as packs
 from untitled3000.core import webview as web_rules
 from untitled3000.core import when as when_mod
 from untitled3000.core.keymap import KeymapError, normalize_key
+from untitled3000.core.pane_layout import check_pane_width
 from untitled3000.core.paths import package_data_dir
 from untitled3000.core.plugin_env import ENV_KINDS, EnvKind, parse_requirement
 from untitled3000.core.plugin_permissions import PERMISSIONS, valid_list
@@ -65,9 +66,9 @@ _CONTRIB_KEYS = {
     "commands", "keymap", "settings", "menu", "panes", "tree_views", "menus",
     *packs.CONTRIB_KEYS,  # language packs (API 1.8.0, core/language_packs.py)
 }  # fmt: skip
-_PANE_KEYS = {"id", "title", "entry", "placement"}
+_PANE_KEYS = {"id", "title", "entry", "placement", "width"}
 PANE_PLACEMENTS = ("right", "left", "bottom")
-_TREE_VIEW_KEYS = {"id", "title", "placement"}
+_TREE_VIEW_KEYS = {"id", "title", "placement", "width"}
 _CONTEXT_MENU_KEYS = {"command", "caption", "args", "when", "group"}
 _TREE_MENU_RE = re.compile(r"^tree/[a-z][a-z0-9_]{0,63}\.[a-z][a-z0-9_]{0,63}$")
 
@@ -131,6 +132,7 @@ class PaneContribution:
     title: str
     entry: str = "web/index.html"  # relative to the plugin folder, inside web/
     placement: Literal["right", "left", "bottom"] = "right"
+    width: int | None = None  # DIP, a side pane's first width (API 1.10.0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,6 +143,7 @@ class TreeViewContribution:
     id: str  # the view id; its key is "<plugin name>.<id>"
     title: str
     placement: Literal["right", "left", "bottom"] = "left"
+    width: int | None = None  # DIP, a side pane's first width (API 1.10.0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -511,6 +514,18 @@ def _web(raw: Any, problems: list[str], warnings: list[str]) -> bool:
     return wasm
 
 
+def _width(obj: dict[str, Any], where: str, problems: list[str]) -> tuple[bool, int | None]:
+    """``(ok, width)``: the ``"width"`` of a declared pane (DIP, clamped; None: not given);
+    a problem is recorded when it is not a positive whole number."""
+    try:
+        if "width" in obj and obj["width"] is None:
+            raise TypeError("width is null")
+        return True, check_pane_width(obj.get("width"))
+    except TypeError, ValueError:
+        problems.append(f'{where}"width": {_q(obj.get("width"))} must be a positive whole number')
+        return False, None
+
+
 def _panes(raw: Any, problems: list[str], warnings: list[str]) -> list[PaneContribution]:
     """``contributes.panes``: ``[{"id": "results", "title": "Results", "entry":
     "web/results.html", "placement": "bottom"}]`` — web panes known before the plugin runs."""
@@ -557,9 +572,10 @@ def _panes(raw: Any, problems: list[str], warnings: list[str]) -> list[PaneContr
                 f'{where}"placement": {_q(placement)} must be "right", "left" or "bottom"'
             )
             ok = False
-        if ok:
+        width_ok, width = _width(p, where, problems)
+        if ok and width_ok:
             assert isinstance(pane_id, str) and isinstance(title, str)
-            out.append(PaneContribution(pane_id, title.strip(), entry, placement))
+            out.append(PaneContribution(pane_id, title.strip(), entry, placement, width))
     return out
 
 
@@ -602,9 +618,10 @@ def _tree_views(raw: Any, problems: list[str], warnings: list[str]) -> list[Tree
                 f'{where}"placement": {_q(placement)} must be "left", "right" or "bottom"'
             )
             ok = False
-        if ok:
+        width_ok, width = _width(t, where, problems)
+        if ok and width_ok:
             assert isinstance(view_id, str) and isinstance(title, str)
-            out.append(TreeViewContribution(view_id, title.strip(), placement))
+            out.append(TreeViewContribution(view_id, title.strip(), placement, width))
     return out
 
 

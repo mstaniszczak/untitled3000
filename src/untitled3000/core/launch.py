@@ -604,6 +604,18 @@ def pack_debuggers_for(language: str | None) -> list[Any]:
     ]
 
 
+NO_PAUSE_REASON = "This debugger cannot pause a running program"
+
+
+def can_pause_type(debugger_type: str | None) -> bool:
+    """False when a language pack's debugger of this type says ``"can_pause": false`` (the
+    adapter cannot interrupt a running program, e.g. Xdebug). Python and unknown types: True."""
+    if not debugger_type:
+        return True
+    pack = PACK_DEBUGGERS.get(debugger_type)
+    return pack is None or pack.spec.can_pause
+
+
 _MARKER_SCAN = 2000  # entries of one folder looked at for a glob marker
 
 

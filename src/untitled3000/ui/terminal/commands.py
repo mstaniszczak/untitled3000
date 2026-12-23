@@ -79,6 +79,97 @@ def new(ctx: CommandContext, profile: str | None = None) -> None:
     )
 
 
+@COMMANDS.command("terminal.run_script", title="Terminal: Run Project Script…")
+def run_script(ctx: CommandContext, name: str | None = None, runner: str | None = None) -> None:
+    """Run one of the project's scripts in a new terminal tab: pick it from the ``"scripts"``
+    of the ``package.json`` and the ``composer.json`` nearest to the active file (up to the
+    project folder; else the project folder's). ``package.json`` scripts run with the
+    project's package manager (``pnpm-lock.yaml`` / ``yarn.lock`` / ``bun.lock`` → pnpm /
+    yarn / bun, else ``packageManager``, else npm), Composer's with ``composer run-script``
+    (its event hooks are left out). The tab opens in the folder of the file that declares the
+    script, with the project's terminal profile (a WSL project: in WSL; a compose profile: in
+    its service), and keeps the output when the script ends. A script is a program the
+    project chose: in a folder that is not trusted the editor asks first. ``name`` (and
+    ``runner``) run that script without the picker."""
+    import asyncio
+
+    from untitled3000.core.async_bridge import run_async
+    from untitled3000.core.project_scripts import Script, project_scripts
+    from untitled3000.core.trust import TrustNeeds
+    from untitled3000.ui.palette import QuickItem
+
+    w = ctx.window
+    root = w.project_root
+    if root is None:
+        w.set_status_message("Run Project Script: open a project folder first")
+        return
+    if not w.app.trust.is_trusted(root):
+        needs = TrustNeeds(programs=("the scripts of package.json and composer.json",))
+        asked = w.app.trust.ask_for(w, root, needs)  # a dialog: the world may move on
+        if not w or w.project_root != root:
+            return
+        if not asked:
+            w.set_status_message(
+                "Run Project Script: this folder is not trusted - Project: Trust This Folder "
+                "lets it start programs"
+            )
+            return
+    view = w.active_view()
+    path = view.buffer.path if view is not None else None
+    start = path.parent if path is not None else None
+    problems: list[str] = []
+
+    def start_script(script: Script) -> None:
+        # the picker may have stayed open while the project or its trust changed
+        if not w or w.project_root != root or not w.app.trust.is_trusted(root):
+            if w:
+                w.set_status_message("Run Project Script: the project changed - nothing was run")
+            return
+        if not w.ext.has("terminal"):
+            w.set_status_message("Run Project Script: the terminal is not available")
+            return
+        _term(ctx).new_terminal(
+            root=root,
+            folder=script.folder or root,
+            close_on_exit="never",
+            title=script.title,
+            command=script.argv,
+        )
+
+    def listed(scripts: list[Script]) -> None:
+        if not w or w.project_root != root:
+            return
+        if problems:
+            w.set_status_message("Run Project Script: " + "; ".join(problems))
+        if name:
+            wanted = [s for s in scripts if s.name == name and runner in (None, "", s.runner)]
+            if wanted:
+                start_script(wanted[0])
+            elif not problems:
+                w.set_status_message(f"No project script {name!r}")
+            return
+        if not scripts:
+            if not problems:
+                w.set_status_message("No scripts in package.json or composer.json")
+            return
+        w.quick_panel().show(
+            [QuickItem(s.title, payload=s, detail=s.detail) for s in scripts],
+            lambda it: start_script(it.payload),
+            placeholder="Run project script…",
+        )
+
+    async def read() -> list[Script]:  # the manifests are read off the GUI thread
+        return await asyncio.to_thread(project_scripts, start, root, problems)
+
+    run_async(
+        w.app.runtime,
+        w.app.dispatcher,
+        read(),
+        on_done=listed,
+        on_error=lambda e: w.set_status_message(f"Run Project Script: {e}"),
+    )
+
+
 @COMMANDS.command("terminal.new_default", title="Terminal: New Terminal (Default Profile)")
 def new_default(ctx: CommandContext) -> None:
     """Start a new terminal with the project's default profile (``.untitled/project.json``

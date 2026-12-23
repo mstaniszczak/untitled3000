@@ -34,7 +34,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Protocol
 
 from untitled3000.core import programs
-from untitled3000.core.cmd_quote import cmd_line
+from untitled3000.core.cmd_quote import batch_program, cmd_arg
 from untitled3000.platform import IS_WINDOWS
 
 log = logging.getLogger(__name__)
@@ -106,14 +106,18 @@ def windows_command(exe: str, args: Sequence[str], env: Mapping[str, str]) -> tu
     the program name (pywinpty prepends it).
 
     A batch file's command line is parsed by ``cmd.exe`` (and its ``%*`` once more), so the
-    program and every argument are quoted for it (``core/cmd_quote.py``): ``&``, ``|``,
+    program path is escaped (``batch_program``: a folder with ``&`` / ``^`` goes by its short
+    name or is refused) and every argument quoted for it (``core/cmd_quote.py``): ``&``, ``|``,
     ``%PATH%``, ``^``, ``"`` reach the program unchanged and never start a second command;
     a line break or NUL in an argument raises ``ValueError``."""
     if exe.lower().endswith((".cmd", ".bat")):
         comspec = env.get("COMSPEC") or os.environ.get("COMSPEC") or r"C:\Windows\System32\cmd.exe"
         # /d: no AutoRun commands; /v:off: "!" is text even when delayed expansion is on by
         # default; /s: strip exactly the outer quotes, the line inside stays as it is
-        return comspec, ' /d /v:off /s /c "' + cmd_line([exe, *args]) + '"'
+        from untitled3000.platform.winshort import short_path
+
+        line = " ".join([batch_program(exe, short_path), *(cmd_arg(a) for a in args)])
+        return comspec, ' /d /v:off /s /c "' + line + '"'
     return exe, (" " + subprocess.list2cmdline(list(args))) if args else ""
 
 

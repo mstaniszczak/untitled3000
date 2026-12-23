@@ -29,12 +29,12 @@ import signal
 import subprocess
 import sys
 import weakref
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from untitled3000.core import programs
-from untitled3000.core.cmd_quote import cmd_arg
+from untitled3000.core.cmd_quote import batch_program, cmd_arg
 
 log = logging.getLogger(__name__)
 
@@ -84,13 +84,22 @@ async def spawn(
         **_creation_kwargs(),
     }
     if IS_WINDOWS and is_batch(args[0]):
+        # a relative program is made absolute against the child's cwd (the line starts with
+        # its path; the short-path lookup runs in our own cwd)
+        args[0] = os.path.abspath(os.path.join(os.fspath(cwd) if cwd else os.getcwd(), args[0]))
         # subprocess runs `%ComSpec% /c "<line>"`; cmd.exe drops exactly the outer quotes
-        proc = await asyncio.create_subprocess_shell(batch_line(args), **common)
+        proc = await asyncio.create_subprocess_shell(batch_line(args, _short_path), **common)
     else:
         proc = await asyncio.create_subprocess_exec(*args, **common)
     if IS_WINDOWS:
         _attach_job(proc)
     return proc
+
+
+def _short_path(path: str) -> str | None:
+    from untitled3000.platform.winshort import short_path
+
+    return short_path(path)
 
 
 def is_batch(program: str) -> bool:
@@ -102,14 +111,21 @@ def is_batch(program: str) -> bool:
 _BATCH_PLAIN = re.compile(r"[A-Za-z0-9_\-.:/\\=+,@#~\[\]{}]+")
 
 
-def batch_line(argv: Sequence[str]) -> str:
-    """The command line of a batch file for ``cmd.exe /c``: the program and every argument
-    that is not plain text quoted for ``cmd`` (``core/cmd_quote.py``) — a plain argument
-    stays bare, as ``subprocess`` writes it, so a batch file reading ``%1`` sees
-    ``--version``, not ``"--version"``. ``ValueError`` for a line break or NUL."""
+def batch_line(argv: Sequence[str], short_path: Callable[[str], str | None] | None = None) -> str:
+    """The command line of a batch file for ``cmd.exe /c``: the program written bare with
+    its special characters escaped (``batch_program``: the batch file sees its real folder in
+    ``%~dp0``) and every argument that is not plain text quoted for ``cmd``
+    (``core/cmd_quote.py``) — a plain argument stays bare, as ``subprocess`` writes it, so a
+    batch file reading ``%1`` sees ``--version``, not ``"--version"``. A program folder with
+    ``&``, ``^``, ``|``, ``<`` or ``>`` (a batch file parses its own folder again, npm shims
+    do ``SET dp0=%~dp0``) is replaced by its ``short_path``; ``ValueError`` (readable) when
+    there is none, and for a line break or NUL."""
     head, *rest = argv
     return " ".join(
-        [cmd_arg(head), *(a if _BATCH_PLAIN.fullmatch(a) else cmd_arg(a) for a in rest)]
+        [
+            batch_program(head, short_path),
+            *(a if _BATCH_PLAIN.fullmatch(a) else cmd_arg(a) for a in rest),
+        ]
     )
 
 

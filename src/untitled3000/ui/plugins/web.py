@@ -41,10 +41,12 @@ import wx
 from untitled3000 import api
 from untitled3000.core import webview as rules
 from untitled3000.core.disposable import Disposable
+from untitled3000.core.pane_layout import check_pane_width
 
 if TYPE_CHECKING:
     from untitled3000.core.plugin_manifest import PaneContribution
     from untitled3000.ui.main_frame import MainFrame
+    from untitled3000.ui.panes import PaneSpec
     from untitled3000.ui.plugins.host import PluginHost
     from untitled3000.ui.plugins.wx_runtime import PluginRuntime
     from untitled3000.ui.webview.page import WebPage
@@ -52,6 +54,27 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 PANE_SIZES = {"right": (360, 500), "left": (300, 500), "bottom": (600, 240)}
+
+
+def plugin_pane_spec(frame: Any, name: str, title: str, dock: str, width: int | None) -> PaneSpec:
+    """The first placement of a plugin's side pane. Without a ``width`` it joins the dock's
+    first column (it shares that column's width: the minimap's, on the right); with one (API
+    1.10.0, DIP; a ``"right"`` pane only) it gets a column of its own, ``frame.FromDIP(width)``
+    wide, at most half the window. A layout that has a place for the pane wins over both
+    (``PaneManager.add`` puts the saved part back, whether or not the user changed it)."""
+    from untitled3000.core.pane_layout import PLUGIN_COLUMN_LAYER, first_width
+    from untitled3000.ui.panes import PaneSpec
+
+    size = PANE_SIZES[dock]
+    wanted = first_width(dock, width, frame.ToDIP(frame.GetClientSize().width))
+    if wanted is None:
+        return PaneSpec(name, title, dock, size, visible=False)  # type: ignore[arg-type]
+    return PaneSpec(
+        name, title, dock, (frame.FromDIP(wanted), size[1]), visible=False,  # type: ignore[arg-type]
+        layer=PLUGIN_COLUMN_LAYER,
+    )  # fmt: skip
+
+
 _dialog_ids = itertools.count(1)
 
 
@@ -236,11 +259,13 @@ class PaneSurface(_Base, api.WebSurface):
         placement: str,
         states: dict[str, Any],
         menu: bool = True,
+        width: int | None = None,
     ) -> None:
         super().__init__(rt, f"{rt.name}.{pane_id}")
         self.title = title
         self.entry = entry
         self.placement = placement
+        self.width = width  # DIP, the first width of a side pane (API 1.10.0)
         self.menu = menu  # False: declared in the manifest, the host has its menu entry
         self.name = pane_name(self.key)
         self.states = states
@@ -251,7 +276,6 @@ class PaneSurface(_Base, api.WebSurface):
     def attach(self, frame: MainFrame) -> None:
         """Add the pane (and its View menu entry) to ``frame``."""
         from untitled3000.core.plugin_manifest import MenuContribution
-        from untitled3000.ui.panes import PaneSpec
         from untitled3000.ui.webview.page import WebPage
 
         if self.disposed or any(f is frame for f, _p, _d in self._pages):
@@ -278,8 +302,7 @@ class PaneSurface(_Base, api.WebSurface):
             key_frame=lambda: frame if frame else None,
         )
         page.Hide()
-        dock = self.placement if self.placement in PANE_SIZES else "right"
-        spec = PaneSpec(self.name, self.title, dock, PANE_SIZES[dock], visible=False)  # type: ignore[arg-type]
+        spec = plugin_pane_spec(frame, self.name, self.title, self.placement, self.width)
 
         def shown() -> None:
             if page and not page.built:
@@ -643,6 +666,7 @@ class WebPanes:
         title: str | None = None,
         entry: str | None = None,
         placement: str | None = None,
+        width: int | None = None,
     ) -> PaneSurface:
         if rt.stopped:
             raise RuntimeError("the plugin has stopped")
@@ -657,6 +681,8 @@ class WebPanes:
             title = declared.title if title is None else title
             entry = declared.entry if entry is None else entry
             placement = declared.placement if placement is None else placement
+            width = declared.width if width is None else width
+        width = check_pane_width(width)
         entry = "web/index.html" if entry is None else entry
         placement = "right" if placement is None else placement
         if not isinstance(title, str) or not title.strip():
@@ -676,6 +702,7 @@ class WebPanes:
             placement=placement,
             states=self.states,
             menu=declared is None,
+            width=width,
         )
         self.panes[key] = pane
 

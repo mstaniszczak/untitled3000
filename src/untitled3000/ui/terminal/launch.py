@@ -83,6 +83,7 @@ class Launcher:
             from untitled3000.core.terminal_profiles import (
                 claude_config_dir,
                 claude_profile_id,
+                command_profile,
                 default_profile_id,
                 plan_target,
                 program_candidates,
@@ -106,6 +107,8 @@ class Launcher:
             if pid is None or pid not in profiles:
                 raise ValueError(f"no terminal profile {pid or ''!r}".replace(" ''", ""))
             profile = profiles[pid]
+            if t.command and profile.kind != "compose":  # a compose profile runs it in its service
+                profile = command_profile(profile, t.command, folder)
             target = plan_target(profile, terminal_id=t.id, project_root=root, folder=folder)
             if profile.kind == "claude":
                 config_dir[0] = claude_config_dir(
@@ -154,7 +157,10 @@ class Launcher:
                 raise ValueError("compose profiles need the Docker support")
             if resolver is None:
                 return profile, target, program, None
-            launch = await resolver(profile, root, folder, t.options)
+            options = t.options
+            if t.command:  # what a compose terminal runs in its service
+                options = {**options, "command": list(t.command)}
+            launch = await resolver(profile, root, folder, options)
             if target.kind != "wsl":
                 program = await asyncio.to_thread(find_program, launch.program, env)
             return profile, target, program, launch

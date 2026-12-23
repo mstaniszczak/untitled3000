@@ -50,6 +50,7 @@ from typing import Any, cast
 from untitled3000.api.packs import ServerStart
 from untitled3000.core import bundled
 from untitled3000.core.async_bridge import AsyncRuntime
+from untitled3000.core.cmd_quote import BatchFolderError
 from untitled3000.core.jsonrpc import ErrorCode, ResponseError
 from untitled3000.core.pack_hooks import HOOKS, HookFailure, ServerPlan, check_server_launch
 from untitled3000.core.pack_tools import os_key, server_meta
@@ -760,6 +761,12 @@ class LspManager:
             await client.start()
         except asyncio.CancelledError:
             raise
+        except BatchFolderError as e:  # the same every time: no restarts
+            if srv.client is client:
+                srv.client = None
+                srv.gave_up = True
+                self._set_state(srv, "crashed", str(e))
+            return
         except Exception as e:
             if srv.client is client:
                 self._handle_crash(srv, f"failed to start: {e!r}")

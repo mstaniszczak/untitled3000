@@ -104,7 +104,11 @@ login shell. A compose profile is never the automatic default terminal (only whe
 project's `terminal.default_profile` names it). A resolver that raises fails the terminal
 with its message. `new_terminal(…, title=…, close_on_exit=…, options=…)`: the tab label,
 a per-terminal `close_on_exit` (commands keep their output with `"never"`) and the
-resolver's options (service, command, mode).
+resolver's options (service, command, mode). `new_terminal(…, command=(program, *args))` runs
+that program (no shell line) where the chosen profile runs: `core.terminal_profiles.
+command_profile` turns the profile into a `shell` one with that command (a WSL profile or
+a WSL folder: `run_in="wsl"`), a compose profile gets it as the resolver's `command` option
+(*Terminal: Run Project Script…* uses it; `core/project_scripts.py` lists the scripts).
 
 `terminal_env` drops variables a terminal must not inherit (`DROPPED_ENV`): `U3K_*`,
 `VSCODE_*`, `TERM_PROGRAM*`, `CURSOR_TRACE_ID`, `TERMINAL_EMULATOR`, `__CFBundleIdentifier`

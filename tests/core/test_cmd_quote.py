@@ -12,7 +12,14 @@ from pathlib import Path
 
 import pytest
 
-from untitled3000.core.cmd_quote import cmd_arg, cmd_line, cmd_segment
+from untitled3000.core.cmd_quote import (
+    BatchFolderError,
+    batch_program,
+    cmd_arg,
+    cmd_line,
+    cmd_program,
+    cmd_segment,
+)
 
 WINDOWS = sys.platform == "win32"
 
@@ -115,3 +122,30 @@ def test_real_cmd_through_a_batch_file(echo: tuple[Path, Path]) -> None:
     got, out = _run(cmd_line([str(batch), *NASTY]))
     assert got == NASTY
     assert "INJECTED" not in out.replace("echo INJECTED", "")
+
+
+def test_cmd_program_escapes_instead_of_quoting() -> None:
+    assert cmd_program(r"C:\p\t.cmd") == r"C:\p\t.cmd"
+    assert cmd_program(r"C:\100% (x)\a,b;c=d!\t.cmd") == r"C:\100^%^ ^(x^)\a^,b^;c^=d^!\t.cmd"
+
+
+@pytest.mark.parametrize("bad", ["a\nb.cmd", "a\0b.cmd", 'a"b.cmd'])
+def test_cmd_program_refuses_what_no_path_holds(bad: str) -> None:
+    with pytest.raises(ValueError):
+        cmd_program(bad)
+
+
+def test_cmd_program_escapes_every_kind_of_space_but_not_letters() -> None:
+    assert cmd_program("a\tb\u00a0c\u3000d\u2028e") == "a^\tb^\u00a0c^\u3000d^\u2028e"
+    assert cmd_program("zażółć\\x-1.cmd") == "zażółć\\x-1.cmd"
+    assert cmd_program("a$b'c[d]{e}~f+g@h#i") == "a$b'c[d]{e}~f+g@h#i"
+
+
+def test_batch_program_checks_the_path_before_asking_for_a_short_one() -> None:
+    def never(_p: str) -> str | None:
+        raise AssertionError("asked")
+
+    with pytest.raises(ValueError):
+        batch_program("a&b\nc.cmd", never)
+    with pytest.raises(BatchFolderError):
+        batch_program("a&b.cmd", None)

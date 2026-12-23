@@ -8,6 +8,45 @@ minor versions may still change settings, commands and the plugin API.
 
 ## [Unreleased]
 
+### Added
+- **Plugin API 1.10.0** (additive): a pack debugger's manifest entry takes
+  `"can_pause": false` for adapters that cannot interrupt a running program (Xdebug). *Debug:
+  Pause* is then greyed out (menu, Call Stack button; the tooltip says why) for sessions of
+  that type, the palette hides it and F6 shows the reason in the status bar (new context key
+  `debug_can_pause`, command `debug.pause_unavailable`). Python and the other debuggers are unchanged; editors before
+  0.10.2 only warn about the unknown key.
+- **Plugin API 1.10.0**: `width=` (DIPs) on `ctx.web_pane` / `ctx.tree_view` and a `"width"`
+  key in `contributes.panes` / `tree_views` give a `"right"` pane its first width (at most half
+  the window). Such a pane opens in a column of its own instead of the minimap's narrow one;
+  `"left"` and `"bottom"` panes ignore it. It is used while the layout has no saved place for
+  the pane; after that the saved layout wins (*View: Reset Pane Layout* applies the default). Editors before 0.10.2 reject the keyword (use the manifest key there).
+- New setting **`editor.ctrl_click`** (based on untitled3000#10 by bstaniszczak):
+  `"add_caret"` (default, unchanged) or `"definition"`. With `"definition"`, Ctrl+click
+  (Cmd+click on macOS) on a name runs *Go to Definition* like F12 (same providers and the same
+  list when there are several targets); while Ctrl is held the name under the mouse is
+  underlined with a hand pointer, Ctrl+Alt+click adds a caret, Ctrl+drag still adds a
+  selection range. The setting can be set per syntax.
+- **Terminal: Run Project Script…** (`terminal.run_script`, Terminal menu) lists the scripts
+  of the `package.json` and `composer.json` nearest to the active file and runs the picked
+  one in a new terminal tab in that folder: `npm` / `pnpm` / `yarn` / `bun` (chosen by lock
+  file, then `packageManager`) `run <name>`, or `composer run-script <name>` (Composer's
+  event hooks are left out). It uses the project's terminal profile (WSL, compose) and asks
+  to trust an untrusted folder first. Based on untitled3000#10 by bstaniszczak.
+- More file names get a syntax: JSON for `.eslintrc`, `.prettierrc`, `.stylelintrc`,
+  `composer.lock`, `symfony.lock` and `*.json5`; YAML for PHPStan's `*.neon`; XML for `*.xlf`,
+  `*.xliff` and `*.xml.dist` (`phpunit.xml.dist`); INI for `.npmrc`. JSON that allows comments
+  (`.babelrc`, `.eslintrc`, `.stylelintrc`, `*.jsonc`, `*.json5`, `*.code-workspace`) is
+  announced to language servers as `jsonc`. Based on untitled3000#10 by bstaniszczak.
+
+### Fixed
+- Programs that are batch files (`.cmd` / `.bat`: npm shims such as `prettier.cmd`,
+  `claude.cmd`, Composer's `phpstan.bat`) now start from a project folder with `%`, `(`, `)`,
+  `,`, `;`, `=` or `!` in its path (`C:\Work\100% (x)\node_modules\.bin\prettier.cmd`); they
+  used to fail. The same holds for terminals (`claude.cmd` in the Claude terminal). A folder with `&`, `^`, `|`, `<` or `>` in its name works through its 8.3 short
+  path when that has none of them; otherwise it cannot work (the batch file would run the name
+  as commands), so the editor now says so, naming the folder, instead
+  of a garbled `cmd.exe` message.
+
 ## [0.10.1] - 2026-12-23
 
 ### Added

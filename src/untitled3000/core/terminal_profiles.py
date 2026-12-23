@@ -38,7 +38,7 @@ import logging
 import os
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -197,6 +197,27 @@ def available(profiles: Mapping[str, Profile], platform: str | None = None) -> l
     """The profiles offered on ``platform`` (the profile picker, in settings order)."""
     plat = platform or current_platform()
     return [p for p in profiles.values() if p.available_on(plat)]
+
+
+def command_profile(profile: Profile, argv: Sequence[str], folder: Path) -> Profile:
+    """``profile`` made to run the program ``argv`` (a program and its arguments, never a
+    shell line) instead of its shell: where it would run stays — a WSL profile, or a folder
+    inside WSL, runs it in the distribution; the environment, working folder and ``run_in``
+    are the profile's; it runs in ``folder`` whatever working folder the profile names. For
+    ``compose`` profiles the resolver takes ``command`` instead."""
+    if not argv:
+        raise ValueError("no command to run")
+    run_in = profile.run_in
+    if profile.kind == "wsl" and run_in == "auto":
+        run_in = "wsl" if wsl_parts(folder) is not None or profile.distro else "windows"
+    return replace(
+        profile,
+        kind="shell",
+        command=(argv[0],),
+        args=tuple(argv[1:]),
+        cwd=str(folder),
+        run_in=run_in,
+    )
 
 
 def _project_terminal(project: Mapping[str, Any] | None) -> dict[str, Any]:

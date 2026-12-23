@@ -244,6 +244,17 @@ not start with `-` (a file named `-x.php` would be read as an option): the run i
 with a message — write `--stdin-filepath=${file}` or `./`-relative arguments where the tool
 allows it.
 
+The batch file's own path is made absolute against the child's cwd and written bare with every character outside a small safe set (letters, digits, `_-.:\/~+@#$'[]{}`; not non-ASCII letters) escaped by `^`, including every Unicode space (cmd splits words on U+00A0, U+3000 … too); `process.spawn` goes through `create_subprocess_shell` (`cmd /c`), so unlike the terminal it cannot add `/d /v:off`: a `!` is text unless the machine enables delayed expansion by default
+(`cmd_program`), never in quotes: the batch file reads the path back as `%0` / `%~dp0`, so a
+folder such as `100% (x)` must arrive unchanged. A folder name with `&`, `^`, `|`, `<` or
+`>` first goes by its **8.3 short path** (`platform/winshort.short_path`, passed in as a
+resolver so `core/` stays pure) — that helps only when the unsafe character falls beyond the
+first six characters of its name or the name is not valid 8.3 (`&` and `^` are legal in 8.3
+names: `Tom & Jerry` is `TOM&JE~1`); without a usable short path it is **refused** (`BatchFolderError`; the language-server manager does not retry it). A shim started by its short path sees the **short** folder in `%~dp0` with a readable error (`ValueError` from `batch_line`, shown by the
+caller): every npm shim does `SET dp0=%~dp0`, so `cmd.exe` would parse the folder name a
+second time inside the batch file and run `a&calc&b` as commands — nothing in our command
+line can prevent that.
+
 ## `contributes.lsp_servers`
 
 Each entry is **a default for `lsp.servers.<name>`**: it sits in the settings between the
@@ -329,6 +340,7 @@ process belongs to the session and is stopped with it.
 | `install_hint` | no | shown when the adapter program is not found (one line, at most 200 characters, like every `install_hint`) |
 | `project_markers` | no | file names or globs **relative to the project** (`["CMakeLists.txt", "meson.build", "src/*.cpp"]`): when the project has one of them, the templates are offered whatever the active tab is (see Templates below). At most 32, each at most 128 characters, `/` separated, no `..`, no absolute paths; `*` / `?` match within one folder only; case is ignored on Windows. Checked with a bounded number of `stat` / `iterdir` calls, never on the GUI thread |
 | `starter_file` | no | a JSONC file of the pack (relative path, at most 64 KB, UTF-8) with the configurations a **new** `launch.json` gets instead of the templates — comments and commented examples kept as written; `${value:NAME}` is filled by the [`templates` hook](#the-templates-hook) |
+| `can_pause` | no | `false` for an adapter that cannot interrupt a running program (Xdebug): *Debug: Pause* is unavailable for sessions of this type: the menu item and the Call Stack button are greyed out (the button's tooltip gives the reason), the palette hides the command, and F6 shows the reason in the status bar. Default `true`. Plugin API 1.10.0: an older editor warns about the unknown key and keeps the button enabled, so the pack still works there |
 | `hooks` | no | Python functions of the pack called when the adapter starts and when its templates are offered: [Python hooks](#python-hooks) |
 
 **What the editor sends** for a configuration of a pack's type — the VS Code model, no
@@ -1088,8 +1100,9 @@ warning:
   language gets, the on-save save participants, *Format: Format File*),
   `ui/commands/format_cmds.py`.
 - **Batch files** — `services/process.spawn` runs a `.cmd` / `.bat` program through
-  `cmd.exe` with `batch_line()` (`core/cmd_quote.py` for every non-plain argument) for
-  every process the editor starts.
+  `cmd.exe` with `batch_line()` (`core/cmd_quote.py`: `batch_program` / `cmd_program` for the path, `cmd_arg`
+  for every non-plain argument) for every process the editor starts; a program folder with
+  `&`, `^`, `|`, `<`, `>` is refused.
 - **Per-syntax settings** — `core/settings.Settings._chain` reads the parent's section of a
   language that `extends` another below its own.
 - **Sessions** — `ViewState.syntax_chosen` (`core/session.py`), `restored_syntax()`

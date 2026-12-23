@@ -75,6 +75,7 @@ Every feature is a named command. Run it from the command palette (**Ctrl+Shift+
 | `debug.focus_console` | Debug: Focus Debug Console | `Ctrl+Shift+Y` |  | window | Show the Debug Console and put the cursor in its input line. |
 | `debug.open_launch_json` | Debug: Open launch.json |  |  | window | Open the project's launch configurations, `.untitled/launch.json`; creates it first (with the built-in configurations, commented) when it does not exist. |
 | `debug.pause` | Debug: Pause | `F6` |  | window | Pause the running program where it is. |
+| `debug.pause_unavailable` | *(hidden from palette)* | `F6` |  | window | F6 for a debugger that cannot pause the program (a pack's ``can_pause: false``): show the reason in the status bar. |
 | `debug.remove_all_breakpoints` | Debug: Remove All Breakpoints | `Ctrl+Shift+F9` |  | window | Remove every breakpoint of the project. |
 | `debug.restart` | Debug: Restart | `Ctrl+Shift+F5` |  | window | Stop the program and start the same configuration again (same inputs). |
 | `debug.run_to_cursor` | Debug: Run to Cursor | `Ctrl+F10` |  | window | Continue until the program reaches the caret's line (a temporary breakpoint). |
@@ -515,6 +516,7 @@ Every feature is a named command. Run it from the command palette (**Ctrl+Shift+
 | `terminal.new_powershell` | Terminal: New PowerShell |  |  | window | Start PowerShell in the project folder (PowerShell 7 ``pwsh.exe`` when installed, else Windows PowerShell). |
 | `terminal.new_shell` | Terminal: New Shell |  |  | window | Start your login shell (``$SHELL``) in the project folder (Linux, macOS). |
 | `terminal.new_wsl` | Terminal: New WSL |  |  | window | Start a WSL shell: for a project inside WSL in its own distribution and Linux folder, else the default distribution in the project folder. |
+| `terminal.run_script` | Terminal: Run Project Script… |  | `name`: str | None = `None`<br>`runner`: str | None = `None` | window | Run one of the project's scripts in a new terminal tab: pick it from the ``"scripts"`` of the ``package.json`` and the ``composer.json`` nearest to the active file (up to the project folder; else the project folder's). ``package.json`` scripts run with the project's package manager (``pnpm-lock.yaml`` / ``yarn.lock`` / ``bun.lock`` → pnpm / yarn / bun, else ``packageManager``, else npm), Composer's with ``composer run-script`` (its event hooks are left out). The tab opens in the folder of the file that declares the script, with the project's terminal profile (a WSL project: in WSL; a compose profile: in its service), and keeps the output when the script ends. A script is a program the project chose: in a folder that is not trusted the editor asks first. ``name`` (and ``runner``) run that script without the picker. |
 | `terminal.toggle` | Terminal: Toggle Terminal | `` Ctrl+` `` |  | window | Show the Terminal pane and put the keyboard focus into it (with ``terminal.start_on_show`` a project without a terminal gets one with its default profile); hide the pane when the terminal already has the focus. |
 
 ## `view.*`

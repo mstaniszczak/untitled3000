@@ -39,6 +39,8 @@ CONTEXT_KEYS: dict[str, str] = {
     "debug_active": "true while a debug session is starting or running (paused or not)",
     "debug_stopped": "true while the debugged program is paused (breakpoint, step, pause)",
     "debug_running": "true while the debugged program runs (not paused)",
+    "debug_can_pause": "true while the debugged program runs and its debugger can pause it "
+    "(a pack's debugger may not: `can_pause: false`)",
 }
 
 #: Keys plugins define (Plugin API 1.1.0, ``ctx.set_context``): not provided by the window

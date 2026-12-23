@@ -37,10 +37,11 @@ from untitled3000.core import tree_view as rules
 from untitled3000.core import webview as web_rules
 from untitled3000.core.async_bridge import run_async
 from untitled3000.core.disposable import Disposable
+from untitled3000.core.pane_layout import check_pane_width
 from untitled3000.core.theme import Theme
 from untitled3000.ui.editor.styling import colour
 from untitled3000.ui.plugins.host_services import PendingResult
-from untitled3000.ui.plugins.web import PANE_SIZES, Visibility, pane_name
+from untitled3000.ui.plugins.web import PANE_SIZES, Visibility, pane_name, plugin_pane_spec
 
 if TYPE_CHECKING:
     from untitled3000.core.plugin_manifest import ContextMenuEntry
@@ -650,12 +651,14 @@ class PluginTreeView(Visibility, api.TreeView):
         placement: str,
         show_filter: bool,
         menu: bool,
+        width: int | None = None,
     ) -> None:
         super().__init__(rt, f"{rt.name}.{view_id}")
         self.ui = ui
         self._title = title
         self.provider = provider
         self.placement = placement
+        self.width = width  # DIP, the first width of a side pane (API 1.10.0)
         self.show_filter = show_filter
         self.menu_entry = menu  # False: declared, the host has its View menu entry
         self.name = pane_name(self.key)
@@ -670,15 +673,13 @@ class PluginTreeView(Visibility, api.TreeView):
     # -- windows -------------------------------------------------------------------------------
     def attach(self, frame: MainFrame) -> None:
         from untitled3000.core.plugin_manifest import MenuContribution
-        from untitled3000.ui.panes import PaneSpec
 
         if self.disposed or any(f is frame for f, _p, _d in self._panels):
             return
         panel = TreePanel(frame, self, self.ui.tree_state(frame, self.key))
         panel.Hide()
         panel.apply_theme(self.rt.host.app.theme)
-        dock = self.placement if self.placement in PANE_SIZES else "left"
-        spec = PaneSpec(self.name, self._title, dock, PANE_SIZES[dock], visible=False)  # type: ignore[arg-type]
+        spec = plugin_pane_spec(frame, self.name, self._title, self.placement, self.width)
 
         def shown() -> None:
             if panel:
@@ -955,6 +956,7 @@ class TreeViews:
         provider: api.TreeDataProvider,
         placement: str | None = None,
         show_filter: bool = False,
+        width: int | None = None,
     ) -> PluginTreeView:
         if rt.stopped:
             raise RuntimeError("the plugin has stopped")
@@ -971,6 +973,8 @@ class TreeViews:
         if declared is not None:
             title = declared.title if title is None else title
             placement = declared.placement if placement is None else placement
+            width = declared.width if width is None else width
+        width = check_pane_width(width)
         placement = "left" if placement is None else placement
         if not isinstance(title, str) or not title.strip():
             raise ValueError("a tree view needs a title")
@@ -989,6 +993,7 @@ class TreeViews:
             placement=placement,
             show_filter=show_filter,
             menu=declared is None,
+            width=width,
         )
         self.views[key] = view
 

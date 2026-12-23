@@ -119,6 +119,7 @@ class DebuggerContribution:
     hooks: Mapping[str, str] = field(default_factory=dict)  # call point → "module:function"
     project_markers: tuple[str, ...] = ()  # files / globs of a project that offer templates
     starter_file: str = ""  # JSONC configurations for a new launch.json (pack-relative)
+    can_pause: bool = True  # False: the adapter cannot interrupt a running program (API 1.10.0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -619,6 +620,7 @@ def _server(where: str, obj: dict[str, Any], c: _Ctx) -> ServerContribution | No
 _DEBUGGER_KEYS = {
     "type", "label", "command", "transport", "languages", "adapter_id", "launch_templates",
     "inputs", "default_arguments", "install_hint", "hooks", "project_markers", "starter_file",
+    "can_pause",
 }  # fmt: skip
 
 
@@ -702,11 +704,15 @@ def _debugger(where: str, obj: dict[str, Any], c: _Ctx) -> DebuggerContribution 
             "to its folder, without ..)"
         )
         starter = ""
+    can_pause = obj.get("can_pause", True)
+    if not isinstance(can_pause, bool):
+        c.bad(f'{where}"can_pause" must be true or false, not {_q(can_pause)}')
+        can_pause = True
     if len(c.problems) != n or dtype is None or command is None:
         return None
     return DebuggerContribution(
         dtype, label.strip(), command, transport, languages, adapter_id or dtype,
-        tuple(templates), tuple(inputs), dict(defaults), hint, hooks, markers, starter,
+        tuple(templates), tuple(inputs), dict(defaults), hint, hooks, markers, starter, can_pause,
     )  # fmt: skip
 
 

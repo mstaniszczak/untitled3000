@@ -375,6 +375,77 @@ def test_fake_session_panes_paging_and_set_value(u3k, tmp_path: Path) -> None:
     assert dbg.store.all()[0].verified is False  # session state cleared
 
 
+def _pack_type(name: str, *, can_pause: bool) -> Any:
+    """Register a pack debugger of type ``name`` (only its manifest entry matters here)."""
+    from untitled3000.core.language_packs import DebuggerContribution, ToolCommand, ToolPaths
+    from untitled3000.core.pack_tools import PACK_DEBUGGERS, PackDebugger
+
+    spec = DebuggerContribution(name, "Fake", ToolCommand({"*": ("x",)}), can_pause=can_pause)
+    return PACK_DEBUGGERS.register(name, PackDebugger("p", ToolPaths("n", "p", "d"), spec), "p")
+
+
+@pytest.mark.parametrize("can_pause", [True, False])
+def test_pause_is_greyed_out_for_a_debugger_that_cannot_pause(
+    u3k, tmp_path: Path, can_pause: bool
+) -> None:
+    root = _project(u3k, tmp_path, {"prog.py": "".join(f"line{i}\n" for i in range(20))})
+    view = _open(u3k, root / "prog.py")
+    _margin_click(view, 4)
+    reg = None
+    try:
+        dbg = u3k.debug
+        dbg._launch(_fake_config(tmp_path), None)
+        assert pump(lambda: dbg.stopped, timeout=TIMEOUT)
+        # (registered after the start: a pack's type would be run by its own adapter)
+        reg = _pack_type("fake", can_pause=can_pause)
+        dbg.sstate = "running"  # the fake program never idles: show the running state
+        u3k.debug.panes.stack.refresh()
+        btn = dbg.panes.stack.buttons["pause"]
+        assert btn.IsEnabled() is can_pause
+        assert dbg.can_pause is can_pause
+        assert ("cannot pause" in btn.GetToolTipText()) is (not can_pause)
+        info = next(c for c in u3k.app.registry.all() if c.id == "debug.pause")
+        assert info.is_enabled is not None
+        assert info.is_enabled(u3k.command_context()) is can_pause  # menu / palette
+        assert u3k.context_keys()["debug_can_pause"] is can_pause
+        dbg.pause()
+        if not can_pause:
+            assert "cannot pause" in u3k.status.GetStatusText()
+            u3k.set_status_message("")
+            assert u3k.run_command("debug.pause_unavailable")  # what F6 runs then
+            assert "cannot pause" in u3k.status.GetStatusText()
+        dbg.sstate = "stopped"
+        dbg.stop()
+        assert pump(lambda: not dbg.alive, timeout=TIMEOUT)
+        assert dbg.pauseable  # no live session: sconfig of the ended one does not count
+    finally:
+        if reg is not None:
+            reg.dispose()
+
+
+def test_pause_is_back_for_a_session_after_one_that_could_not_pause(u3k, tmp_path: Path) -> None:
+    root = _project(u3k, tmp_path, {"prog.py": "".join(f"line{i}\n" for i in range(20))})
+    view = _open(u3k, root / "prog.py")
+    _margin_click(view, 4)
+    dbg = u3k.debug
+    for can_pause in (False, True):
+        reg = None
+        try:
+            dbg._launch(_fake_config(tmp_path), None)
+            assert pump(lambda: dbg.stopped, timeout=TIMEOUT)
+            reg = _pack_type("fake", can_pause=can_pause)
+            dbg.sstate = "running"
+            dbg.panes.stack.refresh()
+            assert dbg.can_pause is can_pause
+            assert dbg.panes.stack.buttons["pause"].IsEnabled() is can_pause
+            dbg.sstate = "stopped"
+            dbg.stop()
+            assert pump(lambda: not dbg.alive, timeout=TIMEOUT)
+        finally:
+            if reg is not None:
+                reg.dispose()
+
+
 def test_session_keeps_its_project_when_another_is_shown(u3k, tmp_path: Path) -> None:
     """Review D-10: switching the shown project during a session neither clears the
     session's breakpoints nor lets its run-to-cursor breakpoint remove the other project's

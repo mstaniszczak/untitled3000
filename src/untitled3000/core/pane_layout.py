@@ -93,3 +93,36 @@ def with_parts(text: str, parts: Mapping[str, str]) -> str:
         return text
     last = max((i for i, p in enumerate(items) if part_name(p)), default=0)
     return "|".join(items[: last + 1] + extra + items[last + 1 :])
+
+
+# -- a plugin pane's first width (API 1.10.0) ---------------------------------------------------
+MIN_PANE_WIDTH = 120  # DIP: the narrowest first width a plugin can ask for
+MAX_PANE_WIDTH = 1200  # DIP: the widest
+MIN_PANE_CAP = 60  # DIP: the half-window cap never goes below the pane's minimum size
+PLUGIN_COLUMN_LAYER = 2  # AUI layer of a pane that asked for a width: its own column, outside
+# the Files / minimap column (layer 0) and the debugger's panes (layer 1)
+
+
+def check_pane_width(value: object) -> int | None:
+    """The width (DIP) a plugin asked for its pane, clamped to ``MIN_PANE_WIDTH`` ..
+    ``MAX_PANE_WIDTH``; ``None`` stays ``None`` (no request). ``TypeError`` for a non-integer
+    (``bool`` included), ``ValueError`` for a width of zero or less."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"width must be a whole number of DIPs, not {value!r}")
+    if value <= 0:
+        raise ValueError(f"width must be positive, not {value!r}")
+    return max(MIN_PANE_WIDTH, min(MAX_PANE_WIDTH, value))
+
+
+def first_width(dock: str, width: int | None, window_width: int | None = None) -> int | None:
+    """The width (DIP) a pane docked at ``dock`` is first shown with, or ``None`` (the default
+    size: shares the column's width). Only a ``"right"`` pane gets a column of its own; a
+    ``"left"`` pane (beside the Files tree) and a ``"bottom"`` one ignore ``width``. With
+    ``window_width`` (the window's client width, DIP) it is at most half of it."""
+    if width is None or dock != "right":
+        return None
+    if window_width is not None:
+        width = min(width, max(MIN_PANE_CAP, window_width // 2))
+    return width

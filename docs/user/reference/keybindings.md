@@ -138,7 +138,8 @@ Defined in `src/untitled3000/data/default_keymap.jsonc`. Override them in your u
 | `Ctrl+F5` | Debug: Run Without Debugging (`debug.run_without_debugging`) |  |  |
 | `Shift+F5` | Debug: Stop (`debug.stop`) |  | `debug_active` |
 | `Ctrl+Shift+F5` | Debug: Restart (`debug.restart`) |  | `debug_active` |
-| `F6` | Debug: Pause (`debug.pause`) |  | `debug_running` |
+| `F6` | Debug: Pause (`debug.pause`) |  | `debug_can_pause` |
+| `F6` | debug.pause_unavailable (`debug.pause_unavailable`) |  | `debug_running && !debug_can_pause` |
 | `F10` | Debug: Step Over (`debug.step_over`) |  | `debug_active` |
 | `F11` | Debug: Step Into (`debug.step_into`) |  | `debug_active` |
 | `Shift+F11` | Debug: Step Out (`debug.step_out`) |  | `debug_active` |
@@ -192,6 +193,7 @@ Defined in `src/untitled3000/data/default_keymap.jsonc`. Override them in your u
 | `debug_active` | true while a debug session is starting or running (paused or not) |
 | `debug_stopped` | true while the debugged program is paused (breakpoint, step, pause) |
 | `debug_running` | true while the debugged program runs (not paused) |
+| `debug_can_pause` | true while the debugged program runs and its debugger can pause it (a pack's debugger may not: `can_pause: false`) |
 | `repl_focus` | true when the focus is in the MicroPython REPL pane (it keeps typing, arrows, Tab, Ctrl+C / Ctrl+D / Ctrl+E …; other shortcuts stay global) |
 | `micropython_connected` | true while this window is connected to a MicroPython board |
 | `micropython_flashing` | true while this window is flashing firmware to a board (MicroPython: Flash Firmware…; other board operations wait, Cancel Firmware Flashing is available) |

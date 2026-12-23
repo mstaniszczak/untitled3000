@@ -335,8 +335,11 @@ class PluginRuntime(api.PluginContext):
         title: str | None = None,
         entry: str | None = None,
         placement: api.PanePlacement | None = None,
+        width: int | None = None,
     ) -> api.WebSurface:
-        return self.host.ui.web.create(self, pane_id, title=title, entry=entry, placement=placement)
+        return self.host.ui.web.create(
+            self, pane_id, title=title, entry=entry, placement=placement, width=width
+        )
 
     # -- API 1.2: previews
     def preview_provider(
@@ -440,6 +443,7 @@ class PluginRuntime(api.PluginContext):
         provider: api.TreeDataProvider,
         placement: api.PanePlacement | None = None,
         show_filter: bool = False,
+        width: int | None = None,
     ) -> api.TreeView:
         return self.host.ui.trees.create(
             self,
@@ -448,6 +452,7 @@ class PluginRuntime(api.PluginContext):
             provider=provider,
             placement=placement,
             show_filter=show_filter,
+            width=width,
         )
 
     # -- API 1.2: backends

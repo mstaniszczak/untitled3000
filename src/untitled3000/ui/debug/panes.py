@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 
 import wx
 
+from untitled3000.core.launch import NO_PAUSE_REASON
 from untitled3000.core.theme import Theme
 from untitled3000.ui.debug.model import (
     PAGE_SIZE,
@@ -493,9 +494,11 @@ class CallStackPane(_Pane):
             keys = km.keys_for(cmd)
             return f"{text} ({format_keys(keys)})" if keys else text
 
+        self._pause_tip = tip("Pause", "debug.pause")
+        self._pause_tip_shown = self._pause_tip
         self.buttons = {
             "continue": self.tool_button(bar, "▶", tip("Continue", "debug.start"), b.continue_),
-            "pause": self.tool_button(bar, "❚❚", tip("Pause", "debug.pause"), b.pause),
+            "pause": self.tool_button(bar, "❚❚", self._pause_tip, b.pause),
             "over": self.tool_button(
                 bar, "↷", tip("Step Over", "debug.step_over"), lambda: b.step("over")
             ),
@@ -548,12 +551,17 @@ class CallStackPane(_Pane):
             btn.Show(alive and name != ("pause" if stopped else "continue"))
             enabled = {
                 "continue": stopped,
-                "pause": b.running,
+                "pause": b.can_pause,
                 "over": stopped,
                 "into": stopped,
                 "out": stopped,
             }.get(name, alive)
             btn.Enable(enabled)
+        # a debugger that cannot pause says why on the (grey) button
+        tip_now = self._pause_tip if b.pauseable else f"{self._pause_tip}: {NO_PAUSE_REASON}"
+        if tip_now != self._pause_tip_shown:
+            self._pause_tip_shown = tip_now
+            self.buttons["pause"].SetToolTip(tip_now)
         self.start_button.Show(not alive)
         from untitled3000.ui.debug.model import status_text
 

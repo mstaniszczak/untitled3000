@@ -80,10 +80,17 @@ def continue_(ctx: CommandContext) -> None:
 
 
 @commands.command(
-    "debug.pause", title="Debug: Pause", is_enabled=lambda c: bool(c.window.debug.running)
+    "debug.pause", title="Debug: Pause", is_enabled=lambda c: bool(c.window.debug.can_pause)
 )
 def pause(ctx: CommandContext) -> None:
     """Pause the running program where it is."""
+    _dbg(ctx).pause()
+
+
+@commands.command("debug.pause_unavailable")
+def pause_unavailable(ctx: CommandContext) -> None:
+    """F6 for a debugger that cannot pause the program (a pack's ``can_pause: false``): show
+    the reason in the status bar."""
     _dbg(ctx).pause()
 
 

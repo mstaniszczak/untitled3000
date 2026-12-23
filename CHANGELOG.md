@@ -8,6 +8,14 @@ minor versions may still change settings, commands and the plugin API.
 
 ## [Unreleased]
 
+### Added
+- **Terminal: Run Project Script…** (`terminal.run_script`, Terminal menu) lists the scripts
+  of the `package.json` and `composer.json` nearest to the active file and runs the picked
+  one in a new terminal tab in that folder: `npm` / `pnpm` / `yarn` / `bun` (chosen by lock
+  file, then `packageManager`) `run <name>`, or `composer run-script <name>` (Composer's
+  event hooks are left out). It uses the project's terminal profile (WSL, compose) and asks
+  to trust an untrusted folder first. Based on untitled3000#10 by bstaniszczak.
+
 ## [0.10.1] - 2026-12-23
 
 ### Added

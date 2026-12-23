@@ -11,6 +11,7 @@ any number of terminals — PowerShell, a WSL shell, your own shells and program
 | New terminal, choose the profile | *Terminal: New Terminal…* (or **▾** in the pane) |
 | New PowerShell / WSL / shell | *Terminal: New PowerShell*, *New WSL*, *New Shell* |
 | Start Claude Code | *Terminal: New Claude Code* |
+| Run a script of `package.json` / `composer.json` | *Terminal: Run Project Script…* |
 | Kill the shown terminal (its whole process tree) | *Terminal: Kill Terminal* (or **✕**) |
 | Clear the screen and scrollback | *Terminal: Clear* |
 
@@ -91,6 +92,31 @@ on `PATH` is used (`$VAR` / `${VAR}` are expanded).
 
 Showing the Terminal pane in a project that has no terminal yet starts one with that profile
 (setting `terminal.start_on_show`).
+
+## Project scripts
+
+*Terminal: Run Project Script…* lists the `"scripts"` of the `package.json` and the
+`composer.json` **nearest to the active file** (looking from its folder up to the project
+folder; without an open file, the project folder's) with the command each one runs, and
+starts the one you pick in a **new terminal tab**:
+
+- `package.json` scripts run as `<manager> run <name>`: **pnpm**, **yarn** or **bun** when
+  their lock file (`pnpm-lock.yaml`, `yarn.lock`, `bun.lock` / `bun.lockb`) lies next to the
+  `package.json`, else the manager named by its `"packageManager"` field, else **npm**;
+- `composer.json` scripts run as `composer run-script <name>`; Composer's own event hooks
+  (`post-install-cmd` …) are not listed.
+
+The tab opens in the folder of the file that declares the script, uses the project's
+terminal profile (a [WSL project](#projects-inside-wsl) runs it inside WSL; a `compose`
+profile runs it in its service) and keeps the output when the script ends. The command can
+also be run with a script name (`{"name": "build"}`), e.g. from a key binding.
+
+A script is a program the project chose, so in a folder that is **not trusted** the editor
+first asks whether to trust it (*Project: Trust This Folder*). Script names are handed to the
+program as one argument each, never through a shell line; a name that starts with `-` or
+holds a control character is not offered. A manifest that is not valid JSON (or is larger
+than 4 MB) is reported in the status bar instead of listed. Based on untitled3000#10 by
+bstaniszczak.
 
 ## Projects inside WSL
 

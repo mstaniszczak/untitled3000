@@ -210,6 +210,121 @@ def test_profile_picker(term: Any, u3k: Any) -> None:
     assert pump(lambda: any(t.profile and t.profile.id == "once" for t in term.terminals.values()))
 
 
+def _plain(t: Any) -> str:
+    """The transcript without the quotes a Windows batch file's ``%*`` shows around arguments."""
+    return str(t.process.transcript).replace('"', "")
+
+
+def _stand_in_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *tools: str) -> None:
+    """``npm`` / ``composer`` stand-ins on ``PATH`` that print their arguments and folder."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for tool in tools:
+        if sys.platform == "win32":
+            (bin_dir / f"{tool}.cmd").write_text(f"@echo off\r\necho {tool} got: %* in %CD%\r\n")
+        else:
+            exe = bin_dir / tool
+            exe.write_text(f'#!/bin/sh\necho "{tool} got: $* in $(pwd)"\n', "utf-8")
+            exe.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+
+def test_run_project_script_starts_the_package_manager(
+    term: Any, u3k: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "web"
+    (root / "assets" / "js").mkdir(parents=True)
+    (root / "assets" / "package.json").write_text(
+        '{"scripts": {"build": "encore production", "dev": "encore dev --watch"}}', "utf-8"
+    )
+    (root / "composer.json").write_text(
+        '{"scripts": {"post-install-cmd": ["@auto-scripts"], "lint": "phpstan analyse"}}', "utf-8"
+    )
+    page = root / "assets" / "js" / "app.js"
+    page.write_text("//\n", "utf-8")
+    _stand_in_tools(tmp_path, monkeypatch, "npm", "composer")
+    u3k.workspace.load(root)
+    wait_project(u3k)
+    u3k.open_file(page)
+    assert pump(lambda: (v := u3k.active_view()) is not None and v.buffer.path == page)
+
+    u3k.run_command("terminal.run_script")  # reads the manifests off the GUI thread
+    assert pump(lambda: u3k.palette is not None and u3k.palette.IsShown(), timeout=10)
+    panel = u3k.palette
+    # the package.json nearest to the open file, then the project's composer.json
+    assert [it.text for it in panel.items] == [
+        "npm run build",
+        "npm run dev",
+        "composer run-script lint",  # Composer's own event hooks are not offered
+    ]
+    assert panel.items[0].detail == "encore production"
+    panel._accept()
+    assert pump(lambda: term.current() is not None)
+    t: Any = term.current()
+    assert pump(lambda: t.state == "exited", timeout=15), (t.state, t.error)
+    # it ran in the folder of the package.json, in the terminal's profile environment
+    assert f"npm got: run build in {normalize_path(root / 'assets')}" in _plain(t)
+    assert t.label == "npm run build" and t.id in term.terminals  # the output is kept
+
+    u3k.run_command("terminal.run_script", {"name": "lint"})
+    assert pump(lambda: term.current() is not t)
+    t2: Any = term.current()
+    assert pump(lambda: t2.state == "exited", timeout=15), (t2.state, t2.error)
+    assert "composer got: run-script lint" in _plain(t2)
+    assert f"in {normalize_path(root)}" in _plain(t2)
+
+    count = len(term.terminals)
+    said: list[str] = []
+    monkeypatch.setattr(u3k, "set_status_message", lambda text, *a, **k: said.append(text))
+    u3k.run_command("terminal.run_script", {"name": "nope"})
+    assert pump(lambda: bool(said))
+    assert said == ["No project script 'nope'"] and len(term.terminals) == count
+
+
+def test_run_project_script_reports_a_broken_manifest(
+    term: Any, u3k: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "broken"
+    root.mkdir()
+    (root / "package.json").write_text("{not json", "utf-8")
+    u3k.workspace.load(root)
+    wait_project(u3k)
+    said: list[str] = []
+    monkeypatch.setattr(u3k, "set_status_message", lambda text, *a, **k: said.append(text))
+    u3k.run_command("terminal.run_script")
+    assert pump(lambda: bool(said))
+    assert said[0].startswith("Run Project Script: package.json: not valid JSON")
+    assert not term.terminals
+
+
+def test_run_project_script_asks_before_running_project_code(
+    term: Any, u3k: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from untitled3000.ui import dialogs
+
+    root = tmp_path / "web"
+    root.mkdir()
+    (root / "package.json").write_text('{"scripts": {"build": "x"}}', "utf-8")
+    _stand_in_tools(tmp_path, monkeypatch, "npm")
+    u3k.workspace.load(root)
+    wait_project(u3k)
+    u3k.app.trust.store.untrust(root)
+    asked: list[Any] = []
+    said: list[str] = []
+    monkeypatch.setattr(u3k, "set_status_message", lambda text, *a, **k: said.append(text))
+    monkeypatch.setattr(dialogs, "ask_trust_folder", lambda *a, **k: asked.append(a) and False)
+    u3k.run_command("terminal.run_script", {"name": "build"})
+    assert len(asked) == 1 and not term.terminals  # declined: nothing started
+    assert said and "not trusted" in said[-1]
+
+    monkeypatch.setattr(dialogs, "ask_trust_folder", lambda *a, **k: True)
+    u3k.run_command("terminal.run_script", {"name": "build"})
+    assert pump(lambda: term.current() is not None)
+    t: Any = term.current()
+    assert pump(lambda: t.state == "exited", timeout=15), (t.state, t.error)
+    assert "npm got: run build" in _plain(t)
+
+
 def test_park_and_resume_keep_the_process_alive(term: Any, u3k: Any, tmp_path: Path) -> None:
     a, b = tmp_path / "pa", tmp_path / "pb"
     a.mkdir()

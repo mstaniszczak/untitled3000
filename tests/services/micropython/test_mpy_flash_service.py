@@ -545,11 +545,30 @@ def test_uf2_refuses_the_wrong_family_and_extension(drive: Path, tmp_path: Path)
     assert "needs a .uf2" in run(flash_uf2(RP, binary, drive)).message
 
 
+class _CancelAfterTheFirstReport(FlashCancel):
+    """The copy thread checks the token before every chunk. From the second check on it waits
+    (bounded) until the loop has delivered the first progress report, which cancels: on a fast
+    disk the copy could otherwise finish before the loop runs the callback."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reported = threading.Event()
+        self.checks = 0
+
+    @property
+    def cancelled(self) -> bool:
+        self.checks += 1
+        if self.checks > 1:
+            self.reported.wait(10)
+        return super().cancelled
+
+
 def test_uf2_cancel_removes_the_partial_file(drive: Path, uf2_file: Path) -> None:
-    cancel = FlashCancel()
+    cancel = _CancelAfterTheFirstReport()
 
     def on_progress(ev: FlashProgress) -> None:
         cancel.cancel()
+        cancel.reported.set()
 
     result = run(flash_uf2(RP, uf2_file, drive, progress=on_progress, cancel=cancel, chunk=512))
     assert result.status == "cancelled" and "BOOTSEL" in result.message

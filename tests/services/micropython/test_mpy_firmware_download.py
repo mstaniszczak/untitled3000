@@ -3,8 +3,12 @@ with its pinned sha256, the size cap, the refusals. No network."""
 
 from __future__ import annotations
 
+import email.message
 import hashlib
+import io
+import urllib.error
 import urllib.request
+import urllib.response
 from pathlib import Path
 
 import pytest
@@ -211,7 +215,7 @@ def test_real_get_reads_chunks_and_reports_progress(monkeypatch: pytest.MonkeyPa
 
 def test_real_get_without_length_accepts_the_body(monkeypatch: pytest.MonkeyPatch) -> None:
     real, _ = http_with(_Resp(b"abc", length=None), monkeypatch)
-    assert real.get(URL, max_bytes=100) == b"abc", asked
+    assert real.get(URL, max_bytes=100) == b"abc"
 
 
 def test_real_get_oversize_with_and_without_length(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -292,9 +296,6 @@ def test_redirects_and_urls_must_be_exactly_the_host(target: str) -> None:
 
 
 def test_a_redirect_through_a_real_opener(monkeypatch: pytest.MonkeyPatch) -> None:
-    import io
-    import urllib.response
-
     asked: list[str] = []
 
     class Stub(urllib.request.BaseHandler):
@@ -312,8 +313,6 @@ def test_a_redirect_through_a_real_opener(monkeypatch: pytest.MonkeyPatch) -> No
     def _reply(
         code: int, msg: str, hdrs: dict[str, str], url: str, body: bytes = b""
     ) -> urllib.response.addinfourl:
-        import email.message
-
         m = email.message.Message()
         for k, v in hdrs.items():
             m[k] = v

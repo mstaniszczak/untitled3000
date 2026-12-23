@@ -29,7 +29,8 @@ MARGIN_COUNT = 6  # Scintilla has 5 margins by default: EditorView asks for one 
 #               23 review thread bubble (symbols margin) + 24 invisible anchor per review
 #               thread (ui/forge/decor.py),
 #               25-31 fold markers (Scintilla)
-#   indicators: 9 find matches (find_panel.py), 10-14 diagnostics (decorations.py),
+#   indicators: 8 Ctrl+click link underline (ctrl_click.py), 9 find matches
+#               (find_panel.py), 10-14 diagnostics (decorations.py),
 #               15 first line of an unreviewed hunk, minimap only (review_decor.py),
 #               16-23 plugin highlights / line marks, a pool (ui/plugins/decor.py)
 #   styles:     200 git blame EOL annotation (git_decor.py); review thread annotations

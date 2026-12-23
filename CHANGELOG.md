@@ -20,6 +20,12 @@ minor versions may still change settings, commands and the plugin API.
   the window). Such a pane opens in a column of its own instead of the minimap's narrow one;
   `"left"` and `"bottom"` panes ignore it. It is used while the layout has no saved place for
   the pane; after that the saved layout wins (*View: Reset Pane Layout* applies the default). Editors before 0.10.2 reject the keyword (use the manifest key there).
+- New setting **`editor.ctrl_click`** (based on untitled3000#10 by bstaniszczak):
+  `"add_caret"` (default, unchanged) or `"definition"`. With `"definition"`, Ctrl+click
+  (Cmd+click on macOS) on a name runs *Go to Definition* like F12 (same providers and the same
+  list when there are several targets); while Ctrl is held the name under the mouse is
+  underlined with a hand pointer, Ctrl+Alt+click adds a caret, Ctrl+drag still adds a
+  selection range. The setting can be set per syntax.
 
 ## [0.10.1] - 2026-12-23
 

@@ -95,6 +95,18 @@ placeholders with `AddPage(..., group=id)`, drops empty groups, shows every grou
 (`select_in_group`) and selects the active group's. Old single-group sessions restore as
 before. Parking a workspace keeps its container (groups, splits, sizes) as it is.
 
+## Ctrl+click (`ui/editor/ctrl_click.py`)
+
+One `CtrlClick` per `EditorView` (`view.ctrl_click`), bound to the view's mouse and key
+events. It acts only when `editor.ctrl_click` is `"definition"` **and** the window wired
+`view.on_goto_definition` (`MainFrame.wire_view`; an unwired view such as a proposal diff tab
+keeps Scintilla's Ctrl+click = add caret). The name under the mouse is the character under
+the pointer (`CharPositionFromPointClose`), not the nearest boundary; lines over 20 000
+bytes are not scanned. The underline is container indicator **8** (registry in
+`ui/editor/styling.py`; hidden in the minimap) and clears on Ctrl release, mouse leave, kill
+focus and capture loss. Hovering never asks a provider: the lookup runs on mouse release,
+through the `lsp.goto_definition` command.
+
 ## Sticky scroll (`ui/editor/sticky.py`, `core/sticky_scroll.py`)
 
 The header lines of the scopes around the first visible line stay pinned over the top of an

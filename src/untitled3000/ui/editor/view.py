@@ -155,6 +155,8 @@ class EditorView(stc.StyledTextCtrl):
         self._text_batch: list[TextEdit] | None = None  # see batched_text_changes
         self._batch_depth = 0
         self.on_char_typed: Callable[[EditorView, int], None] | None = None  # completion triggers
+        # Ctrl+click with ``editor.ctrl_click`` = "definition": the window runs Go to Definition
+        self.on_goto_definition: Callable[[EditorView], None] | None = None
         # a character about to be typed (EVT_CHAR, no key binding took the key): True = the
         # plugins consumed it, nothing is inserted (Plugin API on_text_input)
         self.on_text_input: Callable[[EditorView, str], bool] | None = None
@@ -171,6 +173,9 @@ class EditorView(stc.StyledTextCtrl):
         self.SetModEventMask(stc.STC_MOD_INSERTTEXT | stc.STC_MOD_DELETETEXT)
         self.UsePopUp(stc.STC_POPUP_TEXT)  # until a frame installs on_context_menu
         self._menu_shown_at = 0.0
+        from untitled3000.ui.editor.ctrl_click import CtrlClick
+
+        self.ctrl_click = CtrlClick(self)  # Ctrl+click: a caret or the definition
         self.Bind(wx.EVT_CONTEXT_MENU, self._on_context_menu)  # keyboard: Shift+F10, menu key
         self.Bind(wx.EVT_RIGHT_UP, self._on_right_up)
         for key, mods in _CLEAR_KEYS:
@@ -287,6 +292,7 @@ class EditorView(stc.StyledTextCtrl):
         from untitled3000.ui.find_panel import define_find_indicator
 
         define_find_indicator(self, theme)
+        self.ctrl_click.define()
 
         tab = int(get("editor.tab_size", 4))
         self.SetTabWidth(tab)
@@ -345,6 +351,7 @@ class EditorView(stc.StyledTextCtrl):
 
     def _on_kill_focus(self, evt: wx.FocusEvent) -> None:
         evt.Skip()
+        self.ctrl_click.clear()
         self.show_selection_active(False)
 
     @property

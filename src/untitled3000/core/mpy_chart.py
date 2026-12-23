@@ -34,20 +34,24 @@ from typing import Any
 
 DEFAULT_MAX_POINTS = 20_000
 MIN_MAX_POINTS = 100
-MAX_MAX_POINTS = 1_000_000
+MAX_MAX_POINTS = 200_000
 MAX_SERIES = 32
 MAX_NAME = 32
 MAX_LINE_CHARS = 2_000  # a longer line is not numbers worth charting
 MAX_FEED_CHARS = 262_144  # text read per feed() call; the oldest of a flood is dropped
 SPREAD_S = 0.25  # samples of one chunk are spread over at most this much time
 
+MAX_ABS = 1e300  # a bigger value is treated as not finite (it would blank the axes)
 _NUM = r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?"
-_NUM_RE = re.compile(_NUM)
-_PAIR_RE = re.compile(rf"([A-Za-z_][\w.\-]{{0,{MAX_NAME - 1}}}):({_NUM})")
+_VALUE = rf"(?:{_NUM}|[+-]?(?:nan|inf|infinity))"  # nan / inf become a gap
+_VALUE_RE = re.compile(_VALUE, re.ASCII | re.IGNORECASE)
+_PAIR_RE = re.compile(
+    rf"([A-Za-z_][\w.\-]{{0,{MAX_NAME - 1}}}):({_VALUE})", re.ASCII | re.IGNORECASE
+)
 _ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]")
 _PAIR_SPACE_RE = re.compile(r"\s*([:=])\s*")
 _SEP_RE = re.compile(r"[\s,;]+")
-_PROMPT_RE = re.compile(r"^(?:(?:>>>|\.\.\.) ?)+")
+_PROMPT_RE = re.compile(r"^(?:(?:>>>|\.\.\.) )+")
 
 
 def clamp_max_points(value: Any) -> int:
@@ -67,20 +71,15 @@ def parse_line(line: str) -> list[tuple[str, float]] | None:
     line = _PROMPT_RE.sub("", line).strip(" \t\r\x00\x08,;")  # output after a REPL prompt
     if not line:
         return None
-    first = line[0]
-    if first.isdigit() or first in "+-.":
-        tokens = _SEP_RE.split(line)
-        if tokens and not tokens[-1]:
-            tokens.pop()
-        if not tokens or len(tokens) > MAX_SERIES:
-            return None
-        out: list[tuple[str, float]] = []
-        for i, tok in enumerate(tokens, 1):
-            if not _NUM_RE.fullmatch(tok):
-                return None
-            out.append((str(i), _finite(tok)))
-        return None if any(math.isnan(v) for _, v in out) else out
-    if not (first.isalpha() or first == "_"):
+    tokens = _SEP_RE.split(line)
+    if tokens and not tokens[-1]:
+        tokens.pop()
+    if not tokens or len(tokens) > MAX_SERIES:
+        return None
+    if all(_VALUE_RE.fullmatch(tok) for tok in tokens):
+        out = [(str(i), _finite(tok)) for i, tok in enumerate(tokens, 1)]
+        return out if any(v == v for _, v in out) else None
+    if not (line[0].isascii() and (line[0].isalpha() or line[0] == "_")):
         return None
     tokens = _SEP_RE.split(_PAIR_SPACE_RE.sub(":", line.replace("=", ":")))
     if tokens and not tokens[-1]:
@@ -92,11 +91,8 @@ def parse_line(line: str) -> list[tuple[str, float]] | None:
         m = _PAIR_RE.fullmatch(tok)
         if m is None:
             return None
-        v = _finite(m.group(2))
-        if math.isnan(v):
-            return None
-        pairs[m.group(1)] = v
-    return list(pairs.items())
+        pairs[m.group(1)] = _finite(m.group(2))
+    return list(pairs.items()) if any(v == v for v in pairs.values()) else None
 
 
 def _finite(text: str) -> float:
@@ -104,7 +100,7 @@ def _finite(text: str) -> float:
         v = float(text)
     except ValueError, OverflowError:
         return math.nan
-    return v if math.isfinite(v) else math.nan
+    return v if math.isfinite(v) and abs(v) <= MAX_ABS else math.nan
 
 
 class ChartBuffer:
@@ -134,8 +130,11 @@ class ChartBuffer:
         return len(self._times) - self._start
 
     def set_max_points(self, value: Any) -> None:
-        self.max_points = clamp_max_points(value)
-        self._trim()
+        new = clamp_max_points(value)
+        if new != self.max_points:
+            self.max_points = new
+            self._trim()
+            self.version += 1
 
     def clear(self) -> None:
         self.names.clear()
@@ -148,6 +147,7 @@ class ChartBuffer:
         self._origin = None
         self._last_t = 0.0
         self.total = 0
+        self.dropped = 0
         self.version += 1
 
     def feed(self, text: str) -> int:
@@ -221,23 +221,32 @@ class ChartBuffer:
             self._start = 0
 
     # -- reading ----------------------------------------------------------------------------
-    def _window(self, kind: str, value: float) -> int:
+    def _window(self, kind: str, value: float, end: int) -> int:
         """The first sample index of the window (``seconds`` = last N s, ``samples`` = last N,
         anything else = all)."""
-        end = len(self._times)
         if kind == "samples" and value >= 1:
             return max(self._start, end - int(value))
         if kind == "seconds" and value > 0 and end > self._start:
-            return bisect_left(self._times, self._times[-1] - value, self._start, end)
+            return bisect_left(self._times, self._times[end - 1] - value, self._start, end)
         return self._start
 
-    def snapshot(self, kind: str = "all", value: float = 0, buckets: int = 800) -> dict[str, Any]:
+    def snapshot(
+        self,
+        kind: str = "all",
+        value: float = 0,
+        buckets: int = 800,
+        until_total: int | None = None,
+    ) -> dict[str, Any]:
         """The window prepared for drawing: ``{"names", "t", "lo", "hi", "count", "total"}``.
         ``t`` has one entry per bucket (the bucket's last time); ``lo[s]`` / ``hi[s]`` the
         minimum / maximum of series ``s`` in the bucket (``None`` = a gap). With no more
-        samples than ``buckets`` every sample is its own bucket (``lo == hi``)."""
-        first = self._window(kind, value)
+        samples than ``buckets`` every sample is its own bucket (``decimated`` False, ``hi`` is
+        ``lo``). ``until_total``: ignore samples added after ``total`` was that (a paused
+        chart keeps showing what it showed)."""
         end = len(self._times)
+        if until_total is not None:
+            end = max(self._start, end - max(0, self.total - until_total))
+        first = self._window(kind, value, end)
         count = end - first
         buckets = max(1, min(int(buckets), 4000))
         times: list[float] = []
@@ -248,7 +257,7 @@ class ChartBuffer:
             for s, col in enumerate(self._cols):
                 vals = [None if v != v else v for v in col[first:end]]
                 lo[s] = vals
-                hi[s] = list(vals)
+                hi[s] = vals
         else:
             for b in range(buckets):
                 a = first + count * b // buckets
@@ -270,7 +279,8 @@ class ChartBuffer:
             "lo": lo,
             "hi": hi,
             "count": count,
-            "total": self.total,
+            "total": self.total if until_total is None else until_total,
+            "decimated": count > buckets,
         }
 
     def rows(self) -> list[tuple[float, list[float]]]:

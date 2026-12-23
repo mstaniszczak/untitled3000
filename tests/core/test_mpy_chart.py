@@ -63,7 +63,13 @@ def test_lines_that_are_data(line: str, expected: list[tuple[str, float]]) -> No
         "temp:abc",
         "1e999",
         "nan",
-        "inf 2",
+        "inf",
+        "nan nan",
+        "a:nan",
+        "1e301 -1e999",
+        "...5",
+        "...",
+        "\u0663 \u0664",
         "1_000",
         "0x10",
         "-",
@@ -74,6 +80,23 @@ def test_lines_that_are_data(line: str, expected: list[tuple[str, float]]) -> No
 )
 def test_lines_that_are_not_data(line: str) -> None:
     assert parse_line(line) is None
+
+
+def test_non_finite_values_are_gaps_unless_the_whole_line_is() -> None:
+    row = parse_line("nan 2 inf -Infinity 4")
+    assert row is not None
+    assert [v for _, v in row if v == v] == [2.0, 4.0] and len(row) == 5
+    assert parse_line("a:nan b:3") is not None
+    big = parse_line("1e301 5")  # too big to chart: a gap, never an Infinity axis
+    assert big is not None and big[0][1] != big[0][1] and big[1][1] == 5.0
+    b = ChartBuffer(clock=Clock())
+    b.feed("nan 2\n")
+    assert b.rows()[0][1][0] != b.rows()[0][1][0] and b.rows()[0][1][1] == 2.0
+
+
+def test_a_continuation_prompt_needs_its_space() -> None:
+    assert parse_line("... 5") == [("1", 5.0)]
+    assert parse_line("...5") is None
 
 
 def test_a_comma_always_separates() -> None:
@@ -171,8 +194,10 @@ def test_clear_starts_over() -> None:
     clock = Clock()
     b = ChartBuffer(clock=clock)
     b.feed("a:1\n")
+    b.dropped = 7
     v = b.version
     b.clear()
+    assert b.dropped == 0
     assert b.version > v and len(b) == 0 and b.names == [] and b.total == 0
     clock.t += 5
     b.feed("z:1\n")
@@ -244,11 +269,11 @@ def test_speed_khz_stream() -> None:
         b.feed(chunk)
     parse_s = time.perf_counter() - start
     assert b.total == 50_000
-    assert parse_s < 5.0, parse_s
+    assert parse_s < 1.5, parse_s  # measured ~0.12 s
     start = time.perf_counter()
     for _ in range(5):
         b.snapshot("all", buckets=1200)
-    assert (time.perf_counter() - start) / 5 < 0.25
+    assert (time.perf_counter() - start) / 5 < 0.1
 
 
 @pytest.mark.parametrize(
@@ -294,3 +319,43 @@ def test_bad_commands_from_the_page(data: object) -> None:
     from untitled3000.core.mpy_chart import parse_command
 
     assert parse_command(data) is None
+
+
+def test_a_setting_change_bumps_the_version() -> None:
+    b = ChartBuffer(max_points=500, clock=Clock())
+    v = b.version
+    b.set_max_points(500)
+    assert b.version == v
+    b.set_max_points(300)
+    assert b.version > v and b.max_points == 300
+
+
+def test_snapshot_until_total_ignores_newer_samples() -> None:
+    b = ChartBuffer(clock=Clock())
+    b.feed("".join(f"{i}\n" for i in range(10)))
+    frozen = b.total
+    b.feed("".join(f"{i}\n" for i in range(10, 15)))
+    snap = b.snapshot("samples", 3, until_total=frozen)
+    assert snap["hi"][0] == [7.0, 8.0, 9.0] and snap["total"] == frozen
+    assert b.snapshot("all", until_total=frozen)["count"] == 10
+    assert b.snapshot("all")["count"] == 15
+
+
+def test_decimated_flag() -> None:
+    b = ChartBuffer(clock=Clock())
+    b.feed("1\n2\n3\n")
+    assert not b.snapshot("all", buckets=10)["decimated"]
+    assert b.snapshot("all", buckets=2)["decimated"]
+
+
+def test_snapshot_speed_at_the_largest_buffer() -> None:
+    b = ChartBuffer(max_points=MAX_MAX_POINTS, clock=Clock())
+    assert MAX_MAX_POINTS == 200_000
+    for base in range(0, MAX_MAX_POINTS, 10_000):
+        b.feed("".join(f"{i} {i % 13} {i % 7}\n" for i in range(base, base + 10_000)))
+    assert len(b) == MAX_MAX_POINTS
+    start = time.perf_counter()
+    for _ in range(3):
+        b.snapshot("all", buckets=1200)
+    per = (time.perf_counter() - start) / 3
+    assert per < 0.1, per  # measured ~17 ms; the pane also lengthens its tick when > 30 ms

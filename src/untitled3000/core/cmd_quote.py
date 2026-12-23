@@ -16,6 +16,11 @@ time:
 * backslashes right before a ``"`` (also the closing one) are doubled.
 
 Line breaks and NUL cannot be carried at all (:class:`ValueError`).
+
+The *program* of a batch file is the exception (:func:`cmd_program`): the batch file reads
+its own path back as ``%0`` / ``%~dp0``, so quoting tricks that are invisible to a normal
+program (``"a"^%"b"``) would show up in it. Its path is written bare, every special
+character escaped with ``^``.
 """
 
 from __future__ import annotations
@@ -59,6 +64,24 @@ def cmd_arg(value: str) -> str:
     if any(c in value for c in CMD_IMPOSSIBLE):
         raise ValueError(f"{value!r} cannot be passed through cmd.exe (a line break or NUL)")
     return "^%".join(_quoted(part) for part in value.split("%"))
+
+
+#: What ``cmd`` treats specially in a bare word (``,;=`` and the space separate words).
+_PROGRAM_SPECIAL = frozenset("%()&^|<> ,;=!")
+#: What a batch file that reads its own folder (``SET dp0=%~dp0`` in every npm shim) cannot
+#: survive: ``cmd`` parses the folder text again, so ``&`` starts a second command and ``^``
+#: is eaten. Nothing in the command line can prevent that.
+BATCH_FOLDER_UNSAFE = "&^|<>"
+
+
+def cmd_program(path: str) -> str:
+    """``path`` of a batch file as the program of a cmd.exe command line: written bare with
+    ``^`` before every character ``cmd`` would read (``%``, ``&``, ``(``, space …), so the
+    batch file sees its real path in ``%0`` / ``%~dp0``. ``ValueError`` for a line break,
+    NUL or ``"`` (no Windows path has one)."""
+    if any(c in path for c in CMD_IMPOSSIBLE + '"'):
+        raise ValueError(f"{path!r} cannot be run through cmd.exe (a line break, NUL or quote)")
+    return "".join("^" + c if c in _PROGRAM_SPECIAL else c for c in path)
 
 
 def cmd_line(argv: Sequence[str]) -> str:

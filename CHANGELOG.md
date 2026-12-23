@@ -8,6 +8,14 @@ minor versions may still change settings, commands and the plugin API.
 
 ## [Unreleased]
 
+### Fixed
+- Programs that are batch files (`.cmd` / `.bat`: npm shims such as `prettier.cmd`,
+  `claude.cmd`, Composer's `phpstan.bat`) now start from a project folder with `%`, `(`, `)`,
+  `,`, `;`, `=` or `!` in its path (`C:\Work\100% (x)\node_modules\.bin\prettier.cmd`); they
+  used to fail. A folder with `&`, `^`, `|`, `<` or `>` in its name cannot work (the batch
+  file would run the name as commands), so the editor now says so, naming the folder, instead
+  of a garbled `cmd.exe` message.
+
 ## [0.10.1] - 2026-12-23
 
 ### Added

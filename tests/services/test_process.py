@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import sys
 import time
 from pathlib import Path
@@ -226,8 +227,83 @@ def test_batch_detection() -> None:
 
 def test_batch_line_quotes_only_what_cmd_would_read() -> None:
     assert process.batch_line(["C:\\p\\tsc.cmd", "--lsp", "--stdio", "--path=a/b.c"]) == (
-        '"C:\\p\\tsc.cmd" --lsp --stdio --path=a/b.c'
+        "C:\\p\\tsc.cmd --lsp --stdio --path=a/b.c"
     )
     assert process.batch_line(["t.cmd", "a&b", "x y", "", "50%"]) == (
-        '"t.cmd" "a&b" "x y" "" "50"^%""'
+        't.cmd "a&b" "x y" "" "50"^%""'
     )
+
+
+def test_batch_line_escapes_the_program_path_bare() -> None:
+    """The batch file reads its own path as %0 / %~dp0: no quotes, no ``"``-closing around %."""
+    assert process.batch_line([r"C:\100% (x)\a,b;c=d\t.cmd", "x"]) == (
+        r"C:\100^%^ ^(x^)\a^,b^;c^=d\t.cmd x"
+    )
+
+
+@pytest.mark.parametrize("char", list("&^|<>"))
+def test_batch_line_refuses_a_folder_the_batch_file_would_run(char: str) -> None:
+    with pytest.raises(ValueError, match=r"folder name contains .*" + re.escape(repr(char)[1:-1])):
+        process.batch_line([f"C:\\a{char}b\\t.cmd", "x"])
+
+
+#: what a Windows folder name may contain that cmd.exe reads specially (``"`` ``<`` ``>`` ``|``
+#: are not allowed in a file name)
+_FOLDER_NAMES = [
+    "zażółć app more",
+    "100% (x)",
+    "p%PATH%x",
+    "100%",
+    "e!f",
+    "h'i",
+    "a,b;c=d",
+    "(g) [h] {i}",
+    "two  spaces",
+]
+_SHIM = (
+    "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\n"
+    "SETLOCAL\r\nCALL :find_dp0\r\n"
+    '"{py}" "%dp0%\\..\\x\\cli.py" %*\r\n'
+)
+_NASTY_ARGS = ["a&b", "50%PATH%", "x^y", "!z!", "q (1)", 'say "hi"', "t\\", "a|b>c<d", "-x.php"]
+
+
+def _npm_shim(folder: Path) -> Path:
+    """An npm-shaped shim in ``<folder>/.bin`` and the program it starts in ``<folder>/x``."""
+    (folder / "x").mkdir(parents=True)
+    (folder / "x" / "cli.py").write_text(
+        "import sys, pathlib\npathlib.Path(sys.argv[1]).write_text("
+        "repr(sys.argv[2:]), encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    (folder / ".bin").mkdir()
+    shim = folder / ".bin" / "tool.cmd"
+    shim.write_text(_SHIM.format(py=sys.executable), encoding="utf-8")
+    return shim
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="batch files are a Windows thing")
+@pytest.mark.parametrize("name", _FOLDER_NAMES)
+def test_a_batch_file_in_a_folder_with_special_characters_runs(tmp_path: Path, name: str) -> None:
+    """The program folder, the file argument and other arguments may all hold cmd's special
+    characters: the shim finds its program through %~dp0 and gets every argument unchanged."""
+    shim = _npm_shim(tmp_path / name)
+    out = tmp_path / "out.txt"
+    res = asyncio.run(process.run([str(shim), str(out), *_NASTY_ARGS], cwd=tmp_path, timeout=30))
+    assert res.returncode == 0, res.stderr
+    assert out.read_text(encoding="utf-8") == repr(_NASTY_ARGS)
+    assert res.stderr == b""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="batch files are a Windows thing")
+@pytest.mark.parametrize("name", ["x&md marker&y", "a&b", "c^d", "x&cd&y"])
+def test_a_batch_file_in_a_folder_it_would_re_parse_is_refused(tmp_path: Path, name: str) -> None:
+    """``SET dp0=%~dp0`` in the shim would run the folder name as commands: refused with a
+    readable message, nothing runs."""
+    shim = _npm_shim(tmp_path / name)
+    out = tmp_path / "out.txt"
+    with pytest.raises(ValueError, match="folder name contains"):
+        asyncio.run(process.run([str(shim), str(out), "a"], cwd=tmp_path, timeout=30))
+    assert not out.exists()
+    assert not (tmp_path / "marker").exists()
+    assert not (tmp_path / name / "marker").exists()

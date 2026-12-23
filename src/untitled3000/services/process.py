@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from untitled3000.core import programs
-from untitled3000.core.cmd_quote import cmd_arg
+from untitled3000.core.cmd_quote import BATCH_FOLDER_UNSAFE, cmd_arg, cmd_program
 
 log = logging.getLogger(__name__)
 
@@ -103,13 +103,25 @@ _BATCH_PLAIN = re.compile(r"[A-Za-z0-9_\-.:/\\=+,@#~\[\]{}]+")
 
 
 def batch_line(argv: Sequence[str]) -> str:
-    """The command line of a batch file for ``cmd.exe /c``: the program and every argument
-    that is not plain text quoted for ``cmd`` (``core/cmd_quote.py``) — a plain argument
-    stays bare, as ``subprocess`` writes it, so a batch file reading ``%1`` sees
-    ``--version``, not ``"--version"``. ``ValueError`` for a line break or NUL."""
+    """The command line of a batch file for ``cmd.exe /c``: the program written bare with
+    its special characters escaped (``cmd_program``: the batch file sees its real folder in
+    ``%~dp0``) and every argument that is not plain text quoted for ``cmd``
+    (``core/cmd_quote.py``) — a plain argument stays bare, as ``subprocess`` writes it, so a
+    batch file reading ``%1`` sees ``--version``, not ``"--version"``. ``ValueError`` (with a
+    readable message) for a line break or NUL, and for a program whose path has ``&``, ``^``,
+    ``|``, ``<`` or ``>``: a batch file parses its own folder again (npm shims do
+    ``SET dp0=%~dp0``), where such a character would run a second command."""
     head, *rest = argv
+    bad = sorted({c for c in head if c in BATCH_FOLDER_UNSAFE})
+    if bad:
+        chars = " ".join(f"'{c}'" for c in bad)
+        raise ValueError(
+            f"Cannot run the batch file {head}: its folder name contains {chars}, which "
+            "cmd.exe would read as a command (batch files parse their own folder again). "
+            "Rename or move the folder."
+        )
     return " ".join(
-        [cmd_arg(head), *(a if _BATCH_PLAIN.fullmatch(a) else cmd_arg(a) for a in rest)]
+        [cmd_program(head), *(a if _BATCH_PLAIN.fullmatch(a) else cmd_arg(a) for a in rest)]
     )
 
 

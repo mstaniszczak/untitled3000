@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from untitled3000.core.cmd_quote import cmd_arg, cmd_line, cmd_segment
+from untitled3000.core.cmd_quote import cmd_arg, cmd_line, cmd_program, cmd_segment
 
 WINDOWS = sys.platform == "win32"
 
@@ -115,3 +115,14 @@ def test_real_cmd_through_a_batch_file(echo: tuple[Path, Path]) -> None:
     got, out = _run(cmd_line([str(batch), *NASTY]))
     assert got == NASTY
     assert "INJECTED" not in out.replace("echo INJECTED", "")
+
+
+def test_cmd_program_escapes_instead_of_quoting() -> None:
+    assert cmd_program(r"C:\p\t.cmd") == r"C:\p\t.cmd"
+    assert cmd_program(r"C:\100% (x)\a,b;c=d!\t.cmd") == r"C:\100^%^ ^(x^)\a^,b^;c^=d^!\t.cmd"
+
+
+@pytest.mark.parametrize("bad", ["a\nb.cmd", "a\0b.cmd", 'a"b.cmd'])
+def test_cmd_program_refuses_what_no_path_holds(bad: str) -> None:
+    with pytest.raises(ValueError):
+        cmd_program(bad)

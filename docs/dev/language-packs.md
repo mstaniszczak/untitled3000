@@ -244,6 +244,14 @@ not start with `-` (a file named `-x.php` would be read as an option): the run i
 with a message — write `--stdin-filepath=${file}` or `./`-relative arguments where the tool
 allows it.
 
+The batch file's own path is written bare with every special character escaped by `^`
+(`cmd_program`), never in quotes: the batch file reads the path back as `%0` / `%~dp0`, so a
+folder such as `100% (x)` must arrive unchanged. A folder name with `&`, `^`, `|`, `<` or
+`>` is **refused** with a readable error (`ValueError` from `batch_line`, shown by the
+caller): every npm shim does `SET dp0=%~dp0`, so `cmd.exe` would parse the folder name a
+second time inside the batch file and run `a&calc&b` as commands — nothing in our command
+line can prevent that.
+
 ## `contributes.lsp_servers`
 
 Each entry is **a default for `lsp.servers.<name>`**: it sits in the settings between the
@@ -1088,8 +1096,9 @@ warning:
   language gets, the on-save save participants, *Format: Format File*),
   `ui/commands/format_cmds.py`.
 - **Batch files** — `services/process.spawn` runs a `.cmd` / `.bat` program through
-  `cmd.exe` with `batch_line()` (`core/cmd_quote.py` for every non-plain argument) for
-  every process the editor starts.
+  `cmd.exe` with `batch_line()` (`core/cmd_quote.py`: `cmd_program` for the path, `cmd_arg`
+  for every non-plain argument) for every process the editor starts; a program folder with
+  `&`, `^`, `|`, `<`, `>` is refused.
 - **Per-syntax settings** — `core/settings.Settings._chain` reads the parent's section of a
   language that `extends` another below its own.
 - **Sessions** — `ViewState.syntax_chosen` (`core/session.py`), `restored_syntax()`

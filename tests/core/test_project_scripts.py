@@ -70,6 +70,7 @@ def test_composer_scripts_without_the_event_hooks(tmp_path: Path) -> None:
         },
     )
     assert [(s.argv, s.detail) for s in composer_scripts(tmp_path)] == [
+        (("composer", "run-script", "auto-scripts"), "cache:clear"),
         (("composer", "run-script", "cs"), "php-cs-fixer fix && @lint"),
         (("composer", "run-script", "lint"), "Static analysis"),
     ]
@@ -161,7 +162,14 @@ def test_composer_values_other_than_a_string_or_a_list_of_strings_are_skipped(
             }
         },
     )
-    assert [s.name for s in composer_scripts(tmp_path)] == ["a", "b"]
+    assert [s.name for s in composer_scripts(tmp_path)] == ["a", "b"]  # "c" is an object
+    _write(
+        tmp_path / "composer.json",
+        {"scripts": {"auto-scripts": {"cache:clear": "symfony-cmd", "assets:install": "x"}}},
+    )
+    assert [(s.name, s.detail) for s in composer_scripts(tmp_path)] == [
+        ("auto-scripts", "cache:clear, assets:install")
+    ]
 
 
 def test_the_lock_file_above_the_manifest_names_the_manager(tmp_path: Path) -> None:

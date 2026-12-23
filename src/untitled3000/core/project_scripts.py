@@ -177,10 +177,16 @@ def composer_scripts(root: Path, problems: list[str] | None = None) -> list[Scri
     for name, command in scripts.items():
         if not _runnable(name) or name in COMPOSER_EVENTS:
             continue
-        if not _composer_form(command):
+        flex = name == "auto-scripts" and isinstance(command, dict)  # Symfony Flex's object form
+        if not flex and not _composer_form(command):
             continue
         about = described.get(name)
-        detail = about if isinstance(about, str) and about else _one_line(command)
+        if isinstance(about, str) and about:
+            detail = about
+        elif flex:
+            detail = ", ".join(str(k) for k in command)  # type: ignore[union-attr]
+        else:
+            detail = _one_line(command)
         out.append(Script(name, "composer", ("composer", "run-script", name), detail, root))
     return out
 

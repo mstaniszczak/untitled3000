@@ -8,6 +8,8 @@ minor versions may still change settings, commands and the plugin API.
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-12-23
+
 ### Added
 - **Plugin API 1.10.0** (additive): a pack debugger's manifest entry takes
   `"can_pause": false` for adapters that cannot interrupt a running program (Xdebug). *Debug:

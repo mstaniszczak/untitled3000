@@ -48,7 +48,7 @@ DEFAULT_IGNORED = frozenset(
 )
 IgnorePredicate = Callable[[Path, bool], bool]  # (abs path, is_dir) -> ignored?
 Decorator = Callable[[Path, bool], "wx.Colour | None"]  # (abs path, is_dir) -> text colour
-MenuEntry = tuple[str, str]  # (label, command id or open / copy_path / reveal)
+MenuEntry = tuple[str, str]  # (label, command id)
 
 
 @dataclass
@@ -638,11 +638,11 @@ class Sidebar(wx.Panel):
 
     def menu_entries(self, path: Path, is_dir: bool) -> list[MenuEntry | None]:
         """The context menu of an item: (label, action) pairs, None = separator. Actions
-        are command ids (run with ``{"path": …}``) or ``open`` / ``copy_path`` / ``reveal``."""
+        are command ids, run with ``{"path": …}``."""
         is_root = path == self.root
         out: list[MenuEntry | None] = []
         if not is_dir:
-            out.append(("Open", "open"))
+            out.append(("Open", "sidebar.open"))
         out += [("New File…", "sidebar.new_file"), ("New Folder…", "sidebar.new_folder")]
         if not is_root:
             out += [
@@ -660,21 +660,14 @@ class Sidebar(wx.Panel):
             out.append(None)
         if not is_dir:
             out += [("Local History: Show File History", "history.show_file"), None]
-        out += [("Copy Path", "copy_path"), ("Reveal in Explorer", "reveal")]
+        out += [("Copy Path", "sidebar.copy_path"), ("Reveal in Explorer", "sidebar.reveal")]
         return out
 
     def run_menu_action(self, action: str, path: Path) -> None:
-        if action == "open":
-            self.on_open(path)
-        elif action == "copy_path":
-            _copy_text(str(path))
-        elif action == "reveal":
-            _reveal(path)
-        else:
-            run = getattr(self.GetTopLevelParent(), "run_command", None)
-            if run is not None:
-                args = None if action == "project.refresh" else {"path": str(path)}
-                run(action, args, "context_menu")
+        run = getattr(self.GetTopLevelParent(), "run_command", None)
+        if run is not None:
+            args = None if action == "project.refresh" else {"path": str(path)}
+            run(action, args, "context_menu")
 
     def _on_menu(self, evt: wx.TreeEvent) -> None:
         item = evt.GetItem()
@@ -709,7 +702,7 @@ class Sidebar(wx.Panel):
         menu.Destroy()
 
 
-def _copy_text(text: str) -> None:
+def copy_text(text: str) -> None:
     if wx.TheClipboard.Open():
         try:
             wx.TheClipboard.SetData(wx.TextDataObject(text))
@@ -717,7 +710,7 @@ def _copy_text(text: str) -> None:
             wx.TheClipboard.Close()
 
 
-def _reveal(path: Path) -> None:
+def reveal(path: Path) -> None:
     """Show ``path`` in the system file manager: selected (Explorer, Finder) or, on Linux,
     its folder opened."""
     argv = platform.reveal_command(path)

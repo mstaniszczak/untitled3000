@@ -15,6 +15,11 @@ minor versions may still change settings, commands and the plugin API.
   file, then `packageManager`) `run <name>`, or `composer run-script <name>` (Composer's
   event hooks are left out). It uses the project's terminal profile (WSL, compose) and asks
   to trust an untrusted folder first. Based on untitled3000#10 by bstaniszczak.
+- More file names get a syntax: JSON for `.eslintrc`, `.prettierrc`, `.stylelintrc`,
+  `composer.lock`, `symfony.lock` and `*.json5`; YAML for PHPStan's `*.neon`; XML for `*.xlf`,
+  `*.xliff` and `*.xml.dist` (`phpunit.xml.dist`); INI for `.npmrc`. JSON that allows comments
+  (`.babelrc`, `.eslintrc`, `.stylelintrc`, `*.jsonc`, `*.json5`, `*.code-workspace`) is
+  announced to language servers as `jsonc`. Based on untitled3000#10 by bstaniszczak.
 
 ## [0.10.1] - 2026-12-23
 

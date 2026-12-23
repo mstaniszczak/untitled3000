@@ -79,23 +79,41 @@ SYNTAXES: tuple[SyntaxDef, ...] = (
     SyntaxDef(
         "json",
         "JSON",
-        ("json", "jsonc", "sublime-settings", "sublime-keymap", "code-workspace"),
-        (".babelrc",),
+        ("json", "jsonc", "json5", "sublime-settings", "sublime-keymap", "code-workspace"),
+        (".babelrc", ".eslintrc", ".prettierrc", ".stylelintrc", "composer.lock", "symfony.lock"),
         "//",
         ("/*", "*/"),
+        # JSON with comments: servers know it as ``jsonc``; plain ``.json`` stays ``json``
+        lsp_ids=(
+            ("babelrc", "jsonc"),
+            ("code-workspace", "jsonc"),
+            ("eslintrc", "jsonc"),
+            ("json5", "jsonc"),
+            ("jsonc", "jsonc"),
+            ("stylelintrc", "jsonc"),
+        ),
     ),
     SyntaxDef("markdown", "Markdown", ("md", "markdown", "mdown"), (), None, ("<!--", "-->")),
     SyntaxDef("toml", "TOML", ("toml",), ("Pipfile",), "#"),
-    SyntaxDef("yaml", "YAML", ("yaml", "yml"), (), "#"),
+    # NEON (PHPStan's phpstan.neon) is close enough to YAML for colours and comments
+    SyntaxDef("yaml", "YAML", ("yaml", "yml", "neon"), (), "#"),
     SyntaxDef(
         "ini",
         "INI",
         ("ini", "cfg", "conf", "properties", "editorconfig"),
-        (".editorconfig", ".gitconfig"),
+        (".editorconfig", ".gitconfig", ".npmrc"),
         ";",
     ),
     SyntaxDef("html", "HTML", ("html", "htm", "xhtml", "jinja", "j2"), (), None, ("<!--", "-->")),
-    SyntaxDef("xml", "XML", ("xml", "xsd", "xsl", "svg", "csproj"), (), None, ("<!--", "-->")),
+    SyntaxDef(
+        "xml",
+        "XML",
+        ("xml", "xsd", "xsl", "svg", "csproj", "xlf", "xliff"),
+        (),
+        None,
+        ("<!--", "-->"),
+        patterns=("*.xml.dist",),  # phpunit.xml.dist, phpcs.xml.dist
+    ),
     SyntaxDef("css", "CSS", ("css", "scss", "less"), (), None, ("/*", "*/")),
     SyntaxDef(
         "javascript",

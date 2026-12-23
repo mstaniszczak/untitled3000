@@ -295,14 +295,18 @@ network: **MicroPython: Sync Project to the Board** uploads them like the rest o
   or changed. Downloads nothing.
 
 **`.mpy` or `.py`?** With a board connected, packages are installed as compiled `.mpy` files
-for that board's bytecode version (smaller, faster to load); with no board connected (or an
-old firmware) you get the `.py` source and the editor says so. Connect first if you want
-`.mpy`.
+for that board's bytecode version (smaller, faster to load); with no board connected, or a
+board that reports no bytecode version (old firmware, ESP8266), you get the `.py` source and
+the editor says so. Connect first if you want `.mpy`. Entries of the list this version cannot
+read are left untouched when it updates the file.
 
 **What is checked.** Only `https://` is used (also after redirects). Files from the index must
 match the checksum the index publishes; files from `github:` / URL sources have none, so the
 editor records the SHA-256 of what it installed and **refuses to restore a file that changed
-upstream**. A package can only write below `lib/`; a file in the way that is not an unchanged
+upstream**, or a restore whose package now has files or dependencies that were not recorded.
+`lib/` must lie inside the project folder: a `micropython.sync_root` that points elsewhere
+(an absolute path, `../`, a link out) makes every package command refuse. A package can only
+write below `lib/`; a file in the way that is not an unchanged
 file of the same package stops the install before anything is written. Size limits apply per
 file (1 MiB), per package (4 MiB) and per install (16 MiB).
 

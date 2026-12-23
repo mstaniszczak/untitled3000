@@ -4,6 +4,7 @@ records them, remove / restore / list; an untrusted folder asks before it restor
 
 from __future__ import annotations
 
+import itertools
 import json
 from pathlib import Path
 from typing import Any
@@ -114,7 +115,7 @@ def test_install_from_another_source_and_restore_in_a_trusted_folder(
     u3k.run_command("micropython.install_package")
     pick(u3k, "other", "other")
     target = project / "firmware" / "lib" / "demo" / "main.py"
-    assert pump(lambda: target.is_file(), timeout=10)
+    assert pump(lambda: target.is_file() and bool(recorded(project)), timeout=10)
     (pkg,) = recorded(project)
     assert pkg["source"] == "github:org/repo/pkg/package.json"
     # lose the file, restore it (the recorded hash is checked)
@@ -156,7 +157,8 @@ def test_restore_in_an_untrusted_folder_asks_and_can_be_declined(
     monkeypatch.setattr(dialogs, "confirm", lambda p, m, *, action="OK": asked.append(m) or False)
     u3k.run_command("micropython.restore_packages")
     assert pump(lambda: bool(asked), timeout=5)
-    assert "not trusted" in asked[0] and "https://example.org/evil/package.json" in asked[0]
+    assert "not trusted" in asked[0] and str(project / "firmware" / "lib") in asked[0]
+    assert "https://example.org/evil/package.json" in asked[0]
     pump(lambda: False, timeout=0.5)
     assert site.requests == []  # declined: nothing was downloaded
     assert not (project / "firmware" / "lib").exists()
@@ -169,3 +171,63 @@ def test_without_a_project_nothing_happens(u3k, site: FakeSite) -> None:
     ctl.install()
     assert "open a project folder" in status(u3k)
     assert site.requests == []
+
+
+_ports = itertools.count(1)
+
+
+# -- with a board connected ---------------------------------------------------------------------
+def connected_board(u3k: Any, mpy: int | None) -> Any:
+    from tests.fake_micropython import FakeBoard
+    from untitled3000.core.settings import parse_settings_object
+    from untitled3000.services.micropython import register_fake
+
+    name = f"pk{next(_ports)}"
+    board = FakeBoard(files={"/boot.py": ""}, mpy=mpy, reset_delay=0.2)
+    unregister = register_fake(name, board)
+    u3k.app.settings.set_layer(
+        "user",
+        parse_settings_object({"micropython": {"port": f"fake:{name}", "reconnect_auto_s": 0}}),
+    )
+    assert u3k.run_command("micropython.connect")
+    br = u3k.micropython
+    assert pump(lambda: br.state == "connected" and not br.busy, timeout=10), br.state
+    return board, unregister
+
+
+@pytest.mark.parametrize("mpy", [6, None])
+def test_the_connected_boards_bytecode_version_chooses_the_files(
+    u3k, project: Path, site: FakeSite, monkeypatch, mpy: int | None
+) -> None:
+    from untitled3000.ui.micropython import dialogs
+
+    site.add_package("aioble", {"aioble/core.mpy": b"\x06c"}, flavour="6", version="0.6.3")
+    shown: list[str] = []
+    monkeypatch.setattr(dialogs, "show_text", lambda parent, title, text: shown.append(text))
+    board, unregister = connected_board(u3k, mpy)
+    try:
+        u3k.micropython.packages().install("aioble")
+        lib = project / "firmware" / "lib" / "aioble"
+        want = "core.mpy" if mpy else "core.py"
+        assert pump(lambda: (lib / want).is_file(), timeout=10), status(u3k)
+        if mpy:
+            assert not shown  # a board is connected and answered: nothing to apologise for
+        else:
+            assert shown and "reports no .mpy" in shown[-1]
+            assert "no board was connected" not in shown[-1]
+    finally:
+        u3k.run_command("micropython.disconnect")
+        unregister()
+        board.close()
+
+
+def test_a_sync_root_outside_the_project_is_refused(u3k, project: Path, site: FakeSite, tmp_path):
+    (project / ".untitled" / "project.json").write_text(
+        json.dumps({"micropython": {"sync_root": str(tmp_path / "elsewhere")}}), encoding="utf-8"
+    )
+    errors: list[str] = []
+    u3k.show_error = errors.append  # type: ignore[method-assign]
+    u3k.micropython.packages().install("aioble")
+    assert pump(lambda: bool(errors), timeout=10)
+    assert "not inside the project folder" in errors[0]
+    assert not (tmp_path / "elsewhere").exists() and site.requests == []

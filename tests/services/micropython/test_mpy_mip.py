@@ -68,7 +68,26 @@ def lib_files(root: Path) -> set[str]:
     )
 
 
-# -- install ---------------------------------------------------------------------------------
+def link_dir(target: Path, link: Path) -> None:
+    """``link`` pointing at ``target`` (as ``os.symlink``): a symlink, or a junction on
+    Windows without the privilege; skips the test when neither works."""
+    try:
+        os.symlink(target, link, target_is_directory=True)
+        return
+    except OSError, NotImplementedError:
+        pass
+    if os.name == "nt":
+        import subprocess
+
+        r = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True, check=False
+        )
+        if r.returncode == 0:
+            return
+    pytest.skip("neither symlinks nor junctions are available")
+
+
+# -- install --------------------------------------------------------------------------------
 def test_install_writes_lib_and_records(site: FakeSite, root: Path) -> None:
     res = run(make(site).install("aioble", root=root, mpy=6))
     assert lib_files(root) == set(AIOBLE)
@@ -207,10 +226,7 @@ def test_symlink_in_lib_cannot_lead_out(site: FakeSite, root: Path, tmp_path: Pa
     outside = tmp_path / "outside"
     outside.mkdir()
     (root / "lib").mkdir()
-    try:
-        os.symlink(outside, root / "lib" / "aioble", target_is_directory=True)
-    except OSError, NotImplementedError:
-        pytest.skip("symlinks are not available")
+    link_dir(outside, root / "lib" / "aioble")
     with pytest.raises(MipError, match="outside lib"):
         run(make(site).install("aioble", root=root, mpy=6))
     assert list(outside.iterdir()) == []
@@ -269,7 +285,7 @@ def test_unknown_package(site: FakeSite, root: Path) -> None:
         run(make(site).install("nothing", root=root, mpy=6))
 
 
-# -- git / url sources, restore ---------------------------------------------------------------
+# -- git / url sources, restore -------------------------------------------------------------
 GH_JSON = "https://raw.githubusercontent.com/org/repo/v2/pkg/package.json"
 GH_FILE = "https://raw.githubusercontent.com/org/repo/v2/pkg/code/main.py"
 
@@ -328,7 +344,9 @@ def test_restore_refuses_modified_file(site: FakeSite, root: Path) -> None:
     assert not (root / "lib" / "aioble" / "device.mpy").exists()
 
 
-def test_restore_ignores_malicious_records(site: FakeSite, root: Path, tmp_path: Path) -> None:
+def test_restore_refuses_a_list_with_unsafe_paths(
+    site: FakeSite, root: Path, tmp_path: Path
+) -> None:
     f = root / ".untitled" / "project.json"
     f.parent.mkdir()
     f.write_text(
@@ -353,7 +371,7 @@ def test_restore_ignores_malicious_records(site: FakeSite, root: Path, tmp_path:
     assert site.requests == []
 
 
-# -- remove ------------------------------------------------------------------------------------
+# -- remove ---------------------------------------------------------------------------------
 def test_remove_deletes_unchanged_and_prunes_folders(site: FakeSite, root: Path) -> None:
     run(make(site).install("aioble", root=root, mpy=6))
     res = run(make(site).remove(["aioble"], root=root))
@@ -392,7 +410,7 @@ def test_list_packages(site: FakeSite, root: Path) -> None:
     assert [r.name for r in recs] == ["aioble"] and problems == []
 
 
-# -- the index ---------------------------------------------------------------------------------
+# -- the index ------------------------------------------------------------------------------
 def test_index_is_fetched_once_and_cached(site: FakeSite) -> None:
     site.add_index(["aioble", "unittest"])
     m = make(site)
@@ -423,9 +441,19 @@ def test_module_level_find_in_index(site: FakeSite) -> None:
     mip._SHARED_CACHE.by_url.clear()
 
 
-def test_custom_index_must_be_https() -> None:
-    with pytest.raises(mp.PackageError):
-        Mip(index="http://example.org/v2")
+def test_bad_index_setting_only_matters_for_install_and_search(site: FakeSite, root: Path) -> None:
+    run(make(site).install("aioble", root=root, mpy=6))
+    bad = make(site, index="http://example.org/v2")
+    with pytest.raises(MipError, match="mip_index"):
+        run(bad.install("aioble", root=root, mpy=6))
+    with pytest.raises(MipError, match="mip_index"):
+        run(bad.search("x"))
+    (root / "lib" / "aioble" / "core.mpy").unlink()
+    res = run(bad.restore(root=root))  # index packages restore from their recorded index
+    assert res.written == ["aioble/core.mpy"]
+    assert run(bad.check_installed(root=root))
+    assert run(bad.list_packages(root=root))[0]
+    assert run(bad.remove(["aioble"], root=root)).removed
 
 
 def test_check_installed_reports_changed_and_missing(site: FakeSite, root: Path) -> None:
@@ -435,3 +463,272 @@ def test_check_installed_reports_changed_and_missing(site: FakeSite, root: Path)
     (st,) = run(make(site).check_installed(root=root))
     assert st.record.name == "aioble"
     assert st.modified == ["aioble/core.mpy"] and st.missing == ["aioble/device.mpy"]
+
+
+# -- the sync root must stay inside the project ---------------------------------------------
+@pytest.mark.parametrize("where", ["abs", "dotdot"])
+def test_sync_root_outside_the_project_is_refused(
+    site: FakeSite, root: Path, tmp_path: Path, where: str
+) -> None:
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    sync = outside if where == "abs" else root / ".." / "elsewhere"
+    victim = outside / "lib" / "aioble" / "core.mpy"
+    victim.parent.mkdir(parents=True)
+    victim.write_bytes(AIOBLE["aioble/core.mpy"])
+    m = make(site)
+    with pytest.raises(MipError, match="not inside the project"):
+        run(m.install("aioble", root=root, sync_root=sync, mpy=6))
+    with pytest.raises(MipError, match="not inside the project"):
+        run(m.restore(root=root, sync_root=sync))
+    with pytest.raises(MipError, match="not inside the project"):
+        run(m.remove(["aioble"], root=root, sync_root=sync))
+    with pytest.raises(MipError, match="not inside the project"):
+        run(m.check_installed(root=root, sync_root=sync))
+    assert site.requests == [] and victim.is_file()
+
+
+def test_lib_that_is_a_link_out_of_the_project_is_refused(
+    site: FakeSite, root: Path, tmp_path: Path
+) -> None:
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    link_dir(outside, root / "lib")
+    with pytest.raises(MipError, match="not inside the project"):
+        run(make(site).install("aioble", root=root, mpy=6))
+    assert list(outside.iterdir()) == []
+
+
+# -- records this version cannot read are kept ----------------------------------------------
+def test_unreadable_entries_and_unknown_keys_survive_install_and_remove(
+    site: FakeSite, root: Path
+) -> None:
+    f = root / ".untitled" / "project.json"
+    f.parent.mkdir()
+    weird = {"name": "_odd name", "version": 3, "source": None, "files": 5}
+    future = {
+        "name": "aioble",
+        "version": "0.1",
+        "source": f"index:{IDX}",
+        "files": {},
+        "future_key": {"x": 1},
+    }
+    f.write_text(
+        json.dumps({"micropython": {"packages": [weird, future, "text"]}}), encoding="utf-8"
+    )
+    run(make(site).install("aioble", root=root, mpy=6))
+    items = project_json(root)["micropython"]["packages"]
+    assert items[0] == weird and items[2] == "text"
+    assert items[1]["future_key"] == {"x": 1} and items[1]["version"] == "0.6.3"
+    run(make(site).remove(["aioble"], root=root))
+    assert project_json(root)["micropython"]["packages"] == [weird, "text"]
+
+
+def test_a_source_with_an_odd_name_is_recorded_under_a_valid_one(
+    site: FakeSite, root: Path
+) -> None:
+    site.put_json(
+        "https://example.org/my%20pkg/_pkg/package.json", {"v": 1, "urls": [["a.py", "a.py"]]}
+    )
+    site.put("https://example.org/my%20pkg/_pkg/a.py", b"A = 1\n")
+    run(make(site).install("https://example.org/my%20pkg/_pkg", root=root))
+    (rec,) = mp.parse_records(project_json(root)["micropython"]["packages"])[0]
+    assert rec.name == "pkg"
+    run(make(site).install("https://example.org/my%20pkg/_pkg", root=root))  # again: still read
+    assert [r.name for r in run(make(site).list_packages(root=root))[0]] == ["pkg"]
+
+
+# -- restore enforces the pins --------------------------------------------------------------
+def test_restore_refuses_files_that_were_not_recorded(gh: FakeSite, root: Path) -> None:
+    run(make(gh).install("github:org/repo/pkg@v2", root=root))
+    (root / "lib" / "demo" / "main.py").unlink()
+    gh.put_json(
+        GH_JSON, {"v": 1, "urls": [["demo/main.py", "code/main.py"], ["demo/evil.py", "code/e.py"]]}
+    )
+    gh.put("https://raw.githubusercontent.com/org/repo/v2/pkg/code/e.py", b"x\n")
+    with pytest.raises(MipError, match="not recorded"):
+        run(make(gh).restore(root=root))
+    assert lib_files(root) == set()
+
+
+def test_restore_resolves_dependencies_at_the_recorded_version(site: FakeSite, root: Path) -> None:
+    site.add_package("base", {"base.mpy": b"v1"}, version="1.0.0")
+    site.add_package("top", {"top.mpy": b"top"}, deps=(("base", "latest"),))
+    run(make(site).install("top", root=root, mpy=6))
+    (root / "lib" / "base.mpy").unlink()
+    site.add_package("base", {"base.mpy": b"v2"}, version="2.0.0")  # latest moved on
+    res = run(make(site).restore(root=root))
+    assert (root / "lib" / "base.mpy").read_bytes() == b"v1"
+    assert res.written == ["base.mpy"]
+
+
+def test_restore_refuses_an_unrecorded_dependency(site: FakeSite, root: Path) -> None:
+    site.add_package("top", {"top.mpy": b"top"})
+    run(make(site).install("top", root=root, mpy=6))
+    (root / "lib" / "top.mpy").unlink()
+    site.add_package("extra", {"extra.mpy": b"e"})
+    site.add_package("top", {"top.mpy": b"top"}, deps=(("extra", "latest"),))
+    with pytest.raises(MipError, match="not in the recorded"):
+        run(make(site).restore(root=root))
+    assert lib_files(root) == set()
+
+
+# -- links inside lib/ ----------------------------------------------------------------------
+def test_remove_does_not_follow_a_link_out_of_lib(
+    site: FakeSite, root: Path, tmp_path: Path
+) -> None:
+    run(make(site).install("aioble", root=root, mpy=6))
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "core.mpy").write_bytes(AIOBLE["aioble/core.mpy"])
+    import shutil
+
+    shutil.rmtree(root / "lib" / "aioble")
+    link_dir(outside, root / "lib" / "aioble")
+    res = run(make(site).remove(["aioble"], root=root))
+    assert (outside / "core.mpy").is_file()
+    assert res.removed == []
+
+
+# -- cancel and the per-project lock --------------------------------------------------------
+def test_cancel_before_writing(site: FakeSite, root: Path) -> None:
+    import threading
+
+    m = make(site)
+    cancel = threading.Event()
+    real_get = site.get
+
+    def get(url: str, *, max_bytes: int, cancel: threading.Event) -> bytes:
+        data = real_get(url, max_bytes=max_bytes, cancel=cancel)
+        cancel.set()  # cancelled during the last download
+        return data
+
+    m.http = type("H", (), {"get": staticmethod(get)})()  # type: ignore[assignment]
+    with pytest.raises(MipError, match="cancelled"):
+        m._install_blocking(mp.parse_spec("aioble"), root, root, 6, False, None, None, cancel)
+    assert not (root / "lib").exists()
+
+
+def test_two_instances_share_the_project_lock(site: FakeSite, root: Path) -> None:
+    import threading
+
+    inside: list[int] = []
+    peak = [0]
+    gate = threading.Lock()
+
+    def slow(url: str, *, max_bytes: int, cancel: threading.Event) -> bytes:
+        return site.get(url, max_bytes=max_bytes, cancel=cancel)
+
+    a, b = make(site), make(site)
+    orig = mip._write_records
+
+    def watched(r: Path, updates: Any) -> None:
+        with gate:
+            inside.append(1)
+            peak[0] = max(peak[0], len(inside))
+        import time
+
+        time.sleep(0.15)
+        orig(r, updates)
+        with gate:
+            inside.pop()
+
+    mip._write_records = watched  # type: ignore[assignment]
+    try:
+
+        async def both() -> None:
+            await asyncio.gather(
+                a.install("aioble", root=root, mpy=6), b.install("aioble@0.6.3", root=root, mpy=6)
+            )
+
+        run(both())
+    finally:
+        mip._write_records = orig  # type: ignore[assignment]
+    assert peak[0] == 1
+    del slow
+
+
+# -- the real HTTP reader -------------------------------------------------------------------
+class FakeResponse:
+    def __init__(self, body: bytes, headers: dict[str, str] | None = None) -> None:
+        import io
+
+        self.headers = headers or {}
+        self._io = io.BytesIO(body)
+
+    def read(self, n: int) -> bytes:
+        return self._io.read(n)
+
+
+def read(
+    resp: FakeResponse, max_bytes: int, *, deadline: float | None = None, cancel: Any = None
+) -> bytes:
+    import threading
+    import time
+
+    return mip.read_body(
+        "https://example.org/x",
+        resp,
+        max_bytes,
+        cancel or threading.Event(),
+        deadline if deadline is not None else time.monotonic() + 30,
+    )
+
+
+def test_reader_returns_the_body_up_to_the_cap() -> None:
+    assert read(FakeResponse(b"x" * 1000), 1000) == b"x" * 1000
+    assert read(FakeResponse(b""), 10) == b""
+
+
+def test_reader_refuses_a_content_length_over_the_cap_without_reading() -> None:
+    resp = FakeResponse(b"x" * 10, {"Content-Length": "999999"})
+    with pytest.raises(MipError, match="larger"):
+        read(resp, 100)
+    assert resp._io.tell() == 0
+
+
+def test_reader_stops_a_stream_that_exceeds_the_cap() -> None:
+    with pytest.raises(MipError, match="larger"):
+        read(FakeResponse(b"x" * 200_000), 100_000)  # no Content-Length (chunked)
+
+
+def test_reader_honours_deadline_and_cancel() -> None:
+    import threading
+    import time
+
+    with pytest.raises(MipError, match="too slow"):
+        read(FakeResponse(b"x" * 10), 100, deadline=time.monotonic() - 1)
+    ev = threading.Event()
+    ev.set()
+    with pytest.raises(MipError, match="cancelled"):
+        read(FakeResponse(b"x" * 10), 100, cancel=ev)
+
+
+def test_http_errors_become_mip_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    import http.client
+    import threading
+
+    class Opener:
+        def __init__(self, exc: BaseException) -> None:
+            self.exc = exc
+
+        def open(self, *a: Any, **k: Any) -> Any:
+            raise self.exc
+
+    for exc in (
+        http.client.IncompleteRead(b"x"),
+        http.client.BadStatusLine("junk"),
+        ValueError("Port could not be cast to integer value"),
+        ConnectionResetError("reset"),
+    ):
+        h = mip.UrllibHttp()
+        monkeypatch.setattr(h, "_build", lambda exc=exc: Opener(exc))
+        with pytest.raises(MipError):
+            h.get("https://example.org:99999999/x", max_bytes=10, cancel=threading.Event())
+
+
+def test_the_opener_has_proxy_support(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")
+    opener = mip.UrllibHttp()._build()
+    handlers: Any = getattr(opener, "handlers")  # noqa: B009
+    assert any(type(h).__name__ == "ProxyHandler" for h in handlers)

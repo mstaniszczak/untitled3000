@@ -64,9 +64,13 @@ class PackagesController:
         self.bridge.app.dispatcher.post(lambda: self._say(text))
 
     def _board_mpy(self) -> int | None:
+        """The connected board's .mpy bytecode version (``sys.implementation._mpy`` bits
+        0-7, filled in by the device probe at connect), else ``None``."""
+        from untitled3000.core.mpy_probe import decode_mpy
+
         info = self.bridge.info if self.bridge.connected else None
-        mpy = getattr(info, "mpy", None)
-        return mpy & 0xFF if isinstance(mpy, int) and mpy > 0 else None
+        version = decode_mpy(getattr(info, "mpy", None))[0]
+        return version if version else None
 
     def _run(self, what: str, make: Any, done: Any, root: Path) -> None:
         """``make(mip, sync_root)`` → a coroutine; ``done(result)`` on the GUI thread."""
@@ -96,17 +100,17 @@ class PackagesController:
         bridge._submit(go(), what, finished, failed)
 
     def _statuses(self, mip: Mip, root: Path, on_done: Any) -> None:
-        """The recorded packages with their file states, then ``on_done(list)``."""
+        """The recorded packages with their file states, then ``on_done(list, lib)`` (``lib``:
+        the folder the packages live in)."""
         bridge = self.bridge
         snap = bridge._snapshot()[0]
 
         async def go() -> Any:
             resolved = await bridge._resolve(snap, root)
-            return await mip.check_installed(
-                root=root, sync_root=resolved.settings.local_root(root)
-            )
+            sync_root = resolved.settings.local_root(root)
+            return await mip.check_installed(root=root, sync_root=sync_root), sync_root / "lib"
 
-        bridge._submit(go(), "list packages", on_done)
+        bridge._submit(go(), "list packages", lambda out: on_done(*out))
 
     # ------------------------------------------------------------------ install
 
@@ -187,7 +191,9 @@ class PackagesController:
         msg = f"installed {names} ({n} file{'s' if n != 1 else ''} in lib/). "
         msg += "Run MicroPython: Sync Project to the Board to upload."
         notes: list[str] = []
-        if mpy is None:
+        if mpy is None and self.bridge.connected:
+            notes.append("the board reports no .mpy bytecode version: plain .py files were chosen")
+        elif mpy is None:
             notes.append("no board was connected: plain .py files were chosen")
         if res.kept:
             notes.append("kept (changed or shared): " + ", ".join(f"lib/{p}" for p in res.kept))
@@ -209,7 +215,7 @@ class PackagesController:
         if root is None or mip is None:
             return
 
-        def listed(statuses: list[Any]) -> None:
+        def listed(statuses: list[Any], lib: Path) -> None:
             from untitled3000.ui.palette import QuickItem
 
             if not statuses:
@@ -267,7 +273,7 @@ class PackagesController:
             return
         trusted = bool(self.bridge.app.trust.is_trusted(root))
 
-        def listed(statuses: list[Any]) -> None:
+        def listed(statuses: list[Any], lib: Path) -> None:
             if not statuses:
                 self._say("no packages are recorded in this project")
                 return
@@ -275,8 +281,8 @@ class PackagesController:
             if not trusted:
                 ok = dialogs.confirm(
                     self._frame,
-                    "This project folder is not trusted. Restoring downloads the recorded "
-                    "packages from:\n\n"
+                    "This project folder is not trusted. Restoring writes into "
+                    f"{lib}\nand downloads the recorded packages from:\n\n"
                     + "\n".join(f"  {s}" for s in sources)
                     + "\n\nDownload them?",
                     action="Download",
@@ -310,7 +316,7 @@ class PackagesController:
         if root is None or mip is None:
             return
 
-        def listed(statuses: list[Any]) -> None:
+        def listed(statuses: list[Any], lib: Path) -> None:
             if not statuses:
                 text = "No packages are recorded in this project's .untitled/project.json."
             else:

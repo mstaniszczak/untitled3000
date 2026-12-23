@@ -683,8 +683,10 @@ shapes in `tests/fixtures/mip/` (index.json `v` 2; package.json `v` 1 with `hash
 from a project.json record: relative, `/` only, no `..` / drive / `:` / Windows device names,
 length and depth caps). `resolve(spec, fetch_json=...)` walks dependencies (dependencies first,
 a package seen before is taken once = cycle guard, `MAX_DEPTH` 8, `MAX_PACKAGES` 40, `MAX_FILES_TOTAL`
-800, the same path from two sources is an error) and falls back to the `py` flavour when the
-board's flavour is a 404. Relative `urls` resolve against the package.json's folder
+800, the same path from two sources is an error; paths are compared case-folded and a file may not
+be a folder prefix of another) and falls back to the `py` flavour only when the package's *own*
+JSON is a 404 (a missing dependency is an error). `pins` (name -> version) make restore resolve
+recorded dependencies at their recorded version. Relative `urls` resolve against the package.json's folder
 (`..` and `\` are refused). `PackageRecord` / `parse_records` read the project.json list
 defensively (an entry with an unsafe path or a bad hash is skipped and reported, so a hostile
 file cannot make `remove` delete outside `lib/`).
@@ -700,14 +702,24 @@ short hash (index) or the recorded sha256 (restore) -> conflict check (a file th
 and is not the recorded file of the same package fails the whole install; targets are also
 checked after `realpath` so a symlink cannot lead out of `lib/`) -> atomic writes -> drop files
 of the older version that the new one no longer has (only when unchanged) -> write
-`micropython.packages` with `services.settings_writer.write_setting` (comments, other keys and
-layout stay). `find_in_index(name)` (module-level, shared session cache) is what the import check
+`micropython.packages` with `services.settings_writer.write_setting` through
+`mp.update_raw_records`: only the touched records change, entries that fail validation and
+unknown keys inside records stay as they are, as do the file's comments and layout.
+`_checked_lib` refuses a `lib/` whose realpath is not inside the project folder (every
+operation); `_file_sha` / `_delete_file` re-check each path with `realpath` (links, junctions).
+One `threading.Lock` per project folder (`_project_lock`, module level) serialises writers
+across `Mip` instances and windows; cancel is checked before the writes. Restore enforces
+the pins: a planned package that is not recorded, or a file that is not in its record, fails
+before anything is written. `UrllibHttp` has a `ProxyHandler`; `read_body` is the testable
+reader. The index URL is checked only where it is used (`Mip.index_url()`: install of an
+index package, search). `find_in_index(name)` (module-level, shared session cache) is what the import check
 calls.
 
 **UI (`ui/micropython/packages.py`, `bridge.packages()`).** Commands `micropython.install_package`
 (`spec` argument skips the picker) / `remove_package` / `restore_packages` / `list_packages`.
-The board's bytecode version is `bridge.info.mpy & 0xFF` when connected, else `.py` is chosen
-and the message says so. Restore in a folder where `app.trust.is_trusted(root)` is false shows
+The board's bytecode version is `core.mpy_probe.decode_mpy(bridge.info.mpy)[0]` when connected
+(`info.mpy` is filled at connect), else `.py` is chosen and the message says why (no board / the
+board reports none). Restore in a folder where `app.trust.is_trusted(root)` is false shows
 `dialogs.confirm` with every source first. `PackagesController.http` is the test seam.
 
 **Tests.** `tests/core/test_mpy_packages.py` (specs, URLs, malicious package.json / records,

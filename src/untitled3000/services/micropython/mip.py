@@ -29,7 +29,9 @@ worker thread, the API is coroutines for the ``AsyncRuntime`` loop.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
+import http.client
 import json
 import logging
 import os
@@ -37,7 +39,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -104,6 +106,7 @@ class UrllibHttp:
 
             opener = urllib.request.OpenerDirector()
             for h in (
+                urllib.request.ProxyHandler(),  # system / environment proxies
                 urllib.request.HTTPSHandler(context=_ssl_context()),
                 _HttpsOnlyRedirects(),
                 urllib.request.HTTPDefaultErrorHandler(),
@@ -121,23 +124,7 @@ class UrllibHttp:
         deadline = time.monotonic() + REQUEST_DEADLINE_S
         try:
             with self._build().open(req, timeout=SOCKET_TIMEOUT_S) as resp:
-                length = resp.headers.get("Content-Length")
-                if length and length.isdigit() and int(length) > max_bytes:
-                    raise MipError(f"{url}: larger than {max_bytes} bytes")
-                chunks: list[bytes] = []
-                got = 0
-                while True:
-                    if cancel.is_set():
-                        raise MipError("cancelled")
-                    if time.monotonic() > deadline:
-                        raise MipError(f"{url}: too slow")
-                    chunk = resp.read(64 * 1024)
-                    if not chunk:
-                        return b"".join(chunks)
-                    got += len(chunk)
-                    if got > max_bytes:
-                        raise MipError(f"{url}: larger than {max_bytes} bytes")
-                    chunks.append(chunk)
+                return read_body(url, resp, max_bytes, cancel, deadline)
         except urllib.error.HTTPError as e:
             e.close()
             if e.code == 404:
@@ -147,8 +134,37 @@ class UrllibHttp:
             raise MipError(f"{url}: {e.reason}") from e
         except TimeoutError as e:
             raise MipError(f"{url}: timed out") from e
+        except http.client.HTTPException as e:  # IncompleteRead, BadStatusLine, InvalidURL ...
+            raise MipError(f"{url}: {type(e).__name__}: {e}") from e
         except OSError as e:
             raise MipError(f"{url}: {e.strerror or e}") from e
+        except ValueError as e:  # a URL that does not parse (bad port ...)
+            raise MipError(f"{url}: {e}") from e
+
+
+def read_body(
+    url: str, resp: Any, max_bytes: int, cancel: threading.Event, deadline: float
+) -> bytes:
+    """The body of ``resp`` (``.headers``, ``.read(n)``): refuses a ``Content-Length`` over
+    ``max_bytes``, stops at ``max_bytes`` while streaming, at ``cancel`` and at ``deadline``
+    (a ``time.monotonic()`` value)."""
+    length = resp.headers.get("Content-Length")
+    if length and length.isdigit() and int(length) > max_bytes:
+        raise MipError(f"{url}: larger than {max_bytes} bytes")
+    chunks: list[bytes] = []
+    got = 0
+    while True:
+        if cancel.is_set():
+            raise MipError("cancelled")
+        if time.monotonic() > deadline:
+            raise MipError(f"{url}: too slow")
+        chunk = resp.read(64 * 1024)
+        if not chunk:
+            return b"".join(chunks)
+        got += len(chunk)
+        if got > max_bytes:
+            raise MipError(f"{url}: larger than {max_bytes} bytes")
+        chunks.append(chunk)
 
 
 # == results ==================================================================================
@@ -213,32 +229,41 @@ class Mip:
         index: str = mp.DEFAULT_INDEX,
         cache: IndexCache | None = None,
     ) -> None:
-        self.index = mp.check_index_url(index)
+        # checked when an operation needs it: remove / list / restore of recorded packages
+        # work with a bad ``micropython.mip_index``
+        self.index = index.strip().rstrip("/")
         self.http: Http = http or UrllibHttp()
         self.cache = cache if cache is not None else _SHARED_CACHE
-        self._lock: asyncio.Lock | None = None  # one install / remove at a time (project.json)
+
+    def index_url(self) -> str:
+        """The package index URL (https only); :class:`MipError` when the setting is bad."""
+        try:
+            return mp.check_index_url(self.index)
+        except PackageError as e:
+            raise MipError(f"micropython.mip_index: {e}") from e
 
     # ---------------------------------------------------------------- the index
 
     async def index_entries(self) -> dict[str, IndexEntry]:
         """``index.json`` as name → entry, fetched once per session."""
-        hit = self.cache.by_url.get(self.index)
+        index = self.index_url()
+        hit = self.cache.by_url.get(index)
         if hit is not None:
             return hit
         cancel = threading.Event()
         try:
             raw = await asyncio.to_thread(
-                self.http.get, f"{self.index}/index.json", max_bytes=MAX_INDEX_BYTES, cancel=cancel
+                self.http.get, f"{index}/index.json", max_bytes=MAX_INDEX_BYTES, cancel=cancel
             )
             entries = mp.parse_index(_loads(raw, "the package index"))
         except PackageNotFound as e:
-            raise MipError(f"the package index was not found at {self.index}") from e
+            raise MipError(f"the package index was not found at {index}") from e
         except PackageError as e:
             raise MipError(str(e)) from e
         except asyncio.CancelledError:
             cancel.set()
             raise
-        self.cache.by_url[self.index] = entries
+        self.cache.by_url[index] = entries
         return entries
 
     async def find_in_index(self, name: str) -> IndexEntry | None:
@@ -268,10 +293,13 @@ class Mip:
             parsed = mp.parse_spec(spec) if isinstance(spec, str) else spec
         except PackageError as e:
             raise MipError(str(e)) from e
+        if parsed.kind == "index" and parsed.index is None:
+            self.index_url()  # the setting matters here (not for restore / remove / list)
         return await self._run(
+            root,
             lambda cancel: self._install_blocking(
                 parsed, root, sync_root or root, mpy, no_mpy, None, progress, cancel
-            )
+            ),
         )
 
     async def restore(
@@ -284,7 +312,8 @@ class Mip:
         """Install every recorded package again (missing files only) and verify each file
         against its recorded sha256. Nothing is written when one file differs."""
         return await self._run(
-            lambda cancel: self._restore_blocking(root, sync_root or root, progress, cancel)
+            root,
+            lambda cancel: self._restore_blocking(root, sync_root or root, progress, cancel),
         )
 
     async def remove(
@@ -292,7 +321,9 @@ class Mip:
     ) -> RemoveResult:
         """Delete the files of the recorded packages ``names`` that are unchanged, drop the
         records; a changed file stays (and is reported)."""
-        return await self._run(lambda _c: self._remove_blocking(names, root, sync_root or root))
+        return await self._run(
+            root, lambda _c: self._remove_blocking(names, root, sync_root or root)
+        )
 
     async def list_packages(self, *, root: Path) -> tuple[list[PackageRecord], list[str]]:
         """The recorded packages and the problems found in the list (entries skipped)."""
@@ -305,7 +336,7 @@ class Mip:
         worker thread; nothing is downloaded)."""
 
         def work() -> list[PackageStatus]:
-            lib = lib_dir(sync_root or root)
+            lib = _checked_lib(root, sync_root or root)
             out: list[PackageStatus] = []
             for rec in _read_records(root)[0]:
                 st = PackageStatus(rec)
@@ -323,18 +354,23 @@ class Mip:
         except PackageError as e:
             raise MipError(str(e)) from e
 
-    async def _run[T](self, work: Callable[[threading.Event], T]) -> T:
-        if self._lock is None:
-            self._lock = asyncio.Lock()
+    async def _run[T](self, root: Path, work: Callable[[threading.Event], T]) -> T:
+        """``work(cancel)`` in a worker thread, one at a time per project folder (also
+        across :class:`Mip` instances, e.g. two windows): project.json is read, changed
+        and written back."""
         cancel = threading.Event()
-        async with self._lock:
-            try:
-                return await asyncio.to_thread(work, cancel)
-            except PackageError as e:
-                raise MipError(str(e)) from e
-            except asyncio.CancelledError:
-                cancel.set()
-                raise
+
+        def guarded() -> T:
+            with _project_lock(root, cancel):
+                return work(cancel)
+
+        try:
+            return await asyncio.to_thread(guarded)
+        except PackageError as e:
+            raise MipError(str(e)) from e
+        except asyncio.CancelledError:
+            cancel.set()
+            raise
 
     # ---------------------------------------------------------------- blocking parts
 
@@ -355,13 +391,22 @@ class Mip:
         progress: Callable[[str], None] | None,
         cancel: threading.Event,
     ) -> InstallResult:
+        _checked_lib(root, sync_root)  # before anything is fetched
         records, _problems = _read_records(root)  # also: a broken project.json fails here
         say = progress or (lambda _t: None)
         say(f"Resolving {spec.display_name}…")
+        pins = {n: r.version for n, r in (pinned or {}).items() if r.source.startswith("index:")}
         plan = mp.resolve(
-            spec, fetch_json=self._fetch_json(cancel), index=self.index, mpy=mpy, no_mpy=no_mpy
+            spec,
+            fetch_json=self._fetch_json(cancel),
+            index=self.index,
+            mpy=mpy,
+            no_mpy=no_mpy,
+            pins=pins,
         )
-        blobs = self._download(plan, pinned or {}, say, cancel)
+        blobs = self._download(plan, pinned, say, cancel)
+        if cancel.is_set():
+            raise MipError("cancelled")
         return self._apply(plan, blobs, records, root, sync_root)
 
     def _restore_blocking(
@@ -371,13 +416,13 @@ class Mip:
         progress: Callable[[str], None] | None,
         cancel: threading.Event,
     ) -> InstallResult:
+        lib = _checked_lib(root, sync_root)
         records, problems = _read_records(root)
         if problems:
             raise MipError("; ".join(problems))
         pinned = {r.name: r for r in records}
         total = InstallResult()
         for rec in records:
-            lib = lib_dir(sync_root)
             if all(_file_sha(lib, p) == h for p, h in rec.files.items()):
                 total.unchanged.extend(rec.files)
                 continue
@@ -404,16 +449,29 @@ class Mip:
     def _download(
         self,
         plan: Plan,
-        pinned: dict[str, PackageRecord],
+        pinned: dict[str, PackageRecord] | None,
         say: Callable[[str], None],
         cancel: threading.Event,
     ) -> dict[tuple[str, str], bytes]:
-        """Every file of the plan, verified: (package, path) → bytes. Nothing is written."""
+        """Every file of the plan, verified: (package, path) → bytes. Nothing is written.
+        ``pinned`` (restore): the plan may only hold recorded packages with recorded files,
+        and every file must hash to what was recorded."""
         blobs: dict[tuple[str, str], bytes] = {}
         by_url: dict[str, bytes] = {}
         total = 0
         for pkg in plan.packages:
             size = 0
+            rec = pinned.get(pkg.name) if pinned is not None else None
+            if pinned is not None:
+                if rec is None:
+                    raise MipError(f"{pkg.name} is not in the recorded package list")
+                extra = [f.path for f in pkg.files if f.path not in rec.files]
+                if extra:
+                    raise MipError(
+                        f"{pkg.name} now has files that were not recorded "
+                        f"({', '.join(extra[:3])}{'…' if len(extra) > 3 else ''}): "
+                        "the source changed; nothing was installed"
+                    )
             for f in pkg.files:
                 say(f"Downloading {f.path}…")
                 data = by_url.get(f.url)
@@ -428,12 +486,7 @@ class Mip:
                     raise MipError(
                         f"{f.path}: the downloaded file does not match its published hash"
                     )
-                rec = pinned.get(pkg.name)
-                if (
-                    rec is not None
-                    and f.path in rec.files
-                    and sha256_hex(data) != rec.files[f.path]
-                ):
+                if rec is not None and sha256_hex(data) != rec.files[f.path]:
                     raise MipError(
                         f"{f.path}: differs from the recorded copy (the source changed); "
                         "nothing was installed"
@@ -449,7 +502,7 @@ class Mip:
         root: Path,
         sync_root: Path,
     ) -> InstallResult:
-        lib = lib_dir(sync_root)
+        lib = _checked_lib(root, sync_root)
         lib_real = Path(os.path.realpath(lib))
         known = {r.name: r for r in records}
         # 1. targets and conflicts (nothing is written when one file is in the way)
@@ -478,7 +531,7 @@ class Mip:
             )
         # 2. write
         result = InstallResult()
-        new_records = list(records)
+        updates: dict[str, PackageRecord | None] = {}
         for pkg in plan.packages:
             files: dict[str, str] = {}
             for f in pkg.files:
@@ -507,23 +560,25 @@ class Mip:
                     else:
                         _delete_file(lib, p)
                         result.removed.append(p)
-            new_records = mp.with_record(new_records, rec)
+            updates[pkg.name] = rec
             result.records.append(rec)
-        _write_records(root, new_records)
+        _write_records(root, updates)
         return result
 
     def _remove_blocking(self, names: list[str], root: Path, sync_root: Path) -> RemoveResult:
+        lib = _checked_lib(root, sync_root)
         records, _problems = _read_records(root)
-        lib = lib_dir(sync_root)
         by_name = {r.name: r for r in records}
         res = RemoveResult()
         left = list(records)
+        updates: dict[str, PackageRecord | None] = {}
         for name in names:
             rec = by_name.get(name)
             if rec is None:
                 res.unknown.append(name)
                 continue
             left = mp.without_record(left, name)
+            updates[name] = None
             shared = {p for r in left for p in r.files}
             for path, digest in rec.files.items():
                 cur = _file_sha(lib, path)
@@ -534,8 +589,8 @@ class Mip:
                 else:
                     _delete_file(lib, path)
                     res.removed.append(path)
-        if len(left) != len(records):
-            _write_records(root, left)
+        if updates and len(left) != len(records):
+            _write_records(root, updates)
         return res
 
 
@@ -565,25 +620,51 @@ def _safe_target(lib: Path, lib_real: Path, rel: str) -> Path:
     return target
 
 
+def _inside(lib_real: Path, path: Path) -> bool:
+    """``path`` resolves (symlinks, junctions) to a place inside ``lib_real``."""
+    real = Path(os.path.realpath(path))
+    return real != lib_real and lib_real in real.parents
+
+
+def _checked_lib(root: Path, sync_root: Path) -> Path:
+    """``<sync_root>/lib`` when it really lies inside the project folder ``root`` (an
+    absolute or ``../`` ``micropython.sync_root`` from a project file must not make the
+    installer write or delete elsewhere), else :class:`MipError`."""
+    lib = lib_dir(sync_root)
+    root_real = Path(os.path.realpath(root))
+    lib_real = Path(os.path.realpath(lib))
+    if lib_real == root_real or root_real not in lib_real.parents:
+        raise MipError(
+            f"packages would go to {lib}, which is not inside the project folder {root}. "
+            "Set micropython.sync_root to a folder inside the project."
+        )
+    return lib
+
+
 def _file_sha(lib: Path, rel: str) -> str | None:
-    """sha256 of ``lib/<rel>``; ``None`` when it is missing or not a safe regular file."""
+    """sha256 of ``lib/<rel>``; ``None`` when it is missing, not a regular file, or reached
+    through a link that leaves ``lib/``."""
     if not mp.is_safe_target_path(rel):
         return None
     p = lib.joinpath(*rel.split("/"))
-    if p.is_symlink() or not p.is_file():
+    if p.is_symlink() or not p.is_file() or not _inside(Path(os.path.realpath(lib)), p):
         return None
     return _sha_of(p)
 
 
 def _delete_file(lib: Path, rel: str) -> None:
     """Delete ``lib/<rel>`` and the folders it leaves empty (never ``lib/`` itself)."""
+    mp.check_target_path(rel)
+    lib_real = Path(os.path.realpath(lib))
     p = lib.joinpath(*rel.split("/"))
+    if not _inside(lib_real, p):
+        raise MipError(f"lib/{rel} is not inside lib/: not deleted")
     try:
         p.unlink()
     except OSError as e:
         raise MipError(f"cannot delete lib/{rel}: {e.strerror or e}") from e
     parent = p.parent
-    while parent != lib and lib in parent.parents:
+    while parent != lib and lib in parent.parents and _inside(lib_real, parent):
         try:
             parent.rmdir()  # only when empty
         except OSError:
@@ -591,25 +672,54 @@ def _delete_file(lib: Path, rel: str) -> None:
         parent = parent.parent
 
 
-def _read_records(root: Path) -> tuple[list[PackageRecord], list[str]]:
+_LOCKS: dict[str, threading.Lock] = {}
+_LOCKS_GUARD = threading.Lock()
+
+
+@contextlib.contextmanager
+def _project_lock(root: Path, cancel: threading.Event) -> Iterator[None]:
+    """One writer per project folder in this process (all windows, all :class:`Mip`
+    objects); waits politely and gives up when cancelled."""
+    from untitled3000.core.paths import path_key
+
+    with _LOCKS_GUARD:
+        lock = _LOCKS.setdefault(path_key(root), threading.Lock())
+    while not lock.acquire(timeout=0.1):
+        if cancel.is_set():
+            raise MipError("cancelled")
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+def _read_project(root: Path) -> Any:
     from untitled3000.core.project import load_project_config
 
     cfg, err = load_project_config(project_file(root))
     if err:
         raise MipError(f".untitled/project.json: {err}")
-    return mp.parse_records(cfg.micropython.get("packages"))
+    return cfg.micropython.get("packages")
 
 
-def _write_records(root: Path, records: list[PackageRecord]) -> None:
-    """The ``micropython.packages`` list into ``project.json`` (comments and layout of the
-    file stay)."""
+def _read_records(root: Path) -> tuple[list[PackageRecord], list[str]]:
+    return mp.parse_records(_read_project(root))
+
+
+def _write_records(root: Path, updates: dict[str, PackageRecord | None]) -> None:
+    """Apply ``updates`` to the ``micropython.packages`` list of project.json: only those
+    records change; entries this version cannot read and unknown keys stay as they are, and
+    so do the file's comments and layout."""
     from untitled3000.services.settings_writer import write_setting
 
+    raw = _read_project(root)
+    if raw is not None and not isinstance(raw, list):
+        raise MipError("micropython.packages in .untitled/project.json is not a list")
     try:
         write_setting(
             project_file(root),
             ["micropython", "packages"],
-            mp.records_to_json(records),
+            mp.update_raw_records(raw or [], updates),
             scope="user",
         )
     except (OSError, ValueError) as e:

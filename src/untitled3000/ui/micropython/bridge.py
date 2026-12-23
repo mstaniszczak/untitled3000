@@ -63,6 +63,7 @@ if TYPE_CHECKING:
     from untitled3000.ui.main_frame import MainFrame
     from untitled3000.ui.micropython.files import DeviceFilesPane
     from untitled3000.ui.micropython.flash import FlashController
+    from untitled3000.ui.micropython.packages import PackagesController
     from untitled3000.ui.micropython.pins import PinChecks
     from untitled3000.ui.micropython.repl import ReplPane
 
@@ -128,6 +129,7 @@ class DeviceBridge:
         self._board_stamp: tuple[int, int] | None = None  # (view id, change counter) last read
         self._board_timer: Cancellable | None = None
         self._flash: FlashController | None = None  # firmware flashing (ui/micropython/flash.py)
+        self._packages: PackagesController | None = None  # mip (ui/micropython/packages.py)
         self._subs = [
             self.app.bus.on(BufferSaved, self._on_saved, owner="window"),
             self.app.bus.on(SettingsChanged, self._on_settings, owner="window"),
@@ -160,6 +162,13 @@ class DeviceBridge:
 
             self._flash = FlashController(self)
         return self._flash
+
+    def packages(self) -> PackagesController:
+        if self._packages is None:
+            from untitled3000.ui.micropython.packages import PackagesController
+
+            self._packages = PackagesController(self)
+        return self._packages
 
     def flash_close_warnings(self) -> list[str]:
         return self._flash.close_warnings() if self._flash is not None else []

@@ -170,6 +170,15 @@ class RemoveResult:
 
 
 @dataclass(slots=True)
+class PackageStatus:
+    """A recorded package and how its files in ``lib/`` look now."""
+
+    record: PackageRecord
+    modified: list[str] = field(default_factory=list)  # there, but not what was installed
+    missing: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
 class IndexCache:
     """The index, fetched once per session and index URL (a failure is not cached)."""
 
@@ -288,6 +297,31 @@ class Mip:
     async def list_packages(self, *, root: Path) -> tuple[list[PackageRecord], list[str]]:
         """The recorded packages and the problems found in the list (entries skipped)."""
         return await asyncio.to_thread(_read_records, root)
+
+    async def check_installed(
+        self, *, root: Path, sync_root: Path | None = None
+    ) -> list[PackageStatus]:
+        """Every recorded package with its changed / missing files (blocking reads in a
+        worker thread; nothing is downloaded)."""
+
+        def work() -> list[PackageStatus]:
+            lib = lib_dir(sync_root or root)
+            out: list[PackageStatus] = []
+            for rec in _read_records(root)[0]:
+                st = PackageStatus(rec)
+                for path, digest in rec.files.items():
+                    cur = _file_sha(lib, path)
+                    if cur is None:
+                        st.missing.append(path)
+                    elif cur != digest:
+                        st.modified.append(path)
+                out.append(st)
+            return out
+
+        try:
+            return await asyncio.to_thread(work)
+        except PackageError as e:
+            raise MipError(str(e)) from e
 
     async def _run[T](self, work: Callable[[threading.Event], T]) -> T:
         if self._lock is None:
@@ -597,6 +631,7 @@ __all__ = [
     "InstallResult",
     "Mip",
     "MipError",
+    "PackageStatus",
     "RemoveResult",
     "UrllibHttp",
     "find_in_index",

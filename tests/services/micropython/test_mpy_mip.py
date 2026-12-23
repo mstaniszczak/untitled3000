@@ -426,3 +426,12 @@ def test_module_level_find_in_index(site: FakeSite) -> None:
 def test_custom_index_must_be_https() -> None:
     with pytest.raises(mp.PackageError):
         Mip(index="http://example.org/v2")
+
+
+def test_check_installed_reports_changed_and_missing(site: FakeSite, root: Path) -> None:
+    run(make(site).install("aioble", root=root, mpy=6))
+    (root / "lib" / "aioble" / "core.mpy").write_bytes(b"edited")
+    (root / "lib" / "aioble" / "device.mpy").unlink()
+    (st,) = run(make(site).check_installed(root=root))
+    assert st.record.name == "aioble"
+    assert st.modified == ["aioble/core.mpy"] and st.missing == ["aioble/device.mpy"]

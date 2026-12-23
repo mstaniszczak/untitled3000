@@ -213,6 +213,62 @@ def cancel_flash(ctx: CommandContext) -> None:
     _mpy(ctx).flash_controller().request_cancel()
 
 
+# -- packages --------------------------------------------------------------------------------
+def _has_project(ctx: CommandContext) -> bool:
+    return ctx.window.project_root is not None
+
+
+@commands.command(
+    "micropython.install_package",
+    title="MicroPython: Install Package (mip)…",
+    is_enabled=_has_project,
+)
+def install_package(ctx: CommandContext, spec: str | None = None) -> None:
+    """Install a micropython-lib package into `lib/` of the sync root (the board needs no
+    network: the next sync uploads it). Pick from the package index (`micropython.mip_index`)
+    or choose "Other source…" for `name@version`, `github:org/repo[/path][@ref]`,
+    `gitlab:…`, `codeberg:…` or an https link to a package.json / .py / .mpy. Dependencies
+    are installed too; files are `.mpy` for a connected board (its bytecode version), else
+    `.py`. Files are checked against their published hash; what was installed is recorded
+    in `.untitled/project.json` (`micropython.packages`). Pass `spec` to skip the picker."""
+    _mpy(ctx).packages().install(spec)
+
+
+@commands.command(
+    "micropython.remove_package",
+    title="MicroPython: Remove Package…",
+    is_enabled=_has_project,
+)
+def remove_package(ctx: CommandContext) -> None:
+    """Pick an installed package and delete its files from `lib/` (a file you changed is
+    kept and reported); the package leaves the project's list. The board keeps its copy
+    until a sync that deletes board files (`micropython.sync_delete_remote`)."""
+    _mpy(ctx).packages().remove()
+
+
+@commands.command(
+    "micropython.restore_packages",
+    title="MicroPython: Restore Packages…",
+    is_enabled=_has_project,
+)
+def restore_packages(ctx: CommandContext) -> None:
+    """Install the project's recorded packages again (missing files only) and check every
+    file against the sha256 recorded when it was installed. A folder that is not trusted
+    asks first, naming the places the packages would be downloaded from."""
+    _mpy(ctx).packages().restore()
+
+
+@commands.command(
+    "micropython.list_packages",
+    title="MicroPython: List Packages",
+    is_enabled=_has_project,
+)
+def list_packages(ctx: CommandContext) -> None:
+    """Show the packages recorded in the project (version, source, files) and which of their
+    files are missing or changed in `lib/`. Downloads nothing."""
+    _mpy(ctx).packages().show_list()
+
+
 # -- help ------------------------------------------------------------------------------------
 @commands.command("micropython.stubs_help", title="MicroPython: Type Stubs for the Board…")
 def stubs_help(ctx: CommandContext) -> None:

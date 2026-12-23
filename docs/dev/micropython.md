@@ -215,35 +215,44 @@ board could not answer, or was not asked):
 
 | Field | From |
 |---|---|
-| `version`, `release` | `sys.implementation.version[:3]`, `os.uname().release` |
+| `version`, `release`, `build` | `sys.implementation.version[:3]`, `os.uname().release`, `os.uname().version` (build date, preview tag) |
 | `machine`, `platform` | `sys.implementation._machine` (else `os.uname().machine`), `sys.platform` |
 | `mpy`, `mpy_version`, `mpy_sub`, `arch_index`, `arch`, `arch_flags` | `sys.implementation._mpy`: bits 0-7, 8-9, 10-15 (name from `ARCH_NAMES`; `None` for index 0 = no native emitter), 16+ |
 | `modules` | `help('modules')`: names, `pkg/__init__` -> `pkg`, `pkg/sub` -> `pkg` and `pkg.sub`; the footer is dropped |
-| `fs_total`, `fs_free` | `os.statvfs('/')`: block size x blocks / free blocks |
+| `fs_total`, `fs_free` | `os.statvfs('/')`: fragment size (`f_frsize`, else block size) x blocks / free blocks |
 | `mem_free`, `mem_alloc` | `gc.mem_free()` / `gc.mem_alloc()` after `gc.collect()` |
 | `freq` | `machine.freq()` (first item of a tuple) |
 
 - **The script** (`probe_code`) is under 1.6 KB, uses no f-strings, reads each fact inside
   its own `try` (ESP8266 and old firmware answer what they can), prints one `repr((key,
-  value))` line per fact, then `#modules` + the raw listing + `#end`, and deletes its
-  `_u3k_` names. `modules=False` leaves the listing out. The parser ignores lines it does
+  value))` line per fact, then `#modules` + the raw listing + `#end` (`#fail` when
+  `help('modules')` raised: a partial listing is never used), and deletes its `_u3k_` names. `modules=False` leaves the listing out. The parser ignores lines it does
   not understand and never raises; a listing without the `#end` marker (cut off) gives
   `modules=None`, because a cut list would report present modules as missing.
 - **Bounded**: `DeviceSession.exec(..., max_output=, total_timeout=)` keeps the first
   `max_output` bytes (256 KiB for the probe) and sends Ctrl+C when the board prints more or
-  runs past the total timeout (60 s); the result says `interrupted` and the probe reports
-  `truncated`. The idle timeout of `RawRepl.follow` alone would never end a board that keeps
+  runs past the total timeout (60 s); the result says `interrupted`. `ProbeResult` then has
+  `truncated` (cap or timeout; `timed_out` for the timeout), `cancelled` for a cancel, and
+  `error` (the traceback tail) when the script died on the board; `ok` is false for the last
+  two. The idle timeout of `RawRepl.follow` alone would never end a board that keeps
   printing.
 - **Refusals** (a result, not an exception): `refused="busy"` while an operation holds the
   board (a run, a transfer); `refused="program"` when the session attached with
-  `interrupt_on_connect=False` and was not probed yet (entering the raw REPL would stop a
-  program that may be running). `interrupt=True` probes anyway (and stops a running
+  `interrupt_on_connect=False` and has not entered the raw REPL yet (`session.raw_entered`;
+  any operation or a probe with `interrupt=True` sets it, so later probes are not refused;
+  entering the raw REPL would stop a program that may be running).
+  `interrupt=True` probes anyway (and stops a running
   `session.run` first). Connection errors are raised like for any session operation.
-- **Cache**: keyed by `machine` + version + `_mpy` (taken from `session.info`, known after
-  connect), one JSON file per key under `<data>/micropython/boards/`, written atomically.
-  It keeps `modules` and `mpy` only, never `fs_*` / `mem_*` / `freq`. On a hit the script
+- **Cache**: keyed by `machine` + version + `_mpy` + build string (`uname().version`, so a
+  preview or rebuilt firmware of the same version differs); taken from `session.info`, known
+  after connect. One JSON file per key under `<data>/micropython/boards/` named
+  `<machine>-<version>-<hash of the key>.json`, written atomically, read with a 1 MiB cap.
+  It keeps `modules` and the key only, never `fs_*` / `mem_*` / `freq`. On a hit the script
   asks without the listing (`from_cache=True`); the live figures are always read. A corrupt,
-  foreign (other `kind` / `format`), mismatching or empty file is ignored and rewritten. A
+  oversized, foreign (other `kind` / `format`), mismatching or empty file is ignored and
+  rewritten. When the board answers with another identity than `session.info` (re-flashed
+  after connect) the cached modules are dropped, the listing is asked in a second round trip
+  and the cache is rewritten for the real identity. A
   session without `info` (silent attach, then `interrupt=True`) always asks for the listing
   and writes the cache.
 - **Fake board**: `FakeBoard(mpy=None, has_statvfs=False, help_modules=<text>|None,

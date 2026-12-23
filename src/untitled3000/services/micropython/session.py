@@ -159,6 +159,7 @@ class DeviceSession:
         self._repl: RawRepl | None = None
         self._current: _Op | None = None
         self._run_active = False
+        self._raw_entered = False
         self._stop_run = threading.Event()
         self._repl_decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self._repl_dirty = True
@@ -179,6 +180,12 @@ class DeviceSession:
     def busy(self) -> bool:
         """An operation holds the board (the REPL is paused)."""
         return self._current is not None
+
+    @property
+    def raw_entered(self) -> bool:
+        """The raw REPL was entered since the port was opened (so whatever ran on the board
+        was interrupted at least once). False after a silent attach."""
+        return self._raw_entered
 
     @property
     def resolved_port(self) -> str:
@@ -253,6 +260,7 @@ class DeviceSession:
             self._set_state("disconnected", message=str(e))
             raise
         self._link = link
+        self._raw_entered = False
         self._repl = RawRepl(link)
         self._repl_decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self._input.clear()
@@ -446,6 +454,7 @@ class DeviceSession:
         if repl.buf:
             self._repl_out(repl.take())
         skipped = repl.enter(soft_reset=soft_reset)
+        self._raw_entered = True
         text = _clean_skipped(self._repl_decoder.decode(skipped))
         if text:
             self._repl_dirty = True

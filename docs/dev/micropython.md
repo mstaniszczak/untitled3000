@@ -632,6 +632,56 @@ Tests: `tests/core/test_mpy_pinout.py`, `tests/core/test_pinout_js.py`, GUI
 `tests/ui/test_micropython_pinout_ui.py` (model for an ESP32 file, jump, picker, hidden = no
 work; the page's own DOM is not driven).
 
+## Live chart (`core/mpy_chart.py`, `ui/micropython/chart.py`, `data/webview/chart/`)
+
+Commands `micropython.toggle_live_chart`, `micropython.export_chart_csv`,
+`micropython.clear_live_chart` (the last two enabled while the pane is shown), setting
+`micropython.chart_max_points` (20000, clamped to 100..200000 by `clamp_max_points`; read
+again every tick). AUI pane `mpy_chart` (bottom, hidden by default), one `WebPage` (label
+`mpy-chart`).
+
+**Pure part** (`tests/core/test_mpy_chart.py`): `parse_line(line)` -> `[(series, value)]` or
+None (columns `1`, `2` ... or `name:value` / `name=value` pairs; ANSI sequences removed, a
+leading `>>> ` / `... ` (with its space) skipped, ASCII digits, `nan` / `inf` / beyond 1e300 = a gap, a line with nothing finite is dropped, a comma always separates). `ChartBuffer`:
+`feed(text)` is incremental (the unfinished last line is carried, over-long lines skipped to
+their end, at most `MAX_FEED_CHARS` read per call - the older text of a flood is dropped and
+counted in `dropped`), stable series list (`MAX_SERIES` = 32, new name = new column, missing
+value = NaN gap), columnar lists with a lazy trim (`_start`) so the ring costs O(1) per
+sample, per-sample time (seconds since the first sample; samples of one chunk are spread over
+at most `SPREAD_S` before the chunk's arrival, never backwards), `snapshot(kind, value,
+buckets)` (window `all` / `seconds` / `samples`, min / max per bucket, raw when the window
+has at most `buckets` samples), `rows()`, `to_csv()` / `format_csv()`, `clear()`, `version`
+(bumps on every change). `parse_command(data)` validates the page's messages.
+
+**Tap**: `DeviceBridge.output_taps` (list of `tap(text, stream)`) is called from the bridge's
+event drain for every `OutputEvent`, next to the REPL write (the REPL is untouched). `ChartPane`
+registers `on_output` only in `activate()` (pane shown) and removes it in `deactivate()`; it
+takes the streams `repl` and `stdout`, never `stderr`. **Free while hidden**: no tap, no
+`ChartBuffer`, no timer (`layout_changed` via `ext.on_layout_change`, also checked by the
+tick for the pane's close button); showing starts an empty buffer.
+
+**Frame batching**: the tap only queues the text (a bounded deque, `PENDING_CHARS`; the oldest
+is dropped and counted in `buffer.dropped`); a 0.12 s tick parses the queue (`flush()`, one
+`feed()` capped at `MAX_FEED_CHARS`) and builds the data message only when `buffer.version`
+changed and the pane is not paused: the window and plot width the page asked for, decimated
+by `snapshot` (`hi` is sent only when `decimated`), values rounded to 7 digits. The tick
+lengthens itself (x5 of the build time, up to 2 s) while building takes over 30 ms (a
+200000-sample buffer takes ~17 ms). While paused the buffer still parses; `snapshot(until_total=)`
+keeps the page's window on what was shown at pause.
+
+**Page messages** (page -> host, `type: "message"`): `{op: "view", window, value, width}`,
+`{op: "pause", on}`, `{op: "clear"}`, `{op: "export"}`. Host -> page: `{type: "data", names, t,
+lo, hi, count, buffered, total, dropped, max_points, paused}`. Export: the pane takes a
+snapshot of `rows()` on the GUI thread, asks `_ask_path()` (the native save dialog; tests
+replace it) and formats / writes on a worker thread (`run_async`). `chart.js` draws on a
+canvas (own renderer: grid, nice ticks, min / max bars, hover read-out), series names reach
+the DOM through `textContent` only.
+
+Tests: `tests/core/test_mpy_chart.py` (parser, buffer, decimation, speed),
+`tests/core/test_chart_js.py` (the page's script under node with a DOM stub, skipped without
+node), GUI `tests/ui/test_micropython_chart_ui.py` (fake board prints numbers, hidden pane =
+no parsing, pause / clear / view, CSV export, the real page loads). Not done: zoom / pan.
+
 ## Firmware flashing UI (`ui/micropython/flash.py`, `core/mpy_flash_ui.py`)
 
 Commands `micropython.flash_firmware` / `micropython.cancel_flash`, context key

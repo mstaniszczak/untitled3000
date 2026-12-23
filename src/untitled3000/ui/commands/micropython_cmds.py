@@ -102,6 +102,46 @@ def toggle_pinout(ctx: CommandContext) -> None:
     w.after_layout_change()
 
 
+def _chart_shown(ctx: CommandContext) -> bool:
+    return bool(ctx.window.panes.is_shown("mpy_chart"))
+
+
+@commands.command(
+    "micropython.toggle_live_chart",
+    title="MicroPython: Toggle Live Chart",
+    is_checked=_chart_shown,
+)
+def toggle_live_chart(ctx: CommandContext) -> None:
+    """Show/hide the Live chart pane: a chart of the numbers the program on the board
+    prints (`1 2 3`, `1,2,3` or `temp:21.5 hum=40` per line; anything else is ignored),
+    drawn as they arrive. Pause, time window, series on/off, clear, Export CSV. While the
+    pane is hidden nothing is parsed or kept."""
+    w = ctx.window
+    w.panes.toggle("mpy_chart")
+    w.after_layout_change()
+
+
+@commands.command(
+    "micropython.export_chart_csv",
+    title="MicroPython: Export Live Chart as CSV…",
+    is_enabled=_chart_shown,
+)
+def export_chart_csv(ctx: CommandContext) -> None:
+    """Save the samples in the Live chart's buffer (not only the visible window) as a CSV
+    file: `time_s` and one column per series, an empty field is a gap."""
+    ctx.window.panes.pane("mpy_chart").window.export_csv()
+
+
+@commands.command(
+    "micropython.clear_live_chart",
+    title="MicroPython: Clear Live Chart",
+    is_enabled=_chart_shown,
+)
+def clear_live_chart(ctx: CommandContext) -> None:
+    """Empty the Live chart's buffer and start the series list and the time axis over."""
+    ctx.window.panes.pane("mpy_chart").window.clear()
+
+
 # -- run -------------------------------------------------------------------------------------
 @commands.command(
     "micropython.run_current_file",

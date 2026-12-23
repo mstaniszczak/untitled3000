@@ -69,6 +69,22 @@ def choose_save_path(parent: wx.Window | None, name: str, directory: Path | None
         dlg.Destroy()
 
 
+def choose_csv_path(parent: wx.Window | None, name: str, directory: Path | None) -> Path | None:
+    """Where to save the Live chart's CSV (None = cancelled)."""
+    dlg = wx.FileDialog(
+        parent,
+        "Export the Live chart as CSV",
+        defaultDir=str(directory or ""),
+        defaultFile=name,
+        wildcard="CSV (*.csv)|*.csv|All files|*",
+        style=wx.FD_SAVE | wx.FD_OVERWRITE_PROMPT,
+    )
+    try:
+        return Path(dlg.GetPath()) if dlg.ShowModal() == wx.ID_OK else None
+    finally:
+        dlg.Destroy()
+
+
 def show_text(parent: wx.Window | None, title: str, text: str) -> None:
     """A read-only, copyable text (stub advice)."""
     dlg = wx.Dialog(

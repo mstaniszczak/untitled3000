@@ -265,6 +265,8 @@
     "reconnect_timeout_s": 10, // after a hard reset, wait this long for the board to come back before reporting it disconnected
     "board": "", // MicroPython board your files are checked against (pin numbers, capabilities): "esp32", "esp32-wrover", "esp32s2", "esp32s3", "esp32c3", "rp2040", "rp2040w" (aliases like "s3", "pico", "pico_w" work too); empty = detect from the connected board, else "esp32". A "# board: <name>" comment in the first 30 lines of a file wins over this; "MicroPython: Select Board…" sets it
     "pin_checks": true, // check the GPIO pins of Python files that import machine against the board (squiggles, Problems pane, hover on a pin: flash / input-only / no-ADC pins, two uses of one pin); false = no pin checks at all
+    // --- live chart ---
+    "chart_max_points": 20000, // samples the Live chart pane keeps (the oldest are dropped); 100 to 200000; only kept while the pane is shown
     // --- run ---
     "run_timeout_s": 0, // stop "run current file on the board" after this many seconds (0 = no limit; stop it any time with Ctrl+C)
     "soft_reset_before_run": false, // soft-reset the board before running a file, so it starts with a fresh interpreter (main.py is not run)

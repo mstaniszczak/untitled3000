@@ -27,7 +27,8 @@ CAPABILITIES_KEY = r"Software\Untitled3000\Capabilities"
 #: PowerShell) and ``.pyw`` (a Python program without a console). They are meant to run on a
 #: double click; making an editor their default program would break that for every one of
 #: them. ``.py`` and ``.js`` stay on purpose: the user may make the editor their default.
-RUN_ON_DOUBLE_CLICK = frozenset({"bat", "cmd", "ps1", "psm1", "psd1", "pyw"})
+#: ``.mts`` is left out for another reason: it is also a camcorder video extension (``.MTS``).
+RUN_ON_DOUBLE_CLICK = frozenset({"bat", "cmd", "ps1", "psm1", "psd1", "pyw", "mts"})
 
 #: Types the installer keeps offering although no built-in syntax has them any more: C and
 #: C++ moved to the ``cpp`` language pack in 0.10.0 (the installer cannot know which packs

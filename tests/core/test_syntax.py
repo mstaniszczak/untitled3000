@@ -54,6 +54,52 @@ def test_comment_tokens() -> None:
     assert get_syntax("bogus").id == "plain"
 
 
+def test_more_config_file_names() -> None:
+    cases = {
+        ".babelrc": "json",
+        ".eslintrc": "json",
+        ".prettierrc": "json",
+        ".stylelintrc": "json",
+        "app/.eslintrc": "json",
+        "composer.lock": "json",
+        "symfony.lock": "json",
+        "tsconfig.json5": "json",
+        "demo.code-workspace": "json",
+        "phpstan.neon": "yaml",
+        "phpstan.neon.dist": "plain",  # only the names the editor knows
+        "phpunit.xml.dist": "xml",
+        "PHPUnit.XML.dist": "xml",
+        "config/phpcs.xml.dist": "xml",
+        "translations/messages.fr.xlf": "xml",
+        "messages.xliff": "xml",
+        "schema.xsd": "xml",
+        "style.xsl": "xml",
+        "logo.svg": "xml",
+        "app.csproj": "xml",
+        ".npmrc": "ini",
+    }
+    for name, sid in cases.items():
+        assert detect_syntax(name) == sid, name
+    # names a language pack owns stay free of the editor's definitions
+    for name in ("index.php", "base.html.twig", ".env", ".env.local", "app.env"):
+        assert detect_syntax(name) == "plain", name
+
+
+def test_typescript_module_files_are_javascript_with_the_typescript_id() -> None:
+    js = get_syntax("javascript")
+    for name, lid in (("a.mts", "typescript"), ("a.cts", "typescript"), ("a.ts", "typescript")):
+        assert detect_syntax(name) == "javascript", name
+        assert js.lsp_id(name) == lid, name
+
+
+def test_json_with_comments_is_jsonc_for_servers() -> None:
+    js = get_syntax("json")
+    for name in (".babelrc", ".eslintrc", "x.jsonc", "x.json5", "demo.code-workspace"):
+        assert js.lsp_id(name) == "jsonc", name
+    for name in ("package.json", "composer.lock", ".prettierrc", None):
+        assert js.lsp_id(name) == "json", name
+
+
 # -- language packs (API 1.8.0): the registry --------------------------------------------------
 
 
@@ -177,6 +223,7 @@ def test_the_editors_lsp_ids() -> None:
         "typescript": "javascript",
         "typescriptreact": "javascript",
         "javascriptreact": "javascript",
+        "jsonc": "json",  # JSON with comments
     }
 
 

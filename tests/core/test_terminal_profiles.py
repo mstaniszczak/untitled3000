@@ -17,6 +17,7 @@ from untitled3000.core.terminal_profiles import (
     Profile,
     available,
     claude_profile_id,
+    command_profile,
     compose_command,
     compose_workdir,
     default_profile_id,
@@ -170,6 +171,35 @@ def test_wsl_project_shell_is_the_distros_login_shell() -> None:
     assert plan.spec.argv == ("wsl.exe", "-d", "Ubuntu-22.04", "--cd", "/home/me/proj")
     assert plan.spec.cwd is None
     assert "U3K_HOME" not in plan.spec.env and plan.spec.env["WSL_UTF8"] == "1"
+
+
+@pytest.mark.skipif(not IS_WINDOWS, reason="Windows / WSL paths")
+def test_command_in_a_wsl_project_runs_inside_the_distro() -> None:
+    profile = command_profile(_defaults()["wsl"], ("npm", "run", "a b; c"), Path(WSL_ROOT))
+    assert profile.kind == "shell" and profile.run_in == "wsl"
+    plan = plan_launch(
+        profile,
+        terminal_id="t1",
+        project_root=Path(WSL_ROOT),
+        folder=Path(WSL_ROOT),
+        base_env={"PATH": r"C:\Windows"},
+        program="npm",
+        is_windows=True,
+    )
+    assert plan.target.kind == "wsl" and plan.target.distro == "Ubuntu-22.04"
+    head = ("wsl.exe", "-d", "Ubuntu-22.04", "--cd", "/home/me/proj", "--exec")
+    assert plan.spec.argv[:6] == head
+    assert plan.spec.argv[-3:] == ("npm", "run", "a b; c")  # one argument each, no shell line
+
+
+def test_command_profile_runs_the_program_in_the_given_folder(tmp_path: Path) -> None:
+    base = Profile("p", "P", command=("pwsh",), args=("-NoExit",), cwd="elsewhere")
+    got = command_profile(base, ("composer", "run-script", "lint"), tmp_path)
+    assert (got.kind, got.command, got.args) == ("shell", ("composer",), ("run-script", "lint"))
+    assert resolve_cwd(got, tmp_path, tmp_path) == tmp_path
+    assert command_profile(Profile("w", "W", kind="wsl"), ("npm",), tmp_path).run_in == "windows"
+    with pytest.raises(ValueError):
+        command_profile(base, (), tmp_path)
 
 
 @pytest.mark.skipif(not IS_WINDOWS, reason="Windows / WSL paths")

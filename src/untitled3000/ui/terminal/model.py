@@ -69,6 +69,7 @@ class Terminal:
     title: str = ""  # the tab's label instead of the profile's
     close_on_exit: str | None = None  # instead of the setting terminal.close_on_exit
     options: dict[str, Any] = field(default_factory=dict)  # for a profile resolver
+    command: tuple[str, ...] = ()  # a program to run (with its arguments) instead of a shell
     compose: ComposeLaunch | None = None  # a resolved compose profile
 
     @property

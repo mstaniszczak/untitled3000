@@ -44,7 +44,7 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -405,13 +405,18 @@ class TerminalManager:
         title: str = "",
         close_on_exit: str | None = None,
         options: dict[str, Any] | None = None,
+        command: Sequence[str] = (),
     ) -> Terminal | None:
         """Start a terminal with ``profile_id`` (default: the project's default profile, or
         its Claude Code profile with ``claude``) in ``folder`` (default: the project).
 
         ``title`` replaces the profile's name on the tab, ``close_on_exit`` the setting
         ``terminal.close_on_exit`` (``"never"`` keeps a command's output), ``options`` go
-        to the profile resolver of the profile's kind (:meth:`add_profile_resolver`)."""
+        to the profile resolver of the profile's kind (:meth:`add_profile_resolver`).
+
+        ``command`` (a program and its arguments, no shell) runs that instead of the profile's
+        shell, where the profile runs: in WSL for a WSL project, in the service of a compose
+        profile; the profile's environment and ``run_in`` still apply."""
         if self.closed:
             return None
         if root is _CURRENT:
@@ -427,6 +432,7 @@ class TerminalManager:
             title=title,
             close_on_exit=close_on_exit,
             options=dict(options or {}),
+            command=tuple(command),
         )
         if profile_id is not None:
             prof = self.profiles().get(profile_id)

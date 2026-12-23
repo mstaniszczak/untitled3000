@@ -86,6 +86,102 @@ def toggle_device_files(ctx: CommandContext) -> None:
     w.after_layout_change()
 
 
+def _files(ctx: CommandContext) -> Any:  # ui.micropython.files.DeviceFilesPane
+    pane = ctx.window.device_files_pane
+    pane.ensure_built()
+    return pane
+
+
+def _file_selected(ctx: CommandContext) -> bool:
+    if not _connected(ctx):
+        return False
+    return bool(ctx.window.device_files_pane.has_selection())
+
+
+@commands.command(
+    "micropython.open_device_file",
+    title="MicroPython: Open Selected Device File",
+    is_enabled=_file_selected,
+)
+def open_device_file(ctx: CommandContext) -> None:
+    """Open the file selected in the Device Files pane for editing on the board (saving
+    writes it back to the board)."""
+    _files(ctx).open_selected()
+
+
+@commands.command(
+    "micropython.download_device_file",
+    title="MicroPython: Download Selected Device File…",
+    is_enabled=_file_selected,
+)
+def download_device_file(ctx: CommandContext) -> None:
+    """Save a copy of the file selected in the Device Files pane on this computer."""
+    _files(ctx).download_selected()
+
+
+@commands.command(
+    "micropython.upload_files",
+    title="MicroPython: Upload Files to the Board…",
+    is_enabled=_connected,
+)
+def upload_files(ctx: CommandContext) -> None:
+    """Pick local files and copy them into the folder selected in the Device Files pane
+    (the board's root when none is selected)."""
+    _files(ctx).upload_dialog()
+
+
+@commands.command(
+    "micropython.upload_selected_in_files",
+    title="MicroPython: Upload Selected File or Folder from the Files Pane",
+    is_enabled=_connected,
+)
+def upload_selected_in_files(ctx: CommandContext) -> None:
+    """Copy the file or folder selected in the project's Files pane into the folder selected
+    in the Device Files pane."""
+    _files(ctx).upload_sidebar_selection()
+
+
+@commands.command(
+    "micropython.new_device_folder",
+    title="MicroPython: New Folder on the Board…",
+    is_enabled=_connected,
+)
+def new_device_folder(ctx: CommandContext) -> None:
+    """Create a folder in the folder selected in the Device Files pane (asks for the name)."""
+    _files(ctx).new_folder()
+
+
+@commands.command(
+    "micropython.rename_device_file",
+    title="MicroPython: Rename Selected Device File…",
+    is_enabled=_file_selected,
+)
+def rename_device_file(ctx: CommandContext) -> None:
+    """Rename the file or folder selected in the Device Files pane (asks for the new name)."""
+    _files(ctx).rename_selected()
+
+
+@commands.command(
+    "micropython.delete_device_file",
+    title="MicroPython: Delete Selected Device File…",
+    is_enabled=_file_selected,
+)
+def delete_device_file(ctx: CommandContext) -> None:
+    """Delete the file or folder selected in the Device Files pane from the board (asks
+    first; a folder goes with everything in it)."""
+    _files(ctx).delete_selected()
+
+
+@commands.command(
+    "micropython.refresh_device_files",
+    title="MicroPython: Refresh Device Files",
+    is_enabled=_connected,
+)
+def refresh_device_files(ctx: CommandContext) -> None:
+    """Read the board's folder listing again (the Device Files pane)."""
+    _files(ctx).refresh()
+
+
 @commands.command(
     "micropython.toggle_pinout",
     title="MicroPython: Toggle Pinout Pane",

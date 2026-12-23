@@ -12,11 +12,13 @@ hidden or the board is not connected.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 import wx
 
 from untitled3000.core.theme import Theme
+from untitled3000.ui.command_calls import command_call
 from untitled3000.ui.editor.styling import colour
 from untitled3000.ui.micropython import dialogs
 
@@ -256,6 +258,10 @@ class DeviceFilesPane(wx.Panel):
             return None
         return self.tree.GetItemData(item)
 
+    def has_selection(self) -> bool:
+        """A board entry is selected (false before the pane was shown)."""
+        return self._built and self.selected_entry() is not None
+
     def select(self, path: str) -> bool:
         item = self.item_for(path)
         if item is None:
@@ -321,28 +327,29 @@ class DeviceFilesPane(wx.Panel):
             self.bridge.remove(e.path, recursive=e.is_dir)
 
     def _on_button(self, name: str) -> None:
-        if name == "refresh":
-            self.refresh()
-        elif name == "upload":
-            self.upload_dialog()
-        elif name == "mkdir":
-            self.new_folder()
-        elif name == "delete":
-            self.delete_selected()
+        command = {
+            "refresh": "micropython.refresh_device_files",
+            "upload": "micropython.upload_files",
+            "mkdir": "micropython.new_device_folder",
+            "delete": "micropython.delete_device_file",
+        }.get(name)
+        if command is not None:
+            self.frame.run_command(command, None, "button")
 
     def _on_activated(self, evt: wx.TreeEvent) -> None:
         e = self.tree.GetItemData(evt.GetItem())
         if e is not None and not e.is_dir:
-            self.bridge.edit_remote(e.path)
+            self.tree.SelectItem(evt.GetItem())
+            self.frame.run_command("micropython.open_device_file", None, "key")
         else:
             evt.Skip()
 
     def _on_tree_key(self, evt: wx.TreeEvent) -> None:
         code = evt.GetKeyCode()
         if code in (wx.WXK_DELETE, wx.WXK_NUMPAD_DELETE):
-            self.delete_selected()
+            self.frame.run_command("micropython.delete_device_file", None, "key")
         elif code == wx.WXK_F2:
-            self.rename_selected()
+            self.frame.run_command("micropython.rename_device_file", None, "key")
         else:
             evt.Skip()
 
@@ -359,24 +366,36 @@ class DeviceFilesPane(wx.Panel):
         e = self.selected_entry()
         live = self.bridge.connected
         entries: list[tuple[str, Any] | None] = []
+
+        def run(command: str) -> Callable[[], None]:
+            return command_call(self.frame, command, None, "menu")
+
         if e is not None and not e.is_dir:
             entries += [
-                ("Open (edit on the board)", self.open_selected),
-                ("Download to…", self.download_selected),
+                ("Open (edit on the board)", run("micropython.open_device_file")),
+                ("Download to…", run("micropython.download_device_file")),
                 None,
             ]
         sb = self.frame.sidebar
         local = sb.selected_path() if sb is not None else None
-        entries += [("Upload Files Here…", self.upload_dialog)]
+        entries += [("Upload Files Here…", run("micropython.upload_files"))]
         if local is not None:
             entries.append(
-                (f"Upload “{local.name}” from the Files pane", self.upload_sidebar_selection)
+                (
+                    f"Upload “{local.name}” from the Files pane",
+                    run("micropython.upload_selected_in_files"),
+                )
             )
-        entries += [("New Folder…", self.new_folder)]
+        entries += [("New Folder…", run("micropython.new_device_folder"))]
         if e is not None:
-            entries += [None, ("Rename…", self.rename_selected), ("Delete…", self.delete_selected)]
-        entries += [None, ("Refresh", self.refresh)]
-        return entries if live else [("Refresh", self.refresh)]
+            entries += [
+                None,
+                ("Rename…", run("micropython.rename_device_file")),
+                ("Delete…", run("micropython.delete_device_file")),
+            ]
+        refresh = ("Refresh", run("micropython.refresh_device_files"))
+        entries += [None, refresh]
+        return entries if live else [refresh]
 
     def _popup(self) -> None:
         menu = wx.Menu()

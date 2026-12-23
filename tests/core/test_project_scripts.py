@@ -70,7 +70,6 @@ def test_composer_scripts_without_the_event_hooks(tmp_path: Path) -> None:
         },
     )
     assert [(s.argv, s.detail) for s in composer_scripts(tmp_path)] == [
-        (("composer", "run-script", "auto-scripts"), ""),
         (("composer", "run-script", "cs"), "php-cs-fixer fix && @lint"),
         (("composer", "run-script", "lint"), "Static analysis"),
     ]
@@ -144,3 +143,54 @@ def test_odd_names_stay_one_argument(tmp_path: Path) -> None:
     name = "x; rm -rf / && echo $HOME `id` | y"
     _write(tmp_path / "package.json", {"scripts": {name: "x"}})
     assert node_scripts(tmp_path)[0].argv == ("npm", "run", name)
+
+
+def test_composer_values_other_than_a_string_or_a_list_of_strings_are_skipped(
+    tmp_path: Path,
+) -> None:
+    _write(
+        tmp_path / "composer.json",
+        {
+            "scripts": {
+                "a": "x",
+                "b": ["y", "@a"],
+                "c": {"d": "e"},
+                "d": 3,
+                "e": ["y", 1],
+                "f": None,
+            }
+        },
+    )
+    assert [s.name for s in composer_scripts(tmp_path)] == ["a", "b"]
+
+
+def test_the_lock_file_above_the_manifest_names_the_manager(tmp_path: Path) -> None:
+    """pnpm / yarn workspaces keep the lock file at the workspace root."""
+    _write(tmp_path / "package.json", {"scripts": {}})
+    (tmp_path / "pnpm-lock.yaml").write_text("", "utf-8")
+    pkg = tmp_path / "packages" / "ui"
+    _write(pkg / "package.json", {"scripts": {"build": "x"}})
+    assert node_scripts(pkg)[0].runner == "npm"  # without the project folder: this folder only
+    assert node_scripts(pkg, None, tmp_path)[0].argv == ("pnpm", "run", "build")
+    # the nearest folder that names a manager wins
+    (pkg / "yarn.lock").write_text("", "utf-8")
+    assert node_scripts(pkg, None, tmp_path)[0].runner == "yarn"
+    (pkg / "yarn.lock").unlink()
+    _write(pkg / "package.json", {"scripts": {"build": "x"}, "packageManager": "bun@1.2.0"})
+    assert node_scripts(pkg, None, tmp_path)[0].runner == "bun"
+    # a parent's packageManager field counts too; above the project folder nothing does
+    (tmp_path / "pnpm-lock.yaml").unlink()
+    _write(pkg / "package.json", {"scripts": {"build": "x"}})
+    _write(tmp_path / "package.json", {"packageManager": "yarn@4.0.0"})
+    assert node_scripts(pkg, None, tmp_path)[0].runner == "yarn"
+    assert project_scripts(pkg, tmp_path)[0].runner == "yarn"
+    assert node_scripts(pkg, None, tmp_path / "packages")[0].runner == "npm"
+
+
+def test_a_deeply_nested_manifest_is_a_message_and_the_others_still_list(tmp_path: Path) -> None:
+    (tmp_path / "package.json").write_text("[" * 100000, "utf-8")
+    _write(tmp_path / "composer.json", {"scripts": {"test": "phpunit"}})
+    problems: list[str] = []
+    got = project_scripts(tmp_path, tmp_path, problems)
+    assert [s.name for s in got] == ["test"]
+    assert problems == ["package.json: nested too deeply"]

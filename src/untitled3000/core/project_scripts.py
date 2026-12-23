@@ -80,6 +80,8 @@ def _load(path: Path, problems: list[str] | None = None) -> dict[str, Any]:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return {}
+    except RecursionError:
+        return bad("nested too deeply")
     except json.JSONDecodeError as e:
         return bad(f"not valid JSON ({e.msg}, line {e.lineno})")
     except (OSError, ValueError) as e:
@@ -87,16 +89,38 @@ def _load(path: Path, problems: list[str] | None = None) -> dict[str, Any]:
     return data if isinstance(data, dict) else bad("not a JSON object")
 
 
-def node_manager(root: Path, package: dict[str, Any] | None = None) -> str:
-    """The package manager of the Node project in ``root`` (module docstring)."""
-    for lock, manager in NODE_LOCK_FILES:
-        if (root / lock).is_file():
-            return manager
-    declared = (package or {}).get("packageManager")
+def _declared_manager(package: dict[str, Any]) -> str | None:
+    declared = package.get("packageManager")
     if isinstance(declared, str):  # "pnpm@9.1.0+sha512…"
         name = declared.split("@", 1)[0].strip().lower()
         if name in NODE_MANAGERS:
             return name
+    return None
+
+
+def node_manager(
+    root: Path, package: dict[str, Any] | None = None, project_root: Path | None = None
+) -> str:
+    """The package manager of the Node project in ``root`` (module docstring). Workspaces
+    (pnpm, yarn) keep the lock file above the package: with ``project_root`` the folders from
+    ``root`` up to it are looked at, the nearest one that names a manager wins."""
+    folders = [root]
+    if project_root is not None and root != project_root:
+        try:
+            root.relative_to(project_root)
+            folders = [root, *root.parents[: len(root.relative_to(project_root).parts)]]
+        except ValueError:
+            pass
+    for folder in folders:
+        for lock, manager in NODE_LOCK_FILES:
+            if (folder / lock).is_file():
+                return manager
+        own = package if folder == root and package is not None else None
+        if own is None:
+            own = _load(folder / "package.json")
+        manager = _declared_manager(own)
+        if manager:
+            return manager
     return "npm"
 
 
@@ -120,17 +144,26 @@ def _runnable(name: object) -> bool:
     )
 
 
-def node_scripts(root: Path, problems: list[str] | None = None) -> list[Script]:
+def node_scripts(
+    root: Path, problems: list[str] | None = None, project_root: Path | None = None
+) -> list[Script]:
     package = _load(root / "package.json", problems)
     scripts = package.get("scripts")
     if not isinstance(scripts, dict):
         return []
-    manager = node_manager(root, package)
+    manager = node_manager(root, package, project_root)
     return [
         Script(name, manager, (manager, "run", name), _one_line(command), root)
         for name, command in scripts.items()
         if _runnable(name) and isinstance(command, str)
     ]
+
+
+def _composer_form(command: object) -> bool:
+    """Composer's forms of a script: one command (a string) or a list of strings."""
+    return isinstance(command, str) or (
+        isinstance(command, list) and all(isinstance(c, str) for c in command)
+    )
 
 
 def composer_scripts(root: Path, problems: list[str] | None = None) -> list[Script]:
@@ -143,6 +176,8 @@ def composer_scripts(root: Path, problems: list[str] | None = None) -> list[Scri
     out: list[Script] = []
     for name, command in scripts.items():
         if not _runnable(name) or name in COMPOSER_EVENTS:
+            continue
+        if not _composer_form(command):
             continue
         about = described.get(name)
         detail = about if isinstance(about, str) and about else _one_line(command)
@@ -181,6 +216,6 @@ def project_scripts(
     node = nearest_dir(here, root, "package.json")
     composer = nearest_dir(here, root, "composer.json")
     return [
-        *(node_scripts(node, problems) if node else []),
+        *(node_scripts(node, problems, root) if node else []),
         *(composer_scripts(composer, problems) if composer else []),
     ]

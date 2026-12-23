@@ -5,6 +5,7 @@ PromptSink with a fake PTY."""
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import threading
@@ -323,6 +324,48 @@ def test_run_project_script_asks_before_running_project_code(
     t: Any = term.current()
     assert pump(lambda: t.state == "exited", timeout=15), (t.state, t.error)
     assert "npm got: run build" in _plain(t)
+
+
+def test_run_project_script_after_the_project_changed_runs_nothing(
+    term: Any, u3k: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "web"
+    root.mkdir()
+    (root / "package.json").write_text('{"scripts": {"build": "x"}}', "utf-8")
+    _stand_in_tools(tmp_path, monkeypatch, "npm")
+    u3k.workspace.load(root)
+    wait_project(u3k)
+    u3k.run_command("terminal.run_script")
+    assert pump(lambda: u3k.palette is not None and u3k.palette.IsShown(), timeout=10)
+    panel = u3k.palette
+    u3k.app.trust.store.untrust(root)  # while the picker is open
+    said: list[str] = []
+    monkeypatch.setattr(u3k, "set_status_message", lambda text, *a, **k: said.append(text))
+    panel._accept()
+    assert pump(lambda: bool(said))
+    assert not term.terminals
+    assert said == ["Run Project Script: the project changed - nothing was run"]
+
+
+def test_run_project_script_names_with_shell_characters_arrive_intact(
+    term: Any, u3k: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "web"
+    root.mkdir()
+    names = ["a&b", "%PATH%", "x|y", "p q", "c^d", "$(id)"]
+    (root / "package.json").write_text(json.dumps({"scripts": {n: "x" for n in names}}), "utf-8")
+    _stand_in_tools(tmp_path, monkeypatch, "npm")
+    u3k.workspace.load(root)
+    wait_project(u3k)
+    for name in names:
+        before = set(term.terminals)
+        u3k.run_command("terminal.run_script", {"name": name})
+        assert pump(lambda: set(term.terminals) != before, timeout=10), name
+        t: Any = term.current()
+        assert pump(lambda: t.state == "exited", timeout=15), (name, t.state, t.error)
+        out = _plain(t)
+        assert f"got: run {name}" in out, (name, out)  # one argument, never run as a shell line
+        assert "uid=" not in out
 
 
 def test_park_and_resume_keep_the_process_alive(term: Any, u3k: Any, tmp_path: Path) -> None:

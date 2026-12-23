@@ -120,6 +120,11 @@ def run_script(ctx: CommandContext, name: str | None = None, runner: str | None 
     problems: list[str] = []
 
     def start_script(script: Script) -> None:
+        # the picker may have stayed open while the project or its trust changed
+        if not w or w.project_root != root or not w.app.trust.is_trusted(root):
+            if w:
+                w.set_status_message("Run Project Script: the project changed - nothing was run")
+            return
         if not w.ext.has("terminal"):
             w.set_status_message("Run Project Script: the terminal is not available")
             return

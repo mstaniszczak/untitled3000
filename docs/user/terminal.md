@@ -102,13 +102,15 @@ starts the one you pick in a **new terminal tab**:
 
 - `package.json` scripts run as `<manager> run <name>`: **pnpm**, **yarn** or **bun** when
   their lock file (`pnpm-lock.yaml`, `yarn.lock`, `bun.lock` / `bun.lockb`) lies next to the
-  `package.json`, else the manager named by its `"packageManager"` field, else **npm**;
+  `package.json` or in a folder above it up to the project folder (workspaces keep it
+  there), else the manager named by a `"packageManager"` field found the same way (the
+  nearest wins), else **npm**;
 - `composer.json` scripts run as `composer run-script <name>`; Composer's own event hooks
   (`post-install-cmd` …) are not listed.
 
 The tab opens in the folder of the file that declares the script, uses the project's
-terminal profile (a [WSL project](#projects-inside-wsl) runs it inside WSL; a `compose`
-profile runs it in its service) and keeps the output when the script ends. The command can
+terminal profile: when that is a WSL profile (the default for a [WSL project](#projects-inside-wsl))
+the script runs inside WSL, when it is a `compose` profile, in its service and keeps the output when the script ends. The command can
 also be run with a script name (`{"name": "build"}`), e.g. from a key binding.
 
 A script is a program the project chose, so in a folder that is **not trusted** the editor

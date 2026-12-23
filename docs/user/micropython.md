@@ -193,12 +193,16 @@ Pin checks and hints need to know the board a file is for. The editor decides in
    follows it on the line (`# Board: this is the demo` is just a remark);
 2. the setting `micropython.board` (project file over your user settings; empty = not set);
 3. the connected board (read from its `machine` string: `ESP32S3 module … with ESP32S3` is
-   `esp32s3`, `Raspberry Pi Pico W with RP2040` is `rp2040w`, an ESP32 with `spiram` is
+   `esp32s3`, `Raspberry Pi Pico W with RP2040` is `rp2040w`, `Raspberry Pi Pico2 W with RP2350`
+   is `rp2350w`, `ESP module with ESP8266` is `esp8266`, an ESP32 with `spiram` is
    `esp32-wrover`);
 4. nothing known: `esp32`, shown as `board: ESP32 ?` (the `?` marks this fallback).
 
-Known boards: `esp32`, `esp32-wrover`, `esp32s2`, `esp32s3`, `esp32c3`, `rp2040` (Pico),
-`rp2040w` (Pico W); aliases such as `s3`, `pico`, `pico_w` work too. A name the editor does
+Known boards: `esp32`, `esp32-wrover`, `esp32s2`, `esp32s3`, `esp32c3`, `esp32c6`, `esp32c5`,
+`esp8266`, `rp2040` (Pico), `rp2040w` (Pico W), `rp2350` (Pico 2), `rp2350w` (Pico 2 W); aliases
+such as `s3`, `c6`, `pico`, `pico_w`, `pico2`, `pico2_w`, `nodemcu` work too. Pin notes of the
+ESP32-C5 / C6 and the ESP8266 follow the chips' datasheets (ESP8266: GPIO6-11 are the flash,
+GPIO16 has no interrupts / PWM, `ADC(0)` is the one analog input A0). A name the editor does
 not know is never ignored silently: the field shows `⚠` and its tooltip says
 `unknown board 'xyz'`; the next source then decides.
 
@@ -268,10 +272,16 @@ private environment it creates on first use (this needs internet once), in its c
 under `mpy-tools/esptool`; nothing is installed system-wide and your project's environment is
 not touched.
 
-**Raspberry Pi Pico** - hold **BOOTSEL** while plugging the board in (or press RESET while
-holding it); a drive named `RPI-RP2` appears. Choose it in the dialog (Refresh if it is not
+**ESP32-C6, ESP32-C5, ESP8266** - flashed with esptool like the other ESP boards. The offset
+is chosen for you: `0x0` for the C6 and the ESP8266 (which also gets `--flash-size detect`),
+`0x2000` for the C5. The editor checks the chip id inside an ESP32-family image, so a file for
+another chip is rejected before anything is written.
+
+**Raspberry Pi Pico / Pico 2** - hold **BOOTSEL** while plugging the board in (or press RESET
+while holding it); a drive named `RPI-RP2` (Pico) or `RP2350` (Pico 2) appears. Choose it in the dialog (Refresh if it is not
 listed yet); the `.uf2` file is copied to it and the board restarts by itself. A file for
-another chip is rejected.
+another chip is rejected, also a Pico file for a Pico 2 and the other way round. The real Pico 2
+files (ARM or RISC-V) are accepted: they hold one "absolute" block followed by the image.
 
 ## Settings
 

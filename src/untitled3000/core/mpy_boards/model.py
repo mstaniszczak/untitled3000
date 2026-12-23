@@ -93,6 +93,8 @@ class Board:
     adc_internal: Mapping[int, str] = field(default_factory=dict)  # rp2: ADC(4) -> sensor
     esptool_chip: str | None = None  # None: not flashed with esptool (UF2 instead)
     firmware_offset: int = 0
+    write_flash_args: tuple[str, ...] = ()  # extra esptool write-flash options (ESP8266)
+    firmware_board: str | None = None  # the board's name on micropython.org/download/
     aliases: tuple[str, ...] = ()
 
     def pin(self, gpio: int) -> PinInfo | None:
@@ -121,7 +123,8 @@ def board_from_spec(spec: Mapping[str, Any]) -> Board:
     Keys: ``id``, ``name``, ``chip``, ``gpios`` (pin list), optional ``adc`` / ``touch`` /
     ``dac`` (``{gpio: label}``), ``rtc`` / ``input_only`` / ``no_pull`` (pin lists), ``notes``
     (list of ``{"pins", "severity", "tag", "text"}``), ``named``, ``adc2_needs_wifi_off``,
-    ``adc_channels``, ``adc_internal``, ``esptool_chip``, ``firmware_offset``, ``aliases``.
+    ``adc_channels``, ``adc_internal``, ``esptool_chip``, ``firmware_offset``,
+    ``write_flash_args``, ``firmware_board``, ``aliases``.
     Raises ``ValueError`` for a label or note on a GPIO the board does not have.
     """
     gpios = parse_pins(spec["gpios"])
@@ -172,6 +175,8 @@ def board_from_spec(spec: Mapping[str, Any]) -> Board:
         adc_internal={int(k): v for k, v in spec.get("adc_internal", {}).items()},
         esptool_chip=spec.get("esptool_chip"),
         firmware_offset=int(spec.get("firmware_offset", 0)),
+        write_flash_args=tuple(spec.get("write_flash_args", ())),
+        firmware_board=spec.get("firmware_board"),
         aliases=tuple(spec.get("aliases", ())),
     )
 

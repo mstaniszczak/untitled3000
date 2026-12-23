@@ -247,3 +247,22 @@ def test_pico_vsys_adc() -> None:
 def test_wl_gpio_names_on_pico_w() -> None:
     assert run('Pin("WL_GPIO0", Pin.OUT)\n', "picow").diagnostics == ()
     assert codes(run('Pin("WL_GPIO0")\n', "pico")) == [("unknown-name", "WL_GPIO0")]
+
+
+def test_esp8266_pins() -> None:
+    r = run("a = ADC(0)\nb = ADC(Pin(0))\nc = Pin(9, Pin.OUT)\nd = Pin(16, Pin.IN)\n", "esp8266")
+    assert codes(r) == [("no-adc", 0), ("flash", 9)]  # ADC(0) is A0: fine; a GPIO has no ADC
+
+
+def test_rp2350_pins() -> None:
+    r = run("a = ADC(4)\nb = ADC(26)\nc = Pin(25, Pin.OUT)\nd = Pin(30)\n", "pico2")
+    assert codes(r) == [("no-gpio", 30)]
+    w = run('a = Pin("LED", Pin.OUT)\nb = Pin(23)\n', "pico2_w")
+    assert codes(w) == [("wifi", 23)]
+
+
+def test_esp32c6_c5_pins() -> None:
+    r = run("a = Pin(26, Pin.OUT)\nb = ADC(Pin(3))\nc = ADC(Pin(7))\n", "c6")
+    assert codes(r) == [("flash", 26), ("no-adc", 7)]
+    r5 = run("a = Pin(17)\nb = Pin(29)\nc = ADC(Pin(0))\n", "c5")
+    assert codes(r5) == [("flash", 17), ("no-gpio", 29), ("no-adc", 0)]

@@ -1,8 +1,9 @@
 """MicroPython boards: per-GPIO capabilities and notes, as data (wx-free).
 
 ``BOARDS`` maps a board id (``esp32``, ``esp32-wrover``, ``esp32s2``, ``esp32s3``, ``esp32c3``,
-``rp2040``, ``rp2040w``) to a :class:`Board`; :func:`find_board` also accepts the aliases (``s3``,
-``pico``, ``pico_w`` ...). Another board is a spec dict (see
+``esp32c6``, ``esp32c5``, ``esp8266``, ``rp2040``, ``rp2040w``, ``rp2350``, ``rp2350w``) to a
+:class:`Board`; :func:`find_board` also accepts the aliases (``s3``, ``pico``, ``pico_w``,
+``pico2`` ...). Another board is a spec dict (see
 :func:`~untitled3000.core.mpy_boards.model.board_from_spec`) passed to :func:`register`.
 """
 

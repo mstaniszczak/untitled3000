@@ -8,6 +8,16 @@ minor versions may still change settings, commands and the plugin API.
 
 ## [Unreleased]
 
+### Added
+- **MicroPython: new boards.** Pin analysis, the pinout, hovers and *Flash Firmware...* know
+  the **Raspberry Pi Pico 2 / Pico 2 W** (RP2350, ids `rp2350` / `rp2350w`), the **ESP32-C6**
+  (`esp32c6`), the **ESP32-C5** (`esp32c5`, firmware offset `0x2000`) and the **ESP8266**
+  (`esp8266`: GPIO6-11 flash, GPIO16 limits, `ADC(0)` = A0; flashed with `--flash-size
+  detect`). A connected board is recognised from its `machine` string. A Pico 2 `.uf2` (one
+  absolute block + the ARM or RISC-V image) is accepted for an RP2350 board only; Pico and
+  Pico 2 files are no longer mixed up, and an ESP image for another chip is refused before
+  flashing. The `micropython.board` setting takes the new ids.
+
 ## [0.10.2] - 2026-12-23
 
 ### Added

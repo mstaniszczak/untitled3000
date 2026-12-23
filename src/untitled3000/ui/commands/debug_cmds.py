@@ -87,6 +87,13 @@ def pause(ctx: CommandContext) -> None:
     _dbg(ctx).pause()
 
 
+@commands.command("debug.pause_unavailable")
+def pause_unavailable(ctx: CommandContext) -> None:
+    """F6 for a debugger that cannot pause the program (a pack's ``can_pause: false``): show
+    the reason in the status bar."""
+    _dbg(ctx).pause()
+
+
 @commands.command("debug.step_over", title="Debug: Step Over", is_enabled=_stopped)
 def step_over(ctx: CommandContext) -> None:
     """Run the current line, stopping again on the next one (calls are not entered)."""

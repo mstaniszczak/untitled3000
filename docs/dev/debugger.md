@@ -469,7 +469,7 @@ session ran). They stay after the session; the layout is saved like every pane's
 `when: debug_active`, so **F11 stays full screen** and F10 reaches the menu bar without a
 session (consuming F10 in `EVT_CHAR_HOOK` also stops Windows' menu activation — checked with
 synthetic key presses); F5 is `!sidebar_focus` (the file tree keeps F5 = refresh). Context
-keys: `debug_active`, `debug_stopped`, `debug_running`.
+keys: `debug_active`, `debug_stopped`, `debug_running`, `debug_can_pause`.
 
 **Status bar**: the contributed field `debug` (`frame.ext.status`, after the MicroPython
 board; [extension points](extensions.md)), `collapse_when_empty` — width 0 until the first

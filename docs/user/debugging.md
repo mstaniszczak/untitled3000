@@ -32,7 +32,7 @@ Modified files are saved before the program starts (setting `debug.save_before_s
 | Ctrl+F5 | Run without debugging (breakpoints ignored, output in the Debug Console) |
 | Shift+F5 | Stop |
 | Ctrl+Shift+F5 | Restart (same configuration and inputs) |
-| F6 | Pause the running program (not for debuggers that cannot, e.g. PHP with Xdebug: greyed out) |
+| F6 | Pause the running program (a debugger that cannot, e.g. PHP with Xdebug: the menu item and button are greyed out and F6 says so in the status bar) |
 | F10 / F11 / Shift+F11 | Step over / into / out |
 | Ctrl+F10 | Run to the caret's line |
 | F9 | Toggle a breakpoint on the caret's line |
@@ -43,7 +43,7 @@ Modified files are saved before the program starts (setting `debug.save_before_s
 **F10, F11, Shift+F11, Shift+F5 and Ctrl+Shift+F5 only work while a debug session runs.**
 Without one, F11 toggles full screen (as before) and F10 activates the menu bar (Windows).
 To change any of these, see [Key bindings](keybindings.md) — the context keys are
-`debug_active`, `debug_stopped` and `debug_running`.
+`debug_active`, `debug_stopped`, `debug_running` and `debug_can_pause`.
 
 ## Breakpoints
 

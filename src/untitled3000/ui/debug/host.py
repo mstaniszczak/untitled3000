@@ -227,17 +227,19 @@ class BridgeHost:
 
     @property
     def pauseable(self) -> bool:
-        """The session's debugger type can pause (true without a session)."""
+        """The session's debugger type can pause (true without a live session: ``sconfig``
+        is kept after a session ends, so it only counts while the session is alive)."""
         from untitled3000.core.launch import can_pause_type
 
         c = self.sconfig
-        return can_pause_type(c.type if c is not None else None)
+        return can_pause_type(c.type if c is not None and self.alive else None)
 
     def context_keys(self) -> dict[str, bool]:
         return {
             "debug_active": self.alive,
             "debug_stopped": self.stopped,
             "debug_running": self.running,
+            "debug_can_pause": self.can_pause,
         }
 
     def setting(self, key: str, default: Any) -> Any:

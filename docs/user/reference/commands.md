@@ -75,6 +75,7 @@ Every feature is a named command. Run it from the command palette (**Ctrl+Shift+
 | `debug.focus_console` | Debug: Focus Debug Console | `Ctrl+Shift+Y` |  | window | Show the Debug Console and put the cursor in its input line. |
 | `debug.open_launch_json` | Debug: Open launch.json |  |  | window | Open the project's launch configurations, `.untitled/launch.json`; creates it first (with the built-in configurations, commented) when it does not exist. |
 | `debug.pause` | Debug: Pause | `F6` |  | window | Pause the running program where it is. |
+| `debug.pause_unavailable` | *(hidden from palette)* | `F6` |  | window | F6 for a debugger that cannot pause the program (a pack's ``can_pause: false``): show the reason in the status bar. |
 | `debug.remove_all_breakpoints` | Debug: Remove All Breakpoints | `Ctrl+Shift+F9` |  | window | Remove every breakpoint of the project. |
 | `debug.restart` | Debug: Restart | `Ctrl+Shift+F5` |  | window | Stop the program and start the same configuration again (same inputs). |
 | `debug.run_to_cursor` | Debug: Run to Cursor | `Ctrl+F10` |  | window | Continue until the program reaches the caret's line (a temporary breakpoint). |

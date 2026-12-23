@@ -66,7 +66,11 @@ class LaunchMixin(BridgeHost):
             if self.life.starting:
                 return
             if self.sstate == "running" and name is None and not pick and not no_debug:
-                self.frame.set_status_message("The program is running (F6 pauses it)")
+                self.frame.set_status_message(
+                    "The program is running (F6 pauses it)"
+                    if self.pauseable
+                    else "The program is running"
+                )
                 return
             if not dialogs.confirm(
                 self.frame, f'"{self.sname}" is running. Stop it and start again?', action="Stop"

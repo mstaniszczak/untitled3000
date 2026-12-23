@@ -495,6 +495,7 @@ class CallStackPane(_Pane):
             return f"{text} ({format_keys(keys)})" if keys else text
 
         self._pause_tip = tip("Pause", "debug.pause")
+        self._pause_tip_shown = self._pause_tip
         self.buttons = {
             "continue": self.tool_button(bar, "▶", tip("Continue", "debug.start"), b.continue_),
             "pause": self.tool_button(bar, "❚❚", self._pause_tip, b.pause),
@@ -557,9 +558,10 @@ class CallStackPane(_Pane):
             }.get(name, alive)
             btn.Enable(enabled)
         # a debugger that cannot pause says why on the (grey) button
-        self.buttons["pause"].SetToolTip(
-            self._pause_tip if b.pauseable else f"{self._pause_tip}: {NO_PAUSE_REASON}"
-        )
+        tip_now = self._pause_tip if b.pauseable else f"{self._pause_tip}: {NO_PAUSE_REASON}"
+        if tip_now != self._pause_tip_shown:
+            self._pause_tip_shown = tip_now
+            self.buttons["pause"].SetToolTip(tip_now)
         self.start_button.Show(not alive)
         from untitled3000.ui.debug.model import status_text
 

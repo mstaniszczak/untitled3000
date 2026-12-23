@@ -157,7 +157,9 @@
   { "keys": ["ctrl+f5"], "command": "debug.run_without_debugging" },
   { "keys": ["shift+f5"], "command": "debug.stop", "when": "debug_active" },
   { "keys": ["ctrl+shift+f5"], "command": "debug.restart", "when": "debug_active" },
-  { "keys": ["f6"], "command": "debug.pause", "when": "debug_running" },
+  { "keys": ["f6"], "command": "debug.pause", "when": "debug_can_pause" },
+  // a debugger that cannot pause: F6 says so in the status bar
+  { "keys": ["f6"], "command": "debug.pause_unavailable", "when": "debug_running && !debug_can_pause" },
   { "keys": ["f10"], "command": "debug.step_over", "when": "debug_active" },
   { "keys": ["f11"], "command": "debug.step_into", "when": "debug_active" },
   { "keys": ["shift+f11"], "command": "debug.step_out", "when": "debug_active" },

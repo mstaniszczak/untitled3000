@@ -250,6 +250,13 @@ class DeviceFilesPane(wx.Panel):
         return find(self.root)
 
     # -- selection --------------------------------------------------------------------------
+    def entry_at(self, path: str | None) -> RemoteEntry | None:
+        """The loaded entry at board path ``path``; without a path, the selected one."""
+        if path is None:
+            return self.selected_entry()
+        item = self.item_for(path) if self._built else None
+        return self.tree.GetItemData(item) if item is not None else None
+
     def selected_entry(self) -> RemoteEntry | None:
         if not self._built:
             return None
@@ -269,57 +276,59 @@ class DeviceFilesPane(wx.Panel):
         self.tree.SelectItem(item)
         return True
 
-    def target_dir(self) -> str:
-        """Board folder for uploads / new folders: the selected folder, or the selected
-        file's folder, or ``/``."""
+    def target_dir(self, folder: str | None = None) -> str:
+        """Board folder for uploads / new folders: ``folder`` when given, else the selected
+        folder, or the selected file's folder, or ``/``."""
+        if folder:
+            return folder
         e = self.selected_entry()
         if e is None:
             return "/"
         return e.path if e.is_dir else parent(e.path)
 
     # -- actions ----------------------------------------------------------------------------
-    def open_selected(self) -> None:
-        e = self.selected_entry()
+    def open_selected(self, path: str | None = None) -> None:
+        e = self.entry_at(path)
         if e is not None and not e.is_dir:
             self.bridge.edit_remote(e.path)
 
-    def download_selected(self) -> None:
-        e = self.selected_entry()
+    def download_selected(self, path: str | None = None) -> None:
+        e = self.entry_at(path)
         if e is None or e.is_dir:
             return
         local = dialogs.choose_save_path(self.frame, e.name, self.frame.project_root)
         if local is not None:
             self.bridge.download(e.path, local)
 
-    def upload_dialog(self) -> None:
+    def upload_dialog(self, folder: str | None = None) -> None:
         paths = dialogs.choose_files(self.frame, self.frame.project_root)
         if paths:
-            self.bridge.upload_files(paths, self.target_dir())
+            self.bridge.upload_files(paths, self.target_dir(folder))
 
-    def upload_sidebar_selection(self) -> None:
+    def upload_sidebar_selection(self, folder: str | None = None) -> None:
         sb = self.frame.sidebar
         path = sb.selected_path() if sb is not None else None
         if path is None:
             self.frame.set_status_message("Select a file or folder in the Files pane first")
             return
-        self.bridge.upload_files([path], self.target_dir())
+        self.bridge.upload_files([path], self.target_dir(folder))
 
-    def new_folder(self) -> None:
-        base = self.target_dir()
+    def new_folder(self, folder: str | None = None) -> None:
+        base = self.target_dir(folder)
         name = dialogs.ask_text(self.frame, f"New folder in {base}:")
         if name:
             self.bridge.mkdir(join(base, name))
 
-    def rename_selected(self) -> None:
-        e = self.selected_entry()
+    def rename_selected(self, path: str | None = None) -> None:
+        e = self.entry_at(path)
         if e is None:
             return
         name = dialogs.ask_text(self.frame, f"Rename {e.path} to:", e.name)
         if name and name != e.name:
             self.bridge.rename(e.path, join(parent(e.path), name))
 
-    def delete_selected(self) -> None:
-        e = self.selected_entry()
+    def delete_selected(self, path: str | None = None) -> None:
+        e = self.entry_at(path)
         if e is None or e.path == "/":
             return
         what = f"the folder {e.path} and everything in it" if e.is_dir else e.path
@@ -339,17 +348,19 @@ class DeviceFilesPane(wx.Panel):
     def _on_activated(self, evt: wx.TreeEvent) -> None:
         e = self.tree.GetItemData(evt.GetItem())
         if e is not None and not e.is_dir:
-            self.tree.SelectItem(evt.GetItem())
-            self.frame.run_command("micropython.open_device_file", None, "key")
+            self.frame.run_command("micropython.open_device_file", {"path": e.path}, "key")
         else:
             evt.Skip()
 
     def _on_tree_key(self, evt: wx.TreeEvent) -> None:
         code = evt.GetKeyCode()
+        e = self.selected_entry()
         if code in (wx.WXK_DELETE, wx.WXK_NUMPAD_DELETE):
-            self.frame.run_command("micropython.delete_device_file", None, "key")
+            if e is not None:
+                self.frame.run_command("micropython.delete_device_file", {"path": e.path}, "key")
         elif code == wx.WXK_F2:
-            self.frame.run_command("micropython.rename_device_file", None, "key")
+            if e is not None:
+                self.frame.run_command("micropython.rename_device_file", {"path": e.path}, "key")
         else:
             evt.Skip()
 
@@ -367,31 +378,33 @@ class DeviceFilesPane(wx.Panel):
         live = self.bridge.connected
         entries: list[tuple[str, Any] | None] = []
 
-        def run(command: str) -> Callable[[], None]:
-            return command_call(self.frame, command, None, "menu")
+        here = self.target_dir()  # the clicked row (the menu selects it), as an explicit target
+
+        def run(command: str, **args: Any) -> Callable[[], None]:
+            return command_call(self.frame, command, args or None, "menu")
 
         if e is not None and not e.is_dir:
             entries += [
-                ("Open (edit on the board)", run("micropython.open_device_file")),
-                ("Download to…", run("micropython.download_device_file")),
+                ("Open (edit on the board)", run("micropython.open_device_file", path=e.path)),
+                ("Download to…", run("micropython.download_device_file", path=e.path)),
                 None,
             ]
         sb = self.frame.sidebar
         local = sb.selected_path() if sb is not None else None
-        entries += [("Upload Files Here…", run("micropython.upload_files"))]
+        entries += [("Upload Files Here…", run("micropython.upload_files", folder=here))]
         if local is not None:
             entries.append(
                 (
                     f"Upload “{local.name}” from the Files pane",
-                    run("micropython.upload_selected_in_files"),
+                    run("micropython.upload_selected_in_files", folder=here),
                 )
             )
-        entries += [("New Folder…", run("micropython.new_device_folder"))]
+        entries += [("New Folder…", run("micropython.new_device_folder", folder=here))]
         if e is not None:
             entries += [
                 None,
-                ("Rename…", run("micropython.rename_device_file")),
-                ("Delete…", run("micropython.delete_device_file")),
+                ("Rename…", run("micropython.rename_device_file", path=e.path)),
+                ("Delete…", run("micropython.delete_device_file", path=e.path)),
             ]
         refresh = ("Refresh", run("micropython.refresh_device_files"))
         entries += [None, refresh]

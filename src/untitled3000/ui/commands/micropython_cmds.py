@@ -93,9 +93,10 @@ def _files(ctx: CommandContext) -> Any:  # ui.micropython.files.DeviceFilesPane
 
 
 def _file_selected(ctx: CommandContext) -> bool:
+    """Connected, and a board entry is selected (a menu or button names its row itself)."""
     if not _connected(ctx):
         return False
-    return bool(ctx.window.device_files_pane.has_selection())
+    return ctx.source in ("menu", "button") or bool(ctx.window.device_files_pane.has_selection())
 
 
 @commands.command(
@@ -103,10 +104,10 @@ def _file_selected(ctx: CommandContext) -> bool:
     title="MicroPython: Open Selected Device File",
     is_enabled=_file_selected,
 )
-def open_device_file(ctx: CommandContext) -> None:
-    """Open the file selected in the Device Files pane for editing on the board (saving
-    writes it back to the board)."""
-    _files(ctx).open_selected()
+def open_device_file(ctx: CommandContext, path: str | None = None) -> None:
+    """Open a file of the Device Files pane for editing on the board (saving writes it back
+    to the board): `path`, else the selected one."""
+    _files(ctx).open_selected(path)
 
 
 @commands.command(
@@ -114,9 +115,10 @@ def open_device_file(ctx: CommandContext) -> None:
     title="MicroPython: Download Selected Device File…",
     is_enabled=_file_selected,
 )
-def download_device_file(ctx: CommandContext) -> None:
-    """Save a copy of the file selected in the Device Files pane on this computer."""
-    _files(ctx).download_selected()
+def download_device_file(ctx: CommandContext, path: str | None = None) -> None:
+    """Save a copy of a board file (`path`, else the one selected in the Device Files pane)
+    on this computer."""
+    _files(ctx).download_selected(path)
 
 
 @commands.command(
@@ -124,10 +126,10 @@ def download_device_file(ctx: CommandContext) -> None:
     title="MicroPython: Upload Files to the Board…",
     is_enabled=_connected,
 )
-def upload_files(ctx: CommandContext) -> None:
-    """Pick local files and copy them into the folder selected in the Device Files pane
-    (the board's root when none is selected)."""
-    _files(ctx).upload_dialog()
+def upload_files(ctx: CommandContext, folder: str | None = None) -> None:
+    """Pick local files and copy them into a board folder: `folder`, else the folder
+    selected in the Device Files pane (the board's root when none is selected)."""
+    _files(ctx).upload_dialog(folder)
 
 
 @commands.command(
@@ -135,10 +137,10 @@ def upload_files(ctx: CommandContext) -> None:
     title="MicroPython: Upload Selected File or Folder from the Files Pane",
     is_enabled=_connected,
 )
-def upload_selected_in_files(ctx: CommandContext) -> None:
-    """Copy the file or folder selected in the project's Files pane into the folder selected
-    in the Device Files pane."""
-    _files(ctx).upload_sidebar_selection()
+def upload_selected_in_files(ctx: CommandContext, folder: str | None = None) -> None:
+    """Copy the file or folder selected in the project's Files pane into a board folder:
+    `folder`, else the folder selected in the Device Files pane."""
+    _files(ctx).upload_sidebar_selection(folder)
 
 
 @commands.command(
@@ -146,9 +148,10 @@ def upload_selected_in_files(ctx: CommandContext) -> None:
     title="MicroPython: New Folder on the Board…",
     is_enabled=_connected,
 )
-def new_device_folder(ctx: CommandContext) -> None:
-    """Create a folder in the folder selected in the Device Files pane (asks for the name)."""
-    _files(ctx).new_folder()
+def new_device_folder(ctx: CommandContext, folder: str | None = None) -> None:
+    """Create a folder (asks for the name) in `folder`, else in the folder selected in the
+    Device Files pane."""
+    _files(ctx).new_folder(folder)
 
 
 @commands.command(
@@ -156,9 +159,10 @@ def new_device_folder(ctx: CommandContext) -> None:
     title="MicroPython: Rename Selected Device File…",
     is_enabled=_file_selected,
 )
-def rename_device_file(ctx: CommandContext) -> None:
-    """Rename the file or folder selected in the Device Files pane (asks for the new name)."""
-    _files(ctx).rename_selected()
+def rename_device_file(ctx: CommandContext, path: str | None = None) -> None:
+    """Rename a file or folder on the board (asks for the new name): `path`, else the one
+    selected in the Device Files pane."""
+    _files(ctx).rename_selected(path)
 
 
 @commands.command(
@@ -166,19 +170,19 @@ def rename_device_file(ctx: CommandContext) -> None:
     title="MicroPython: Delete Selected Device File…",
     is_enabled=_file_selected,
 )
-def delete_device_file(ctx: CommandContext) -> None:
-    """Delete the file or folder selected in the Device Files pane from the board (asks
-    first; a folder goes with everything in it)."""
-    _files(ctx).delete_selected()
+def delete_device_file(ctx: CommandContext, path: str | None = None) -> None:
+    """Delete a file or folder from the board (asks first; a folder goes with everything in
+    it): `path`, else the one selected in the Device Files pane."""
+    _files(ctx).delete_selected(path)
 
 
 @commands.command(
     "micropython.refresh_device_files",
     title="MicroPython: Refresh Device Files",
-    is_enabled=_connected,
 )
 def refresh_device_files(ctx: CommandContext) -> None:
-    """Read the board's folder listing again (the Device Files pane)."""
+    """Read the board's folder listing again (the Device Files pane); without a connection
+    the pane is emptied and says so."""
     _files(ctx).refresh()
 
 

@@ -531,13 +531,52 @@ class DeviceSession:
 
         return await self._submit("probe", op)
 
-    async def exec(self, code: str | bytes, *, timeout: float = 10.0) -> ExecResult:
-        """Execute code in the raw REPL and return its raw output (no streaming)."""
+    async def exec(
+        self,
+        code: str | bytes,
+        *,
+        timeout: float = 10.0,
+        max_output: int | None = None,
+        total_timeout: float | None = None,
+    ) -> ExecResult:
+        """Execute code in the raw REPL and return its raw output (no streaming).
+
+        ``timeout``: seconds without any byte from the board. ``max_output`` / ``total_timeout``
+        bound a board that keeps printing: beyond ``max_output`` bytes of stdout (kept: the
+        first ``max_output``) or ``total_timeout`` s the program is stopped with Ctrl+C and
+        the result says ``interrupted``."""
         data = code.encode("utf-8") if isinstance(code, str) else code
 
         def op() -> ExecResult:
             self._enter_raw()
-            return self._r().exec_raw(data, idle_timeout=timeout)
+            repl = self._r()
+            if max_output is None and total_timeout is None:
+                return repl.exec_raw(data, idle_timeout=timeout)
+            head = bytearray()
+            over = False
+
+            def on_stdout(chunk: bytes) -> None:
+                nonlocal over
+                if max_output is None:
+                    return
+                room = max_output - len(head)
+                if room > 0:
+                    head.extend(chunk[:room])
+                if len(chunk) > room:
+                    over = True
+
+            deadline = None if total_timeout is None else time.monotonic() + total_timeout
+            r = repl.exec_raw(
+                data,
+                on_stdout=on_stdout,
+                idle_timeout=timeout,
+                deadline=deadline,
+                stop=lambda: over,
+                keep_stdout=max_output or None,
+            )
+            if max_output is None:
+                return r
+            return ExecResult(bytes(head), r.stderr, r.interrupted, r.timed_out)
 
         return await self._submit("exec", op)
 

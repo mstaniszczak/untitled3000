@@ -360,9 +360,9 @@ def test_run_project_script_names_with_shell_characters_arrive_intact(
     for name in names:
         before = set(term.terminals)
         u3k.run_command("terminal.run_script", {"name": name})
-        assert pump(lambda: set(term.terminals) != before, timeout=10), name
+        assert pump(lambda before=before: set(term.terminals) != before, timeout=10), name
         t: Any = term.current()
-        assert pump(lambda: t.state == "exited", timeout=15), (name, t.state, t.error)
+        assert pump(lambda t=t: t.state == "exited", timeout=15), (name, t.state, t.error)
         out = _plain(t)
         assert f"got: run {name}" in out, (name, out)  # one argument, never run as a shell line
         assert "uid=" not in out

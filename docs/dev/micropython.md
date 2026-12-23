@@ -711,7 +711,7 @@ and the message says so. Restore in a folder where `app.trust.is_trusted(root)` 
 `dialogs.confirm` with every source first. `PackagesController.http` is the test seam.
 
 **Tests.** `tests/core/test_mpy_packages.py` (specs, URLs, malicious package.json / records,
-resolver), `tests/services/micropython/test_mpy_mip.py` with `mip_helpers.FakeSite` (index,
+resolver), `tests/services/micropython/test_mpy_mip.py` with `fake_mip_site.FakeSite` (index,
 dependencies, cycle, hash mismatch, oversize, http redirect, conflicts, restore, remove),
 `tests/ui/test_micropython_packages_ui.py` (GUI scenarios: picker -> install -> list -> remove,
 other source -> restore, untrusted restore asks).

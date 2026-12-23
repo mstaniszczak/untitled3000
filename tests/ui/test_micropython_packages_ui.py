@@ -5,16 +5,13 @@ records them, remove / restore / list; an untrusted folder asks before it restor
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from tests.fake_mip_site import FakeSite
 from tests.ui.conftest import pump, wait_project
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "services" / "micropython"))
-from mip_helpers import FakeSite
 
 FILES = {"aioble/__init__.py": b"print('aioble')\n", "aioble/core.py": b"X = 1\n"}
 

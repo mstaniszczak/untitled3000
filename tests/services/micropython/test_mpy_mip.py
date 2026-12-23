@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from mip_helpers import IDX, FakeSite
+from tests.fake_mip_site import IDX, FakeSite
 
 from untitled3000.core import mpy_packages as mp
 from untitled3000.services.micropython import mip

@@ -45,7 +45,7 @@
 ; default program (no value under .ext itself, no UserChoice). The list is core.file_associations
 ; .associated_extensions(): the extensions of core/syntax.py without what Windows runs on a
 ; double click; tests\test_packaging.py keeps the two equal. Never edit it by hand without that.
-#define AssocExts "bash,c,cc,cfg,cjs,code-workspace,conf,containerfile,cpp,csproj,css,cxx,diff,dockerfile,editorconfig,h,hh,hpp,htm,html,hxx,ini,ino,j2,jinja,js,json,json5,jsonc,jsx,less,log,mak,markdown,md,mdown,mjs,mk,neon,patch,properties,py,pyi,scss,sh,sql,sublime-keymap,sublime-settings,svg,toml,ts,tsx,txt,xhtml,xlf,xliff,xml,xsd,xsl,yaml,yml,zsh"
+#define AssocExts "bash,c,cc,cfg,cjs,code-workspace,conf,containerfile,cpp,csproj,css,cts,cxx,diff,dockerfile,editorconfig,h,hh,hpp,htm,html,hxx,ini,ino,j2,jinja,js,json,json5,jsonc,jsx,less,log,mak,markdown,md,mdown,mjs,mk,mts,neon,patch,properties,py,pyi,scss,sh,sql,sublime-keymap,sublime-settings,svg,toml,ts,tsx,txt,xhtml,xlf,xliff,xml,xsd,xsl,yaml,yml,zsh"
 #define ProgId "Untitled3000.File"
 ; the name in HKCU\Software\RegisteredApplications (Windows' Default apps page takes it as
 ; registeredAppUser=) and the key it points to

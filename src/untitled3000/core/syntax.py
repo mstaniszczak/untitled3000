@@ -118,7 +118,7 @@ SYNTAXES: tuple[SyntaxDef, ...] = (
     SyntaxDef(
         "javascript",
         "JavaScript",
-        ("js", "mjs", "cjs", "jsx", "ts", "tsx"),
+        ("js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx"),
         (),
         "//",
         ("/*", "*/"),

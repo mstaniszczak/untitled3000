@@ -85,6 +85,13 @@ def test_more_config_file_names() -> None:
         assert detect_syntax(name) == "plain", name
 
 
+def test_typescript_module_files_are_javascript_with_the_typescript_id() -> None:
+    js = get_syntax("javascript")
+    for name, lid in (("a.mts", "typescript"), ("a.cts", "typescript"), ("a.ts", "typescript")):
+        assert detect_syntax(name) == "javascript", name
+        assert js.lsp_id(name) == lid, name
+
+
 def test_json_with_comments_is_jsonc_for_servers() -> None:
     js = get_syntax("json")
     for name in (".babelrc", ".eslintrc", "x.jsonc", "x.json5", "demo.code-workspace"):

@@ -148,7 +148,12 @@ def test_lock_retry(repo_path: Path) -> None:
 
     async def main() -> None:
         async def unlock() -> None:
-            await asyncio.sleep(0.15)
+            # only after the first attempt failed on the lock: on a busy machine git may
+            # start later than any fixed delay
+            for _ in range(500):
+                if any(e.state == "failed" for e in r.log.entries()):
+                    break
+                await asyncio.sleep(0.01)
             lock.unlink()
 
         t = asyncio.create_task(unlock())

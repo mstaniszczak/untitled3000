@@ -3,6 +3,8 @@ MicroPython program prints, and the capped sample buffer behind the chart. Pure,
 
 **What a line may be** (everything else is ignored: prompts, tracebacks, half lines, text):
 
+* a REPL prompt (``>>> ``) in front of a line is skipped (the program's first line of output
+  follows the prompt);
 * only numbers separated by spaces, tabs, commas or ``;`` - columns, series ``1``, ``2`` ...
   (``12 3.5 -7``, ``1,2,3``, ``0.5;0.7``);
 * ``name:value`` or ``name=value`` pairs (any number per line) - named series
@@ -45,6 +47,7 @@ _PAIR_RE = re.compile(rf"([A-Za-z_][\w.\-]{{0,{MAX_NAME - 1}}}):({_NUM})")
 _ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]")
 _PAIR_SPACE_RE = re.compile(r"\s*([:=])\s*")
 _SEP_RE = re.compile(r"[\s,;]+")
+_PROMPT_RE = re.compile(r"^(?:(?:>>>|\.\.\.) ?)+")
 
 
 def clamp_max_points(value: Any) -> int:
@@ -61,7 +64,7 @@ def parse_line(line: str) -> list[tuple[str, float]] | None:
         return None
     if "\x1b" in line:
         line = _ANSI_RE.sub("", line)
-    line = line.strip(" \t\r\x00\x08,;")
+    line = _PROMPT_RE.sub("", line).strip(" \t\r\x00\x08,;")  # output after a REPL prompt
     if not line:
         return None
     first = line[0]
@@ -278,9 +281,46 @@ class ChartBuffer:
         ]
 
     def to_csv(self) -> str:
-        """The whole buffer as CSV text (``time_s`` + one column per series, empty = gap,
-        ``\\n`` line ends)."""
-        out = [",".join(["time_s", *self.names])]
-        for t, vals in self.rows():
-            out.append(",".join([f"{t:.6f}", *("" if v != v else repr(v) for v in vals)]))
-        return "\n".join(out) + "\n"
+        """The whole buffer as CSV text (see :func:`format_csv`)."""
+        return format_csv(self.names, self.rows())
+
+
+def format_csv(names: list[str], rows: list[tuple[float, list[float]]]) -> str:
+    """CSV text: ``time_s`` + one column per series, an empty field = a gap, ``\\n`` line
+    ends (no quoting needed: series names never contain a comma or a quote)."""
+    out = [",".join(["time_s", *names])]
+    for t, vals in rows:
+        out.append(",".join([f"{t:.6f}", *("" if v != v else repr(v) for v in vals)]))
+    return "\n".join(out) + "\n"
+
+
+# -- the page's messages ------------------------------------------------------------------------
+WINDOWS = ("all", "seconds", "samples")
+MIN_WIDTH, MAX_WIDTH = 50, 2000  # drawing buckets (pixels of the plot)
+
+
+def _number(v: Any) -> float | None:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+        return None
+    return float(v)
+
+
+def parse_command(data: Any) -> tuple[str, Any] | None:
+    """Validate a message from the page: ``("view", (window, value, width))``,
+    ``("pause", bool)``, ``("clear", None)``, ``("export", None)``; None = refused."""
+    if not isinstance(data, dict):
+        return None
+    op = data.get("op")
+    if op in ("clear", "export"):
+        return op, None
+    if op == "pause":
+        on = data.get("on")
+        return ("pause", on) if isinstance(on, bool) else None
+    if op == "view":
+        window = data.get("window")
+        value = _number(data.get("value", 0))
+        width = _number(data.get("width"))
+        if window not in WINDOWS or value is None or width is None or not 0 <= value <= 1e9:
+            return None
+        return "view", (window, value, int(max(MIN_WIDTH, min(MAX_WIDTH, width))))
+    return None

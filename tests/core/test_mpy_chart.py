@@ -39,6 +39,8 @@ class Clock:
         ("temp: 21.5, hum = 40", [("temp", 21.5), ("hum", 40.0)]),
         ("a:1 a:2", [("a", 2.0)]),
         ("\x1b[K1 2", [("1", 1.0), ("2", 2.0)]),
+        (">>> 1 2", [("1", 1.0), ("2", 2.0)]),
+        (">>> >>> a:3", [("a", 3.0)]),
     ],
 )
 def test_lines_that_are_data(line: str, expected: list[tuple[str, float]]) -> None:
@@ -49,7 +51,8 @@ def test_lines_that_are_data(line: str, expected: list[tuple[str, float]]) -> No
     "line",
     [
         "",
-        ">>> 1 2",
+        ">>> ",
+        ">>> print(1)",
         "Traceback (most recent call last):",
         '  File "main.py", line 3, in <module>',
         "ValueError: bad",
@@ -246,3 +249,48 @@ def test_speed_khz_stream() -> None:
     for _ in range(5):
         b.snapshot("all", buckets=1200)
     assert (time.perf_counter() - start) / 5 < 0.25
+
+
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [
+        ({"op": "clear"}, ("clear", None)),
+        ({"op": "export"}, ("export", None)),
+        ({"op": "pause", "on": True}, ("pause", True)),
+        (
+            {"op": "view", "window": "seconds", "value": 30, "width": 640},
+            ("view", ("seconds", 30.0, 640)),
+        ),
+        ({"op": "view", "window": "all", "width": 5}, ("view", ("all", 0.0, 50))),
+        (
+            {"op": "view", "window": "samples", "value": 100, "width": 99999},
+            ("view", ("samples", 100.0, 2000)),
+        ),
+    ],
+)
+def test_commands_from_the_page(data: object, expected: object) -> None:
+    from untitled3000.core.mpy_chart import parse_command
+
+    assert parse_command(data) == expected
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        None,
+        [],
+        {},
+        {"op": "pause"},
+        {"op": "pause", "on": 1},
+        {"op": "format"},
+        {"op": "view", "window": "years", "value": 1, "width": 100},
+        {"op": "view", "window": "all", "value": True, "width": 100},
+        {"op": "view", "window": "all", "value": -1, "width": 100},
+        {"op": "view", "window": "all", "value": float("nan"), "width": 100},
+        {"op": "view", "window": "all", "value": 1},
+    ],
+)
+def test_bad_commands_from_the_page(data: object) -> None:
+    from untitled3000.core.mpy_chart import parse_command
+
+    assert parse_command(data) is None

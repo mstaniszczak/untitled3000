@@ -374,3 +374,24 @@ def test_drives_for_rp2350_boards() -> None:
     for board in RP2350_BOARDS:
         got = f.drives_for_board(BOARDS[board], [pico, feather, pico2])
         assert [d.path for d in got] == ["G:\\"]
+
+
+def test_uf2_cut_at_a_block_boundary_is_rejected() -> None:
+    whole = uf2(6)
+    check = f.check_firmware(BOARDS["rp2040"], "a.uf2", 3 * 512, whole[: 3 * 512])
+    assert not check.ok and "incomplete" in check.errors[0] and "cut short" in check.errors[0]
+    cut = uf2(1, ABS) + uf2(6, ARM_S)[: 3 * 512]
+    assert not check_uf2_for("rp2350", cut).ok
+    assert check_uf2_for("rp2040", whole) == f.FirmwareCheck()
+
+
+def test_uf2_count_may_include_the_absolute_block() -> None:
+    # files whose numBlocks counts every block of the file, the absolute one too
+    image = bytearray(uf2(5, ARM_S))
+    for i in range(5):
+        struct.pack_into("<I", image, i * 512 + 24, 6)
+    absolute = bytearray(uf2(1, ABS))
+    struct.pack_into("<I", absolute, 24, 6)
+    assert check_uf2_for("rp2350", bytes(absolute), bytes(image)) == f.FirmwareCheck()
+    short = bytes(absolute) + bytes(image)[: 4 * 512]  # one block missing: 5 of 6
+    assert not check_uf2_for("rp2350", short).ok

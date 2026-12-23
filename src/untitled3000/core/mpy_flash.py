@@ -174,6 +174,29 @@ def uf2_families(data: bytes) -> set[int]:
     return out
 
 
+def _uf2_count_error(data: bytes) -> str:
+    """ "" when every run of blocks (same family flag / id) is as long as its blocks'
+    ``numBlocks`` says — or as long as the whole file, for files that count the absolute block
+    in; else a message (a block-aligned cut file, a file with blocks missing)."""
+    total = len(data) // UF2_BLOCK
+    runs: list[tuple[int, int, int]] = []  # (family key, numBlocks, length)
+    for index in range(total):
+        off = index * UF2_BLOCK
+        flags, _addr, _size, _no, num, fam = struct.unpack_from("<IIIIII", data, off + 8)
+        key = fam if flags & UF2_FLAG_FAMILY else 0
+        if runs and runs[-1][0] == key and runs[-1][1] == num:
+            runs[-1] = (key, num, runs[-1][2] + 1)
+        else:
+            runs.append((key, num, 1))
+    for _key, num, length in runs:
+        if num not in (length, total):
+            return (
+                f"The UF2 file is incomplete or damaged: its blocks say {num} blocks, "
+                f"{length} are there (was the download cut short?)."
+            )
+    return ""
+
+
 def check_uf2(data: bytes, board: Board) -> FirmwareCheck:
     """Structure and family of a UF2 file (the whole file's bytes)."""
     if len(data) % UF2_BLOCK:
@@ -184,6 +207,9 @@ def check_uf2(data: bytes, board: Board) -> FirmwareCheck:
         (end,) = struct.unpack_from("<I", data, off + UF2_BLOCK - 4)
         if start0 != UF2_MAGIC_START0 or start1 != UF2_MAGIC_START1 or end != UF2_MAGIC_END:
             return FirmwareCheck((f"Not a valid UF2 file: block {index} has wrong magic numbers.",))
+    cut = _uf2_count_error(data)
+    if cut:
+        return FirmwareCheck((cut,))
     families = uf2_families(data) - {0}
     if not families:
         return FirmwareCheck(

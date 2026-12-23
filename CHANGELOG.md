@@ -8,6 +8,17 @@ minor versions may still change settings, commands and the plugin API.
 
 ## [Unreleased]
 
+### Added
+- **MicroPython packages (mip)**: *MicroPython: Install Package (mip)...* installs a
+  micropython-lib package (picker over the index, or `name@version`, `github:` / `gitlab:` /
+  `codeberg:` / https links) into `lib/` of the sync root on your computer; the normal sync
+  uploads it, the board needs no network. Dependencies come along; files are `.mpy` for a
+  connected board, else `.py`. Index files are checked against their published hash. The list
+  is kept in `.untitled/project.json` (`micropython.packages`); *Remove Package...*, *Restore
+  Packages...* (checks every file's recorded SHA-256; asks first in a folder you have not
+  trusted) and *List Packages* work from it. New setting `micropython.mip_index` (machine
+  scope).
+
 ## [0.10.2] - 2026-12-23
 
 ### Added

@@ -668,3 +668,51 @@ project. The last browsed folder is `app.state.misc["micropython.flash_folder"]`
 
 **Tests.** `tests/ui/test_micropython_flash_ui.py` (GUI): fake esptool (`FAKE_ESPTOOL_MODE`),
 fake uv, a temp folder as the BOOTSEL drive, the fake board for the session close / reopen.
+
+## Packages: mip (`core/mpy_packages.py`, `services/micropython/mip.py`, `ui/micropython/packages.py`)
+
+Host-side `mpremote mip install`: resolve on the computer, write to `<sync root>/lib/`, let the
+normal sync upload. Formats are taken from mpremote 1.29's `mip.py` and pinned by recorded
+shapes in `tests/fixtures/mip/` (index.json `v` 2; package.json `v` 1 with `hashes` /
+`urls` / `deps`; only the flavours `"6"` and `"py"` exist in the index).
+
+**Pure part (`core/mpy_packages.py`).** `parse_spec` -> `PackageSpec` (`index` / `json` /
+`file`); `rewrite_url` (`github:` / `gitlab:` / `codeberg:` -> https raw URL, `http://` refused);
+`index_package_url` / `index_file_url`; `mpy_flavour(bytecode, no_mpy)` ("6" or "py");
+`validate_package_json`; `check_target_path` (the one gate for every path from a package or
+from a project.json record: relative, `/` only, no `..` / drive / `:` / Windows device names,
+length and depth caps). `resolve(spec, fetch_json=...)` walks dependencies (dependencies first,
+a package seen before is taken once = cycle guard, `MAX_DEPTH` 8, `MAX_PACKAGES` 40, `MAX_FILES_TOTAL`
+800, the same path from two sources is an error) and falls back to the `py` flavour when the
+board's flavour is a 404. Relative `urls` resolve against the package.json's folder
+(`..` and `\` are refused). `PackageRecord` / `parse_records` read the project.json list
+defensively (an entry with an unsafe path or a bad hash is skipped and reported, so a hostile
+file cannot make `remove` delete outside `lib/`).
+
+**Service (`services/micropython/mip.py`).** `Mip(http=, index=, cache=)`: `install`, `restore`,
+`remove`, `check_installed`, `list_packages`, `index_entries` / `find_in_index` / `search`.
+Blocking work runs in `asyncio.to_thread`; one operation at a time per `Mip` (project.json is
+read-modify-written). `Http.get(url, max_bytes, cancel)` is the injectable layer (`UrllibHttp`:
+https only incl. redirects, size cap, socket timeout + total deadline; the CA bundle comes from
+`update_check._ssl_context`). Order of an install: read the records (a broken project.json fails
+before any download) -> resolve -> download everything into memory, verifying the published
+short hash (index) or the recorded sha256 (restore) -> conflict check (a file that exists, differs
+and is not the recorded file of the same package fails the whole install; targets are also
+checked after `realpath` so a symlink cannot lead out of `lib/`) -> atomic writes -> drop files
+of the older version that the new one no longer has (only when unchanged) -> write
+`micropython.packages` with `services.settings_writer.write_setting` (comments, other keys and
+layout stay). `find_in_index(name)` (module-level, shared session cache) is what the import check
+calls.
+
+**UI (`ui/micropython/packages.py`, `bridge.packages()`).** Commands `micropython.install_package`
+(`spec` argument skips the picker) / `remove_package` / `restore_packages` / `list_packages`.
+The board's bytecode version is `bridge.info.mpy & 0xFF` when connected, else `.py` is chosen
+and the message says so. Restore in a folder where `app.trust.is_trusted(root)` is false shows
+`dialogs.confirm` with every source first. `PackagesController.http` is the test seam.
+
+**Tests.** `tests/core/test_mpy_packages.py` (specs, URLs, malicious package.json / records,
+resolver), `tests/services/micropython/test_mpy_mip.py` with `mip_helpers.FakeSite` (index,
+dependencies, cycle, hash mismatch, oversize, http redirect, conflicts, restore, remove),
+`tests/ui/test_micropython_packages_ui.py` (GUI scenarios: picker -> install -> list -> remove,
+other source -> restore, untrusted restore asks).
+

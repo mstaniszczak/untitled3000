@@ -273,13 +273,65 @@ holding it); a drive named `RPI-RP2` appears. Choose it in the dialog (Refresh i
 listed yet); the `.uf2` file is copied to it and the board restarts by itself. A file for
 another chip is rejected.
 
+## Packages (mip)
+
+MicroPython libraries from [micropython-lib](https://github.com/micropython/micropython-lib)
+(`aioble`, `umqtt.simple`, `unittest` ...) are installed **on this computer**, like
+`mpremote mip install`, but into the `lib/` folder under the sync root. The board needs no
+network: **MicroPython: Sync Project to the Board** uploads them like the rest of your files.
+
+- **MicroPython: Install Package (mip)...** - a picker over the package index (type to search
+  by name or description); **Other source...** asks for a spec: `name`, `name@version`,
+  `github:org/repo[/path][@ref]` (also `gitlab:` and `codeberg:`), or an `https://` link to a
+  `package.json`, a `.py` or a `.mpy` file (a folder link gets `/package.json`). Dependencies
+  are installed with it.
+- **MicroPython: Remove Package...** - deletes the package's files that are unchanged; a file
+  you edited stays (you are told which) and the package leaves the list. The board keeps its
+  copy until a sync that deletes board files (`micropython.sync_delete_remote`).
+- **MicroPython: Restore Packages...** - installs the project's recorded packages again
+  (files that are missing) and checks each file against the checksum recorded at install time.
+  Useful after a fresh clone: the list is in `.untitled/project.json`.
+- **MicroPython: List Packages** - the recorded packages and which of their files are missing
+  or changed. Downloads nothing.
+
+**`.mpy` or `.py`?** With a board connected, packages are installed as compiled `.mpy` files
+for that board's bytecode version (smaller, faster to load); with no board connected (or an
+old firmware) you get the `.py` source and the editor says so. Connect first if you want
+`.mpy`.
+
+**What is checked.** Only `https://` is used (also after redirects). Files from the index must
+match the checksum the index publishes; files from `github:` / URL sources have none, so the
+editor records the SHA-256 of what it installed and **refuses to restore a file that changed
+upstream**. A package can only write below `lib/`; a file in the way that is not an unchanged
+file of the same package stops the install before anything is written. Size limits apply per
+file (1 MiB), per package (4 MiB) and per install (16 MiB).
+
+**The list in `.untitled/project.json`:**
+
+```jsonc
+"micropython": {
+  "packages": [
+    { "name": "aioble", "version": "0.6.3", "source": "index:https://micropython.org/pi/v2",
+      "mpy": "6", "files": { "aioble/core.mpy": "<sha256>", "...": "..." } }
+  ]
+}
+```
+
+`source` is `index:<index URL>` for the package index and the spec you typed otherwise.
+**A project from a folder you have not trusted never downloads anything by itself.** Restore
+is a command you start, and in such a folder it first lists every address it would download
+from and asks. The package index address (`micropython.mip_index`, default
+`https://micropython.org/pi/v2`, https only) is a machine setting: a project file can set it
+only when the folder is trusted.
+
 ## Settings
 
 All under `"micropython"` (reference: [settings](reference/settings.md)); a project can
 override the connection / run / sync keys in `.untitled/project.json`:
 `port`, `baudrate`, `interrupt_on_connect`, `reconnect_timeout_s`, `run_timeout_s`,
 `soft_reset_before_run`, `board`, `pin_checks`, `sync_root`, `device_root`, `sync_exclude`, `sync_delete_remote`;
-editor UI: `repl_max_lines`, `open_repl_on_connect`, `reconnect_auto_s`.
+editor UI: `repl_max_lines`, `open_repl_on_connect`, `reconnect_auto_s`; packages: `mip_index`
+(machine scope).
 
 ## Pin checks
 

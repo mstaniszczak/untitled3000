@@ -66,8 +66,8 @@ def test_a_program_prints_named_series(u3k: Any, board: FakeBoard, tmp_path: Pat
     assert pump(lambda: pane.last_model is not None and pane.last_model["buffered"] == 20, 10)
     model = pane.last_model
     assert model["names"] == ["a", "b"]
-    assert model["hi"][0] == [float(i) for i in range(20)]
-    assert model["hi"][1] == [float(i * 2) for i in range(20)]
+    assert model["lo"][0] == [float(i) for i in range(20)]
+    assert model["lo"][1] == [float(i * 2) for i in range(20)]
     assert model["t"] == sorted(model["t"])
     assert pane.sent >= 1 and pane.page.built
     assert "a:19 b:38" in text(u3k)  # the REPL shows the output as before
@@ -79,7 +79,7 @@ def test_columns_and_noise(u3k: Any, board: FakeBoard, tmp_path: Path) -> None: 
     assert pump(lambda: pane.buffer is not None and len(pane.buffer) == 3, 10)
     assert pane.buffer.names == ["1", "2", "3"]
     assert pump(lambda: pane.last_model is not None and pane.last_model["buffered"] == 3)
-    assert pane.last_model["hi"][2] == [3.0, 6.0, 9.0]
+    assert pane.last_model["lo"][2] == [3.0, 6.0, 9.0]
 
 
 def test_a_hidden_pane_parses_nothing(u3k: Any, board: FakeBoard, tmp_path: Path) -> None:  # noqa: F811
@@ -102,7 +102,7 @@ def test_pause_clear_and_the_pages_view(u3k: Any, board: FakeBoard, tmp_path: Pa
     assert pump(lambda: pane.last_model is not None and pane.last_model["buffered"] == 20, 10)
     pane.handle_command({"op": "view", "window": "samples", "value": 5, "width": 400})
     assert pane.window == ("samples", 5.0, 400)
-    assert pane.last_model["count"] == 5 and pane.last_model["hi"][0] == [
+    assert pane.last_model["count"] == 5 and pane.last_model["lo"][0] == [
         15.0,
         16.0,
         17.0,
@@ -117,6 +117,10 @@ def test_pause_clear_and_the_pages_view(u3k: Any, board: FakeBoard, tmp_path: Pa
     pane.on_output("a:100\n", "repl")  # the buffer keeps filling, the page is left alone
     assert pump(lambda: len(pane.buffer) == 21)
     assert pump(lambda: False, 0.4) is False and pane.sent == sent
+    # a new window while paused still shows what was on screen, not the newer sample
+    pane.handle_command({"op": "view", "window": "samples", "value": 3, "width": 400})
+    assert pane.last_model["lo"][0] == [17.0, 18.0, 19.0] and pane.last_model["paused"]
+    sent = pane.sent
     pane.handle_command({"op": "pause", "on": False})
     assert pane.sent == sent + 1 and pane.last_model["buffered"] == 21
     pane.handle_command({"op": "format_disk"})  # refused, nothing happens
@@ -127,8 +131,10 @@ def test_pause_clear_and_the_pages_view(u3k: Any, board: FakeBoard, tmp_path: Pa
 def test_stderr_is_not_data(u3k: Any) -> None:
     pane = _show(u3k)
     pane.on_output("1 2 3\n", "stderr")
+    pane.flush()
     assert len(pane.buffer) == 0
     pane.on_output("1 2 3\n", "stdout")
+    pane.flush()
     assert len(pane.buffer) == 1
 
 
@@ -175,6 +181,7 @@ def test_max_points_setting_bounds_the_buffer(u3k: Any) -> None:
     pane = _show(u3k)
     assert pane.buffer.max_points == 150
     pane.on_output("".join(f"{i}\n" for i in range(400)), "repl")
+    pane.flush()
     assert len(pane.buffer) == 150
 
 
@@ -197,3 +204,42 @@ def test_the_page_loads_and_asks_for_its_view(u3k: Any) -> None:
     assert view["window"] == "all" and 50 <= view["width"] <= 2000
     pane.on_output("x:1 y:2\n", "repl")
     assert pump(lambda: pane.last_model is not None and pane.last_model["names"] == ["x", "y"], 5)
+
+
+def test_a_flood_is_queued_bounded_and_parsed_by_the_tick(u3k: Any) -> None:
+    from untitled3000.core import mpy_chart
+    from untitled3000.ui.micropython import chart as chart_mod
+
+    pane = _show(u3k)
+    chunk = "1 2 3\n" * 1000
+    for _ in range(2000):  # 12 MB of small events between two ticks
+        pane.on_output(chunk, "stdout")
+    assert pane._pending_chars <= chart_mod.PENDING_CHARS
+    assert len(pane.buffer) == 0  # nothing parsed in the tap
+    assert pump(lambda: len(pane.buffer) > 0, 5)  # the tick parses it
+    assert pane.buffer.dropped > 0 and len(pane.buffer) <= mpy_chart.DEFAULT_MAX_POINTS
+    assert pane._pending_chars == 0
+
+
+def test_closing_the_pane_with_its_own_button_stops_everything(u3k: Any) -> None:
+    pane = _show(u3k)
+    u3k.panes.toggle("mpy_chart")  # as the pane's close button does: no layout-change call
+    assert not u3k.panes.is_shown("mpy_chart")
+    assert pump(lambda: not pane.active, 5)  # the tick notices
+    assert pane.buffer is None and u3k.micropython.output_taps == [] and pane._timer is None
+
+
+def test_disconnect_keeps_the_pane_and_window_close_cleans_up(
+    u3k: Any,
+    board: FakeBoard,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    pane = _show(u3k)
+    _run(u3k, board, tmp_path, PROGRAM)
+    assert pump(lambda: pane.buffer is not None and len(pane.buffer) == 20, 10)
+    assert u3k.run_command("micropython.disconnect")
+    assert pump(lambda: u3k.micropython.state == "disconnected", 10)
+    assert pane.active and len(pane.buffer) == 20  # the data stays for export
+    pane.close()  # what the window's shutdown does
+    assert not pane.active and u3k.micropython.output_taps == [] and pane._timer is None
+    pane.close()  # twice is harmless

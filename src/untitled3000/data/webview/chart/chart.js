@@ -1,8 +1,9 @@
 /*
  * Untitled 3000 — the Live chart page (docs/dev/micropython.md, "Live chart").
  * Host -> page: u3k.onMessage({type: "data", names, t, lo, hi, count, buffered, total,
- * dropped, max_points, paused}) — built by ui/micropython/chart.py from core/mpy_chart.py.
- * t: seconds per bucket; lo[s][i] / hi[s][i]: min / max of series s in bucket i (null = gap).
+ * dropped, max_points, paused, decimated}) — built by ui/micropython/chart.py from core/mpy_chart.py.
+ * t: seconds per bucket; lo[s][i] / hi[s][i]: min / max of series s in bucket i (null = gap);
+ * hi is sent only when decimated (else every sample is a bucket and hi is lo).
  * Page -> host: u3k.post({op: "view", window: "all|seconds|samples", value, width}),
  * {op: "pause", on}, {op: "clear"}, {op: "export"}.
  * Series names come from the board's output: they go into the DOM through textContent only.
@@ -350,6 +351,7 @@
   }
 
   function setModel(m) {
+    if (!m.decimated) m.hi = m.lo; // the host sends hi only for decimated data
     model = m;
     if (paused !== !!m.paused) {
       paused = !!m.paused;

@@ -20,7 +20,9 @@ decimation, CSV); the page (``data/webview/chart/``) draws it. This module conne
 from __future__ import annotations
 
 import asyncio
+import collections
 import logging
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -41,7 +43,9 @@ log = logging.getLogger(__name__)
 PANE = "mpy_chart"
 SETTING = "micropython.chart_max_points"
 TICK_S = 0.12
+SLOW_S = 0.03  # a drawing-data message that took longer lengthens the tick (x5, up to 2 s)
 STREAMS = frozenset({"repl", "stdout"})  # not stderr: a traceback is never data
+PENDING_CHARS = 2 * mpy_chart.MAX_FEED_CHARS  # unparsed text kept between two ticks
 
 
 def _round(values: list[Any]) -> list[Any]:
@@ -78,6 +82,10 @@ class ChartPane(wx.Panel):
         self.parsed_chunks = 0  # chunks the tap handed to the parser (tests)
         self.exported: Path | None = None  # the last CSV written (tests)
         self._sent_version = -1
+        self._pending: collections.deque[str] = collections.deque()  # text waiting for a tick
+        self._pending_chars = 0
+        self._frozen: int | None = None  # buffer.total when paused: the drawing stays as it was
+        self._interval = TICK_S  # lengthened while the drawing data is slow to build
         self._timer: Cancellable | None = None
         self._theme = frame.ext.on_theme(self.apply_theme)
 
@@ -101,6 +109,10 @@ class ChartPane(wx.Panel):
             return
         self.active = True
         self.paused = False
+        self._frozen = None
+        self._interval = TICK_S
+        self._pending.clear()
+        self._pending_chars = 0
         self.page.ensure_built()
         self.buffer = mpy_chart.ChartBuffer(self._max_points())
         self._sent_version = -1
@@ -119,6 +131,8 @@ class ChartPane(wx.Panel):
             t.cancel()
         self.buffer = None
         self.last_model = None
+        self._pending.clear()
+        self._pending_chars = 0
 
     def close(self) -> None:
         self.deactivate()
@@ -133,7 +147,7 @@ class ChartPane(wx.Panel):
 
     def _arm(self) -> None:
         if self._timer is None and self.active:
-            self._timer = self.app.dispatcher.call_later(TICK_S, self._tick)
+            self._timer = self.app.dispatcher.call_later(self._interval, self._tick)
 
     def _tick(self) -> None:
         self._timer = None
@@ -143,28 +157,55 @@ class ChartPane(wx.Panel):
             self.deactivate()
             return
         self.settings_changed()
+        self.flush()
         self._push()
         self._arm()
 
     # -- data -------------------------------------------------------------------------------
     def on_output(self, text: str, stream: str) -> None:
-        """The tap: a chunk of the board's output (GUI thread, from the bridge's drain)."""
-        buf = self.buffer
-        if buf is None or stream not in STREAMS:
+        """The tap: a chunk of the board's output (GUI thread, from the bridge's drain). Only
+        queued here (bounded: the oldest text of a flood is dropped and counted); the next
+        tick parses it."""
+        if self.buffer is None or stream not in STREAMS:
             return
         self.parsed_chunks += 1
+        self._pending.append(text)
+        self._pending_chars += len(text)
+        while self._pending_chars > PENDING_CHARS and len(self._pending) > 1:
+            gone = len(self._pending.popleft())
+            self._pending_chars -= gone
+            self.buffer.dropped += gone  # characters, like feed() counts when it cuts a flood
+        if self._pending_chars > PENDING_CHARS:  # one chunk over the whole budget
+            self.buffer.dropped += self._pending_chars - PENDING_CHARS
+            self._pending[0] = self._pending[0][-PENDING_CHARS:]
+            self._pending_chars = PENDING_CHARS
+
+    def flush(self) -> None:
+        """Parse what the tap queued (a tick does it; export does it before it snapshots)."""
+        buf = self.buffer
+        if buf is None or not self._pending:
+            return
+        text = "".join(self._pending)
+        self._pending.clear()
+        self._pending_chars = 0
         try:
-            buf.feed(text)
+            buf.feed(text)  # cuts a flood to MAX_FEED_CHARS, counting what it drops
         except Exception:  # a parser bug must never break the REPL's output
             log.exception("live chart: parsing failed")
 
     def clear(self) -> None:
         if self.buffer is not None:
+            self._pending.clear()
+            self._pending_chars = 0
             self.buffer.clear()
+            if self.paused:
+                self._frozen = 0
             self._push(force=True)
 
     def set_paused(self, on: bool) -> None:
+        self.flush()
         self.paused = on
+        self._frozen = self.buffer.total if on and self.buffer is not None else None
         self._push(force=True)  # one last message: the model says whether it is paused
 
     def _model(self) -> dict[str, Any] | None:
@@ -172,13 +213,14 @@ class ChartPane(wx.Panel):
         if buf is None:
             return None
         kind, value, width = self.window
-        snap = buf.snapshot(kind, value, width)
+        snap = buf.snapshot(kind, value, width, until_total=self._frozen)
         return {
             "type": "data",
             "names": snap["names"],
             "t": [round(t, 4) for t in snap["t"]],
             "lo": [_round(s) for s in snap["lo"]],
-            "hi": [_round(s) for s in snap["hi"]],
+            "decimated": snap["decimated"],
+            "hi": [_round(s) for s in snap["hi"]] if snap["decimated"] else [],  # else = lo
             "count": snap["count"],
             "buffered": len(buf),
             "total": snap["total"],
@@ -193,9 +235,12 @@ class ChartPane(wx.Panel):
             return
         if not force and buf.version == self._sent_version:
             return
+        started = time.perf_counter()
         model = self._model()
         if model is None:
             return
+        took = time.perf_counter() - started
+        self._interval = TICK_S if took < SLOW_S else min(2.0, max(TICK_S, took * 5))
         self._sent_version = buf.version
         self.last_model = model
         try:
@@ -258,6 +303,7 @@ class ChartPane(wx.Panel):
     def export_csv(self) -> bool:
         """Ask where, then write what is in the buffer as CSV (on a worker thread). False:
         nothing to export or cancelled."""
+        self.flush()
         buf = self.buffer
         if buf is None or len(buf) == 0:
             self.frame.set_status_message("Live chart: nothing to export yet")

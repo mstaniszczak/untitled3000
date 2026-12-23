@@ -80,7 +80,7 @@ onMessage({type: "data", names: [], t: [], lo: [], hi: [], count: 0, buffered: 0
 out.emptyHint = els.empty.hidden === false;
 const t = [0, 1, 2, 3];
 onMessage({type: "data", names: ["a", "b"], t, lo: [[1, 2, 3, 4], [null, 5, 6, 7]],
-           hi: [[1, 2, 3, 4], [null, 5, 6, 7]], count: 4, buffered: 4, total: 9,
+           hi: [], decimated: false, count: 4, buffered: 4, total: 9,
            dropped: 0, max_points: 100, paused: false});
 out.hintHidden = els.empty.hidden === true;
 out.legend = els.legend.children.length;

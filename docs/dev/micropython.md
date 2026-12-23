@@ -581,13 +581,13 @@ work; the page's own DOM is not driven).
 
 Commands `micropython.toggle_live_chart`, `micropython.export_chart_csv`,
 `micropython.clear_live_chart` (the last two enabled while the pane is shown), setting
-`micropython.chart_max_points` (20000, clamped to 100..1000000 by `clamp_max_points`; read
+`micropython.chart_max_points` (20000, clamped to 100..200000 by `clamp_max_points`; read
 again every tick). AUI pane `mpy_chart` (bottom, hidden by default), one `WebPage` (label
 `mpy-chart`).
 
 **Pure part** (`tests/core/test_mpy_chart.py`): `parse_line(line)` -> `[(series, value)]` or
 None (columns `1`, `2` ... or `name:value` / `name=value` pairs; ANSI sequences removed, a
-leading `>>> ` / `... ` skipped, finite numbers only, a comma always separates). `ChartBuffer`:
+leading `>>> ` / `... ` (with its space) skipped, ASCII digits, `nan` / `inf` / beyond 1e300 = a gap, a line with nothing finite is dropped, a comma always separates). `ChartBuffer`:
 `feed(text)` is incremental (the unfinished last line is carried, over-long lines skipped to
 their end, at most `MAX_FEED_CHARS` read per call - the older text of a flood is dropped and
 counted in `dropped`), stable series list (`MAX_SERIES` = 32, new name = new column, missing
@@ -605,10 +605,14 @@ takes the streams `repl` and `stdout`, never `stderr`. **Free while hidden**: no
 `ChartBuffer`, no timer (`layout_changed` via `ext.on_layout_change`, also checked by the
 tick for the pane's close button); showing starts an empty buffer.
 
-**Frame batching**: parsing happens in the tap (cheap, capped per call); a 0.12 s timer builds
-the data message only when `buffer.version` changed and the pane is not paused: the window and
-plot width the page asked for, decimated by `snapshot`, values rounded to 7 digits. So a kHz
-stream costs one message per tick whatever the rate; the buffer drops the oldest.
+**Frame batching**: the tap only queues the text (a bounded deque, `PENDING_CHARS`; the oldest
+is dropped and counted in `buffer.dropped`); a 0.12 s tick parses the queue (`flush()`, one
+`feed()` capped at `MAX_FEED_CHARS`) and builds the data message only when `buffer.version`
+changed and the pane is not paused: the window and plot width the page asked for, decimated
+by `snapshot` (`hi` is sent only when `decimated`), values rounded to 7 digits. The tick
+lengthens itself (x5 of the build time, up to 2 s) while building takes over 30 ms (a
+200000-sample buffer takes ~17 ms). While paused the buffer still parses; `snapshot(until_total=)`
+keeps the page's window on what was shown at pause.
 
 **Page messages** (page -> host, `type: "message"`): `{op: "view", window, value, width}`,
 `{op: "pause", on}`, `{op: "clear"}`, `{op: "export"}`. Host -> page: `{type: "data", names, t,

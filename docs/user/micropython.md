@@ -251,11 +251,11 @@ Current File on the Board**, or let `main.py` run); the REPL itself is not chang
 
 Everything else is ignored: text, tracebacks, REPL prompts (a `>>> ` in front of a line is
 skipped), a line that is half arrived, terminal control sequences. `inf` and `nan` are not
-numbers here. **A comma always separates**, so `1,5` is two columns - there is no decimal
+numbers here: `nan`, `inf` or a value beyond 1e300 in a line leaves a gap in that series (a line with nothing finite is ignored). **A comma always separates**, so `1,5` is two columns - there is no decimal
 comma. `print(a, b)` and `print("a:", a, "b:", b)` both work.
 A series that is missing from a line leaves a gap; up to 32 series are kept.
 
-**The pane**: *Pause* freezes the drawing (data keeps arriving and is kept), *Window* shows
+**The pane**: *Pause* freezes the drawing (data keeps arriving and is kept; changing the window while paused still shows what was on screen), *Window* shows
 everything buffered or the last 10 s / 30 s / 1 min / 5 min / 100 / 1000 / 10000 samples,
 *Clear* empties the buffer, and the legend turns series on and off (click or Space; the
 number is the value under the mouse, else the latest). Many samples are drawn as a min /

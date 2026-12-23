@@ -304,9 +304,25 @@ class LanguageClient:
             self._conn.send_error(req.id, jsonrpc.ErrorCode.INTERNAL_ERROR, str(e))
         else:
             self._conn.send_response(req.id, result)
+            if req.method == "client/registerCapability" and self._registers_configuration(
+                req.params
+            ):
+                # like VS Code: a server that registers for configuration changes dynamically
+                # gets its settings once, after the answer (it asks for nothing otherwise)
+                self.notify("workspace/didChangeConfiguration", {"settings": dict(self.settings)})
         finally:
             self._incoming.pop(req.id, None)
             self._io.flush()
+
+    def _registers_configuration(self, params: Any) -> bool:
+        """Does this ``client/registerCapability`` register ``didChangeConfiguration`` (and
+        do we have settings to send)?"""
+        if not self.settings or not isinstance(params, dict):
+            return False
+        return any(
+            isinstance(r, dict) and r.get("method") == "workspace/didChangeConfiguration"
+            for r in params.get("registrations") or []
+        )
 
     async def _handle_request(self, method: str, params: Any) -> Any:
         if method == "workspace/configuration":

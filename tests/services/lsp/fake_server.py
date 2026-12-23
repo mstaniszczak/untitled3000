@@ -199,6 +199,7 @@ def capabilities(client_caps: dict[str, Any]) -> dict[str, Any]:
                 "fake.showMessageRequest",
                 "fake.configuration",
                 "fake.register",
+                "fake.register_method",
                 "fake.crash",
                 "fake.progress",
                 "fake.log",
@@ -264,6 +265,12 @@ def execute(rid: Any, cmd: str, args: list[Any]) -> None:
                     }
                 ]
             },
+            lambda res, err: respond(rid, "registered"),
+        )
+    elif cmd == "fake.register_method":
+        server_request(
+            "client/registerCapability",
+            {"registrations": [{"id": "r1", "method": args[0]}]},
             lambda res, err: respond(rid, "registered"),
         )
     elif cmd == "fake.refresh":

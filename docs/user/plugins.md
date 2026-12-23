@@ -318,6 +318,10 @@ it), and go back to the editor's own definition when you disable or remove the p
   the same for the active file at any time, **Plugins: Reset Ignored Pack Offers** forgets
   the "Never" answers, and the setting `plugins.offer_packs: false` turns the bars off.
   **Plugins: Manage Installed Plugins** also lists the known packs you have not installed.
+  The built-in list knows **C / C++** (`cpp`), **PHP, Twig and .env** (`php`), **SCSS and
+  Less** with the CSS language server (`css`) and **JavaScript and Node.js debugging**
+  (`javascript`; its files already have a language, so it is offered only by **Find a
+  Language Pack for This File**).
 - A plugin can **need** a pack (`requires_packs`): it stays off, with a message naming the
   pack, until the pack is installed and enabled; after installing such a plugin the editor
   offers the missing packs (never installs them without asking). Disabling or uninstalling

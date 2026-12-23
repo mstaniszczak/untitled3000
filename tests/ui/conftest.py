@@ -7,6 +7,7 @@ leaves them out, ``uv run pytest -m gui`` runs them. Their windows are *quiet* (
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
 import time
@@ -255,8 +256,11 @@ def pump(until: Callable[[], bool], timeout: float = 3.0) -> bool:
                     loop.Dispatch()
             app.ProcessPendingEvents()
             loop.ProcessIdle()
-            if until():
-                return True
+            # Windows refuses to open a file while a save replaces it: not yet, ask again
+            # (the last question below raises it, so a lasting refusal still fails the test)
+            with contextlib.suppress(PermissionError):
+                if until():
+                    return True
             time.sleep(0.005)
         return until()
     finally:

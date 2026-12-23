@@ -8,6 +8,33 @@ minor versions may still change settings, commands and the plugin API.
 
 ## [Unreleased]
 
+### Added
+- **Plugin API 1.9.0** (additive): `ctx.outline_provider(fn, *, syntaxes, prefer=False,
+  timeout=5.0)` (`OutlineSource`, `OutlineItem`, `api.OUTLINE_KINDS`) gives the Outline pane,
+  Goto Anything `@` and the caret marker an outline of a plugin's own, computed in a worker
+  thread; `ctx.project_files(root=None)` (`ProjectFiles`) hands over the project's file index
+  without walking the disk; `ctx.definition_provider(..., fallback=True)` is asked only when
+  the server and the ordinary providers found nothing.
+- The **Outline pane** shows a member's signature / type / value after its name (for language
+  servers' symbols too, when their detail starts with `(`, `": "` or `" = "`) and a coloured
+  visibility dot on the kind badge when the outline knows it.
+- The editor's list of language packs offers **`php`** (PHP, Twig, `.env`), **`css`** (SCSS,
+  Less) and **`javascript`** (Node.js debugging) next to `cpp`: opening a `.php`, `.twig`,
+  `.env`, `.scss` or `.less` file offers its pack; JavaScript files already have a language,
+  so *Plugins: Find a Language Pack for This File* offers that one.
+- The debugger's hover and *Add to Watch* take a leading `$` as part of the name (`$total`,
+  `$this->items`), as PHP needs; Python and C++ expressions are unchanged.
+
+### Changed
+- When a language server answers the outline with no symbols at all, the editor's own outline
+  (Python, Markdown) is used, as it already was when the server failed.
+
+### Fixed
+- A language server that registers `workspace/didChangeConfiguration` dynamically
+  (`client/registerCapability`) now gets the current settings once, right after the editor
+  answered the registration (as VS Code does); before, such a server got no settings until one
+  changed. Nothing is sent when the settings are empty or for other registrations.
+
 ## [0.10.0] - 2026-12-21
 
 ### Added

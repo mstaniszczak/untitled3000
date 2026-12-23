@@ -56,8 +56,10 @@ class Navigation:
         merged with the language server's. Answers are dropped once the caret moved, the
         text changed or another tab became active."""
         doc = self._doc(view)
-        entries = self.bridge.plugin_providers("definition", view) if kind == "definition" else []
-        if doc is None and not entries:
+        found = self.bridge.plugin_providers("definition", view) if kind == "definition" else []
+        entries = [e for e in found if not e.fallback]
+        fallbacks = [e for e in found if e.fallback]  # asked last, when nothing was found
+        if doc is None and not found:
             self.frame.set_status_message("No language server for this tab")
             return
         if doc is not None:
@@ -69,10 +71,12 @@ class Navigation:
             self._goto_run.cancel()
             self._goto_run = None
         waiting = {"lsp": doc is not None, "plugins": bool(entries)}
-        got: dict[str, Any] = {"lsp": None, "exc": None, "answers": []}
+        got: dict[str, Any] = {"lsp": None, "exc": None, "answers": [], "shown": False}
 
         def finish() -> None:
-            if any(waiting.values()) or not view or is_stale(stamp, self._stamp(view, False)):
+            if any(waiting.values()) or got["shown"]:
+                return
+            if not view or is_stale(stamp, self._stamp(view, False)):
                 return
             if self.frame.active_view() is not view:
                 return
@@ -95,12 +99,32 @@ class Navigation:
                 plugin_targets,
                 case_sensitive=os.name != "nt",
             )
+            if not targets and fallbacks and "fallback" not in got:
+                ask_fallbacks()
+                return
+            got["shown"] = True
             if exc is not None and not targets:
                 self._report(label.title(), exc)
                 return
             if exc is not None:
                 log.info("%s: %s", label, exc)
             self._show_targets(targets, f"No {label} found", label)
+
+        def ask_fallbacks() -> None:
+            """Nobody found a target: ask the fallback providers (API 1.9.0)."""
+            waiting["fallback"] = True
+
+            def fallback_done(answers: list[Any]) -> None:
+                if self._goto_run is fb_run:
+                    self._goto_run = None
+                waiting["fallback"] = False
+                got["answers"] = [*got["answers"], *answers]
+                got["fallback"] = True
+                finish()
+
+            fb_run = self._plugin_run(fallbacks, view, offset, fallback_done)
+            self._goto_run = fb_run
+            fb_run.start()
 
         if doc is not None:
 
@@ -123,6 +147,8 @@ class Navigation:
             run = self._plugin_run(entries, view, offset, plugins_done)
             self._goto_run = run
             run.start()
+        if not any(waiting.values()):  # only fallback providers, or all answered at once
+            finish()
 
     def references(self, view: EditorView) -> None:
         doc = self._doc(view)

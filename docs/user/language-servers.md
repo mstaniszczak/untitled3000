@@ -77,7 +77,7 @@ serves everything. (Note `javascript` is both: in the list above it already cove
 | Rename | **F2** — renames everywhere; when it changes more than one file the [Edit Preview](#edit-preview) shows the changes first; each open tab changes in one undo step, other files of the project are edited on disk (see [edits from the servers](#edits-from-the-servers)) |
 | Format | **Shift+Alt+F** whole file (ruff); *LSP: Format Selection* for the selected lines |
 | Code actions | **Ctrl+.** — quick fixes, organize imports, `noqa` … |
-| Symbols | the Outline pane and `@` in Goto Anything use the server; `#` (**Ctrl+Shift+R**) searches symbols in the whole project |
+| Symbols | the Outline pane and `@` in Goto Anything use the server (or a plugin's outline — see the Outline pane); `#` (**Ctrl+Shift+R**) searches symbols in the whole project |
 | Switch header / source | **Alt+O** (C / C++, with the `cpp` pack) — `geometry.h` ↔ `geometry.cpp` |
 
 **Plugins add to hover and go to definition** — e.g. the issue title and status of a

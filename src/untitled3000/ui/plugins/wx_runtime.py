@@ -250,8 +250,44 @@ class PluginRuntime(api.PluginContext):
         syntaxes: Sequence[str] | None = None,
         globs: Sequence[str] | None = None,
         timeout: float = 2.0,
+        fallback: bool = False,
     ) -> Disposable:
-        return self._add_provider("definition", fn, syntaxes, globs, timeout)
+        return self._add_provider("definition", fn, syntaxes, globs, timeout, fallback=fallback)
+
+    # -- API 1.9: outline, project files
+    def outline_provider(
+        self,
+        fn: api.OutlineProvider,
+        *,
+        syntaxes: Sequence[str],
+        prefer: bool = False,
+        timeout: float = 5.0,
+    ) -> Disposable:
+        return self._add_provider("outline", fn, syntaxes, None, timeout, prefer=prefer)
+
+    def project_files(self, root: Path | None = None) -> api.ProjectFiles | None:
+        from untitled3000.api import ProjectFiles
+
+        app = self.host.app
+        if root is None:
+            frame = app.active_window()
+            active = frame.project_root if frame is not None else None
+            if active is None:
+                return None
+            idx = app.index_of(active)
+            if idx is None:  # the project is still opening: its index is made at the end
+                return ProjectFiles(active, (), 0, False)
+            where: Path = active
+        else:
+            if not isinstance(root, str | Path):
+                raise TypeError(f"root must be a Path, not {type(root).__name__}")
+            idx = app.index_of(Path(root))
+            if idx is None:
+                return None
+            where = Path(root)
+        ready = bool(idx.index.ready)  # before the snapshot: a scan ending between is not "ready"
+        version, paths = idx.index.snapshot()
+        return ProjectFiles(where, paths, version, ready)
 
     # -- API 1.3: completion
     def completion_provider(
@@ -267,12 +303,14 @@ class PluginRuntime(api.PluginContext):
 
     def _add_provider(
         self,
-        kind: Literal["hover", "definition", "completion"],
+        kind: Literal["hover", "definition", "completion", "outline"],
         fn: Any,
         syntaxes: Any,
         globs: Any,
         timeout: Any,
         trigger_characters: Any = (),
+        fallback: Any = False,
+        prefer: Any = False,
     ) -> Disposable:
         if self.stopped:
             raise RuntimeError("the plugin has stopped")
@@ -284,6 +322,8 @@ class PluginRuntime(api.PluginContext):
             globs=globs,
             timeout=timeout,
             trigger_characters=trigger_characters,
+            fallback=fallback,
+            prefer=prefer,
         )
         return self.subscriptions.add(d)
 

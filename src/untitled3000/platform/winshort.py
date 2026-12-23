@@ -12,7 +12,7 @@ def short_path(path: str) -> str | None:
     exist, or when the volume has no short names (the result would be the long path)."""
     if sys.platform != "win32":
         return None
-    fn = ctypes.windll.kernel32.GetShortPathNameW  # type: ignore[attr-defined]
+    fn = ctypes.WinDLL("kernel32", use_last_error=True).GetShortPathNameW  # type: ignore[attr-defined]
     fn.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32]
     fn.restype = ctypes.c_uint32
     size = 1024

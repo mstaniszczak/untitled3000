@@ -333,6 +333,7 @@ def test_a_batch_file_in_a_folder_with_an_ampersand_runs_by_its_short_name(
     assert not (tmp_path / "marker").exists()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="batch files are a Windows thing")
 def test_a_short_name_keeps_an_early_ampersand_so_the_folder_is_still_refused(
     tmp_path: Path,
 ) -> None:
@@ -360,3 +361,33 @@ def test_batch_line_uses_the_short_path_for_an_unsafe_folder() -> None:
 
     assert process.batch_line(["C:\\a b\\t.cmd"], never) == r"C:\a^ b\t.cmd"
     assert asked == []
+
+
+#: cmd.exe splits words on these as on a space
+_UNICODE_SPACES = ["\t", "\u00a0", "\u0085", "\u1680", "\u2003", "\u2028", "\u202f", "\u3000"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="batch files are a Windows thing")
+@pytest.mark.parametrize("space", _UNICODE_SPACES)
+def test_a_batch_file_in_a_folder_with_a_unicode_space_runs(tmp_path: Path, space: str) -> None:
+    try:
+        shim = _npm_shim(tmp_path / f"a{space}b")
+    except OSError:
+        pytest.skip("the file system refuses this character in a name")
+    out = tmp_path / "out.txt"
+    res = asyncio.run(process.run([str(shim), str(out), "x"], cwd=tmp_path, timeout=30))
+    assert res.returncode == 0, res.stderr
+    assert out.read_text(encoding="utf-8") == "['x']"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="batch files are a Windows thing")
+@pytest.mark.parametrize("folder", ["100% rel", "@x", "a b"])
+def test_a_relative_batch_program_is_taken_from_the_cwd(tmp_path: Path, folder: str) -> None:
+    (tmp_path / "sub").mkdir()
+    _npm_shim(tmp_path / folder)
+    out = tmp_path / "out.txt"
+    for prog in (f"{folder}\\.bin\\tool.cmd", f"sub\\..\\{folder}\\.bin\\tool.cmd"):
+        out.unlink(missing_ok=True)
+        res = asyncio.run(process.run([prog, str(out), "x"], cwd=tmp_path, timeout=30))
+        assert res.returncode == 0, (prog, res.stderr)
+        assert out.read_text(encoding="utf-8") == "['x']"

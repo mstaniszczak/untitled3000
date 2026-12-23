@@ -12,7 +12,14 @@ from pathlib import Path
 
 import pytest
 
-from untitled3000.core.cmd_quote import cmd_arg, cmd_line, cmd_program, cmd_segment
+from untitled3000.core.cmd_quote import (
+    BatchFolderError,
+    batch_program,
+    cmd_arg,
+    cmd_line,
+    cmd_program,
+    cmd_segment,
+)
 
 WINDOWS = sys.platform == "win32"
 
@@ -126,3 +133,19 @@ def test_cmd_program_escapes_instead_of_quoting() -> None:
 def test_cmd_program_refuses_what_no_path_holds(bad: str) -> None:
     with pytest.raises(ValueError):
         cmd_program(bad)
+
+
+def test_cmd_program_escapes_every_kind_of_space_but_not_letters() -> None:
+    assert cmd_program("a\tb\u00a0c\u3000d\u2028e") == "a^\tb^\u00a0c^\u3000d^\u2028e"
+    assert cmd_program("zażółć\\x-1.cmd") == "zażółć\\x-1.cmd"
+    assert cmd_program("a$b'c[d]{e}~f+g@h#i") == "a$b'c[d]{e}~f+g@h#i"
+
+
+def test_batch_program_checks_the_path_before_asking_for_a_short_one() -> None:
+    def never(_p: str) -> str | None:
+        raise AssertionError("asked")
+
+    with pytest.raises(ValueError):
+        batch_program("a&b\nc.cmd", never)
+    with pytest.raises(BatchFolderError):
+        batch_program("a&b.cmd", None)

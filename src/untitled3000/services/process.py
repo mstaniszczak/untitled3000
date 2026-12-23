@@ -84,6 +84,9 @@ async def spawn(
         **_creation_kwargs(),
     }
     if IS_WINDOWS and is_batch(args[0]):
+        # a relative program is made absolute against the child's cwd (the line starts with
+        # its path; the short-path lookup runs in our own cwd)
+        args[0] = os.path.abspath(os.path.join(os.fspath(cwd) if cwd else os.getcwd(), args[0]))
         # subprocess runs `%ComSpec% /c "<line>"`; cmd.exe drops exactly the outer quotes
         proc = await asyncio.create_subprocess_shell(batch_line(args, _short_path), **common)
     else:

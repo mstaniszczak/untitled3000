@@ -151,7 +151,7 @@ class LanguageClient:
         env = merged_env(os.environ, self.spec.env) if self.spec.env else None
         try:
             proc = await self._io.spawn(self.argv, cwd=self.root, env=env)
-        except OSError as e:
+        except (OSError, ValueError) as e:  # ValueError: a batch file that cannot be run
             self._fail_ready(e)
             raise
         if self._stopping:

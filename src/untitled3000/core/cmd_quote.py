@@ -25,6 +25,7 @@ character escaped with ``^``.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Sequence
 
 #: What no argument for cmd.exe can contain.
@@ -66,35 +67,50 @@ def cmd_arg(value: str) -> str:
     return "^%".join(_quoted(part) for part in value.split("%"))
 
 
-#: What ``cmd`` treats specially in a bare word (``,;=`` and the space separate words).
-_PROGRAM_SPECIAL = frozenset("%()&^|<> ,;=!")
+#: What stays bare in a batch file's path; every other character gets a ``^`` before it, except
+#: non-ASCII non-whitespace (cmd splits words on Unicode whitespace too: U+00A0, U+3000 …).
+_PROGRAM_PLAIN = re.compile(r"[A-Za-z0-9_\-.:\\/~+@#$'\[\]{}]")
 #: What a batch file that reads its own folder (``SET dp0=%~dp0`` in every npm shim) cannot
 #: survive: ``cmd`` parses the folder text again, so ``&`` starts a second command and ``^``
 #: is eaten. Nothing in the command line can prevent that.
 BATCH_FOLDER_UNSAFE = "&^|<>"
 
 
-def cmd_program(path: str) -> str:
-    """``path`` of a batch file as the program of a cmd.exe command line: written bare with
-    ``^`` before every character ``cmd`` would read (``%``, ``&``, ``(``, space …), so the
-    batch file sees its real path in ``%0`` / ``%~dp0``. ``ValueError`` for a line break,
-    NUL or ``"`` (no Windows path has one)."""
+class BatchFolderError(ValueError):
+    """A batch file that cannot be run: its folder name would be read as commands (and has no
+    usable short name). The same every time — retrying is pointless."""
+
+
+def _check_program(path: str) -> None:
     if any(c in path for c in CMD_IMPOSSIBLE + '"'):
         raise ValueError(f"{path!r} cannot be run through cmd.exe (a line break, NUL or quote)")
-    return "".join("^" + c if c in _PROGRAM_SPECIAL else c for c in path)
+
+
+def cmd_program(path: str) -> str:
+    """``path`` of a batch file as the program of a cmd.exe command line: written bare with
+    ``^`` before every character outside a small safe set (``%``, ``&``, ``(``, any space …), so the
+    batch file sees its real path in ``%0`` / ``%~dp0``. ``ValueError`` for a line break,
+    NUL or ``"`` (no Windows path has one)."""
+    _check_program(path)
+    return "".join(
+        c if _PROGRAM_PLAIN.fullmatch(c) or (not c.isascii() and not c.isspace()) else "^" + c
+        for c in path
+    )
 
 
 def batch_program(path: str, short_path: Callable[[str], str | None] | None = None) -> str:
     """``path`` of a batch file for the command line (:func:`cmd_program`). A path with a
     character of :data:`BATCH_FOLDER_UNSAFE` is replaced by its 8.3 short form
     (``short_path``, e.g. ``platform.winshort.short_path``) when that has none; without one
-    ``ValueError`` names the folder and the characters."""
+    :class:`BatchFolderError` names the folder and the characters. The short form changes what
+    the batch file sees in ``%~dp0`` (the short folder name)."""
+    _check_program(path)
     bad = sorted({c for c in path if c in BATCH_FOLDER_UNSAFE})
     if bad:
         short = short_path(path) if short_path is not None else None
         if short is None or any(c in short for c in BATCH_FOLDER_UNSAFE):
             chars = " ".join(f"'{c}'" for c in bad)
-            raise ValueError(
+            raise BatchFolderError(
                 f"Cannot run the batch file {path}: its folder name contains {chars}, which "
                 "cmd.exe would read as a command (batch files parse their own folder again), "
                 "and the folder has no short (8.3) name. Rename or move the folder."

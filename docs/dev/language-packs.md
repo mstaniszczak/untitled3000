@@ -244,13 +244,13 @@ not start with `-` (a file named `-x.php` would be read as an option): the run i
 with a message — write `--stdin-filepath=${file}` or `./`-relative arguments where the tool
 allows it.
 
-The batch file's own path is written bare with every special character escaped by `^`
+The batch file's own path is made absolute against the child's cwd and written bare with every character outside a small safe set (letters, digits, `_-.:\/~+@#$'[]{}`; not non-ASCII letters) escaped by `^`, including every Unicode space (cmd splits words on U+00A0, U+3000 … too); `process.spawn` goes through `create_subprocess_shell` (`cmd /c`), so unlike the terminal it cannot add `/d /v:off`: a `!` is text unless the machine enables delayed expansion by default
 (`cmd_program`), never in quotes: the batch file reads the path back as `%0` / `%~dp0`, so a
 folder such as `100% (x)` must arrive unchanged. A folder name with `&`, `^`, `|`, `<` or
 `>` first goes by its **8.3 short path** (`platform/winshort.short_path`, passed in as a
 resolver so `core/` stays pure) — that helps only when the unsafe character falls beyond the
 first six characters of its name or the name is not valid 8.3 (`&` and `^` are legal in 8.3
-names: `Tom & Jerry` is `TOM&JE~1`); without a usable short path it is **refused** with a readable error (`ValueError` from `batch_line`, shown by the
+names: `Tom & Jerry` is `TOM&JE~1`); without a usable short path it is **refused** (`BatchFolderError`; the language-server manager does not retry it). A shim started by its short path sees the **short** folder in `%~dp0` with a readable error (`ValueError` from `batch_line`, shown by the
 caller): every npm shim does `SET dp0=%~dp0`, so `cmd.exe` would parse the folder name a
 second time inside the batch file and run `a&calc&b` as commands — nothing in our command
 line can prevent that.

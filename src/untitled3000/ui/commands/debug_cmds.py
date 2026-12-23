@@ -274,22 +274,34 @@ def _variable_node(ctx: CommandContext) -> Any:
     title="Debug: Set Variable Value…",
     is_enabled=lambda c: bool(c.window.debug.stopped and c.window.debug.can_set_variable),
 )
-def set_variable_value(ctx: CommandContext) -> None:
-    """Change the value of the variable selected in the Variables (or Watch) pane while the
-    program is paused; asks for the new value (an expression of the debugged language).
-    Only for debuggers that support it."""
+def set_variable_value(
+    ctx: CommandContext,
+    parent_ref: int | None = None,
+    name: str | None = None,
+    value: str | None = None,
+) -> None:
+    """Change the value of a variable while the program is paused; asks for the new value (an
+    expression of the debugged language). Only for debuggers that support it. The pane menus
+    pass the clicked row (`parent_ref`: the container's reference, `name`, its current
+    `value`); without them it takes the variable selected in the pane that has the focus
+    (Variables, else the children of a watch)."""
     from untitled3000.ui.debug import dialogs
 
     dbg = _dbg(ctx)
-    node = _variable_node(ctx)
-    if node is None or node.var is None or node.parent_ref <= 0:
-        ctx.window.set_status_message("Select a variable in the Variables pane first")
+    if parent_ref is None or not name:
+        node = _variable_node(ctx)
+        if node is None or node.var is None:
+            ctx.window.set_status_message("Select a variable in the Variables pane first")
+            return
+        parent_ref, name, value = node.parent_ref, node.var.name, node.var.value
+    if parent_ref is None or parent_ref <= 0:
+        ctx.window.set_status_message("This value cannot be changed")
         return
-    var = node.var
-    value = dialogs.ask_text(ctx.window, f"New value of {var.name}:", var.value, title="Set Value")
-    if value is None or value == var.value:
+    old = value or ""
+    new = dialogs.ask_text(ctx.window, f"New value of {name}:", old, title="Set Value")
+    if new is None or new == old:
         return
-    dbg.set_variable(node.parent_ref, var.name, value)
+    dbg.set_variable(parent_ref, name, new)
 
 
 def _filter_rows(ctx: CommandContext) -> list[tuple[str, str, bool, bool, str]]:

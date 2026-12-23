@@ -268,10 +268,22 @@ class _VarTree:
     def selected(self) -> _Node | None:
         return self.node(self.tree.GetSelection())
 
+    def selected_variable(self) -> _Node | None:
+        node = self.selected()
+        return node if node is not None and node.var is not None else None
 
-def _variable_menu(
-    tree: wx.TreeCtrl, item: wx.TreeItemId, bridge: DebugBridge, node: _Node | None
-) -> wx.Menu | None:
+
+def set_value_args(node: _Node) -> dict[str, Any]:
+    """The target of ``debug.set_variable_value`` for the clicked variable row."""
+    var = node.var
+    return {
+        "parent_ref": node.parent_ref,
+        "name": var.name if var is not None else "",
+        "value": var.value if var is not None else "",
+    }
+
+
+def _variable_menu(bridge: DebugBridge, node: _Node | None) -> wx.Menu | None:
     if node is None or node.var is None:
         return None
     var = node.var
@@ -282,14 +294,11 @@ def _variable_menu(
         item.Enable(enabled)
         menu.Bind(wx.EVT_MENU, lambda e: fn(), item)
 
-    def run(command: str) -> Callable[[], None]:
-        def go() -> None:
-            tree.SelectItem(item)  # the commands act on the selected row
-            bridge.frame.run_command(command, None, "menu")
-
-        return go
-
-    add("Set Value…", run("debug.set_variable_value"), bridge.can_set_variable)
+    add(
+        "Set Value…",
+        command_call(bridge.frame, "debug.set_variable_value", set_value_args(node), "menu"),
+        bridge.can_set_variable,
+    )
     add("Copy Value", lambda: _copy(var.value))
     add("Copy as Expression", lambda: _copy(node.expression or var.name), bool(node.expression))
     add("Add to Watch", lambda: bridge.add_watch(node.expression or var.name))
@@ -345,20 +354,18 @@ class VariablesPane(_Pane):
 
     def _on_menu(self, evt: wx.TreeEvent) -> None:
         node = self.vt.node(evt.GetItem())
-        menu = _variable_menu(self.vt.tree, evt.GetItem(), self.bridge, node)
+        menu = _variable_menu(self.bridge, node)
         if menu is not None:
             self.vt.tree.PopupMenu(menu)
             menu.Destroy()
 
     def selected_variable(self) -> _Node | None:
-        node = self.vt.selected()
-        return node if node is not None and node.var is not None else None
+        return self.vt.selected_variable()
 
     def _on_activated(self, evt: wx.TreeEvent) -> None:
         node = self.vt.node(evt.GetItem())
         if node is not None and node.var is not None and not node.var.expandable:
-            self.vt.tree.SelectItem(evt.GetItem())
-            self.bridge.frame.run_command("debug.set_variable_value", None, "key")
+            self.bridge.frame.run_command("debug.set_variable_value", set_value_args(node), "key")
         else:
             evt.Skip()
 
@@ -424,6 +431,10 @@ class WatchPane(_Pane):
         node = self.vt.node(item if item is not None else self.vt.tree.GetSelection())
         return node if node is not None and node.watch_id is not None else None
 
+    def selected_variable(self) -> _Node | None:
+        """The selected variable row (a child of a watch's value); never a watch itself."""
+        return self.vt.selected_variable()
+
     def selected_watch_id(self) -> int | None:
         node = self._watch_node()
         return node.watch_id if node is not None else None
@@ -445,10 +456,13 @@ class WatchPane(_Pane):
 
     def _on_key(self, evt: wx.TreeEvent) -> None:
         code = evt.GetKeyCode()
+        wid = self.selected_watch_id()
         if code in (wx.WXK_DELETE, wx.WXK_BACK):
-            self.bridge.frame.run_command("debug.remove_watch", None, "key")
+            if wid is not None:
+                self.bridge.frame.run_command("debug.remove_watch", {"watch_id": wid}, "key")
         elif code == wx.WXK_F2:
-            self.bridge.frame.run_command("debug.edit_watch", None, "key")
+            if wid is not None:
+                self.bridge.frame.run_command("debug.edit_watch", {"watch_id": wid}, "key")
         else:
             evt.Skip()
 
@@ -457,7 +471,7 @@ class WatchPane(_Pane):
         if node is None:
             return
         if node.watch_id is None:
-            menu = _variable_menu(self.vt.tree, evt.GetItem(), self.bridge, node)
+            menu = _variable_menu(self.bridge, node)
         else:
             menu = wx.Menu()
             wid = node.watch_id

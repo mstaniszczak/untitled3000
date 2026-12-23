@@ -203,11 +203,15 @@ def test_windows_command_line() -> None:
     assert windows_command(r"C:\x\pwsh.exe", [], env) == (r"C:\x\pwsh.exe", "")
     app, args = windows_command(r"C:\Program Files\n\claude.cmd", ["a b"], env)
     assert app == r"C:\Windows\System32\cmd.exe"
-    assert args == ' /d /v:off /s /c ""C:\\Program Files\\n\\claude.cmd" "a b""'
+    assert args == ' /d /v:off /s /c "C:\\Program^ Files\\n\\claude.cmd "a b""'
     _app, args = windows_command(r"C:\n\claude.cmd", ["x&calc.exe", "%PATH%"], env)
-    assert args == ' /d /v:off /s /c ""C:\\n\\claude.cmd" "x&calc.exe" ""^%"PATH"^%"""'
+    assert args == ' /d /v:off /s /c "C:\\n\\claude.cmd "x&calc.exe" ""^%"PATH"^%"""'
     with pytest.raises(ValueError):
         windows_command(r"C:\n\claude.cmd", ["two\nlines"], env)
+    _app, args = windows_command(r"C:\100% (x)\claude.cmd", [], env)
+    assert args == ' /d /v:off /s /c "C:\\100^%^ ^(x^)\\claude.cmd"'
+    with pytest.raises(ValueError, match="folder name contains"):
+        windows_command(r"C:\no such\a&b\claude.cmd", [], env)
     assert env_block({"A": "1", "B": "x y"}) == "A=1\0B=x y\0"
 
 
@@ -229,9 +233,9 @@ BATCH_ARGS = [
 
 
 def _echo_batch(tmp: Path) -> Path:
-    """A batch file in a folder with a space and an ampersand that prints its ``%*``
-    arguments as ASCII JSON through Python."""
-    d = tmp / "npm & co"
+    """A batch file in a folder with a space and an ampersand (its short name has none) that
+    prints its ``%*`` arguments as ASCII JSON through Python."""
+    d = tmp / "npm tools & co"
     d.mkdir()
     script = d / "echo_args.py"
     script.write_text("import json, sys\nprint(json.dumps(sys.argv[1:]))\n", encoding="utf-8")
@@ -283,3 +287,14 @@ def test_session_members() -> None:
     from untitled3000.platform.posixpty import session_members
 
     assert os.getpid() in session_members(os.getsid(0))  # pyright: ignore[reportAttributeAccessIssue]
+
+
+@pytest.mark.skipif(not WIN, reason="cmd.exe")
+def test_a_terminal_batch_file_in_a_folder_with_percent_and_parentheses(tmp_path: Path) -> None:
+    (tmp_path / "100% (x) p%PATH%z").mkdir()
+    batch = _echo_batch(tmp_path / "100% (x) p%PATH%z")
+    app, args = windows_command(str(batch), ["a&b", "50%"], os.environ)
+    proc = subprocess.run(f'"{app}"{args}', executable=app, capture_output=True, timeout=30)
+    lines = proc.stdout.decode("utf-8", "replace").strip().splitlines()
+    assert len(lines) == 1, (lines, proc.stderr)
+    assert json.loads(lines[0]) == ["a&b", "50%"]

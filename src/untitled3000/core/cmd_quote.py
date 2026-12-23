@@ -25,7 +25,7 @@ character escaped with ``^``.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 #: What no argument for cmd.exe can contain.
 CMD_IMPOSSIBLE = "\r\n\0"
@@ -82,6 +82,25 @@ def cmd_program(path: str) -> str:
     if any(c in path for c in CMD_IMPOSSIBLE + '"'):
         raise ValueError(f"{path!r} cannot be run through cmd.exe (a line break, NUL or quote)")
     return "".join("^" + c if c in _PROGRAM_SPECIAL else c for c in path)
+
+
+def batch_program(path: str, short_path: Callable[[str], str | None] | None = None) -> str:
+    """``path`` of a batch file for the command line (:func:`cmd_program`). A path with a
+    character of :data:`BATCH_FOLDER_UNSAFE` is replaced by its 8.3 short form
+    (``short_path``, e.g. ``platform.winshort.short_path``) when that has none; without one
+    ``ValueError`` names the folder and the characters."""
+    bad = sorted({c for c in path if c in BATCH_FOLDER_UNSAFE})
+    if bad:
+        short = short_path(path) if short_path is not None else None
+        if short is None or any(c in short for c in BATCH_FOLDER_UNSAFE):
+            chars = " ".join(f"'{c}'" for c in bad)
+            raise ValueError(
+                f"Cannot run the batch file {path}: its folder name contains {chars}, which "
+                "cmd.exe would read as a command (batch files parse their own folder again), "
+                "and the folder has no short (8.3) name. Rename or move the folder."
+            )
+        path = short
+    return cmd_program(path)
 
 
 def cmd_line(argv: Sequence[str]) -> str:

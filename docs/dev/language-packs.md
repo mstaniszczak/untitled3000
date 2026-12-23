@@ -247,7 +247,10 @@ allows it.
 The batch file's own path is written bare with every special character escaped by `^`
 (`cmd_program`), never in quotes: the batch file reads the path back as `%0` / `%~dp0`, so a
 folder such as `100% (x)` must arrive unchanged. A folder name with `&`, `^`, `|`, `<` or
-`>` is **refused** with a readable error (`ValueError` from `batch_line`, shown by the
+`>` first goes by its **8.3 short path** (`platform/winshort.short_path`, passed in as a
+resolver so `core/` stays pure) — that helps only when the unsafe character falls beyond the
+first six characters of its name or the name is not valid 8.3 (`&` and `^` are legal in 8.3
+names: `Tom & Jerry` is `TOM&JE~1`); without a usable short path it is **refused** with a readable error (`ValueError` from `batch_line`, shown by the
 caller): every npm shim does `SET dp0=%~dp0`, so `cmd.exe` would parse the folder name a
 second time inside the batch file and run `a&calc&b` as commands — nothing in our command
 line can prevent that.
@@ -1096,7 +1099,7 @@ warning:
   language gets, the on-save save participants, *Format: Format File*),
   `ui/commands/format_cmds.py`.
 - **Batch files** — `services/process.spawn` runs a `.cmd` / `.bat` program through
-  `cmd.exe` with `batch_line()` (`core/cmd_quote.py`: `cmd_program` for the path, `cmd_arg`
+  `cmd.exe` with `batch_line()` (`core/cmd_quote.py`: `batch_program` / `cmd_program` for the path, `cmd_arg`
   for every non-plain argument) for every process the editor starts; a program folder with
   `&`, `^`, `|`, `<`, `>` is refused.
 - **Per-syntax settings** — `core/settings.Settings._chain` reads the parent's section of a

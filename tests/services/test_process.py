@@ -296,10 +296,13 @@ def test_a_batch_file_in_a_folder_with_special_characters_runs(tmp_path: Path, n
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="batch files are a Windows thing")
-@pytest.mark.parametrize("name", ["x&md marker&y", "a&b", "c^d", "x&cd&y"])
-def test_a_batch_file_in_a_folder_it_would_re_parse_is_refused(tmp_path: Path, name: str) -> None:
-    """``SET dp0=%~dp0`` in the shim would run the folder name as commands: refused with a
-    readable message, nothing runs."""
+@pytest.mark.parametrize("name", ["a&b", "c^d", "x&cd&y"])
+def test_a_batch_file_in_a_folder_without_a_short_name_is_refused(
+    tmp_path: Path, name: str
+) -> None:
+    """``SET dp0=%~dp0`` in the shim would run the folder name as commands; these names are
+    valid 8.3 names themselves, so there is no safer short form: refused with a readable
+    message, nothing runs."""
     shim = _npm_shim(tmp_path / name)
     out = tmp_path / "out.txt"
     with pytest.raises(ValueError, match="folder name contains"):
@@ -307,3 +310,53 @@ def test_a_batch_file_in_a_folder_it_would_re_parse_is_refused(tmp_path: Path, n
     assert not out.exists()
     assert not (tmp_path / "marker").exists()
     assert not (tmp_path / name / "marker").exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="batch files are a Windows thing")
+@pytest.mark.parametrize(
+    "name", ["documents x&md marker&y", "zażółć documents & more", "documents a^b"]
+)
+def test_a_batch_file_in_a_folder_with_an_ampersand_runs_by_its_short_name(
+    tmp_path: Path, name: str
+) -> None:
+    from untitled3000.platform.winshort import short_path
+
+    shim = _npm_shim(tmp_path / name)
+    short = short_path(str(shim))
+    if short is None or "&" in short or "^" in short:
+        pytest.skip("this volume has no short (8.3) names without & or ^")
+    out = tmp_path / "out.txt"
+    res = asyncio.run(process.run([str(shim), str(out), *_NASTY_ARGS], cwd=tmp_path, timeout=30))
+    assert res.returncode == 0, res.stderr
+    assert out.read_text(encoding="utf-8") == repr(_NASTY_ARGS)
+    assert res.stderr == b""
+    assert not (tmp_path / "marker").exists()
+
+
+def test_a_short_name_keeps_an_early_ampersand_so_the_folder_is_still_refused(
+    tmp_path: Path,
+) -> None:
+    """8.3 names keep ``&`` and ``^`` (``Tom & Jerry`` -> ``TOM&JE~1``): no way out."""
+    from untitled3000.platform.winshort import short_path
+
+    shim = _npm_shim(tmp_path / "Tom & Jerry")
+    short = short_path(str(shim))
+    assert short is None or "&" in short
+    with pytest.raises(ValueError, match="no short"):
+        asyncio.run(process.run([str(shim), "x"], cwd=tmp_path, timeout=30))
+
+
+def test_batch_line_uses_the_short_path_for_an_unsafe_folder() -> None:
+    short = {r"C:\Tom & Jerry\t.cmd": r"C:\TOMJER~1\t.cmd"}.get
+    assert process.batch_line([r"C:\Tom & Jerry\t.cmd", "x"], short) == r"C:\TOMJER~1\t.cmd x"
+    with pytest.raises(ValueError, match="no short"):
+        process.batch_line([r"C:\Tom & Jerry\t.cmd"], lambda _p: r"C:\Tom & Jerry\t.cmd")
+    # a safe path never asks for a short one
+    asked: list[str] = []
+
+    def never(p: str) -> str | None:
+        asked.append(p)
+        return None
+
+    assert process.batch_line(["C:\\a b\\t.cmd"], never) == r"C:\a^ b\t.cmd"
+    assert asked == []

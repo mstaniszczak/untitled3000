@@ -25,6 +25,7 @@ from typing import Literal
 
 from untitled3000.core import mpy_paths
 from untitled3000.core.ignore import IgnoreRules
+from untitled3000.core.mpy_budget import FlashEstimate, FlashFacts, estimate_flash
 from untitled3000.core.paths import human_size as _human_size
 
 type SyncAction = Literal["upload", "unchanged", "delete", "keep", "conflict"]
@@ -63,6 +64,7 @@ class SyncItem:
     local_path: Path | None
     device_path: str
     size: int  # local size for uploads, board size otherwise
+    old_size: int | None = None  # size on the board before an upload replaces it
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +75,7 @@ class SyncPlan:
     mkdirs: tuple[str, ...] = ()  # board directories to create, parents first
     compare: CompareMode = "sha256"
     excluded_remote: tuple[str, ...] = ()  # board files the exclude rules protect
+    budget: FlashFacts | None = None  # the board's file system (None = unknown)
 
     def _with(self, action: SyncAction) -> tuple[SyncItem, ...]:
         return tuple(i for i in self.items if i.action == action)
@@ -105,6 +108,18 @@ class SyncPlan:
     def is_noop(self) -> bool:
         """Nothing to upload or delete."""
         return not self.uploads and not self.deletes
+
+    def flash_estimate(self) -> FlashEstimate | None:
+        """The board's file-system use after this plan (``None`` when the board did not
+        report its size). Follows the items, so a filtered plan gets its own figure."""
+        if self.budget is None:
+            return None
+        return estimate_flash(
+            [(i.size, i.old_size) for i in self.uploads],
+            [i.size for i in self.deletes],
+            new_dirs=len(self.mkdirs),
+            board=self.budget,
+        )
 
     def summary(self) -> str:
         """``2 to upload (1.4 KB), 1 to delete, 5 unchanged, 1 only on the board``."""
@@ -205,6 +220,7 @@ def make_plan(
     is_excluded: Callable[[str], bool] | None = None,
     force: bool = False,
     root_exists: bool = True,
+    budget: FlashFacts | None = None,
 ) -> SyncPlan:
     """Compare the listings.
 
@@ -233,9 +249,9 @@ def make_plan(
         if rf is None:
             items.append(SyncItem(rel, "upload", NEW, lf.path, dev, lf.size))
         elif force:
-            items.append(SyncItem(rel, "upload", FORCED, lf.path, dev, lf.size))
+            items.append(SyncItem(rel, "upload", FORCED, lf.path, dev, lf.size, rf.size))
         elif rf.size != lf.size:
-            items.append(SyncItem(rel, "upload", SIZE_DIFFERS, lf.path, dev, lf.size))
+            items.append(SyncItem(rel, "upload", SIZE_DIFFERS, lf.path, dev, lf.size, rf.size))
         elif remote_hashes is None:
             items.append(SyncItem(rel, "unchanged", SAME_SIZE_UNVERIFIED, lf.path, dev, lf.size))
         else:
@@ -246,7 +262,9 @@ def make_plan(
             if theirs is not None and theirs == ours:
                 items.append(SyncItem(rel, "unchanged", SAME_CONTENT, lf.path, dev, lf.size))
             else:
-                items.append(SyncItem(rel, "upload", CONTENT_DIFFERS, lf.path, dev, lf.size))
+                items.append(
+                    SyncItem(rel, "upload", CONTENT_DIFFERS, lf.path, dev, lf.size, rf.size)
+                )
     excluded: list[str] = []
     for rel, rf in remote.items():
         if rel in local:
@@ -285,6 +303,7 @@ def make_plan(
         tuple(dev_dirs),
         compare,
         tuple(sorted(excluded)),
+        budget,
     )
 
 

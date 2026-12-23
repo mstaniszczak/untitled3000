@@ -117,9 +117,31 @@ files that are missing locally are deleted only with `micropython.sync_delete_re
 and excluded board files never. Files with secrets (e.g. `config.py` with Wi-Fi passwords)
 are copied to the board like any other file — and nowhere else.
 
+### Flash space
+
+The plan also tells how full the board's file system will be afterwards, for example
+`after sync: 1.3 MB of 1.4 MB used`. The editor asks the board for the size of its file
+system, rounds every file up to the file-system block (a 100-byte file still takes a block,
+usually 4 KB) and follows the sync: new files add, changed files are written beside the old
+copy and then replace it, board files you delete are freed at the end. The figure follows the
+checkboxes: untick a file and it changes. When the board does not report a block size the
+estimate says `about`; a board that reports no size at all shows no figure.
+
+When the files do not fit, the plan says `(does not fit)` and **Sync** asks for a
+confirmation before it uploads anything. Free some space (delete files on the board, leave
+out big data files with `micropython.sync_exclude`) or confirm if you know better.
+
 **MicroPython: Upload Current File** (`Ctrl+Shift+F7`) writes just the active tab (saved or
 not) to its place on the board (`esp32/lib/x.py` → `/lib/x.py`); a file outside the sync
 root asks for the board path.
+
+## Board Info
+
+**MicroPython: Board Info** shows what the board says about itself: firmware version and
+build, machine, free RAM, flash total / free / used, CPU frequency and the `.mpy` format
+version with the native architecture the firmware loads. It reads the board only when you ask.
+When a program is running on the board (Run Current File, a `main.py` that keeps going) the
+editor says first that reading stops it and waits for your confirmation.
 
 ## Files on the board
 

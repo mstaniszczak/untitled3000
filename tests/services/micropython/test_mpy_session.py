@@ -741,3 +741,30 @@ def test_overlapping_connects_open_the_port_once(board: FakeBoard) -> None:
         assert len(opened) == 2
 
     run(main())
+
+
+def test_sync_plan_reads_the_file_system_size(board: FakeBoard, tmp_path: Path) -> None:
+    _project(tmp_path)
+    rec = Recorder()
+
+    async def main(has_statvfs: bool) -> mpy_sync.SyncPlan:
+        b = board if has_statvfs else FakeBoard(files={"/boot.py": ""}, has_statvfs=False)
+        s = make_session(b, rec)
+        await s.connect()
+        try:
+            return await s.plan_sync(tmp_path, excludes=["*.md", "data/"])
+        finally:
+            await s.disconnect()
+
+    plan = asyncio.run(main(True))
+    assert plan.budget is not None
+    assert (plan.budget.total, plan.budget.free, plan.budget.block) == (
+        4096 * 256,
+        4096 * 200,
+        4096,
+    )
+    est = plan.flash_estimate()
+    assert est is not None and est.fits and est.used_after > est.used_before
+    # a board without os.statvfs: the plan still works, without a figure
+    again = asyncio.run(main(False))
+    assert again.budget is None and again.flash_estimate() is None and again.uploads

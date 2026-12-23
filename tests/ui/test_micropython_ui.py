@@ -543,3 +543,103 @@ def test_select_board_writes_the_project_file(u3k, tmp_path: Path) -> None:
     cfg = root / ".untitled" / "project.json"
     assert pump(lambda: cfg.exists() and "rp2040" in cfg.read_text(encoding="utf-8"), timeout=5)
     assert pump(lambda: _board_field(u3k) == "board: Pico", timeout=5)
+
+
+# ----------------------------------------------------------------- Board Info, flash budget
+
+
+def test_board_info_shows_the_facts(u3k, board: FakeBoard, monkeypatch) -> None:
+    from untitled3000.ui.micropython import dialogs
+
+    connect(u3k, board)
+    shown: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        dialogs, "show_info", lambda parent, title, body: shown.append((title, body))
+    )
+    monkeypatch.setattr(dialogs, "confirm", lambda *a, **k: pytest.fail("nothing runs"))
+    assert u3k.run_command("micropython.board_info")
+    assert pump(lambda: bool(shown), timeout=10)
+    title, body = shown[0]
+    assert title == "Board info"
+    assert "MicroPython 1.24.0" in body and f"Machine: {board.machine}" in body
+    assert "Flash: " in body and "free of 1.0 MB" in body and "CPU frequency" in body
+    assert ".mpy format: 6" in body
+    assert not u3k.micropython.busy
+
+
+def test_board_info_asks_before_stopping_a_program(
+    u3k, board: FakeBoard, tmp_path: Path, monkeypatch
+) -> None:
+    from untitled3000.ui.micropython import dialogs
+
+    path = write(
+        tmp_path / "loop.py", "import time\nprint('go')\nwhile True:\n    time.sleep(0.01)\n"
+    )
+    connect(u3k, board)
+    u3k.open_file(path)
+    assert pump(lambda: u3k.find_view(path) is not None)
+    u3k.run_command("micropython.run_current_file")
+    wait_text(u3k, "go")
+    shown: list[str] = []
+    asked: list[str] = []
+    answers = iter([False, True])
+
+    def confirm(parent: Any, message: str, *, action: str = "OK") -> bool:
+        asked.append(message)
+        return next(answers)
+
+    monkeypatch.setattr(dialogs, "confirm", confirm)
+    monkeypatch.setattr(dialogs, "show_info", lambda parent, title, body: shown.append(body))
+    u3k.run_command("micropython.board_info")  # refused, the user says no: the program goes on
+    assert pump(lambda: len(asked) == 1, timeout=10)
+    assert "stops it" in asked[0] and not shown
+    assert u3k.micropython.running is not None
+    u3k.run_command("micropython.board_info")  # the user agrees: stopped, then read
+    assert pump(lambda: bool(shown), timeout=10)
+    assert len(asked) == 2 and "Machine:" in shown[0]
+    assert pump(lambda: u3k.micropython.running is None, timeout=5)
+
+
+def test_sync_plan_warns_when_the_files_do_not_fit(
+    u3k, board: FakeBoard, tmp_path: Path, monkeypatch
+) -> None:
+    from untitled3000.ui.micropython import dialogs
+
+    root = tmp_path / "big"
+    write(root / "blob.py", "X = '" + "x" * 9000 + "'\n")  # 3 blocks of 4 KB
+    write(root / "small.py", "S = 1\n")
+    board.statvfs_result = (4096, 4096, 8, 3, 3, 0, 0, 0, 0, 255)  # 32 KB, 12 KB free
+    board.fs.put("/fill.bin", b"\0" * (5 * 4096))
+    connect(u3k, board)
+    u3k.open_folder(root)
+    wait_project(u3k)
+    seen: dict[str, Any] = {}
+    questions: list[str] = []
+
+    def review(parent: Any, plan: Any) -> set[str]:
+        dlg = dialogs.SyncDialog(parent, plan)
+        try:
+            seen["head"] = dlg.head.GetLabel()
+            monkeypatch.setattr(
+                dialogs, "confirm", lambda p, m, *, action="OK": questions.append(m) or False
+            )
+            evt = wx.CommandEvent(wx.wxEVT_BUTTON, wx.ID_OK)
+            dlg._on_sync(evt)  # Sync clicked: refused, the dialog stays
+            seen["declined"] = not evt.GetSkipped()
+            dlg.list.Check(0, False)  # untick blob.py: only small.py is left
+            seen["head_after"] = (dlg._refresh_head(), dlg.head.GetLabel())[1]
+            evt2 = wx.CommandEvent(wx.wxEVT_BUTTON, wx.ID_OK)
+            dlg._on_sync(evt2)
+            seen["fits_then"] = evt2.GetSkipped()
+            return dlg.selected()
+        finally:
+            dlg.Destroy()
+
+    monkeypatch.setattr(dialogs, "review_sync", review)
+    u3k.run_command("micropython.sync")
+    assert pump(lambda: "fits_then" in seen, timeout=10)
+    assert "after sync:" in seen["head"] and "does not fit" in seen["head"]
+    assert seen["declined"] and len(questions) == 1 and "too small" in questions[0]
+    assert "does not fit" not in seen["head_after"] and seen["fits_then"]
+    assert pump(lambda: board.fs.get("/small.py") is not None, timeout=10)
+    assert board.fs.get("/blob.py") is None

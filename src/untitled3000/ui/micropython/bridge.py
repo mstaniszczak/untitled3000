@@ -974,6 +974,46 @@ class DeviceBridge:
 
         self._with_session("MicroPython: hard reset", lambda r, s: s.hard_reset(), done)
 
+    # ------------------------------------------------------------------ board info
+
+    def board_info(self) -> None:
+        """Read the board's facts (firmware, RAM, flash, ``.mpy`` version) on demand. A
+        board that is running a program is only read after the user agreed to interrupt it."""
+        from untitled3000.services.micropython.probe import probe
+
+        def ask(interrupt: bool) -> None:
+            async def go(r: Resolved, s: DeviceSession) -> Any:
+                return await probe(s, modules=False, interrupt=interrupt)
+
+            self.frame.set_status_message("MicroPython: reading the board…", timeout=0)
+            self._with_session("MicroPython: board info", go, done, failed)
+
+        def done(res: Any) -> None:
+            self.frame.set_status_message("")
+            if res.refused is not None:
+                if dialogs.confirm(
+                    self.frame,
+                    "A program is running on the board. Reading the board info stops it.",
+                    action="Stop it and read",
+                ):
+                    ask(True)
+                return
+            if res.cancelled or res.facts is None:
+                self.frame.set_status_message("MicroPython: board info cancelled")
+                return
+            from untitled3000.core.mpy_budget import describe_board
+
+            text = describe_board(res.facts)
+            if res.error:
+                text += f"\n\nThe board reported an error: {res.error}"
+            dialogs.show_info(self.frame, "Board info", text)
+
+        def failed(exc: BaseException) -> None:
+            self.frame.set_status_message("")
+            self.report("MicroPython: board info", exc)
+
+        ask(False)
+
     # ------------------------------------------------------------------ sync / upload
 
     def sync(self) -> None:

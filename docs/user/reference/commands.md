@@ -380,6 +380,7 @@ Every feature is a named command. Run it from the command palette (**Ctrl+Shift+
 
 | Command id | Title (palette) | Default keys | Args | Kind | Description |
 |---|---|---|---|---|---|
+| `micropython.board_info` | MicroPython: Board Info |  |  | window | Show what the board says about itself: firmware version and build, machine, free RAM, flash total / free, CPU frequency and the `.mpy` format it loads. Read only when you ask; when a program is running on the board you are asked first, because reading stops it. |
 | `micropython.cancel_flash` | MicroPython: Cancel Firmware Flashing |  |  | window | Stop the firmware flash that is running (asks first: a board stopped in the middle of the write may be left without working firmware until it is flashed again). |
 | `micropython.clear_live_chart` | MicroPython: Clear Live Chart |  |  | window | Empty the Live chart's buffer and start the series list and the time axis over. |
 | `micropython.connect` | MicroPython: Connect |  | `port`: str | None = `None` | window | Connect to the board: `port`, else the port picked for this project in the port picker, else `micropython.port` (project file first; `"auto"` = the first USB port that looks like a MicroPython board). Stops the running program (Ctrl+C) to read the board's version unless `micropython.interrupt_on_connect` is false. |

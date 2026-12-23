@@ -219,7 +219,7 @@ board could not answer, or was not asked):
 | `machine`, `platform` | `sys.implementation._machine` (else `os.uname().machine`), `sys.platform` |
 | `mpy`, `mpy_version`, `mpy_sub`, `arch_index`, `arch`, `arch_flags` | `sys.implementation._mpy`: bits 0-7, 8-9, 10-15 (name from `ARCH_NAMES`; `None` for index 0 = no native emitter), 16+ |
 | `modules` | `help('modules')`: names, `pkg/__init__` -> `pkg`, `pkg/sub` -> `pkg` and `pkg.sub`; the footer is dropped |
-| `fs_total`, `fs_free` | `os.statvfs('/')`: fragment size (`f_frsize`, else block size) x blocks / free blocks |
+| `fs_total`, `fs_free`, `fs_block` | `os.statvfs('/')`: fragment size (`f_frsize`, else block size) x blocks / free blocks; the fragment size itself (an old two-item answer leaves `fs_block` `None`) |
 | `mem_free`, `mem_alloc` | `gc.mem_free()` / `gc.mem_alloc()` after `gc.collect()` |
 | `freq` | `machine.freq()` (first item of a tuple) |
 
@@ -258,6 +258,24 @@ board could not answer, or was not asked):
 - **Fake board**: `FakeBoard(mpy=None, has_statvfs=False, help_modules=<text>|None,
   help_flood=True)` model a board without `_mpy` / `statvfs` / `help`, a huge listing and a
   board that never stops printing.
+
+## Resource budget and Board Info (`core/mpy_budget.py`)
+
+- `SyncPlan.budget` (`FlashFacts`: total, free, block) is read by `DeviceSession.plan_sync` with
+  one more probe round trip (`ops.board_facts`: the probe script without `help('modules')`);
+  `None` when the board has no `os.statvfs`. `SyncItem.old_size` is the board size an upload
+  replaces (`None` = new file).
+- `SyncPlan.flash_estimate()` -> `estimate_flash(...)` (pure): every file rounded up to the
+  block (unknown block = 4096, `approximate`), one block per created directory, then the order
+  of `apply_sync`: uploads (`peak` = the old and the new copy together, because a file is
+  written as `.u3k-part` and renamed over the old one), then deletes. `fits` is `peak <= total`.
+  It is computed from the items, so `model.filter_plan` results get their own figure; the sync
+  dialog refreshes it on every checkbox and asks for a confirmation on **Sync** when it does
+  not fit (`dialogs.confirm`).
+- `micropython.board_info` -> `DeviceBridge.board_info`: `probe(session, modules=False)`; a
+  `refused` answer (a run in progress, or a silent attach) becomes a confirmation, then
+  `interrupt=True`. The text is `mpy_budget.describe_board(facts)`, shown with
+  `dialogs.show_info` (tests monkeypatch both dialogs).
 
 ## Fake board
 

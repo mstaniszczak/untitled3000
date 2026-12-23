@@ -27,6 +27,15 @@ def confirm(parent: wx.Window | None, message: str, *, action: str = "OK") -> bo
         dlg.Destroy()
 
 
+def show_info(parent: wx.Window | None, title: str, text: str) -> None:
+    """A read-only text with an OK button."""
+    dlg = wx.MessageDialog(parent, text, f"{TITLE}: {title}", wx.OK | wx.ICON_INFORMATION)
+    try:
+        dlg.ShowModal()
+    finally:
+        dlg.Destroy()
+
+
 def ask_text(parent: wx.Window | None, prompt: str, value: str = "") -> str | None:
     """One line of text (None = cancelled or empty)."""
     dlg = wx.TextEntryDialog(parent, prompt, TITLE, value)
@@ -187,10 +196,7 @@ class SyncDialog(wx.Dialog):
         from untitled3000.core.mpy_sync import human_size
 
         self.plan = plan
-        head = wx.StaticText(
-            self,
-            label=f"{plan.local_root}  →  board {plan.device_root}\n{plan.summary()}",
-        )
+        self.head = wx.StaticText(self, label=self._head_text(plan))
         self.actions = [i for i in plan.items if i.action in ("upload", "delete")]
         labels = []
         for i in self.actions:
@@ -199,6 +205,8 @@ class SyncDialog(wx.Dialog):
         self.list = wx.CheckListBox(self, choices=labels)
         for n in range(len(labels)):
             self.list.Check(n, True)
+        self.list.Bind(wx.EVT_CHECKLISTBOX, lambda _e: self._refresh_head())
+        self.Bind(wx.EVT_BUTTON, self._on_sync, id=wx.ID_OK)
         info_lines = []
         for i in plan.items:
             if i.action == "unchanged":
@@ -211,7 +219,7 @@ class SyncDialog(wx.Dialog):
             self, value="\n".join(info_lines), style=wx.TE_MULTILINE | wx.TE_READONLY
         )
         s = wx.BoxSizer(wx.VERTICAL)
-        s.Add(head, 0, wx.EXPAND | wx.ALL, 8)
+        s.Add(self.head, 0, wx.EXPAND | wx.ALL, 8)
         s.Add(wx.StaticText(self, label="Changes:"), 0, wx.LEFT | wx.RIGHT, 8)
         s.Add(self.list, 3, wx.EXPAND | wx.ALL, 8)
         if info_lines:
@@ -225,6 +233,30 @@ class SyncDialog(wx.Dialog):
         if ok is not None:
             ok.SetLabel("Sync")
         self.SetSizer(s)
+
+    def _head_text(self, plan: SyncPlan) -> str:
+        text = f"{plan.local_root}  →  board {plan.device_root}\n{plan.summary()}"
+        est = plan.flash_estimate()
+        if est is not None:
+            text += f"\n{est.line()}" + ("" if est.fits else "  (does not fit)")
+        return text
+
+    def _chosen_plan(self) -> SyncPlan:
+        from untitled3000.ui.micropython.model import filter_plan
+
+        return filter_plan(self.plan, self.selected())
+
+    def _refresh_head(self) -> None:
+        self.head.SetLabel(self._head_text(self._chosen_plan()))
+        self.Layout()
+
+    def _on_sync(self, event: wx.CommandEvent) -> None:
+        est = self._chosen_plan().flash_estimate()
+        if est is not None and not est.fits:
+            warn = est.warning() or ""
+            if not confirm(self, f"{warn}\n\nUpload anyway?", action="Upload anyway"):
+                return
+        event.Skip()
 
     def selected(self) -> set[str]:
         return {self.actions[n].rel for n in range(len(self.actions)) if self.list.IsChecked(n)}

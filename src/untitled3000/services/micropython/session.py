@@ -44,7 +44,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from untitled3000.core import mpy_paths, mpy_sync
+from untitled3000.core import mpy_budget, mpy_paths, mpy_sync
 from untitled3000.core.mpy_paths import DevicePathMapper
 from untitled3000.core.mpy_sync import RemoteFile, SyncPlan
 from untitled3000.core.mpy_traceback import map_traceback, parse_traceback
@@ -861,6 +861,8 @@ class DeviceSession:
                     rel = mpy_paths.relative_to(dev, dev_root)
                     if rel:
                         remote_hashes[rel] = digest
+            self._cancel_check()()
+            budget = mpy_budget.flash_facts(ops.board_facts(repl))
             return mpy_sync.make_plan(
                 local,
                 remote,
@@ -872,6 +874,7 @@ class DeviceSession:
                 is_excluded=lambda rel: rules.is_ignored(rel, False),
                 force=force,
                 root_exists=root_exists,
+                budget=budget,
             )
 
         return await self._submit("sync plan", op)

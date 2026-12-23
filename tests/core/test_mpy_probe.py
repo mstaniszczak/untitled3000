@@ -64,7 +64,7 @@ FULL = answer(
     "('machine', 'Raspberry Pi Pico with RP2040')",
     "('platform', 'rp2')",
     "('mpy', 4870)",
-    "('fs', (1441792, 1400832))",
+    "('fs', (1441792, 1400832, 4096))",
     "('freq', 125000000)",
     "('mem', (180000, 20000))",
     listing=RP2_LISTING,
@@ -88,12 +88,17 @@ def test_parse_full_answer() -> None:
     assert f.machine == "Raspberry Pi Pico with RP2040" and f.platform == "rp2"
     assert f.mpy == 4870
     assert (f.mpy_version, f.mpy_sub, f.arch_index, f.arch) == (6, 3, 4, "armv6m")
-    assert (f.fs_total, f.fs_free) == (1441792, 1400832)
+    assert (f.fs_total, f.fs_free, f.fs_block) == (1441792, 1400832, 4096)
     assert (f.mem_free, f.mem_alloc) == (180000, 20000)
     assert f.freq == 125_000_000
     assert f.modules is not None and {"machine", "asyncio", "asyncio.core", "aioble"} <= f.modules
     assert "Plus" not in f.modules and "any" not in f.modules and "filesystem" not in f.modules
     assert isinstance(f, BoardFacts)
+
+
+def test_old_two_item_fs_answer_has_no_block_size() -> None:
+    f = parse_probe(answer("('fs', (1441792, 1400832))"))
+    assert (f.fs_total, f.fs_free, f.fs_block) == (1441792, 1400832, None)
 
 
 def test_decode_mpy() -> None:
@@ -120,7 +125,7 @@ def test_garbage_and_wrong_types_are_ignored() -> None:
         "('version', 'x')",
         "('release', 5)",
         "('mpy', 'six')",
-        "('fs', (1, 2, 3))",
+        "('fs', (1, 2, 3, 4))",
         "('mem', None)",
         "('freq', (240000000, 80000000))",
         "('machine', 'ESP32 module')",

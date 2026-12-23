@@ -8,6 +8,14 @@ minor versions may still change settings, commands and the plugin API.
 
 ## [Unreleased]
 
+### Added
+- **Live chart** (MicroPython): *MicroPython: Toggle Live Chart* shows a pane that draws the
+  numbers your program prints (`1 2 3`, `1,2,3`, `temp:21.5 hum=40` per line) as it runs, with
+  pause, a time window, series on/off, clear and *Export CSV...* (all of the buffer). Nothing
+  is parsed or kept while the pane is hidden. New setting `micropython.chart_max_points`
+  (default 20000) and commands `micropython.toggle_live_chart`, `micropython.export_chart_csv`,
+  `micropython.clear_live_chart`. A comma always separates values (no decimal comma).
+
 ## [0.10.2] - 2026-12-23
 
 ### Added

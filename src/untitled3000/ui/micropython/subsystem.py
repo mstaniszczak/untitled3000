@@ -30,6 +30,7 @@ BOARD_FIELD = "board"  # the board of the active file (ui/micropython/bridge.py)
 def install(frame: MainFrame) -> None:
     from untitled3000.ui.extensions import StatusField, WorkspaceHook
     from untitled3000.ui.micropython.bridge import DeviceBridge
+    from untitled3000.ui.micropython.chart import ChartPane
     from untitled3000.ui.micropython.files import DeviceFilesPane
     from untitled3000.ui.micropython.pinout import PinoutPane
     from untitled3000.ui.micropython.pins import PinChecks
@@ -53,6 +54,10 @@ def install(frame: MainFrame) -> None:
     ext.add_pane(PaneSpec("pinout", "Pinout", "right", (380, 520), visible=False), pinout)
     ext.on_layout_change(pinout.layout_changed)  # shown: start; hidden: stop its timer
     ext.on_close(pinout.close)
+    chart = ChartPane(frame, frame)  # the Live chart: free while hidden (no tap, no buffer)
+    ext.add_pane(PaneSpec("mpy_chart", "Live chart", "bottom", (600, 240), visible=False), chart)
+    ext.on_layout_change(chart.layout_changed)
+    ext.on_close(chart.close)
     # before the bridge: it shows its first status at once (click → connect / port menu)
     ext.add_status_field(
         StatusField(STATUS_FIELD, 170, order=10, menu=lambda: bridge.status_menu())

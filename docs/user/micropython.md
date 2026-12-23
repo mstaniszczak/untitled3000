@@ -235,6 +235,43 @@ pause), the picker, a connected board. When the active tab is not a Python file 
 shows the board from the setting or the connected board, without uses. The pane costs
 nothing while it is hidden. It needs the web view runtime like the other web panes.
 
+## Live chart
+
+**MicroPython: Toggle Live Chart** (also in the *MicroPython* menu) shows a dockable pane
+at the bottom that draws the numbers your program prints, as it runs: temperatures, ADC
+readings, a PID loop. It reads the same output as the REPL pane (run a file with **Run
+Current File on the Board**, or let `main.py` run); the REPL itself is not changed.
+
+**What counts as data.** One line at a time:
+
+- Only numbers separated by spaces, tabs, commas or `;`: `512 87 3.3`, `1,2,3`, `0.5;0.7`. Each
+  position is a series: `1`, `2`, `3` ...
+- `name:value` or `name=value` pairs, any number per line: `temp:21.5 hum=40`
+  (`temp: 21.5` also works). Each name is a series.
+
+Everything else is ignored: text, tracebacks, REPL prompts (a `>>> ` in front of a line is
+skipped), a line that is half arrived, terminal control sequences. `inf` and `nan` are not
+numbers here. **A comma always separates**, so `1,5` is two columns - there is no decimal
+comma. `print(a, b)` and `print("a:", a, "b:", b)` both work.
+A series that is missing from a line leaves a gap; up to 32 series are kept.
+
+**The pane**: *Pause* freezes the drawing (data keeps arriving and is kept), *Window* shows
+everything buffered or the last 10 s / 30 s / 1 min / 5 min / 100 / 1000 / 10000 samples,
+*Clear* empties the buffer, and the legend turns series on and off (click or Space; the
+number is the value under the mouse, else the latest). Many samples are drawn as a min /
+max bar per pixel, so spikes are never lost. Colours follow the editor theme. Zoom and pan
+with the mouse are not there yet.
+
+**Export CSV...** (the button, or **MicroPython: Export Live Chart as CSV...**) saves
+everything in the buffer, not only the visible window: `time_s` (seconds since the first
+sample) and one column per series, empty = gap.
+
+**Cost**: the buffer keeps the newest `micropython.chart_max_points` samples (default 20000);
+older ones are dropped. A board that prints thousands of lines a second is fine: the
+window draws at most about 8 times a second and a flood of text is cut. **While the pane is
+hidden nothing is parsed, kept or drawn**, and showing it again starts an empty chart.
+It needs the web view runtime like the other web panes.
+
 ## Flashing firmware
 
 **MicroPython: Flash Firmware…** writes MicroPython to a board. Download the firmware for your
@@ -279,7 +316,7 @@ All under `"micropython"` (reference: [settings](reference/settings.md)); a proj
 override the connection / run / sync keys in `.untitled/project.json`:
 `port`, `baudrate`, `interrupt_on_connect`, `reconnect_timeout_s`, `run_timeout_s`,
 `soft_reset_before_run`, `board`, `pin_checks`, `sync_root`, `device_root`, `sync_exclude`, `sync_delete_remote`;
-editor UI: `repl_max_lines`, `open_repl_on_connect`, `reconnect_auto_s`.
+editor UI: `repl_max_lines`, `open_repl_on_connect`, `reconnect_auto_s`, `chart_max_points`.
 
 ## Pin checks
 

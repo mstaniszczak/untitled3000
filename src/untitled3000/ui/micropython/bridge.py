@@ -113,6 +113,9 @@ class DeviceBridge:
         self.running: Any = None  # concurrent future of micropython.run_current_file
         self.running_name = ""
         self.closed = False
+        # listeners of the board's output, ``tap(text, stream)`` (the Live chart while shown);
+        # the REPL is fed independently of them
+        self.output_taps: list[Callable[[str, str], None]] = []
         self.pins: PinChecks | None = None  # pin diagnostics + hover (ui/micropython/pins.py)
         self.ports = model.PortMemory(self.app.paths.data_dir / "micropython.json")
         self.cache_root = self.app.paths.data_dir / "micropython" / "device-files"
@@ -355,6 +358,8 @@ class DeviceBridge:
                     flush()
                     stream = ev.stream
                 out.append(ev.text)
+                for tap in tuple(self.output_taps):
+                    tap(ev.text, ev.stream)
                 continue
             flush()
             if isinstance(ev, ConnectionStateEvent):

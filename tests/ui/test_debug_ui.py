@@ -245,7 +245,9 @@ def test_keys_f11_is_full_screen_without_a_session(u3k) -> None:
     assert cmd("shift+f5") is None
     assert cmd("shift+f5", debug_active=True) == "debug.stop"
     assert cmd("f9") == "debug.toggle_breakpoint"
-    assert cmd("f6", debug_running=True) == "debug.pause"
+    assert cmd("f6", debug_running=True, debug_can_pause=True) == "debug.pause"
+    # a debugger that cannot pause: F6 explains instead
+    assert cmd("f6", debug_running=True, debug_can_pause=False) == "debug.pause_unavailable"
     keys = u3k.context_keys()
     assert keys["debug_active"] is False and keys["debug_stopped"] is False
 

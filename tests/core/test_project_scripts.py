@@ -195,7 +195,19 @@ def test_the_lock_file_above_the_manifest_names_the_manager(tmp_path: Path) -> N
     assert node_scripts(pkg, None, tmp_path / "packages")[0].runner == "npm"
 
 
-def test_a_deeply_nested_manifest_is_a_message_and_the_others_still_list(tmp_path: Path) -> None:
+def test_a_deeply_nested_manifest_is_a_message_and_the_others_still_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # how deep the JSON decoder goes before RecursionError depends on the platform's stack
+    # (Linux parsed far deeper than Windows), so the decoder is made to give up here
+    real = json.loads
+
+    def loads(text: str, *args: object, **kwargs: object) -> object:
+        if text.startswith("[[["):
+            raise RecursionError("maximum recursion depth exceeded")
+        return real(text, *args, **kwargs)  # pyright: ignore[reportArgumentType]
+
+    monkeypatch.setattr(ps.json, "loads", loads)
     (tmp_path / "package.json").write_text("[" * 100000, "utf-8")
     _write(tmp_path / "composer.json", {"scripts": {"test": "phpunit"}})
     problems: list[str] = []

@@ -524,6 +524,8 @@ class FakeBoard:
         self.reset_keeps_port = reset_keeps_port
         self.mpy = mpy
         self.has_statvfs = has_statvfs
+        # (bsize, frsize, blocks, bfree, bavail, files, ffree, favail, flag, namemax)
+        self.statvfs_result: tuple[int, ...] = (4096, 4096, 256, 200, 200, 0, 0, 0, 0, 255)
         self.help_modules = help_modules
         self.help_flood = help_flood
         self.name = name
@@ -1154,7 +1156,7 @@ class FakeBoard:
             sep="/",
         )
         if self.has_statvfs:
-            osmod.__dict__["statvfs"] = lambda path: (4096, 4096, 256, 200, 200, 0, 0, 0, 0, 255)
+            osmod.__dict__["statvfs"] = lambda path: self.statvfs_result
         mods["uos"] = osmod
 
         class Implementation:

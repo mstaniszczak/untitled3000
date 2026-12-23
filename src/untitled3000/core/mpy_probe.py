@@ -34,7 +34,8 @@ ARCH_NAMES: tuple[str, ...] = (
 )
 
 MODULES_MARK = "#modules"
-END_MARK = "#end"
+END_MARK = "#end"  # printed only when help('modules') completed
+FAIL_MARK = "#fail"  # help('modules') raised: the listing is partial
 
 _BASE = """import sys as _u3k_s
 try:
@@ -52,10 +53,11 @@ def _u3k_g():
  return (gc.mem_free(),gc.mem_alloc())
 _u3k_p('version',lambda:tuple(_u3k_s.implementation.version))
 _u3k_p('release',lambda:_u3k_o.uname().release)
+_u3k_p('build',lambda:_u3k_o.uname().version)
 _u3k_p('machine',lambda:getattr(_u3k_s.implementation,'_machine',None) or _u3k_o.uname().machine)
 _u3k_p('platform',lambda:_u3k_s.platform)
 _u3k_p('mpy',lambda:_u3k_s.implementation._mpy)
-_u3k_p('fs',lambda:(lambda v:(v[0]*v[2],v[0]*v[3]))(_u3k_o.statvfs('/')))
+_u3k_p('fs',lambda:(lambda v:((v[1] or v[0])*v[2],(v[1] or v[0])*v[3]))(_u3k_o.statvfs('/')))
 _u3k_p('freq',lambda:__import__('machine').freq())
 _u3k_p('mem',_u3k_g)
 """
@@ -63,9 +65,9 @@ _u3k_p('mem',_u3k_g)
 _MODULES = """print('#modules')
 try:
  help('modules')
+ print('#end')
 except Exception:
- pass
-print('#end')
+ print('#fail')
 """
 
 _CLEANUP = "del _u3k_s,_u3k_o,_u3k_p,_u3k_g\n"
@@ -83,6 +85,7 @@ class BoardFacts:
 
     version: tuple[int, ...] | None = None  # sys.implementation.version[:3]: (1, 24, 0)
     release: str | None = None  # os.uname().release: "1.24.0"
+    build: str | None = None  # os.uname().version: "v1.24.0 on 2024-10-25 (GNU 13.2.1)"
     machine: str | None = None  # "Raspberry Pi Pico with RP2040"
     platform: str | None = None  # sys.platform: "rp2", "esp32", "esp8266"
     mpy: int | None = None  # raw sys.implementation._mpy
@@ -180,6 +183,8 @@ def parse_probe(output: bytes | str, *, modules_asked: bool = True) -> BoardFact
             if line == END_MARK:
                 closed = True
                 state = 2
+            elif line == FAIL_MARK:
+                state = 2
             else:
                 listing.append(raw)
 
@@ -216,6 +221,7 @@ def parse_probe(output: bytes | str, *, modules_asked: bool = True) -> BoardFact
     return BoardFacts(
         version=ver,
         release=_str(values.get("release")),
+        build=_str(values.get("build")),
         machine=_str(values.get("machine")),
         platform=_str(values.get("platform")),
         mpy=mpy,

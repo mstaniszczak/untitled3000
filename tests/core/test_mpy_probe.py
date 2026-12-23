@@ -179,3 +179,24 @@ def test_listing_crlf_and_noise() -> None:
 def test_first_value_of_a_key_wins() -> None:
     f = parse_probe(answer("('platform', 'rp2')", "('platform', 'spoofed')"))
     assert f.platform == "rp2"
+
+
+def test_build_string_and_fail_marker() -> None:
+    f = parse_probe(answer("('build', 'v1.24.0 on 2024-10-25 (GNU 13.2.1)')"))
+    assert f.build == "v1.24.0 on 2024-10-25 (GNU 13.2.1)"
+    # help('modules') raised halfway: the partial listing is not trusted
+    out = (
+        answer("('platform', 'rp2')")
+        + f"{mpy_probe.MODULES_MARK}\nos  sys\n{mpy_probe.FAIL_MARK}\n"
+    )
+    assert parse_probe(out).modules is None
+    assert parse_probe(out).platform == "rp2"
+
+
+def test_script_prints_end_only_after_the_listing_completed() -> None:
+    code = mpy_probe.probe_code()
+    tail = code.split("print('#modules')")[1]
+    assert (
+        tail.index("help('modules')") < tail.index("print('#end')") < tail.index("print('#fail')")
+    )
+    assert "pass" not in tail  # no silent except around the listing

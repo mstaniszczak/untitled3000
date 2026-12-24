@@ -156,7 +156,7 @@ def test_removing_a_running_plugin_deactivates_it(u3k: Any) -> None:
             encoding="utf-8",
         )
         (folder / "main.py").write_text(
-            "STOPPED = []\n\ndef activate(ctx):\n    pass\n\ndef deactivate():\n    STOPPED.append(1)\n",
+            "def activate(ctx):\n    pass\n\ndef deactivate():\n    pass\n",
             encoding="utf-8",
         )
         rec = host.add_user_plugin(InstalledPlugin("runner"))

@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from tests.ui.conftest import pump
-from untitled3000.ui.plugins.wx_api import PluginRuntime, WxWindow
+from untitled3000.ui.plugins.wx_api import PluginRuntime, WxWindow, widget_of
 
 pytestmark = pytest.mark.gui
 
@@ -115,7 +115,7 @@ def test_view_activate_brings_a_tab_to_the_front(u3k: Any, monkeypatch: pytest.M
     with pytest.raises(TypeError):
         left.activate(focus="yes")  # type: ignore[arg-type]
 
-    ed = other.editor  # type: ignore[attr-defined]
+    ed = widget_of(other)
     assert frame.close_view(ed)
     pump(lambda: not other.is_alive, timeout=1)
     assert not other.activate()

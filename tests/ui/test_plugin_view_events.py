@@ -17,7 +17,7 @@ from untitled3000.core.async_bridge import ManualDispatcher
 from untitled3000.core.buffer import Buffer
 from untitled3000.ui.plugins.event_hub import PluginEvents
 from untitled3000.ui.plugins.view_events import CARET_INTERVAL, ViewEvents
-from untitled3000.ui.plugins.wx_api import PluginRuntime, WxView
+from untitled3000.ui.plugins.wx_api import PluginRuntime, WxView, widget_of
 
 
 @dataclass(eq=False)
@@ -207,7 +207,7 @@ def test_events_on_hooks_the_editors_and_handlers_get_view_and_pos() -> None:
     ed.edit()
     d.advance(1)
     assert [(e.name, e.pos) for e in got] == [("caret_moved", 3), ("text_changed", None)]
-    assert all(isinstance(e.view, WxView) and e.view.editor is ed for e in got)
+    assert all(isinstance(e.view, WxView) and widget_of(e.view) is ed for e in got)
     sub.dispose()
     assert set(ed.bound) == {"text_changed"}
 

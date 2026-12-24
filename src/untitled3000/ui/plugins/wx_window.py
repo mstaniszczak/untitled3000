@@ -10,7 +10,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from untitled3000 import api
+from untitled3000.api._deprecation import by_id, report
 from untitled3000.core import view_state
+from untitled3000.ui.plugins.facade import expose
 from untitled3000.ui.plugins.wx_positions import _int
 from untitled3000.ui.plugins.wx_view import WxView
 
@@ -18,6 +20,17 @@ if TYPE_CHECKING:
     from untitled3000.ui.editor.view import EditorView
     from untitled3000.ui.main_frame import MainFrame
     from untitled3000.ui.plugins.wx_runtime import PluginRuntime
+
+
+_FRAME = by_id("window.frame")
+
+
+def frame_of(window: api.Window) -> MainFrame:
+    """The main frame behind an API window (``RuntimeError``: closed). The editor's own way
+    in: ``window.frame`` is deprecated for plugins and warns."""
+    if not isinstance(window, WxWindow):
+        raise TypeError("window must be an api.Window of this editor")
+    return window._live
 
 
 # -- window ----------------------------------------------------------------------------------
@@ -29,21 +42,34 @@ class WxWindow(api.Window):
         self._rt = rt
 
     @property
-    def frame(self) -> MainFrame:
+    def _live(self) -> MainFrame:
         if not self._frame:
             raise RuntimeError("the window was closed")
         return self._frame
 
     @property
+    def frame(self) -> MainFrame:
+        """The main frame. Not API (the editor uses :func:`frame_of`): a plugin that reads it
+        is reported, and gets nothing from 2.0.0 on."""
+        report(_FRAME, 2, detail="frame")
+        return self._live
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, WxWindow) and other._frame is self._frame
+
+    def __hash__(self) -> int:
+        return id(self._frame)
+
+    @property
     def project_root(self) -> Path | None:
-        return self.frame.project_root
+        return self._live.project_root
 
     def active_view(self) -> api.View | None:
-        ed = self.frame.active_view()
+        ed = self._live.active_view()
         return WxView(ed, self._rt) if ed is not None else None
 
     def views(self) -> list[api.View]:
-        return [WxView(v, self._rt) for v in self.frame.views()]
+        return [WxView(v, self._rt) for v in self._live.views()]
 
     def open_file(
         self,
@@ -66,7 +92,7 @@ class WxWindow(api.Window):
             if then is not None:
                 rt.guard("open_file callback", then, WxView(ed, rt))
 
-        self.frame.open_file(Path(path), then=arrived)
+        self._live.open_file(Path(path), then=arrived)
 
     def new_file(
         self,
@@ -76,7 +102,7 @@ class WxWindow(api.Window):
         syntax: str | None = None,
         state: dict[str, Any] | None = None,
     ) -> api.View:
-        frame = self.frame
+        frame = self._live
         states = view_state.set_state({}, self._rt.name, state) if state is not None else {}
         ed = frame.new_file(plugin_state=states)
         if text:
@@ -92,10 +118,10 @@ class WxWindow(api.Window):
         return WxView(ed, self._rt)
 
     def status_message(self, text: str, timeout: float = 4.0) -> None:
-        self.frame.set_status_message(text, timeout=timeout)
+        self._live.set_status_message(text, timeout=timeout)
 
     def show_error(self, text: str) -> None:
-        self.frame.show_error(text)
+        self._live.show_error(text)
 
     def quick_panel(
         self,
@@ -117,7 +143,7 @@ class WxWindow(api.Window):
             if on_cancel is not None:
                 rt.guard("quick panel callback", on_cancel)
 
-        self.frame.quick_panel().show(rows, chosen, placeholder=placeholder, on_cancel=cancelled)
+        self._live.quick_panel().show(rows, chosen, placeholder=placeholder, on_cancel=cancelled)
 
     # -- API 1.2: web
     def web_dialog(
@@ -141,7 +167,7 @@ class WxWindow(api.Window):
         if w <= 0 or h <= 0:
             raise ValueError("size must be positive (width, height)")
         encode_json(data, max_bytes=MAX_POST_BYTES, what="dialog data")
-        return DialogSurface(rt, self.frame, entry=rel, title=title, size=(w, h), data=data)
+        return expose(DialogSurface(rt, self._live, entry=rel, title=title, size=(w, h), data=data))
 
     # -- API 1.2: groups
     def groups(self) -> list[api.TabGroup]:
@@ -149,7 +175,7 @@ class WxWindow(api.Window):
 
     def _areas(self) -> list[Any]:
         """The areas in display order: the main one, then the floating ones by window id."""
-        areas = self.frame.areas
+        areas = self._live.areas
         return [areas.main, *sorted(areas.floating(), key=lambda a: a.window_id)]
 
     def _all_groups(self) -> list[tuple[Any, int, api.TabGroup]]:
@@ -172,7 +198,7 @@ class WxWindow(api.Window):
         return out
 
     def active_group(self) -> int:
-        area = self.frame.areas.active
+        area = self._live.areas.active
         nb = area.notebook
         gids = nb.group_ids()
         active = nb.active_group()
@@ -190,7 +216,7 @@ class WxWindow(api.Window):
             raise TypeError(f"target must be a group index or a direction, not {target!r}")
         if isinstance(target, str) and target not in DIRECTIONS:
             raise ValueError(f"unknown direction {target!r} (one of {', '.join(DIRECTIONS)})")
-        frame = self.frame
+        frame = self._live
         if isinstance(target, int):
             groups = self._all_groups()
             if not 0 <= target < len(groups):
@@ -213,8 +239,15 @@ class WxWindow(api.Window):
     ) -> api.Pending[Path | None]:
         from untitled3000.ui.plugins.host_services import file_dialog
 
-        return file_dialog(
-            self._rt, self.frame, "save", title=title, default_path=default_path, filters=filters
+        return expose(
+            file_dialog(
+                self._rt,
+                self._live,
+                "save",
+                title=title,
+                default_path=default_path,
+                filters=filters,
+            )
         )
 
     def open_file_dialog(
@@ -227,12 +260,14 @@ class WxWindow(api.Window):
     ) -> api.Pending[Path | list[Path] | None]:
         from untitled3000.ui.plugins.host_services import file_dialog
 
-        return file_dialog(
-            self._rt,
-            self.frame,
-            "open",
-            title=title,
-            default_path=default_path,
-            filters=filters,
-            multiple=multiple,
+        return expose(
+            file_dialog(
+                self._rt,
+                self._live,
+                "open",
+                title=title,
+                default_path=default_path,
+                filters=filters,
+                multiple=multiple,
+            )
         )

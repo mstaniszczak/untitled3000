@@ -16,7 +16,7 @@ from untitled3000.core.async_bridge import ManualDispatcher
 from untitled3000.core.buffer import Buffer
 from untitled3000.ui.plugins.event_hub import PluginEvents
 from untitled3000.ui.plugins.view_events import MAX_PENDING_EDITS, RawEdit, ViewEvents
-from untitled3000.ui.plugins.wx_api import PluginRuntime, WxView
+from untitled3000.ui.plugins.wx_api import PluginRuntime, WxView, widget_of
 
 
 @dataclass(eq=False)
@@ -210,7 +210,7 @@ def test_events_on_text_edited_gives_view_path_and_edit() -> None:
     d.run_pending()
     (ev,) = got
     assert ev.name == "text_edited" and ev.edit == api.TextEdit("insert", 0, 1)
-    assert isinstance(ev.view, WxView) and ev.view.editor is ed
+    assert isinstance(ev.view, WxView) and widget_of(ev.view) is ed
     sub.dispose()
     assert not ed.bound
 

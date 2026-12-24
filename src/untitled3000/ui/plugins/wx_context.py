@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 from untitled3000 import api
 from untitled3000.core.commands import CommandContext as CoreContext
 from untitled3000.core.disposable import Disposable
+from untitled3000.ui.plugins.facade import expose
 
 if TYPE_CHECKING:
     from untitled3000.ui.plugins.wx_runtime import PluginRuntime
@@ -81,12 +82,12 @@ class _Settings(api.Settings):
     def set(self, key: str, value: Any, *, scope: api.SettingScope = "user") -> api.Pending[None]:
         from untitled3000.ui.plugins.host_services import write_setting
 
-        return write_setting(self._rt, key, value, scope=scope, remove=False)
+        return expose(write_setting(self._rt, key, value, scope=scope, remove=False))
 
     def unset(self, key: str, *, scope: api.SettingScope = "user") -> api.Pending[None]:
         from untitled3000.ui.plugins.host_services import write_setting
 
-        return write_setting(self._rt, key, None, scope=scope, remove=True)
+        return expose(write_setting(self._rt, key, None, scope=scope, remove=True))
 
     def inspect(self, key: str) -> api.SettingLayers:
         from untitled3000.ui.plugins.host_services import setting_target

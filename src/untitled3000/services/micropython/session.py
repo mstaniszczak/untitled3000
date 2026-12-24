@@ -42,9 +42,9 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from untitled3000.core import mpy_paths, mpy_sync
+from untitled3000.core import mpy_budget, mpy_paths, mpy_sync
 from untitled3000.core.mpy_paths import DevicePathMapper
 from untitled3000.core.mpy_sync import RemoteFile, SyncPlan
 from untitled3000.core.mpy_traceback import map_traceback, parse_traceback
@@ -78,6 +78,9 @@ from untitled3000.services.micropython.models import (
     SyncResult,
 )
 from untitled3000.services.micropython.rawrepl import POLL, Link, RawRepl
+
+if TYPE_CHECKING:
+    from untitled3000.services.micropython.mpycross import SyncCompiler
 
 log = logging.getLogger(__name__)
 
@@ -817,15 +820,25 @@ class DeviceSession:
         delete_remote: bool = False,
         force: bool = False,
         use_ignore_files: bool = True,
+        compiler: SyncCompiler | None = None,
     ) -> SyncPlan:
         """Compare ``local_root`` with ``device_root`` on the board (dry run: nothing is
-        changed). ``excludes``: project ``exclude`` + ``micropython.sync_exclude``."""
+        changed). ``excludes``: project ``exclude`` + ``micropython.sync_exclude``.
+        ``compiler``: compile the ``.py`` files first (``.mpy`` files take their place in the
+        plan; a source with an error is listed as a conflict, see ``plan.problems``)."""
         root = Path(local_root)
         dev_root = mpy_paths.normpath(device_root)
+        rules = mpy_sync.make_rules(root, excludes, use_ignore_files=use_ignore_files)
+        local = await asyncio.to_thread(mpy_sync.scan_local, root, rules)
+        built = (
+            await compiler.build(local, dev_root, lambda rel: rules.is_ignored(rel, False))
+            if compiler is not None
+            else None
+        )
+        if built is not None:
+            local = built.local
 
         def op() -> SyncPlan:
-            rules = mpy_sync.make_rules(root, excludes, use_ignore_files=use_ignore_files)
-            local = mpy_sync.scan_local(root, rules)
             self._cancel_check()()
             self._enter_raw()
             repl = self._r()
@@ -861,6 +874,8 @@ class DeviceSession:
                     rel = mpy_paths.relative_to(dev, dev_root)
                     if rel:
                         remote_hashes[rel] = digest
+            self._cancel_check()()
+            budget = mpy_budget.flash_facts(ops.board_facts(repl))
             return mpy_sync.make_plan(
                 local,
                 remote,
@@ -872,6 +887,10 @@ class DeviceSession:
                 is_excluded=lambda rel: rules.is_ignored(rel, False),
                 force=force,
                 root_exists=root_exists,
+                budget=budget,
+                superseded=built.superseded if built else None,
+                blocked=built.blocked if built else None,
+                problems=built.problems if built else (),
             )
 
         return await self._submit("sync plan", op)
@@ -937,7 +956,11 @@ class DeviceSession:
                 uploaded.append(item.rel)
                 sent += len(data)
             if not cancelled:
+                present = set(uploaded) | {i.rel for i in plan.unchanged}
                 for item in plan.deletes:
+                    if item.replaced_by is not None and item.replaced_by not in present:
+                        skipped.append(item.rel)  # its compiled replacement is not there
+                        continue
                     try:
                         ops.remove(repl, item.device_path)
                         deleted.append(item.rel)

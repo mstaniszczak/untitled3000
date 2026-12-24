@@ -219,7 +219,7 @@ board could not answer, or was not asked):
 | `machine`, `platform` | `sys.implementation._machine` (else `os.uname().machine`), `sys.platform` |
 | `mpy`, `mpy_version`, `mpy_sub`, `arch_index`, `arch`, `arch_flags` | `sys.implementation._mpy`: bits 0-7, 8-9, 10-15 (name from `ARCH_NAMES`; `None` for index 0 = no native emitter), 16+ |
 | `modules` | `help('modules')`: names, `pkg/__init__` -> `pkg`, `pkg/sub` -> `pkg` and `pkg.sub`; the footer is dropped |
-| `fs_total`, `fs_free` | `os.statvfs('/')`: fragment size (`f_frsize`, else block size) x blocks / free blocks |
+| `fs_total`, `fs_free`, `fs_block` | `os.statvfs('/')`: fragment size (`f_frsize`, else block size) x blocks / free blocks; the fragment size itself (an old two-item answer leaves `fs_block` `None`) |
 | `mem_free`, `mem_alloc` | `gc.mem_free()` / `gc.mem_alloc()` after `gc.collect()` |
 | `freq` | `machine.freq()` (first item of a tuple) |
 
@@ -258,6 +258,68 @@ board could not answer, or was not asked):
 - **Fake board**: `FakeBoard(mpy=None, has_statvfs=False, help_modules=<text>|None,
   help_flood=True)` model a board without `_mpy` / `statvfs` / `help`, a huge listing and a
   board that never stops printing.
+
+## Resource budget and Board Info (`core/mpy_budget.py`)
+
+- `SyncPlan.budget` (`FlashFacts`: total, free, block) is read by `DeviceSession.plan_sync` with
+  one more probe round trip (`ops.board_facts`: the probe script without `help('modules')`);
+  `None` when the board has no `os.statvfs`. `SyncItem.old_size` is the board size an upload
+  replaces (`None` = new file).
+- `SyncPlan.flash_estimate()` -> `estimate_flash(...)` (pure): every file rounded up to the
+  block (unknown block = 4096, `approximate`), one block per created directory, then the order
+  of `apply_sync`: uploads (`peak` = the old and the new copy together, because a file is
+  written as `.u3k-part` and renamed over the old one), then deletes. `fits` is `peak <= total`.
+  It is computed from the items, so `model.filter_plan` results get their own figure; the sync
+  dialog refreshes it on every checkbox and asks for a confirmation on **Sync** when it does
+  not fit (`dialogs.confirm`).
+- `micropython.board_info` -> `DeviceBridge.board_info`: `probe(session, modules=False)`; a
+  `refused` answer (a run in progress, or a silent attach) becomes a confirmation, then
+  `interrupt=True`. The text is `mpy_budget.describe_board(facts)`, shown with
+  `dialogs.show_info` (tests monkeypatch both dialogs).
+
+## Compiling to .mpy at sync (`core/mpy_compile.py`, `services/micropython/mpycross.py`)
+
+- **Settings** `micropython.mpy_compile` / `mpy_exclude` / `mpy_opt_level` (-1 = default) are
+  read by `settings_from` and exposed as one value, `MicroPythonSettings.compile_options`
+  (`MpyCompileOptions`); a later per-target layout only has to nest them there.
+- **Environment**: `MpyCrossEnv(version)` is the esptool pattern (`PluginEnvs`, bundled uv,
+  `<cache>/mpy-tools/mpy-cross/<X.Y>/`), requirement `mpy-cross>=X.Y.0,<X.(Y+1).0`; run as
+  `[python, -m, mpy_cross]`, never imported. mpy-cross is MIT, a third-party wheel; the
+  package is not a dependency of the editor.
+- **`make_compiler(info, options, allow_download=)`** returns `ToolNeeded` while the
+  environment is missing and no download was allowed (the UI confirms and asks again), else a
+  `SyncCompiler`: it ran `--version` (cache key) and compiled a probe file whose header
+  (`M`, format, sub-version | arch << 2) must match the board's `_mpy` format
+  (`MpyCrossError` naming both). A board without `_mpy` or without facts refuses.
+- **`SyncCompiler.build(local)`** compiles `select_sources` (`.py`, not excluded, no `.mpy`
+  beside) into `<cache>/mpy-build/<sha256>-<tool hash>-O<n>.mpy` (written as `.tmp`, renamed;
+  every cached file's header is checked again), runs `-s <rel> -o <tmp> [-O<n>] <src>`, and
+  returns `BuildResult`: the listing with `graft`ed `.mpy` entries (`LocalFile.source` = the
+  `.py`), `superseded` (`x.py` -> `x.mpy`) and `blocked` / `problems` for sources mpy-cross
+  refused.
+- **`DeviceSession.plan_sync(compiler=)`** scans locally first (off the device thread), builds,
+  then `make_plan(superseded=, blocked=, problems=)`: stale `x.py` on the board -> a `delete`
+  item (not for protected / excluded board files), a blocked file -> a `conflict` item.
+  `SyncItem.source` makes the dialog say `x.py → x.mpy`.
+- **Stale source**: the delete of `x.py` carries `SyncItem.replaced_by = "x.mpy"`; it exists only
+  when the `.mpy` is an upload / unchanged item, `filter_plan` drops it with an unticked upload
+  and `apply_sync` skips it unless the `.mpy` was uploaded (or unchanged). The root `main.py` /
+  `boot.py` are never compiled (`ALWAYS_SOURCE`); a blocked `x.py` keeps the board's `x.mpy`.
+- **Cache key and names**: `<sha256 of source>-<hash of tool version + board path>-O<n>`; the
+  board path (`mpy_paths.join(device_root, rel)`) is the `-s` source name. `check_header` also
+  refuses a newer sub-version than the board's and native code; the cache-hit path re-checks.
+  `select_sources` honours the sync's ignore rules for the `.mpy` name; `CompileProblem.end_col`
+  is read in the worker.
+- **Install**: `UV_NO_BUILD=1` (binary wheels only); `explain_env_failure` turns uv's text into
+  connection / no platform build / no mpy-cross for this firmware line.
+- **UI**: `DeviceBridge.sync(download_ok=)` (clears the `mpy-cross` diagnostics first);
+  `upload_files` asks (`_confirm_async`, the question on the GUI thread) when a folder does not
+  fit; errors go to the pin checks' diagnostic store
+  under the source name `mpy-cross` (`_publish_compile_problems`; cleared when the file
+  compiles again).
+- **Tests**: `tests/fake_mpy_cross.py` (CPython `compile` for the syntax check, header with
+  `FAKE_MPY_FORMAT`, `FAKE_MPY_LOG`); the managed environment with `tests/fake_uv.py`; no
+  real tool is ever downloaded.
 
 ## Fake board
 

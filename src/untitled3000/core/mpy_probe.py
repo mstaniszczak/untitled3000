@@ -57,7 +57,7 @@ _u3k_p('build',lambda:_u3k_o.uname().version)
 _u3k_p('machine',lambda:getattr(_u3k_s.implementation,'_machine',None) or _u3k_o.uname().machine)
 _u3k_p('platform',lambda:_u3k_s.platform)
 _u3k_p('mpy',lambda:_u3k_s.implementation._mpy)
-_u3k_p('fs',lambda:(lambda v:((v[1] or v[0])*v[2],(v[1] or v[0])*v[3]))(_u3k_o.statvfs('/')))
+_u3k_p('fs',lambda:(lambda v:(lambda b:(b*v[2],b*v[3],b))(v[1] or v[0]))(_u3k_o.statvfs('/')))
 _u3k_p('freq',lambda:__import__('machine').freq())
 _u3k_p('mem',_u3k_g)
 """
@@ -97,6 +97,7 @@ class BoardFacts:
     modules: frozenset[str] | None = None  # None = not asked, unanswered or truncated
     fs_total: int | None = None  # bytes, os.statvfs('/')
     fs_free: int | None = None
+    fs_block: int | None = None  # bytes, fragment size of the file system (allocation unit)
     mem_free: int | None = None  # bytes, after gc.collect()
     mem_alloc: int | None = None
     freq: int | None = None  # machine.freq() in Hz
@@ -201,10 +202,12 @@ def parse_probe(output: bytes | str, *, modules_asked: bool = True) -> BoardFact
     mpy = _int(values.get("mpy"))
     mpy_version, mpy_sub, arch_index, arch, arch_flags = decode_mpy(mpy)
 
-    fs_total = fs_free = None
+    fs_total = fs_free = fs_block = None
     fs = values.get("fs")
-    if isinstance(fs, tuple) and len(fs) == 2:
+    if isinstance(fs, tuple) and len(fs) in (2, 3):
         fs_total, fs_free = _int(fs[0]), _int(fs[1])
+        if len(fs) == 3:
+            fs_block = _int(fs[2])
     mem_free = mem_alloc = None
     mem = values.get("mem")
     if isinstance(mem, tuple) and len(mem) == 2:
@@ -233,6 +236,7 @@ def parse_probe(output: bytes | str, *, modules_asked: bool = True) -> BoardFact
         modules=modules,
         fs_total=fs_total,
         fs_free=fs_free,
+        fs_block=fs_block,
         mem_free=mem_free,
         mem_alloc=mem_alloc,
         freq=_int(freq),

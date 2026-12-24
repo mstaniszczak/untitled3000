@@ -57,6 +57,19 @@ minor versions may still change settings, commands and the plugin API.
   as invalid like any other bad input.
 - Errors while reading a project's settings in the background or while checking for tabs of
   deleted files are logged instead of dropped silently.
+- **Compile to `.mpy` at sync** (settings `micropython.mpy_compile`, `mpy_exclude` (default
+  `main.py`, `boot.py`), `mpy_opt_level`; off by default): the sync compiles `.py` files with
+  mpy-cross, matching the board's firmware, from a private environment downloaded once after you
+  confirm. The plan shows `x.py → x.mpy` and removes the stale `x.py` on the board; the tool's
+  `.mpy` format is checked against the board before anything is uploaded; a source error is
+  shown on its line and that file is not uploaded.
+- **MicroPython sync plan shows the flash use**: `after sync: 1.3 MB of 1.4 MB used`
+  (every file rounded up to the file-system block, replaced and deleted files counted); it
+  follows the checkboxes, and a plan that does not fit asks for a confirmation before
+  anything is uploaded.
+- New command **`micropython.board_info`** (*MicroPython: Board Info*): firmware, machine, free
+  RAM, flash, CPU frequency and `.mpy` format of the connected board. A running program is
+  only interrupted after you confirm.
 
 ## [0.10.2] - 2026-12-23
 

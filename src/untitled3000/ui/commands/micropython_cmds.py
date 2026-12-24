@@ -277,6 +277,14 @@ def hard_reset(ctx: CommandContext) -> None:
     _mpy(ctx).hard_reset()
 
 
+@commands.command("micropython.board_info", title="MicroPython: Board Info")
+def board_info(ctx: CommandContext) -> None:
+    """Show what the board says about itself: firmware version and build, machine, free RAM,
+    flash total / free, CPU frequency and the `.mpy` format it loads. Read only when you ask;
+    when a program is running on the board you are asked first, because reading stops it."""
+    _mpy(ctx).board_info()
+
+
 # -- files -----------------------------------------------------------------------------------
 @commands.command("micropython.sync", title="MicroPython: Sync Project to the Board…")
 def sync(ctx: CommandContext) -> None:

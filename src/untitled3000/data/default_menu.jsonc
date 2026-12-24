@@ -262,6 +262,7 @@
     "-",
     { "command": "micropython.soft_reset" },
     { "command": "micropython.hard_reset" },
+    { "command": "micropython.board_info" },
     "-",
     { "command": "micropython.toggle_repl" },
     { "command": "micropython.focus_repl" },

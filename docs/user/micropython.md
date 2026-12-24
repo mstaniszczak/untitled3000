@@ -117,9 +117,78 @@ files that are missing locally are deleted only with `micropython.sync_delete_re
 and excluded board files never. Files with secrets (e.g. `config.py` with Wi-Fi passwords)
 are copied to the board like any other file — and nowhere else.
 
+### Flash space
+
+The plan also tells how full the board's file system will be afterwards, for example
+`after sync: 1.3 MB of 1.4 MB used`. The editor asks the board for the size of its file
+system, rounds every file up to the file-system block (a 100-byte file still takes a block,
+usually 4 KB) and follows the sync: new files add, changed files are written beside the old
+copy and then replace it, board files you delete are freed at the end. The figure follows the
+checkboxes: untick a file and it changes. When the board does not report a block size the
+estimate says `about`; a board that reports no size at all shows no figure.
+
+When the files do not fit, the plan says `(does not fit)` and **Sync** asks for a
+confirmation before it uploads anything. *Upload Files Here…* with a folder checks the space the
+same way and asks before it writes. Free some space (delete files on the board, leave
+out big data files with `micropython.sync_exclude`) or confirm if you know better.
+
 **MicroPython: Upload Current File** (`Ctrl+Shift+F7`) writes just the active tab (saved or
 not) to its place on the board (`esp32/lib/x.py` → `/lib/x.py`); a file outside the sync
 root asks for the board path.
+
+### Compiling to .mpy
+
+With `micropython.mpy_compile: true` (in the project's `.untitled/project.json` or the user
+settings) the sync compiles your `.py` files to `.mpy` with **mpy-cross** and uploads those:
+smaller files, faster imports and less RAM while importing.
+
+```jsonc
+{
+  "micropython": {
+    "mpy_compile": true,
+    "mpy_exclude": ["main.py", "boot.py", "config.py"],  // globs relative to the sync root
+    "mpy_opt_level": 3                                    // optional, mpy-cross -O3
+  }
+}
+```
+
+- The root `main.py` and `boot.py` always stay `.py`: the board starts them as source, whatever
+  `mpy_exclude` says. Files matching `mpy_exclude` are uploaded as they are.
+- The sync's own exclude rules (`sync_exclude`, `.gitignore`) apply to the compiled file too:
+  when `x.mpy` would be excluded, `x.py` is left as a source and nothing is compiled.
+- The plan shows `lib/x.py → lib/x.mpy` and deletes the stale `x.py` of that module on the
+  board (shown in the plan like any delete): the interpreter would import the `.py` first.
+  That delete belongs to its `.mpy`: untick the upload and the delete goes too, and if the
+  upload fails the old `x.py` stays on the board.
+- mpy-cross has to match the board: the editor uses the newest `mpy-cross` of the board's
+  firmware line (1.24.x firmware -> `mpy-cross` 1.24.*). It needs the board connected (it reads
+  the firmware version) and downloads the tool **once**, after you confirm, into its own
+  private environment in the editor's cache (nothing is installed system-wide, your project's
+  Python is untouched); only a ready-made binary build is installed, never one compiled on your
+  computer. When there is none the sync says so: "no mpy-cross build for this platform", or "no
+  mpy-cross exists for MicroPython X.Y yet" for a preview of an unreleased version. Turn
+  `mpy_compile` off to sync `.py` files then. Before anything is uploaded the editor checks the tool and the
+  `.mpy` format it writes against the format the board loads; a mismatch stops the sync with
+  a message naming both versions.
+- While compiling is on, a board that does not report its `.mpy` format (very old firmware), a
+  tool that cannot run, or a missing connection stops the sync before anything is uploaded;
+  nothing is silently uploaded as `.py` instead.
+- Compiled files are cached (by source, tool version and optimisation level) in the editor's
+  cache folder, never in the project; unchanged files are not compiled again.
+- A syntax error in a source file is shown as an error on that line (squiggle and Problems
+  pane, source `mpy-cross`), the file is listed as a conflict and is not uploaded; the rest
+  of the sync goes on.
+- Tracebacks: file names and line numbers stay (the editor gives mpy-cross the board path as
+  the source name, e.g. `/lib/x.py`, which maps back to your file), and the board never prints source lines, so tracebacks read the same as with
+  `.py` files. With `-O3` assertions are dropped, so an `assert` no longer fails.
+
+## Board Info
+
+**MicroPython: Board Info** shows what the board says about itself: firmware version and
+build, machine, free RAM, flash total / free / used, CPU frequency and the `.mpy` format
+version with the native architecture the firmware loads. It reads the board only when you ask.
+When a program is running on the board (Run Current File, a `main.py` that keeps going) the
+editor says first that reading stops it and waits for your confirmation.
 
 ## Files on the board
 

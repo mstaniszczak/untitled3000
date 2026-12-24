@@ -14,6 +14,7 @@ It understands just what ``services/plugin_env.py`` runs and fakes it quickly, o
 
 Switches (environment variables): ``FAKE_UV_FAIL`` = a subcommand (``venv``, ``pip
 install``, ``sync``, ``pip list``) or ``any`` → an offline-like error, exit 2;
+``FAKE_UV_FAIL_TEXT`` = the error text to print instead;
 ``FAKE_UV_SLEEP`` = seconds to wait first (cancellation tests); ``FAKE_UV_LOG`` = a file
 that gets one JSON line per call (``{"argv": […], "env": UV_PROJECT_ENVIRONMENT}``).
 """
@@ -70,6 +71,8 @@ def main(args: list[str]) -> int:
     if log:
         with open(log, "a", encoding="utf-8") as f:
             entry = {"argv": args, "env": os.environ.get("UV_PROJECT_ENVIRONMENT")}
+            if os.environ.get("UV_NO_BUILD"):
+                entry["no_build"] = os.environ["UV_NO_BUILD"]
             f.write(json.dumps(entry) + "\n")
     if args[:1] == ["--version"]:
         print("uv 0.0.0-fake")
@@ -78,6 +81,9 @@ def main(args: list[str]) -> int:
     print(f"Resolving ({command})", file=sys.stderr, flush=True)
     time.sleep(float(os.environ.get("FAKE_UV_SLEEP", "0")))
     if os.environ.get("FAKE_UV_FAIL") in (command, "any"):
+        if os.environ.get("FAKE_UV_FAIL_TEXT"):
+            print(os.environ["FAKE_UV_FAIL_TEXT"], file=sys.stderr)
+            return 2
         print(
             "error: Failed to fetch: `https://pypi.org/simple/requests/`\n"
             "  Caused by: Request failed after 3 retries\n"

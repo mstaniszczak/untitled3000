@@ -41,7 +41,7 @@ def test_probe_reads_the_facts_in_one_exec(board: FakeBoard) -> None:
         assert f.machine == "Raspberry Pi Pico with RP2040" and f.platform == "rp2"
         assert f.version == (1, 24, 0) and f.release == "1.24.0"
         assert f.mpy == 6 and f.mpy_version == 6 and f.arch is None
-        assert (f.fs_total, f.fs_free) == (4096 * 256, 4096 * 200)
+        assert (f.fs_total, f.fs_free, f.fs_block) == (4096 * 256, 4096 * 200, 4096)
         assert (f.mem_free, f.mem_alloc) == (180_000, 20_000)
         assert f.freq == 125_000_000
         assert f.modules is not None and {"machine", "asyncio", "rp2"} <= f.modules

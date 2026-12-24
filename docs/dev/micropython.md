@@ -277,6 +277,37 @@ board could not answer, or was not asked):
   `interrupt=True`. The text is `mpy_budget.describe_board(facts)`, shown with
   `dialogs.show_info` (tests monkeypatch both dialogs).
 
+## Compiling to .mpy at sync (`core/mpy_compile.py`, `services/micropython/mpycross.py`)
+
+- **Settings** `micropython.mpy_compile` / `mpy_exclude` / `mpy_opt_level` (-1 = default) are
+  read by `settings_from` and exposed as one value, `MicroPythonSettings.compile_options`
+  (`MpyCompileOptions`); a later per-target layout only has to nest them there.
+- **Environment**: `MpyCrossEnv(version)` is the esptool pattern (`PluginEnvs`, bundled uv,
+  `<cache>/mpy-tools/mpy-cross/<X.Y>/`), requirement `mpy-cross>=X.Y.0,<X.(Y+1).0`; run as
+  `[python, -m, mpy_cross]`, never imported. mpy-cross is MIT, a third-party wheel; the
+  package is not a dependency of the editor.
+- **`make_compiler(info, options, allow_download=)`** returns `ToolNeeded` while the
+  environment is missing and no download was allowed (the UI confirms and asks again), else a
+  `SyncCompiler`: it ran `--version` (cache key) and compiled a probe file whose header
+  (`M`, format, sub-version | arch << 2) must match the board's `_mpy` format
+  (`MpyCrossError` naming both). A board without `_mpy` or without facts refuses.
+- **`SyncCompiler.build(local)`** compiles `select_sources` (`.py`, not excluded, no `.mpy`
+  beside) into `<cache>/mpy-build/<sha256>-<tool hash>-O<n>.mpy` (written as `.tmp`, renamed;
+  every cached file's header is checked again), runs `-s <rel> -o <tmp> [-O<n>] <src>`, and
+  returns `BuildResult`: the listing with `graft`ed `.mpy` entries (`LocalFile.source` = the
+  `.py`), `superseded` (`x.py` -> `x.mpy`) and `blocked` / `problems` for sources mpy-cross
+  refused.
+- **`DeviceSession.plan_sync(compiler=)`** scans locally first (off the device thread), builds,
+  then `make_plan(superseded=, blocked=, problems=)`: stale `x.py` on the board -> a `delete`
+  item (not for protected / excluded board files), a blocked file -> a `conflict` item.
+  `SyncItem.source` makes the dialog say `x.py → x.mpy`.
+- **UI**: `DeviceBridge.sync(download_ok=)`; errors go to the pin checks' diagnostic store
+  under the source name `mpy-cross` (`_publish_compile_problems`; cleared when the file
+  compiles again).
+- **Tests**: `tests/fake_mpy_cross.py` (CPython `compile` for the syntax check, header with
+  `FAKE_MPY_FORMAT`, `FAKE_MPY_LOG`); the managed environment with `tests/fake_uv.py`; no
+  real tool is ever downloaded.
+
 ## Fake board
 
 `FakeBoard(files={...}, platform="rp2", machine="…", version=(1, 24, 0), has_hashlib=True,

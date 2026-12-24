@@ -275,6 +275,9 @@
     "device_root": "/", // folder on the board that mirrors sync_root (e.g. "/app")
     "sync_exclude": [".untitled/", ".venv/", "venv/", ".vscode/", ".idea/", "typings/", "*.pyc"], // gitignore-style patterns never copied to the board (in addition to the project's exclude and .gitignore); matching board files are never deleted
     "sync_delete_remote": false, // sync also deletes board files that no longer exist locally (the plan always shows them first)
+    "mpy_compile": false, // compile .py files to .mpy (mpy-cross) when syncing: smaller files, faster imports, less RAM; the stale .py on the board is deleted. Needs a connected board (its firmware picks the mpy-cross version); the tool is downloaded once, after you confirm
+    "mpy_exclude": ["main.py", "boot.py"], // globs (relative to the sync root) that are never compiled; the board runs main.py and boot.py as .py
+    "mpy_opt_level": -1, // mpy-cross optimisation level 0-3 (-O<n>: 3 drops asserts and __debug__ code); -1 = mpy-cross's default
     // --- packages (mip) ---
     "mip_index": "https://micropython.org/pi/v2", // package index "MicroPython: Install Package (mip)…" downloads from (https only; the official micropython-lib index); a project cannot change it unless the folder is trusted. Packages are installed into lib/ of the sync root and recorded in the project's .untitled/project.json
     // --- editor UI (REPL pane, reconnecting) ---

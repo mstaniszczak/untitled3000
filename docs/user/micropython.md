@@ -135,6 +135,42 @@ out big data files with `micropython.sync_exclude`) or confirm if you know bette
 not) to its place on the board (`esp32/lib/x.py` → `/lib/x.py`); a file outside the sync
 root asks for the board path.
 
+### Compiling to .mpy
+
+With `micropython.mpy_compile: true` (in the project's `.untitled/project.json` or the user
+settings) the sync compiles your `.py` files to `.mpy` with **mpy-cross** and uploads those:
+smaller files, faster imports and less RAM while importing.
+
+```jsonc
+{
+  "micropython": {
+    "mpy_compile": true,
+    "mpy_exclude": ["main.py", "boot.py", "config.py"],  // globs relative to the sync root
+    "mpy_opt_level": 3                                    // optional, mpy-cross -O3
+  }
+}
+```
+
+- `main.py` and `boot.py` stay `.py` by default (`mpy_exclude`); the board runs them as
+  source. Excluded files are uploaded as they are.
+- The plan shows `lib/x.py → lib/x.mpy` and deletes the stale `x.py` of that module on the
+  board (shown in the plan like any delete): the interpreter would import the `.py` first.
+- mpy-cross has to match the board: the editor uses the newest `mpy-cross` of the board's
+  firmware line (1.24.x firmware -> `mpy-cross` 1.24.*). It needs the board connected (it reads
+  the firmware version) and downloads the tool **once**, after you confirm, into its own
+  private environment in the editor's cache (nothing is installed system-wide, your project's
+  Python is untouched). Before anything is uploaded the editor checks the tool and the
+  `.mpy` format it writes against the format the board loads; a mismatch stops the sync with
+  a message naming both versions.
+- Compiled files are cached (by source, tool version and optimisation level) in the editor's
+  cache folder, never in the project; unchanged files are not compiled again.
+- A syntax error in a source file is shown as an error on that line (squiggle and Problems
+  pane, source `mpy-cross`), the file is listed as a conflict and is not uploaded; the rest
+  of the sync goes on.
+- Tracebacks: file names and line numbers stay (the editor passes the source name to
+  mpy-cross), and the board never prints source lines, so tracebacks read the same as with
+  `.py` files. With `-O3` assertions are dropped, so an `assert` no longer fails.
+
 ## Board Info
 
 **MicroPython: Board Info** shows what the board says about itself: firmware version and

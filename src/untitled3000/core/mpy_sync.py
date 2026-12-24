@@ -39,6 +39,7 @@ SAME_SIZE_UNVERIFIED = "same size (not verified: the board has no hashlib)"
 FORCED = "forced"
 ONLY_ON_DEVICE = "only on the board"
 MISSING_LOCALLY = "missing locally"
+STALE_SOURCE = "replaced by the compiled {}"
 DIR_ON_DEVICE = "a directory with this name exists on the board"
 FILE_ON_DEVICE = "a file with this name exists on the board (needed as a directory)"
 
@@ -48,6 +49,21 @@ class LocalFile:
     rel: str
     path: Path
     size: int
+    source: str | None = None  # the ``.py`` this compiled ``.mpy`` was made from
+
+
+@dataclass(frozen=True, slots=True)
+class CompileProblem:
+    """A source file mpy-cross refused (``line`` is 1-based)."""
+
+    rel: str
+    path: Path
+    line: int | None
+    message: str
+
+    def reason(self) -> str:
+        where = f"line {self.line}: " if self.line else ""
+        return f"compile error, {where}{self.message}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,6 +81,7 @@ class SyncItem:
     device_path: str
     size: int  # local size for uploads, board size otherwise
     old_size: int | None = None  # size on the board before an upload replaces it
+    source: str | None = None  # the ``.py`` a compiled ``.mpy`` comes from (plan: ``x.py → x.mpy``)
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +93,7 @@ class SyncPlan:
     compare: CompareMode = "sha256"
     excluded_remote: tuple[str, ...] = ()  # board files the exclude rules protect
     budget: FlashFacts | None = None  # the board's file system (None = unknown)
+    problems: tuple[CompileProblem, ...] = ()  # sources mpy-cross refused (listed as conflicts)
 
     def _with(self, action: SyncAction) -> tuple[SyncItem, ...]:
         return tuple(i for i in self.items if i.action == action)
@@ -221,6 +239,9 @@ def make_plan(
     force: bool = False,
     root_exists: bool = True,
     budget: FlashFacts | None = None,
+    superseded: Mapping[str, str] | None = None,
+    blocked: Mapping[str, str] | None = None,
+    problems: Sequence[CompileProblem] = (),
 ) -> SyncPlan:
     """Compare the listings.
 
@@ -230,6 +251,9 @@ def make_plan(
     ``is_excluded(rel)``: board files to leave alone (never deleted, not listed).
     ``force``: upload every local file. ``root_exists``: False when ``device_root`` itself
     is missing on the board (it is then created first).
+    ``superseded``: ``x.py`` -> ``x.mpy`` for sources that were compiled: the stale ``x.py``
+    on the board is deleted (the interpreter would import it instead of the ``.mpy``).
+    ``blocked``: local rel -> reason; such files are listed as conflicts and never uploaded.
     """
     compare: CompareMode = "size" if remote_hashes is None else "sha256"
     hashes = dict(local_hashes or {})
@@ -239,31 +263,50 @@ def make_plan(
     for rel, lf in local.items():
         dev = mpy_paths.join(root_dir, rel)
         rf = remote.get(rel)
-        if rel in dirs:
-            items.append(SyncItem(rel, "conflict", DIR_ON_DEVICE, lf.path, dev, lf.size))
+        if blocked and rel in blocked:
+            items.append(SyncItem(rel, "conflict", blocked[rel], lf.path, dev, lf.size))
             continue
-        blocked = next((p for p in _parents(rel) if p in remote), None)
-        if blocked is not None:
-            items.append(SyncItem(rel, "conflict", FILE_ON_DEVICE, lf.path, dev, lf.size))
+        if rel in dirs:
+            items.append(
+                SyncItem(rel, "conflict", DIR_ON_DEVICE, lf.path, dev, lf.size, source=lf.source)
+            )
+            continue
+        blocker = next((p for p in _parents(rel) if p in remote), None)
+        if blocker is not None:
+            items.append(
+                SyncItem(rel, "conflict", FILE_ON_DEVICE, lf.path, dev, lf.size, source=lf.source)
+            )
             continue
         if rf is None:
-            items.append(SyncItem(rel, "upload", NEW, lf.path, dev, lf.size))
+            items.append(SyncItem(rel, "upload", NEW, lf.path, dev, lf.size, source=lf.source))
         elif force:
-            items.append(SyncItem(rel, "upload", FORCED, lf.path, dev, lf.size, rf.size))
+            items.append(SyncItem(rel, "upload", FORCED, lf.path, dev, lf.size, rf.size, lf.source))
         elif rf.size != lf.size:
-            items.append(SyncItem(rel, "upload", SIZE_DIFFERS, lf.path, dev, lf.size, rf.size))
+            items.append(
+                SyncItem(rel, "upload", SIZE_DIFFERS, lf.path, dev, lf.size, rf.size, lf.source)
+            )
         elif remote_hashes is None:
-            items.append(SyncItem(rel, "unchanged", SAME_SIZE_UNVERIFIED, lf.path, dev, lf.size))
+            items.append(
+                SyncItem(
+                    rel, "unchanged", SAME_SIZE_UNVERIFIED, lf.path, dev, lf.size, source=lf.source
+                )
+            )
         else:
             theirs = remote_hashes.get(rel)
             ours = hashes.get(rel)
             if ours is None:
                 ours = hashes[rel] = sha256_file(lf.path)
             if theirs is not None and theirs == ours:
-                items.append(SyncItem(rel, "unchanged", SAME_CONTENT, lf.path, dev, lf.size))
+                items.append(
+                    SyncItem(
+                        rel, "unchanged", SAME_CONTENT, lf.path, dev, lf.size, source=lf.source
+                    )
+                )
             else:
                 items.append(
-                    SyncItem(rel, "upload", CONTENT_DIFFERS, lf.path, dev, lf.size, rf.size)
+                    SyncItem(
+                        rel, "upload", CONTENT_DIFFERS, lf.path, dev, lf.size, rf.size, lf.source
+                    )
                 )
     excluded: list[str] = []
     for rel, rf in remote.items():
@@ -273,7 +316,10 @@ def make_plan(
             excluded.append(rel)
             continue
         dev = mpy_paths.join(root_dir, rel)
-        if delete_remote:
+        if superseded and rel in superseded:
+            reason = STALE_SOURCE.format(superseded[rel])
+            items.append(SyncItem(rel, "delete", reason, None, dev, rf.size))
+        elif delete_remote:
             items.append(SyncItem(rel, "delete", MISSING_LOCALLY, None, dev, rf.size))
         else:
             items.append(SyncItem(rel, "keep", ONLY_ON_DEVICE, None, dev, rf.size))
@@ -304,6 +350,7 @@ def make_plan(
         compare,
         tuple(sorted(excluded)),
         budget,
+        tuple(problems),
     )
 
 

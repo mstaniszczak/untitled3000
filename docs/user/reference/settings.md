@@ -253,6 +253,9 @@ Defaults from `src/untitled3000/data/default_settings.jsonc`. Put overrides in y
 | `micropython.device_root` | `"/"` | *sync.* folder on the board that mirrors sync_root (e.g. "/app") |
 | `micropython.sync_exclude` | `[".untitled/", ".venv/", "venv/", ".vscode/", ".idea/", "typings/", "*.pyc"]` | *sync.* gitignore-style patterns never copied to the board (in addition to the project's exclude and .gitignore); matching board files are never deleted |
 | `micropython.sync_delete_remote` | `false` | *sync.* sync also deletes board files that no longer exist locally (the plan always shows them first) |
+| `micropython.mpy_compile` | `false` | *sync.* compile .py files to .mpy (mpy-cross) when syncing: smaller files, faster imports, less RAM; the stale .py on the board is deleted. Needs a connected board (its firmware picks the mpy-cross version); the tool is downloaded once, after you confirm |
+| `micropython.mpy_exclude` | `["main.py", "boot.py"]` | *sync.* globs (relative to the sync root) that are never compiled; the board runs main.py and boot.py as .py |
+| `micropython.mpy_opt_level` | `-1` | *sync.* mpy-cross optimisation level 0-3 (-O<n>: 3 drops asserts and __debug__ code); -1 = mpy-cross's default |
 | `micropython.mip_index` | `"https://micropython.org/pi/v2"` | *packages (mip).* micropython.org/pi/v2", // package index "MicroPython: Install Package (mip)…" downloads from (https only; the official micropython-lib index); a project cannot change it unless the folder is trusted. Packages are installed into lib/ of the sync root and recorded in the project's .untitled/project.json |
 | `micropython.repl_max_lines` | `5000` | *editor UI (REPL pane, reconnecting).* lines of board output the REPL pane keeps (older lines are dropped) |
 | `micropython.open_repl_on_connect` | `true` | *editor UI (REPL pane, reconnecting).* show the REPL pane when a board is connected |

@@ -11,6 +11,7 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
+from untitled3000.core.mpy_compile import MAX_OPT_LEVEL, MpyCompileOptions
 from untitled3000.core.mpy_paths import DevicePathMapper, normpath
 
 log = logging.getLogger(__name__)
@@ -30,6 +31,9 @@ class MicroPythonSettings:
     reconnect_timeout_s: int = 10
     board: str = ""  # board id / alias for pin checks ("" = detect from the device)
     pin_checks: bool = True  # check GPIO use in files that import machine (squiggles, hover)
+    mpy_compile: bool = False  # compile .py to .mpy at sync (mpy-cross, managed environment)
+    mpy_exclude: tuple[str, ...] = ("main.py", "boot.py")  # globs (sync root) never compiled
+    mpy_opt_level: int = -1  # mpy-cross -O<n> (0-3); -1 = its default
 
     def local_root(self, project_root: str | os.PathLike[str]) -> Path:
         """The local folder mirrored to the board (``sync_root`` relative to the project)."""
@@ -46,6 +50,12 @@ class MicroPythonSettings:
         return DevicePathMapper(
             self.local_root(project_root), normpath(self.device_root or "/"), stdin_path
         )
+
+    @property
+    def compile_options(self) -> MpyCompileOptions:
+        """The compile settings as one value (the only place that reads the three keys)."""
+        level = self.mpy_opt_level if 0 <= self.mpy_opt_level <= MAX_OPT_LEVEL else None
+        return MpyCompileOptions(self.mpy_compile, self.mpy_exclude, level)
 
     @property
     def run_timeout(self) -> float | None:
@@ -90,6 +100,9 @@ def _check(name: str, v: Any, default: Any) -> Any:
             return (v,)
     elif isinstance(default, bool):
         if isinstance(v, bool):
+            return v
+    elif name == "mpy_opt_level":
+        if isinstance(v, int) and not isinstance(v, bool) and -1 <= v <= MAX_OPT_LEVEL:
             return v
     elif isinstance(default, int):
         if isinstance(v, int) and not isinstance(v, bool) and v >= 0:

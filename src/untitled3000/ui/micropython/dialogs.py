@@ -201,7 +201,8 @@ class SyncDialog(wx.Dialog):
         labels = []
         for i in self.actions:
             verb = "upload" if i.action == "upload" else "DELETE"
-            labels.append(f"{verb}  {i.rel}  ({human_size(i.size)}, {i.reason})")
+            name = f"{i.source} → {i.rel}" if i.source else i.rel
+            labels.append(f"{verb}  {name}  ({human_size(i.size)}, {i.reason})")
         self.list = wx.CheckListBox(self, choices=labels)
         for n in range(len(labels)):
             self.list.Check(n, True)

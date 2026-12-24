@@ -59,6 +59,7 @@ if TYPE_CHECKING:
         RunResult,
         SyncResult,
     )
+    from untitled3000.services.micropython.mpycross import ToolNeeded
     from untitled3000.ui.editor.view import EditorView
     from untitled3000.ui.main_frame import MainFrame
     from untitled3000.ui.micropython.files import DeviceFilesPane
@@ -117,6 +118,7 @@ class DeviceBridge:
         # listeners of the board's output, ``tap(text, stream)`` (the Live chart while shown);
         # the REPL is fed independently of them
         self.output_taps: list[Callable[[str, str], None]] = []
+        self._compile_uris: set[str] = set()  # files with an mpy-cross diagnostic
         self.pins: PinChecks | None = None  # pin diagnostics + hover (ui/micropython/pins.py)
         self.ports = model.PortMemory(self.app.paths.data_dir / "micropython.json")
         self.cache_root = self.app.paths.data_dir / "micropython" / "device-files"
@@ -1016,8 +1018,10 @@ class DeviceBridge:
 
     # ------------------------------------------------------------------ sync / upload
 
-    def sync(self) -> None:
-        """Plan (dry run) → review dialog → apply with progress."""
+    def sync(self, *, download_ok: bool = False) -> None:
+        """Plan (dry run) → review dialog → apply with progress. With
+        ``micropython.mpy_compile`` the ``.py`` files are compiled first; the mpy-cross tool is
+        downloaded only after the user agreed (``download_ok``)."""
         snap, root = self._snapshot()
         if root is None:
             self.frame.show_error(
@@ -1025,32 +1029,109 @@ class DeviceBridge:
             )
             return
 
-        async def plan() -> SyncPlan:
+        async def plan() -> SyncPlan | ToolNeeded:
+            from untitled3000.services.micropython.mpycross import (
+                MpyCrossError,
+                ToolNeeded,
+                make_compiler,
+            )
+
             r, s = await self._connect_coro(snap, root)
             st = r.settings
             local = st.local_root(root)
             if not await asyncio.to_thread(local.is_dir):
                 raise UiError(f"the sync root {local} does not exist (micropython.sync_root)")
+            compiler = None
+            if st.compile_options.enabled:
+                try:
+                    tool = await make_compiler(
+                        s.info,
+                        st.compile_options,
+                        allow_download=download_ok,
+                        progress=lambda line: self.app.dispatcher.post(
+                            lambda: self.frame.set_status_message(f"MicroPython: {line}", timeout=0)
+                        ),
+                    )
+                except MpyCrossError as e:
+                    raise UiError(str(e)) from None
+                if isinstance(tool, ToolNeeded):
+                    return tool
+                compiler = tool
             return await s.plan_sync(
                 local,
                 device_root=st.device_root,
                 excludes=[*r.project_exclude, *st.sync_exclude],
                 delete_remote=st.sync_delete_remote,
+                compiler=compiler,
             )
 
         self.frame.set_status_message("MicroPython: comparing files with the board…", timeout=0)
         self._submit(plan(), "MicroPython: sync", self._review_plan)
 
-    def _review_plan(self, plan: SyncPlan) -> None:
+    def _review_plan(self, plan: SyncPlan | ToolNeeded) -> None:
         self.frame.set_status_message("")
+        from untitled3000.services.micropython.mpycross import ToolNeeded
+
+        if isinstance(plan, ToolNeeded):
+            if dialogs.confirm(
+                self.frame,
+                f"Compiling to .mpy needs the tool mpy-cross ({plan.requirement}), matching "
+                "this board's firmware. It is downloaded once from PyPI into the editor's cache "
+                "(nothing is installed system-wide).",
+                action="Download and sync",
+            ):
+                self.sync(download_ok=True)
+            else:
+                self.frame.set_status_message("MicroPython: sync cancelled")
+            return
+        self._publish_compile_problems(plan)
+        if plan.problems:
+            first = plan.problems[0]
+            self.frame.set_status_message(
+                f"MicroPython: {len(plan.problems)} file(s) not compiled "
+                f"({first.rel}: {first.reason()})"
+            )
         if plan.is_noop:
-            self.frame.set_status_message(f"MicroPython: board is up to date ({plan.summary()})")
+            if not plan.problems:
+                self.frame.set_status_message(
+                    f"MicroPython: board is up to date ({plan.summary()})"
+                )
             return
         keep = dialogs.review_sync(self.frame, plan)
         if keep is None:
             self.frame.set_status_message("MicroPython: sync cancelled")
             return
         self.apply_plan(model.filter_plan(plan, keep))
+
+    def _publish_compile_problems(self, plan: SyncPlan) -> None:
+        """mpy-cross errors as diagnostics on the source line (the pin checks' store, its own
+        source name); files that compile now lose their old ones."""
+        pins = self.pins
+        if pins is None:
+            return
+        from untitled3000.core.diagnostics import Diagnostic, Severity
+        from untitled3000.core.mpy_compile import SERVER
+        from untitled3000.core.textpos import Pos, Span
+        from untitled3000.core.uris import path_to_uri
+
+        store = pins.store
+        now: dict[str, Diagnostic] = {}
+        for p in plan.problems:
+            line = max((p.line or 1) - 1, 0)
+            try:
+                text = p.path.read_text(encoding="utf-8", errors="replace").splitlines()
+                width = len(text[line].encode("utf-8")) if line < len(text) else 0
+            except OSError:
+                width = 0
+            span = Span(Pos(line, 0), Pos(line, width))
+            now[path_to_uri(p.path)] = Diagnostic(
+                span, p.message, Severity.ERROR, source=SERVER, server=SERVER
+            )
+        for uri in self._compile_uris - set(now):
+            store.set(uri, SERVER, [])
+        for uri, diag in now.items():
+            store.set(uri, SERVER, [diag])
+        self._compile_uris = set(now)
 
     def apply_plan(
         self, plan: SyncPlan, on_done: Callable[[SyncResult], None] | None = None

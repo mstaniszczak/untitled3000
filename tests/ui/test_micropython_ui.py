@@ -8,7 +8,7 @@ from __future__ import annotations
 import itertools
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 import wx
@@ -643,3 +643,110 @@ def test_sync_plan_warns_when_the_files_do_not_fit(
     assert "does not fit" not in seen["head_after"] and seen["fits_then"]
     assert pump(lambda: board.fs.get("/small.py") is not None, timeout=10)
     assert board.fs.get("/blob.py") is None
+
+
+# ------------------------------------------------------------------ compiling at sync
+
+
+class _StubCrossEnv:
+    """Stands in for the managed mpy-cross environment: the fake tool, no download."""
+
+    requirement = "mpy-cross>=1.24.0,<1.25.0"
+    instances: ClassVar[list[_StubCrossEnv]] = []
+
+    def __init__(self, version: Any = None) -> None:
+        self.ready = False
+        self.ensured = 0
+        _StubCrossEnv.instances.append(self)
+
+    async def ensure(self, progress: Any = None) -> list[str]:
+        import sys
+
+        self.ensured += 1
+        self.ready = True
+        return [sys.executable, str(Path(__file__).resolve().parents[1] / "fake_mpy_cross.py")]
+
+
+def _compile_project(root: Path, bad: bool = False) -> None:
+    write(root / "main.py", "import lib.util\n")
+    write(root / "lib" / "util.py", "def f():\n    return 1\n")
+    if bad:
+        write(root / "lib" / "broken.py", "x = 1\ny = (\n")
+    write(root / ".untitled" / "project.json", '{"micropython": {"mpy_compile": true}}\n')
+
+
+def test_sync_compiles_after_the_user_agreed_to_the_download(
+    u3k, board: FakeBoard, tmp_path: Path, monkeypatch
+) -> None:
+    from untitled3000.services.micropython import mpycross
+    from untitled3000.ui.micropython import dialogs
+
+    root = tmp_path / "proj"
+    _compile_project(root)
+    board.fs.put("/lib/util.py", "old source\n")
+    _StubCrossEnv.instances.clear()
+    monkeypatch.setattr(mpycross, "MpyCrossEnv", _StubCrossEnv)
+    connect(u3k, board)
+    u3k.open_folder(root)
+    wait_project(u3k)
+    questions: list[str] = []
+    plans: list[Any] = []
+    monkeypatch.setattr(
+        dialogs, "confirm", lambda p, m, *, action="OK": questions.append(m) or True
+    )
+
+    def review(parent: Any, plan: Any) -> set[str]:
+        plans.append(plan)
+        return {i.rel for i in plan.items if i.action in ("upload", "delete")}
+
+    monkeypatch.setattr(dialogs, "review_sync", review)
+    u3k.run_command("micropython.sync")
+    assert pump(lambda: board.fs.get("/lib/util.mpy") is not None, timeout=15)
+    assert len(questions) == 1 and "mpy-cross" in questions[0] and "downloaded once" in questions[0]
+    assert _StubCrossEnv.instances[-1].ensured == 1
+    by = {i.rel: i for i in plans[0].items}
+    assert by["lib/util.mpy"].source == "lib/util.py" and by["lib/util.py"].action == "delete"
+    assert pump(lambda: board.fs.get("/lib/util.py") is None, timeout=10)  # stale source gone
+    assert board.fs.get("/main.py") == b"import lib.util\n"  # main.py stays a .py
+    # the dialog text of a compiled file says "x.py → x.mpy"
+    dlg = dialogs.SyncDialog(u3k, plans[0])
+    try:
+        assert "lib/util.py → lib/util.mpy" in "\n".join(
+            dlg.list.GetString(n) for n in range(dlg.list.GetCount())
+        )
+    finally:
+        dlg.Destroy()
+
+
+def test_a_compile_error_is_a_diagnostic_and_the_rest_syncs(
+    u3k, board: FakeBoard, tmp_path: Path, monkeypatch
+) -> None:
+    from untitled3000.core.uris import path_to_uri
+    from untitled3000.services.micropython import mpycross
+    from untitled3000.ui.micropython import dialogs
+
+    root = tmp_path / "proj"
+    _compile_project(root, bad=True)
+    monkeypatch.setattr(mpycross, "MpyCrossEnv", _StubCrossEnv)
+    connect(u3k, board)
+    u3k.open_folder(root)
+    wait_project(u3k)
+    monkeypatch.setattr(dialogs, "confirm", lambda *a, **k: True)
+    monkeypatch.setattr(
+        dialogs,
+        "review_sync",
+        lambda parent, plan: {i.rel for i in plan.items if i.action in ("upload", "delete")},
+    )
+    u3k.run_command("micropython.sync")
+    assert pump(lambda: board.fs.get("/lib/util.mpy") is not None, timeout=15)
+    assert board.fs.get("/lib/broken.py") is None and board.fs.get("/lib/broken.mpy") is None
+    store = u3k.micropython.pins.store
+    uri = path_to_uri(root / "lib" / "broken.py")
+    [diag] = store.get(uri)
+    assert diag.range.start.line >= 1 and "SyntaxError" in diag.message
+    assert diag.server == "mpy-cross"
+    # fixing the file clears the diagnostic on the next sync
+    write(root / "lib" / "broken.py", "x = 1\ny = (1,)\n")
+    u3k.run_command("micropython.sync")
+    assert pump(lambda: board.fs.get("/lib/broken.mpy") is not None, timeout=15)
+    assert not store.get(uri)

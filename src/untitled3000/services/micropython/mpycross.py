@@ -93,12 +93,17 @@ class MpyCrossEnv:
         env: Mapping[str, str] | None = None,
     ) -> None:
         major, minor = (*version, 0, 0)[:2]
+        self.line = f"{major}.{minor}"
         self.requirement = requirement_for(version)
         self.root = (
             root if root is not None else cache_dir() / TOOLS_DIR / "mpy-cross" / f"{major}.{minor}"
         )
+        # binary wheels only: never build mpy-cross from source on the user's machine
         self._envs = PluginEnvs(
-            self.root, uv=uv if uv is not None else (lambda: find_uv()), python=python, env=env
+            self.root,
+            uv=uv if uv is not None else (lambda: find_uv()),
+            python=python,
+            env={**(env or {}), "UV_NO_BUILD": "1"},
         )
 
     @property
@@ -127,12 +132,30 @@ class MpyCrossEnv:
                 except EnvError as e:
                     log.warning("mpy-cross environment: %s", e)
                     raise MpyCrossError(
-                        f"Could not prepare {self.requirement}: {e}. "
-                        "Check the connection and try again."
+                        explain_env_failure(str(e), self.line, self.requirement)
                     ) from None
             if info.python is None:
                 raise MpyCrossError("The mpy-cross environment has no interpreter.")
             return [str(info.python), "-m", "mpy_cross"]
+
+
+def explain_env_failure(text: str, line: str, requirement: str) -> str:
+    """A readable reason for a failed ``uv`` build of the mpy-cross environment: the network,
+    a platform without a binary wheel, or a firmware line mpy-cross does not exist for."""
+    low = text.lower()
+    if any(w in low for w in ("failed to fetch", "dns error", "connect", "timed out", "network")):
+        return f"Could not prepare {requirement}: {text}. Check the connection and try again."
+    if "wheel" in low and any(w in low for w in ("platform", "tag", "compatible", "binary")):
+        return (
+            f"There is no mpy-cross build for this platform (no binary wheel of "
+            f"mpy-cross {line}.*). Turn micropython.mpy_compile off to sync .py files."
+        )
+    if any(w in low for w in ("no solution", "not found in the package registry", "no version")):
+        return (
+            f"No mpy-cross exists for MicroPython {line} yet. Syncing .py files needs "
+            "micropython.mpy_compile off until it is released."
+        )
+    return f"Could not prepare {requirement}: {text}. Check the connection and try again."
 
 
 def _run_env() -> dict[str, str]:

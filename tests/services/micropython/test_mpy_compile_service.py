@@ -321,3 +321,46 @@ def test_a_compile_error_knows_its_line_width(tmp_path: Path) -> None:
     res = build(compiler(tmp_path), root)
     [p] = res.problems
     assert p.line is not None and p.end_col > 0
+
+
+def _env(tmp_path: Path, version: tuple[int, ...] = (1, 24, 0)) -> MpyCrossEnv:
+    return MpyCrossEnv(
+        version,
+        tmp_path / "tools",
+        uv=lambda: [sys.executable, str(TESTS / "fake_uv.py")],
+        env={"UV_CACHE_DIR": str(tmp_path / "uvc")},
+    )
+
+
+def test_env_installs_binary_wheels_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    uv_log = tmp_path / "uv.jsonl"
+    monkeypatch.setenv("FAKE_UV_LOG", str(uv_log))
+    run(_env(tmp_path).ensure())
+    entries = [json.loads(x) for x in uv_log.read_text(encoding="utf-8").splitlines()]
+    install = next(e for e in entries if e["argv"][:2] == ["pip", "install"])
+    assert install["no_build"] == "1"  # UV_NO_BUILD: no source builds
+
+
+@pytest.mark.parametrize(
+    ("uv_error", "expected"),
+    [
+        (
+            "error: Distribution `mpy-cross==1.24.0` can't be installed because it doesn't have a"
+            " source distribution or wheel for the current platform",
+            "no mpy-cross build for this platform",
+        ),
+        (
+            "  x No solution found when resolving dependencies:\n  `-> Because there is no version"
+            " of mpy-cross==9.9 and you require it",
+            r"No mpy-cross exists for MicroPython 1\.24 yet",
+        ),
+        ("error: Failed to fetch: dns error", "Check the connection"),
+    ],
+)
+def test_env_failures_are_explained(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, uv_error: str, expected: str
+) -> None:
+    monkeypatch.setenv("FAKE_UV_FAIL", "any")
+    monkeypatch.setenv("FAKE_UV_FAIL_TEXT", uv_error)
+    with pytest.raises(MpyCrossError, match=expected):
+        run(_env(tmp_path).ensure())

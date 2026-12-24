@@ -57,8 +57,10 @@ def test_on_will_save_languages_still_works_and_reports_once(rt: Any) -> None:
 def test_on_will_save_with_both_names_is_a_type_error(rt: Any) -> None:
     with pytest.raises(TypeError, match="not both"):
         rt.on_will_save(lambda save: None, syntaxes=["python"], languages=["python"])
-    with pytest.raises(TypeError, match="syntaxes"):
+    with pytest.raises(TypeError, match="syntaxes must"):
         rt.on_will_save(lambda save: None, syntaxes="python")
+    with pytest.raises(TypeError, match="languages must"):
+        rt.on_will_save(lambda save: None, languages="python")
 
 
 def test_every_plugin_gets_its_own_copy_of_a_stop() -> None:

@@ -38,8 +38,10 @@ class PluginSaves:
         order: int,
         languages: Any,
         timeout: float | None,
+        keyword: str = "syntaxes",
     ) -> Disposable:
-        """``ctx.on_will_save``: validate and register a participant."""
+        """``ctx.on_will_save``: validate and register a participant (``keyword``: the name the
+        plugin used for the syntax list, for the error message)."""
         if not callable(fn):
             raise TypeError("a save participant must be a function")
         if isinstance(order, bool) or not isinstance(order, int):
@@ -47,7 +49,7 @@ class PluginSaves:
         langs: tuple[str, ...] | None = None
         if languages is not None:
             if isinstance(languages, str) or not all(isinstance(x, str) for x in languages):
-                raise TypeError('syntaxes must be a list of syntax ids, e.g. ["python"]')
+                raise TypeError(f'{keyword} must be a list of syntax ids, e.g. ["python"]')
             langs = tuple(languages)
         if timeout is not None and (
             isinstance(timeout, bool) or not isinstance(timeout, int | float) or timeout <= 0

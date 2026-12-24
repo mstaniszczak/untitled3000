@@ -161,11 +161,14 @@ class PluginRuntime(api.PluginContext):
         languages: Sequence[str] | None = None,
         timeout: float | None = None,
     ) -> Disposable:
+        keyword = "syntaxes"
         if languages is not None:  # the retired spelling (reported by the api ABC's adapter)
             if syntaxes is not None:
                 raise TypeError("on_will_save: give syntaxes= or languages=, not both")
-            syntaxes = languages
-        d = self.host.saves.add(self, participant, order=order, languages=syntaxes, timeout=timeout)
+            syntaxes, keyword = languages, "languages"
+        d = self.host.saves.add(
+            self, participant, order=order, languages=syntaxes, timeout=timeout, keyword=keyword
+        )
         return self.subscriptions.add(d)
 
     def set_context(

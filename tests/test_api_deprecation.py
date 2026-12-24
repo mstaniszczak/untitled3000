@@ -211,7 +211,7 @@ def test_then_on_a_subclass_without_it_becomes_result_then() -> None:
 
 def test_then_stays_when_the_subclass_still_takes_it() -> None:
     class Old(api.Window):  # type: ignore[misc]
-        def open_file(
+        def open_file(  # pyright: ignore[reportIncompatibleMethodOverride]
             self, path: Any, *, line: Any = None, column: int = 0, then: Any = None
         ) -> None:  # type: ignore[override]
             got.append(then)
@@ -254,7 +254,7 @@ def test_languages_passes_through_when_the_subclass_has_no_syntaxes() -> None:
     seen: dict[str, Any] = {}
 
     class Old(api.PluginContext):  # type: ignore[misc]
-        def on_will_save(
+        def on_will_save(  # pyright: ignore[reportIncompatibleMethodOverride]
             self,
             participant: Any,
             *,

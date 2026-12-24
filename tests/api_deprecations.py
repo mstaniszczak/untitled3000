@@ -33,7 +33,7 @@ class FakeWindowNoThen(api.Window):  # type: ignore[misc]
 
 
 class FakeContext(api.PluginContext):  # type: ignore[misc]
-    def on_will_save(
+    def on_will_save(  # pyright: ignore[reportIncompatibleMethodOverride]
         self,
         participant: Any,
         *,

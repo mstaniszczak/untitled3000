@@ -47,7 +47,7 @@ class PluginSaves:
         langs: tuple[str, ...] | None = None
         if languages is not None:
             if isinstance(languages, str) or not all(isinstance(x, str) for x in languages):
-                raise TypeError('languages must be a list of syntax ids, e.g. ["python"]')
+                raise TypeError('syntaxes must be a list of syntax ids, e.g. ["python"]')
             langs = tuple(languages)
         if timeout is not None and (
             isinstance(timeout, bool) or not isinstance(timeout, int | float) or timeout <= 0

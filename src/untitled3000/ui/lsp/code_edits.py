@@ -21,6 +21,9 @@ if TYPE_CHECKING:
     from untitled3000.ui.main_frame import MainFrame
 
 
+type NativeAction = tuple[str, Callable[[], None]]  # (title, run) of an in-process source
+
+
 class CodeEdits:
     def __init__(
         self,
@@ -30,7 +33,9 @@ class CodeEdits:
         when_done: Callable[..., None],
         snapshot: Callable[[], dict[str, tuple[int, int]]],
         apply_workspace_edit: Callable[..., None],
+        native: Callable[[EditorView, int, int], list[NativeAction]] | None = None,
     ) -> None:
+        self.native = native
         self.frame = frame
         self._doc = doc
         self._note_starting = note_starting
@@ -131,18 +136,23 @@ class CodeEdits:
 
     # -- code actions -----------------------------------------------------------------------
     def code_actions(self, view: EditorView) -> None:
+        a, b = view.GetSelectionStart(), view.GetSelectionEnd()
+        native = self.native(view, a, b) if self.native is not None else []
+        native_items = [QuickItem(title, "quick fix", ("native", run)) for title, run in native]
         doc = self._doc(view)
         if doc is None:
-            self.frame.set_status_message("No language server for this tab")
+            if not native_items:
+                self.frame.set_status_message("No language server for this tab")
+                return
+            self._show(native_items, None, {})
             return
         self._note_starting(doc)
         snapshot = self.snapshot()  # the chosen action's edit must fit the text as it is now
-        a, b = view.GetSelectionStart(), view.GetSelectionEnd()
         rng = _range(view.pos_of(a), view.pos_of(b))
         fut = doc.manager.code_actions(doc.uri, rng, None)
 
         def arrived(actions: Any) -> None:
-            if not actions:
+            if not actions and not native_items:
                 self.frame.set_status_message("No code actions here")
                 return
             items = [
@@ -151,18 +161,26 @@ class CodeEdits:
                     str(act.get("kind", "") or ("command" if "command" in act else "")),
                     ("action", act),
                 )
-                for act in actions
+                for act in actions or []
             ]
             preferred = [i for i, it in enumerate(items) if it.payload[1].get("isPreferred")]
             if preferred:
                 items.insert(0, items.pop(preferred[0]))
-            self.frame.quick_panel().show(
-                items,
-                lambda it: self._run_action(doc, it.payload[1], snapshot),
-                placeholder="Code action",
-            )
+            self._show(native_items + items, doc, snapshot)
 
         self._when_done(fut, arrived, "Code actions")
+
+    def _show(
+        self, items: list[QuickItem], doc: ViewDoc | None, snapshot: dict[str, tuple[int, int]]
+    ) -> None:
+        def chosen(it: QuickItem) -> None:
+            kind, payload = it.payload
+            if kind == "native":
+                payload()
+            elif doc is not None:
+                self._run_action(doc, payload, snapshot)
+
+        self.frame.quick_panel().show(items, chosen, placeholder="Code action")
 
     def _run_action(
         self, doc: ViewDoc, action: dict[str, Any], snapshot: dict[str, tuple[int, int]]

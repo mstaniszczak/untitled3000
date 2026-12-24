@@ -108,6 +108,7 @@ class LspFeatures:
             self._when_done,
             self.snapshot,
             self.apply_workspace_edit,
+            bridge.native_code_actions,
         )
 
     # -- plumbing ---------------------------------------------------------------------------

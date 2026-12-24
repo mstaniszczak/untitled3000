@@ -18,22 +18,43 @@ Without an editor (a plugin's own unit tests on fakes, scripts) the warning is a
 `python -W default`. Make it fail with
 `filterwarnings = ["error::untitled3000.api.PluginApiDeprecationWarning"]`.
 
-Status of the rows while 1.11.0 is being built: `on_will_save(languages=)` warns; the
-`open_file(then=)` and mutation (D1) rows are pending R10c, and the attribute rows (F1-F3)
-pending R10b: they are in the table but nothing reports them yet.
+Status of the rows while 1.11.0 is being built: `open_file(then=)`, `on_will_save(languages=)`
+and the mutation rows (D1) warn; the attribute rows (F1-F3) are pending R10b: they are in the
+table but nothing reports them yet.
 
 <a id="p1-open-file"></a>
 ## P1: `open_file` returns a result
 
-`window.open_file(path, then=fn)` becomes `window.open_file(path).then(fn)`.
+`window.open_file(path, then=fn)` becomes `window.open_file(path).then(fn)`: `open_file`
+returns a `Pending[View]`. Unlike `then=`, it tells you when the file did not open:
+
+```python
+window.open_file(path, line=10).then(
+    lambda view: view.set_state(...),
+    on_error=lambda exc: log.warning("not opened: %s", exc),
+)
+```
+
+`exc` is `FileNotFoundError` (not found), `PermissionError` or another `OSError`,
+`ValueError` (a binary file), `IsADirectoryError` (a folder; it opens as the project, as
+before) or `RuntimeError` (the window was closed). The callback runs soon after the call, never
+inside it, and never after your plugin stopped. In 1.11 `then=` keeps its timing and warns.
+`WebDialog` is a `Pending` the same way: `dialog.then(fn, on_error=None)`.
 
 <a id="n1-syntaxes"></a>
 ## N1: `on_will_save(languages=)` becomes `syntaxes=`
 
+Every other selector says `syntaxes=`; `ctx.on_will_save(fn, syntaxes=["python"])` is the same
+thing as `languages=["python"]`. Giving both is a `TypeError`. To run on editors before 0.11.0
+too, try `syntaxes=` and fall back to `languages=` on `TypeError`.
+
 <a id="d1-shared-lists"></a>
 ## D1: shared lists become tuples
 
-`TabGroup.views` and `StoppedEvent.frames` cannot be changed in place.
+`TabGroup.views` and `StoppedEvent.frames` cannot be changed in place. In 1.11 they are lists
+that report when you change them (`append`, `sort`, item assignment, `+=` …); in 2.0.0 they are
+tuples. Build a new list instead: `views = [*group.views, view]`. Every plugin gets its own
+`StoppedEvent`, so a change never reached the others (it used to).
 
 <a id="f1-f3-internals"></a>
 ## F1, F3: only the API's own names

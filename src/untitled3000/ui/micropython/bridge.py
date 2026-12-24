@@ -63,6 +63,7 @@ if TYPE_CHECKING:
     from untitled3000.ui.main_frame import MainFrame
     from untitled3000.ui.micropython.files import DeviceFilesPane
     from untitled3000.ui.micropython.flash import FlashController
+    from untitled3000.ui.micropython.imports import ImportChecks
     from untitled3000.ui.micropython.packages import PackagesController
     from untitled3000.ui.micropython.pins import PinChecks
     from untitled3000.ui.micropython.repl import ReplPane
@@ -118,6 +119,7 @@ class DeviceBridge:
         # the REPL is fed independently of them
         self.output_taps: list[Callable[[str, str], None]] = []
         self.pins: PinChecks | None = None  # pin diagnostics + hover (ui/micropython/pins.py)
+        self.imports: ImportChecks | None = None  # unknown imports (ui/micropython/imports.py)
         self.ports = model.PortMemory(self.app.paths.data_dir / "micropython.json")
         self.cache_root = self.app.paths.data_dir / "micropython" / "device-files"
         self._events: collections.deque[MpyEvent] = collections.deque()
@@ -131,6 +133,10 @@ class DeviceBridge:
         self._board_seen: tuple[int | None, Resolution | None] = (None, None)
         self._board_stamp: tuple[int, int] | None = None  # (view id, change counter) last read
         self._board_timer: Cancellable | None = None
+        # the module list of the last board read (``help('modules')``), for the import check:
+        # (label, names); kept after a disconnect, replaced when another board's list is known
+        self.board_modules: tuple[str, frozenset[str]] | None = None
+        self._modules_listeners: list[Callable[[], None]] = []
         self._flash: FlashController | None = None  # firmware flashing (ui/micropython/flash.py)
         self._packages: PackagesController | None = None  # mip (ui/micropython/packages.py)
         self._subs = [
@@ -425,6 +431,8 @@ class DeviceBridge:
         self.repl.set_header(self.header_text(), self.state, lost=self.lost)
         if ev.state in ("connected", "disconnected"):
             self.refresh_board()  # the device is a source of the board
+        if ev.state == "connected":
+            self._load_cached_modules()
 
     def header_text(self) -> str:
         if self._reconnect is not None:
@@ -504,6 +512,78 @@ class DeviceBridge:
         return resolve_board(
             comment=found[0] if found else None, setting=self.board_setting(), machine=machine
         )
+
+    # ------------------------------------------------------------------ module list
+
+    def on_modules_changed(self, callback: Callable[[], None]) -> Disposable:
+        """``callback()`` whenever :attr:`board_modules` changed (the import check looks again)."""
+        self._modules_listeners.append(callback)
+
+        def remove() -> None:
+            if callback in self._modules_listeners:
+                self._modules_listeners.remove(callback)
+
+        return Disposable(remove)
+
+    def set_board_modules(self, label: str, names: frozenset[str] | None) -> None:
+        new = (label, names) if names else None
+        if new == self.board_modules:
+            return
+        self.board_modules = new
+        for cb in list(self._modules_listeners):
+            try:
+                cb()
+            except Exception:
+                log.exception("modules listener failed")
+
+    def _load_cached_modules(self) -> None:
+        """After a connect: the board's module list from the cache of an earlier read (the
+        board is not asked - ``micropython.read_board_modules`` does that)."""
+        info = self.info
+        if info is None:
+            return
+
+        async def look() -> tuple[str, frozenset[str] | None]:
+            from untitled3000.services.micropython.imports import board_label, cached_modules
+
+            return board_label(info), await asyncio.to_thread(cached_modules, info)
+
+        def done(found: tuple[str, frozenset[str] | None]) -> None:
+            label, names = found
+            if names is not None:
+                self.set_board_modules(label, names)
+            elif self.board_modules is not None and self.board_modules[0] != label:
+                self.set_board_modules("", None)  # another board: its list is not known
+
+        self._submit(look(), "board module list", done, lambda e: log.debug("modules: %r", e))
+
+    def read_board_modules(self) -> None:
+        """Ask the connected board for its module list (the device probe, once per board and
+        firmware, then cached) - never stops a running program."""
+        from untitled3000.services.micropython.probe import ProbeResult, probe
+
+        async def go(r: Resolved, s: DeviceSession) -> ProbeResult:
+            return await probe(s, interrupt=False)
+
+        def done(res: ProbeResult) -> None:
+            from untitled3000.services.micropython.imports import board_label
+
+            say = self.frame.set_status_message
+            if res.refused == "busy":
+                say("MicroPython: the board is busy; try again when it is idle")
+            elif res.refused == "program":
+                say(
+                    "MicroPython: the board may be running a program; stop it "
+                    "(MicroPython: Stop) and read the modules again"
+                )
+            elif res.facts is None or res.facts.modules is None:
+                say("MicroPython: the board did not list its modules")
+            else:
+                label = board_label(self.info)
+                self.set_board_modules(label, res.facts.modules)
+                say(f"MicroPython: {len(res.facts.modules)} board modules read ({label})")
+
+        self._with_session("MicroPython: read board modules", go, done)
 
     def _board_event(self, ev: Any) -> None:
         if not self.closed:

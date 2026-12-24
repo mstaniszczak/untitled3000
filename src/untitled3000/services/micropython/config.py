@@ -30,6 +30,7 @@ class MicroPythonSettings:
     reconnect_timeout_s: int = 10
     board: str = ""  # board id / alias for pin checks ("" = detect from the device)
     pin_checks: bool = True  # check GPIO use in files that import machine (squiggles, hover)
+    check_imports: bool = True  # flag imports the board / lib/ / the project cannot satisfy
 
     def local_root(self, project_root: str | os.PathLike[str]) -> Path:
         """The local folder mirrored to the board (``sync_root`` relative to the project)."""

@@ -9,6 +9,15 @@ minor versions may still change settings, commands and the plugin API.
 ## [Unreleased]
 
 ### Added
+- **MicroPython import check.** An import that the board's firmware, `lib/` of the sync root and
+  the project cannot provide gets a squiggle and a Problems row (source `micropython`), in files
+  under the sync root of a MicroPython project. Judged by the board's own module list when known
+  (warnings; read at connect from the stored copy, or by the new command *MicroPython: Read Board
+  Modules*, `micropython.read_board_modules`), else by a built-in list per port (hints, marked
+  approximate). `try: import x / except ImportError`, `TYPE_CHECKING`, relative imports and `u`
+  aliases are not flagged. *LSP: Code Actions...* offers *Install <package> with mip* (or a search
+  of the index), also in files without a language server. New setting
+  `micropython.check_imports` (default true).
 - **Live chart** (MicroPython): *MicroPython: Toggle Live Chart* shows a pane that draws the
   numbers your program prints (`1 2 3`, `1,2,3`, `temp:21.5 hum=40` per line) as it runs, with
   pause, a time window, series on/off, clear and *Export CSV...* (all of the buffer). Nothing

@@ -270,6 +270,20 @@ def soft_reset(ctx: CommandContext) -> None:
     _mpy(ctx).soft_reset()
 
 
+@commands.command(
+    "micropython.read_board_modules",
+    title="MicroPython: Read Board Modules",
+    is_enabled=_connected,
+)
+def read_board_modules(ctx: CommandContext) -> None:
+    """Ask the connected board which modules its firmware has (`help('modules')`, one quick
+    round trip, stored per board and firmware). The import check then judges the imports of
+    your files against that exact list instead of the built-in list of the port. It is also
+    read from the stored copy at every connect. Never stops a running program: when the board
+    is busy or may be running one, it says so and does nothing."""
+    _mpy(ctx).read_board_modules()
+
+
 @commands.command("micropython.hard_reset", title="MicroPython: Hard Reset", is_enabled=_connected)
 def hard_reset(ctx: CommandContext) -> None:
     """Reboot the board (`machine.reset()`), wait up to `micropython.reconnect_timeout_s`

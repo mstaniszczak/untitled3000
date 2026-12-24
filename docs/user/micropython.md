@@ -390,12 +390,38 @@ from and asks. The package index address (`micropython.mip_index`, default
 `https://micropython.org/pi/v2`, https only) is a machine setting: a project file can set it
 only when the folder is trusted.
 
+## Import check
+
+A MicroPython file under the sync root (it imports `machine`, has a `# board:` comment, or the
+project has a `micropython` section in `.untitled/project.json`) is checked for imports nothing
+can satisfy: not in the board's firmware, not under `lib/` of the sync root, not next to the
+file, not in the sync root or the project. They get a squiggle, a Problems row (source
+`micropython`) and F8 like the pin checks.
+
+- **Which list?** The board's own module list (`help('modules')`) when it is known: it is read
+  from the copy stored for that board and firmware each time you connect, and
+  *MicroPython: Read Board Modules* asks the board once (it never stops a running program; it
+  says so when the board is busy). Imports it lacks are **warnings** and the message names the
+  board and firmware. Without a known list the check uses a built-in list of the file's port
+  (RP2 / ESP32 / ESP8266) and shows only **hints**, marked "approximate".
+- **Not flagged:** imports inside a `try` that catches `ImportError` / `Exception` (the
+  fallback idiom), under `if TYPE_CHECKING:` / `if False:`, relative imports, `micropython`,
+  `builtins`, `sys`, and `u`-prefixed aliases (`utime` for `time`) of a known module.
+- **Quick fix:** put the caret on the import and run *LSP: Code Actions...* (also in a file with
+  no language server): *Install <package> with mip* when the package index, already fetched
+  in this session, has the name; otherwise *Search the package index for ...* opens the
+  *Install Package* picker. After an install the open files are checked again. Nothing is
+  downloaded to decide a diagnostic.
+- `micropython.check_imports` (project file or user setting) = false turns it off.
+- The stored list is not shared between machines, and a file whose `# board:` differs from the
+  connected board is still judged by that board's list.
+
 ## Settings
 
 All under `"micropython"` (reference: [settings](reference/settings.md)); a project can
 override the connection / run / sync keys in `.untitled/project.json`:
 `port`, `baudrate`, `interrupt_on_connect`, `reconnect_timeout_s`, `run_timeout_s`,
-`soft_reset_before_run`, `board`, `pin_checks`, `sync_root`, `device_root`, `sync_exclude`, `sync_delete_remote`;
+`soft_reset_before_run`, `board`, `pin_checks`, `check_imports`, `sync_root`, `device_root`, `sync_exclude`, `sync_delete_remote`;
 editor UI: `repl_max_lines`, `open_repl_on_connect`, `reconnect_auto_s`, `chart_max_points`;
 packages: `mip_index` (machine scope).
 

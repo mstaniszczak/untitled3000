@@ -87,7 +87,7 @@ class StoppedEvent:
     def __post_init__(self) -> None:
         # your own copy of the list: do not change it (it reports when you do since API
         # 1.11.0 — a tuple in 2.0.0)
-        object.__setattr__(self, "frames", WarnList(by_id("stopped_event.frames"), self.frames))
+        object.__setattr__(self, "frames", WarnList.of(by_id("stopped_event.frames"))(self.frames))
 
 
 @dataclass(frozen=True, slots=True)

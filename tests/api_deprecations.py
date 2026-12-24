@@ -54,7 +54,7 @@ def _on_will_save_languages() -> None:
 
 def _mutation(dep_id: str) -> Callable[[], None]:
     def trigger() -> None:
-        _deprecation.WarnList(_deprecation.by_id(dep_id), [1]).append(2)
+        _deprecation.WarnList.of(_deprecation.by_id(dep_id))([1]).append(2)
 
     return trigger
 

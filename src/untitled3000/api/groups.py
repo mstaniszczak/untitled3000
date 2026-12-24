@@ -48,4 +48,4 @@ class TabGroup:
     window: int = 0
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "views", WarnList(by_id("tab_group.views"), self.views))
+        object.__setattr__(self, "views", WarnList.of(by_id("tab_group.views"))(self.views))

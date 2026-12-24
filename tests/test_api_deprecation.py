@@ -282,7 +282,7 @@ def test_adapted_methods_keep_their_name_and_a_sub_subclass_is_not_wrapped_twice
 def test_warnlist_reads_are_a_plain_list_and_every_change_reports() -> None:
     hits = collect()
     row = dep.by_id("tab_group.views")
-    lst = dep.WarnList(row, [3, 1, 2])
+    lst = dep.WarnList.of(row)([3, 1, 2])
     assert lst == [3, 1, 2] and len(lst) == 3 and lst[0] == 3 and 2 in lst
     assert sorted(lst) == [1, 2, 3]
     assert hits == []
@@ -310,7 +310,7 @@ def test_warnlist_reads_are_a_plain_list_and_every_change_reports() -> None:
 
 def test_warnlist_blames_the_line_that_changes_it() -> None:
     hits = collect()
-    lst = dep.WarnList(dep.by_id("tab_group.views"), [])
+    lst = dep.WarnList.of(dep.by_id("tab_group.views"))([])
     lst.append(1)
     assert Path(hits[0].filename).name == "test_api_deprecation.py"
 
@@ -319,7 +319,7 @@ def test_warnlist_copies_are_plain_lists() -> None:
     import copy
     import pickle
 
-    lst = dep.WarnList(dep.by_id("tab_group.views"), [1, 2])
+    lst = dep.WarnList.of(dep.by_id("tab_group.views"))([1, 2])
     for c in (copy.copy(lst), copy.deepcopy(lst), pickle.loads(pickle.dumps(lst)), lst.copy()):
         assert c == [1, 2] and type(c) is list
 
@@ -327,7 +327,7 @@ def test_warnlist_copies_are_plain_lists() -> None:
 def test_no_warning_module_noise_without_a_hit() -> None:
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        dep.WarnList(dep.by_id("tab_group.views"), [1])[0]
+        dep.WarnList.of(dep.by_id("tab_group.views"))([1])[0]
 
 
 # == signature shapes of a subclass ==============================================================
@@ -475,7 +475,7 @@ def test_forget_drops_the_sites_under_a_folder_only(tmp_path: Path) -> None:
 
 def test_adding_to_a_warnlist_reports_once_and_returns_a_plain_list() -> None:
     hits = collect()
-    lst = dep.WarnList(dep.by_id("tab_group.views"), [1])
+    lst = dep.WarnList.of(dep.by_id("tab_group.views"))([1])
     out = lst + [2]  # noqa: RUF005
     assert out == [1, 2] and type(out) is list and len(hits) == 1
     dep.reset()

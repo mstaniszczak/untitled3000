@@ -64,7 +64,8 @@ def test_the_shared_lists_report_a_change_once_and_read_like_lists(make: str) ->
             items = obj.frames
             row = "stopped_event.frames"
         assert isinstance(items, list) and isinstance(items, dep.WarnList)
-        assert len(items) >= 1 and list(items) == [*items]  # reads: no report
+        assert len(items) >= 1 and items[0] is not None and items.count(items[0]) == 1
+        assert not hits  # reads do not report
         assert not hits
         items.append(items[0])
         assert [h.dep.id for h in hits] == [row]
@@ -82,3 +83,25 @@ def test_a_group_and_a_stop_own_a_copy_of_the_list_they_were_given() -> None:
     frames.clear()
     assert len(e.frames) == 1
     assert e == dataclasses.replace(e, frames=list(e.frames))  # equal to a plain-list twin
+
+
+# == the lists survive the dataclass helpers and copying =========================================
+def _both() -> list[tuple[typing.Any, str]]:
+    return [(_group(["a", "b"]), "views"), (_stop([_frame()]), "frames")]
+
+
+@pytest.mark.parametrize("index", [0, 1])
+def test_asdict_astuple_copy_and_replace_keep_the_items(index: int) -> None:
+    import copy
+    import pickle
+
+    obj, field = _both()[index]
+    items = list(getattr(obj, field))
+    expected = items if field == "views" else [dataclasses.asdict(i) for i in items]
+    assert dataclasses.asdict(obj)[field] == expected
+    as_tuple = next(t for t in dataclasses.astuple(obj) if isinstance(t, list))
+    assert len(as_tuple) == len(items)
+    for twin in (copy.copy(obj), copy.deepcopy(obj), pickle.loads(pickle.dumps(obj))):
+        assert len(getattr(twin, field)) == len(items)
+    new = dataclasses.replace(obj, **{field: list(items)})
+    assert isinstance(getattr(new, field), dep.WarnList) and new == obj

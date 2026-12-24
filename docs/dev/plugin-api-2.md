@@ -58,6 +58,13 @@ Without an editor (a plugin's own unit tests on fakes, scripts) the warning is a
 `python -W default`. Make it fail with
 `filterwarnings = ["error::untitled3000.api.PluginApiDeprecationWarning"]`.
 
+The runtime only sees code that runs. When a plugin is activated or reloaded the editor also
+reads its source (`core/plugin_api_lint.py`, nothing is run) and lists the retired keyword and
+attribute spellings it finds in a separate section of *Plugins: Show API Warnings*. It follows
+names, not values, so it may miss aliased uses; the manager's count covers runtime hits only.
+A plugin repository runs the same check with
+`python -m untitled3000.core.plugin_api_lint <plugin folder>` (exit 1 when something is found).
+
 Every row of the table is reported in 1.11.0.
 
 <a id="p1-open-file"></a>

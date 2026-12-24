@@ -15,7 +15,11 @@ minor versions may still change settings, commands and the plugin API.
   command *Plugins: Show API Warnings* (`plugins.show_api_warnings`, Plugins menu: each
   plugin's retired names, call sites — double-click to open — replacements and guide links,
   updating while open) and a note on the plugin in *Manage Installed Plugins*. Reloading or
-  removing a plugin forgets its warnings. `U3K_PLUGIN_API_DEPRECATIONS=error` turns every use
+  removing a plugin forgets its warnings. When a plugin is activated or
+  reloaded the editor also reads its code (heuristic; may miss aliased uses) and lists retired
+  spellings in code that may never run in a separate section of that tab
+  (`python -m untitled3000.core.plugin_api_lint <plugin folder>` does the same for a plugin
+  repository's tests). `U3K_PLUGIN_API_DEPRECATIONS=error` turns every use
   into an error, and so does the new manifest key `"api": 2` for that plugin (`"api"`: the API
   major the plugin is written for; missing = 1; a malformed value is a manifest warning and
   reads as 1; a major newer than 2 is refused). New: `api.PluginApiDeprecationWarning`;

@@ -65,8 +65,9 @@ The plugin context and every other object the API hands out have the names of
 object that is not in the API (`ctx.host`, `ctx.record`, `tree_view.rt`, `pending.set_result`,
 `session.fire_stopped` ...) still works and is reported once per call site; in 2.0.0 it is an
 `AttributeError`. Nothing to change when you use only the documented names. If you used an
-internal, ask for an API for it. Names with a leading underscore are not API and may break in any
-release.
+internal, ask for an API for it. Names with a leading underscore are not API: 1.11.0 reports them
+too (when the editor's object has one), 2.0.0 raises `AttributeError`. Setting your own attribute
+on one of these objects (`ctx.mine = 1`) is reported as well; keep your state elsewhere.
 
 <a id="f2-view-window"></a>
 ## F2: no `view.editor`, no `window.frame`

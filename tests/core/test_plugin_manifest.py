@@ -348,3 +348,30 @@ def test_bad_pack_dependencies(key: str, value: Any, text: str) -> None:
     with pytest.raises(ManifestError) as e:
         parse_manifest(good(**{key: value}))
     assert any(text in p for p in e.value.problems)
+
+
+# == the "api" key: the Plugin API major the plugin is written for (API 1.11.0) =================
+def test_api_defaults_to_1_and_accepts_1_and_2() -> None:
+    assert parse_manifest(good()).api_major == 1
+    assert parse_manifest(good(api=1)).api_major == 1
+    m = parse_manifest(good(api=2))
+    assert m.api_major == 2 and not m.warnings
+    assert check_compatible(m, "0.11.0") is None
+
+
+@pytest.mark.parametrize("bad", [0, -1, "2", 2.0, True, None, [2]])
+def test_api_must_be_a_whole_number_from_1(bad: Any) -> None:
+    with pytest.raises(ManifestError) as e:
+        parse_manifest(good(api=bad))
+    assert any('"api"' in p and "whole number" in p for p in e.value.problems)
+
+
+def test_a_newer_api_major_is_refused_with_a_clear_message() -> None:
+    m = parse_manifest(good(api=3))  # it parses; the editor refuses to run it
+    assert m.api_major == 3
+    why = check_compatible(m, "0.11.0")
+    assert why is not None and '"api": 3' in why and "newer Untitled 3000" in why
+
+
+def test_api_does_not_warn_as_an_unknown_key() -> None:
+    assert not any("unknown key" in w for w in parse_manifest(good(api=2)).warnings)

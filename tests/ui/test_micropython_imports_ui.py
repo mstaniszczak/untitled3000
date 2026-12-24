@@ -248,7 +248,7 @@ def test_read_board_modules_from_the_fake_board(u3k, project: Path, board: FakeB
     assert br.board_modules is None  # connecting never asks for the list
     assert frame.run_command("micropython.read_board_modules")
     assert pump(lambda: br.board_modules is not None, timeout=10)
-    label, names = br.board_modules
+    label, names = frame.micropython.board_modules
     assert "RP2040" in label and {"machine", "rp2"} <= names
     assert pump(lambda: all(d.severity.name == "WARNING" for d in found(frame, view)), timeout=8)
     assert tops(frame, view) == ["esp32"]

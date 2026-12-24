@@ -22,17 +22,22 @@ def test_local_module_names(tmp_path: Path) -> None:
     proj = tmp_path / "proj"
     sync = proj / "firmware"
     (sync / "lib" / "aioble").mkdir(parents=True)
+    (sync / "lib" / "aioble" / "__init__.py").write_text("", encoding="utf-8")
     (sync / "lib" / "urequests.mpy").write_bytes(b"")
     (sync / "drivers").mkdir()
+    (sync / "drivers" / "led.py").write_text("", encoding="utf-8")  # a namespace package
+    (sync / "empty").mkdir()  # no Python file: not a module
+    (sync / "__pycache__").mkdir()
+    (sync / "__pycache__" / "x.py").write_text("", encoding="utf-8")
+    (sync / ".venv").mkdir()
+    (sync / ".venv" / "a.py").write_text("", encoding="utf-8")
+    (sync / "typings").mkdir()
+    (sync / "typings" / "machine.pyi").write_text("", encoding="utf-8")
     (sync / "main.py").write_text("", encoding="utf-8")
     (sync / "notes.txt").write_text("", encoding="utf-8")
-    (proj / "shared.py").write_text("", encoding="utf-8")
-    other = tmp_path / "other"
-    other.mkdir()
-    (other / "sibling.py").write_text("", encoding="utf-8")
-    names = local_module_names(sync, proj, [other, tmp_path / "missing"])
-    assert {"aioble", "urequests", "drivers", "main", "shared", "sibling"} <= names
-    assert "notes" not in names
+    (proj / "shared.py").write_text("", encoding="utf-8")  # the project root is not on the board
+    names = local_module_names(sync)
+    assert names == {"aioble", "urequests", "drivers", "main"}
     assert local_module_names(tmp_path / "nowhere") == frozenset()
 
 

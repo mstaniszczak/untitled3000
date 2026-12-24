@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Iterable
 from pathlib import Path
 
 from untitled3000.core.mpy_imports import local_names
@@ -17,17 +16,41 @@ from untitled3000.services.micropython.probe import load_cache
 log = logging.getLogger(__name__)
 
 MAX_ENTRIES = 5000  # per folder; a bigger one is looked at up to this many names
+MAX_DIRS = 300  # sub folders opened per folder to see whether they are packages
+
+
+def _is_package(folder: Path) -> bool:
+    """A folder is a module when it holds ``__init__.py`` / ``.mpy`` or any ``.py`` /
+    ``.mpy`` file (a namespace package), looked at one level only."""
+    try:
+        with os.scandir(folder) as it:
+            for n, e in enumerate(it):
+                if n >= MAX_ENTRIES:
+                    break
+                if e.name.endswith((".py", ".mpy")):
+                    return True
+    except OSError:
+        pass
+    return False
 
 
 def _scan(folder: Path) -> list[tuple[str, bool]]:
+    """``(name, is_dir)`` of the module candidates in ``folder``: files, and folders that are
+    packages (dot folders, ``__pycache__`` and folders without Python files are not)."""
     out: list[tuple[str, bool]] = []
+    dirs = 0
     try:
         with os.scandir(folder) as it:
             for e in it:
                 if len(out) >= MAX_ENTRIES:
                     break
                 try:
-                    out.append((e.name, e.is_dir()))
+                    if not e.is_dir():
+                        out.append((e.name, False))
+                    elif not e.name.startswith(".") and e.name != "__pycache__":
+                        dirs += 1
+                        if dirs <= MAX_DIRS and _is_package(Path(e.path)):
+                            out.append((e.name, True))
                 except OSError:
                     continue
     except OSError:
@@ -35,19 +58,12 @@ def _scan(folder: Path) -> list[tuple[str, bool]]:
     return out
 
 
-def local_module_names(
-    sync_root: Path, project_root: Path | None = None, extra: Iterable[Path] = ()
-) -> frozenset[str]:
-    """Module names under ``lib/`` of the sync root, the sync root, the project root and the
-    ``extra`` folders (the file's own folder): ``x.py`` / ``x.mpy`` and package folders."""
-    names: set[str] = set()
-    folders = [sync_root / "lib", sync_root]
-    if project_root is not None:
-        folders.append(project_root)
-    folders.extend(extra)
-    for folder in folders:
-        names |= local_names(_scan(folder))
-    return frozenset(names)
+def local_module_names(sync_root: Path) -> frozenset[str]:
+    """Module names that reach the board: ``lib/`` of the sync root and the sync root itself
+    (``x.py`` / ``x.mpy``, package folders). Nothing else counts - a module next to the
+    project or the file is not on the board's path."""
+    top = {n for n in local_names(_scan(sync_root)) if n != "lib"}  # lib/ is the search path
+    return frozenset(top | local_names(_scan(sync_root / "lib")))
 
 
 def cached_modules(info: DeviceInfo | None) -> frozenset[str] | None:

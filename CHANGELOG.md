@@ -20,6 +20,15 @@ minor versions may still change settings, commands and the plugin API.
   `on_will_save(languages=)`; the other rows (`open_file(then=)`, mutating `TabGroup.views` /
   `StoppedEvent.frames`, the facade's attribute rows) are listed but **not wired yet** (pending
   the next steps of the same release). Migration guide: `docs/dev/plugin-api-2.md`.
+- **MicroPython import check.** An import that neither the board's firmware nor the sync root
+  (with its `lib/`) provides gets a squiggle and a Problems row (source `micropython`), in files
+  under the sync root of a MicroPython project. Judged by the board's own module list when known
+  (warnings; read at connect from the stored copy, or by the new command *MicroPython: Read Board
+  Modules*, `micropython.read_board_modules`), else by a built-in list per port (hints, marked
+  approximate). `try: import x / except ImportError`, `TYPE_CHECKING`, relative imports and `u`
+  aliases are not flagged. *LSP: Code Actions...* offers *Install <package> with mip* (or a search
+  of the index), also in files without a language server. New setting
+  `micropython.check_imports` (default true).
 - **Live chart** (MicroPython): *MicroPython: Toggle Live Chart* shows a pane that draws the
   numbers your program prints (`1 2 3`, `1,2,3`, `temp:21.5 hum=40` per line) as it runs, with
   pause, a time window, series on/off, clear and *Export CSV...* (all of the buffer). Nothing

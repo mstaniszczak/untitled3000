@@ -107,6 +107,18 @@ def _no_plugin_machine_keys() -> Iterator[None]:
         settings_scope.set_plugin_machine_keys(name, ())
 
 
+@pytest.fixture(autouse=True)
+def _plugin_api_deprecations_default(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The sink for retired Plugin API names is process-wide (a plugin host installs one):
+    each test starts and ends with the default sink, nothing seen, ``warn`` mode."""
+    from untitled3000.api import _deprecation
+
+    monkeypatch.delenv(_deprecation.ENV_VAR, raising=False)
+    _deprecation.set_sink(None)
+    yield
+    _deprecation.set_sink(None)
+
+
 def find_rg() -> str | None:
     """ripgrep for tests: ``U3K_TEST_RG`` → PATH → a winget install (not always on PATH)."""
     env = os.environ.get("U3K_TEST_RG")

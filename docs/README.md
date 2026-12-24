@@ -122,6 +122,8 @@
   (WSL), the diff tabs, testing with the fake client
 - [Writing plugins](dev/plugins.md) — the plugin API (`untitled3000.api`), `plugin.json`,
   activation, testing, publishing; the plugin host and manager
+- [Plugin API 2.0 migration](dev/plugin-api-2.md) — the retired names of API 1.11.0, how they
+  warn, the `"api"` manifest key (skeleton)
 - [Plugin backends](dev/plugin-backends.md) — a plugin's worker process: `ctx.backend`, the
   runner and its JSON-RPC protocol, restarts and stopping, WSL / Docker transports
 - [Language packs](dev/language-packs.md) — languages, lexers, language servers, debug

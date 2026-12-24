@@ -52,8 +52,15 @@ class WxWindow(api.Window):
         line: int | None = None,
         column: int = 0,
         then: Callable[[api.View], None] | None = None,
-    ) -> None:
+    ) -> api.Pending[api.View]:
+        from untitled3000.ui.plugins.host_services import PendingResult
+
         rt = self._rt
+        pending: PendingResult[api.View] = PendingResult(rt, "open_file")
+        frame = self._frame
+        if not frame:
+            pending.set_exception(RuntimeError("the window was closed"))
+            return pending
 
         def arrived(ed: EditorView) -> None:
             if line is not None:
@@ -63,10 +70,13 @@ class WxWindow(api.Window):
                 pos = end if pos < 0 or pos > end or (pos == 0 and column > 0) else pos
                 ed.set_selections([(pos, pos)])
                 ed.EnsureCaretVisible()
+            view = WxView(ed, rt)
             if then is not None:
-                rt.guard("open_file callback", then, WxView(ed, rt))
+                rt.guard("open_file callback", then, view)
+            pending.set_result(view)
 
-        self.frame.open_file(Path(path), then=arrived)
+        frame.open_file(Path(path), then=arrived, on_error=pending.set_exception)
+        return pending
 
     def new_file(
         self,

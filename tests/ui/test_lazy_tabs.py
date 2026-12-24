@@ -120,6 +120,21 @@ def test_open_file_of_a_placeholder_path_materialises_it(u3k, tmp_path: Path) ->
     assert u3k.notebook.GetPage(3) is got[0].page
 
 
+def test_open_file_of_a_placeholder_whose_file_is_gone_reports_the_failure(
+    u3k, tmp_path: Path
+) -> None:
+    root, files = _project(tmp_path)
+    _save(u3k, root, [_state(f) for f in files], active=0)
+    u3k.workspace.load(root)
+    wait_project(u3k)
+    wait_tabs(u3k)
+    files[3].unlink()
+    got, failed = [], []
+    u3k.open_file(files[3], then=got.append, on_error=failed.append)
+    assert pump(lambda: bool(failed))
+    assert isinstance(failed[0], FileNotFoundError) and not got
+
+
 def test_close_others_and_save_all_with_placeholders(u3k, tmp_path: Path) -> None:
     root, files = _project(tmp_path)
     _save(u3k, root, [_state(f) for f in files], active=0)

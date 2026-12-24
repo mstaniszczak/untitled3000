@@ -52,3 +52,25 @@ def test_a_failing_callback_does_not_stop_the_others() -> None:
     assert m.then is not None
     m.then(object())
     assert calls == ["ran"]
+
+
+def test_every_requests_error_callback_runs_and_one_failing_does_not_stop_the_rest() -> None:
+    seen: list[Any] = []
+
+    def broken(exc: BaseException) -> None:
+        raise RuntimeError("callback bug")
+
+    p = PendingOpens()
+    p.add("f", OpenRequest(on_error=seen.append))
+    p.add("f", OpenRequest(on_error=broken))
+    p.add("f", OpenRequest())  # no one listens here
+    p.add("f", OpenRequest(on_error=lambda e: seen.append(("second", e))))
+    merged = p.pop("f")
+    assert merged is not None and merged.on_error is not None
+    boom = FileNotFoundError("gone")
+    merged.on_error(boom)
+    assert seen == [boom, ("second", boom)]
+
+
+def test_no_error_callback_is_none() -> None:
+    assert merge([OpenRequest(), OpenRequest(then=print)]).on_error is None

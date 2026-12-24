@@ -8,7 +8,8 @@ the read ends, :meth:`PendingOpens.pop` merges them into one :class:`MergedOpen`
 
 * ``focus`` / ``select`` — if any request asked for it;
 * ``preview`` — only if *every* request was a preview (a real open wins);
-* ``then`` — every request's callback, in the order the requests came.
+* ``then`` — every request's callback, in the order the requests came;
+* ``on_error`` — every request's failure callback (a plugin's ``open_file`` result), likewise.
 """
 
 from __future__ import annotations
@@ -21,6 +22,15 @@ from typing import Any
 log = logging.getLogger(__name__)
 
 type Then = Callable[[Any], None]
+type OnError = Callable[[BaseException], None]
+
+
+def _run_all(callbacks: tuple[Callable[[Any], None], ...], arg: Any, what: str) -> None:
+    for fn in callbacks:
+        try:
+            fn(arg)
+        except Exception:
+            log.exception("%s callback failed", what)
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,6 +39,7 @@ class OpenRequest:
     select: bool = True
     preview: bool = False
     then: Then | None = None
+    on_error: OnError | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,6 +48,7 @@ class MergedOpen:
     select: bool
     preview: bool
     thens: tuple[Then, ...] = ()
+    on_errors: tuple[OnError, ...] = ()
 
     @property
     def then(self) -> Then | None:
@@ -47,13 +59,19 @@ class MergedOpen:
             return None
 
         def run(view: Any) -> None:
-            for fn in thens:
-                try:
-                    fn(view)
-                except Exception:
-                    log.exception("open_file callback failed")
+            _run_all(thens, view, "open_file")
 
         return run
+
+    @property
+    def on_error(self) -> OnError | None:
+        """One callback running every request's ``on_error``, or None when none had one."""
+        return self.fail if self.on_errors else None
+
+    def fail(self, exc: BaseException) -> None:
+        """The file could not be opened: tell every request that wants to know (each
+        guarded, like :attr:`then`)."""
+        _run_all(self.on_errors, exc, "open_file error")
 
 
 def merge(requests: list[OpenRequest]) -> MergedOpen:
@@ -62,6 +80,7 @@ def merge(requests: list[OpenRequest]) -> MergedOpen:
         select=any(r.select for r in requests),
         preview=bool(requests) and all(r.preview for r in requests),
         thens=tuple(r.then for r in requests if r.then is not None),
+        on_errors=tuple(r.on_error for r in requests if r.on_error is not None),
     )
 
 

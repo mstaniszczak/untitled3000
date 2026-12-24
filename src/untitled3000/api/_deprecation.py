@@ -63,7 +63,7 @@ STRICT_API_MAJOR = 2
 """A plugin declaring this major in ``plugin.json`` (``"api": 2``) is migrated: its deprecated
 uses are errors, and it is the newest major a manifest may name."""
 
-MAX_SEEN = 4096  # call sites remembered for "once"; the set starts again when it is full
+MAX_SEEN = 4096  # call sites remembered for "once"; past it the oldest are forgotten
 
 log = logging.getLogger("untitled3000.api.deprecation")
 
@@ -216,7 +216,7 @@ type Sink = Callable[[Hit], None]
 type StrictFor = Callable[[str], bool]
 
 _lock = threading.Lock()
-_seen: set[tuple[str, str, int]] = set()
+_seen: dict[tuple[str, str, int], None] = {}  # insertion order = age
 _sink: Sink | None = None
 _strict_for: StrictFor | None = None
 
@@ -245,6 +245,21 @@ def reset() -> None:
         _seen.clear()
 
 
+@functools.lru_cache(maxsize=4096)
+def normalize_path(filename: str) -> str:
+    """A file name as comparable text (absolute, case folded on Windows); cached per file."""
+    return os.path.normcase(os.path.abspath(filename))
+
+
+def forget(path_prefix: str) -> None:
+    """Forget the call sites under a folder (a plugin was reloaded, stopped or removed), so a
+    use that was fixed is not remembered and one that was not is reported again."""
+    root = normalize_path(path_prefix) + os.sep
+    with _lock:
+        for key in [k for k in _seen if normalize_path(k[1]).startswith(root)]:
+            del _seen[key]
+
+
 def strict_mode() -> bool:
     return os.environ.get(ENV_VAR, "").strip().lower() == "error"
 
@@ -270,9 +285,9 @@ def report(
     with _lock:
         if key in _seen:
             return
-        if len(_seen) >= MAX_SEEN:
-            _seen.clear()
-        _seen.add(key)
+        while len(_seen) >= MAX_SEEN:
+            del _seen[next(iter(_seen))]  # the oldest call site is reported again if it recurs
+        _seen[key] = None
         sink = _sink
     if sink is None:
         warnings.warn_explicit(
@@ -357,49 +372,92 @@ class WarnList[T](list[T]):
         self._warn()
         return super().__imul__(n)  # type: ignore[return-value]
 
+    def __add__(self, other: Any, /) -> list[T]:  # type: ignore[override]
+        self._warn()  # a tuple + list is a TypeError in 2.0.0
+        return list(self).__add__(other)
+
+    def __radd__(self, other: list[T], /) -> list[T]:
+        self._warn()
+        return other + list(self)
+
     def __reduce__(self) -> tuple[Any, ...]:  # a copy / pickle is the plain list it holds
         return (list, (list(self),))
 
 
 # == keyword: adapters for the methods subclasses define =========================================
-def _accepts(fn: Callable[..., Any], keyword: str) -> bool:
+def _params(fn: Callable[..., Any]) -> tuple[set[str], bool]:
+    """``(names of the keyword-capable parameters, has **kwargs)`` of ``fn``."""
     try:
-        params = inspect.signature(fn).parameters
+        params = inspect.signature(fn).parameters.values()
     except TypeError, ValueError:
-        return True
-    return keyword in params or any(
-        p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
-    )
+        return set(), True
+    named = {
+        p.name
+        for p in params
+        if p.kind in (inspect.Parameter.KEYWORD_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    }
+    return named, any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
+
+
+class _Reporting(threading.local):
+    active: set[str]
+
+    def __init__(self) -> None:
+        self.active = set()
+
+
+_reporting = _Reporting()
+
+
+def _once_per_call(dep: Deprecation, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """Call ``fn``; report ``dep`` unless a wrapper of the same row is already running on this
+    thread (a ``super().method(...)`` chain, a facade forwarding to its implementation: one
+    plugin call is one report)."""
+    nested = dep.id in _reporting.active
+    if not nested:
+        report(dep, 3)
+        _reporting.active.add(dep.id)
+    try:
+        return fn(*args, **kwargs)
+    finally:
+        if not nested:
+            _reporting.active.discard(dep.id)
 
 
 def _rename(dep: Deprecation, fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Rename the old keyword only where the subclass names the new one (and not the old)
+    explicitly. ``**kwargs`` alone, or both names, or neither: the call goes through unchanged
+    (a fake that reads ``kwargs.get("languages")`` keeps its value)."""
     old, new = dep.keyword, dep.new_keyword
-    renames = _accepts(fn, new)
-
-    @functools.wraps(fn)
-    def wrapper(*args: Any, **kwargs: Any) -> Any:
-        if old in kwargs:
-            report(dep, 2)
-            if renames:
-                kwargs[new] = kwargs.pop(old)
-        return fn(*args, **kwargs)
-
-    return wrapper
-
-
-def _result_then(dep: Deprecation, fn: Callable[..., Any]) -> Callable[..., Any]:
-    old = dep.keyword
-    takes_old = _accepts(fn, old)
+    named, _ = _params(fn)
+    renames = new in named and old not in named
 
     @functools.wraps(fn)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         if old not in kwargs:
             return fn(*args, **kwargs)
-        report(dep, 2)
-        if takes_old:  # it still has the argument: the timing stays as it was
+        if renames and new not in kwargs:
+            kwargs[new] = kwargs.pop(old)
+        return _once_per_call(dep, fn, *args, **kwargs)
+
+    return wrapper
+
+
+def _result_then(dep: Deprecation, fn: Callable[..., Any]) -> Callable[..., Any]:
+    """``then=`` becomes ``result.then(fn)`` only for a subclass that has neither a ``then``
+    parameter nor ``**kwargs``; every other shape still gets the argument (today's timing)."""
+    old = dep.keyword
+    named, var_kw = _params(fn)
+    converts = old not in named and not var_kw
+
+    @functools.wraps(fn)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        if old not in kwargs:
             return fn(*args, **kwargs)
+        if not converts:
+            return _once_per_call(dep, fn, *args, **kwargs)
         callback = kwargs.pop(old)
-        result = fn(*args, **kwargs)
+        result = _once_per_call(dep, fn, *args, **kwargs)
         if callback is not None and result is not None:
             result.then(callback)  # a failure goes to the Plugins log, as for any Pending
         return result

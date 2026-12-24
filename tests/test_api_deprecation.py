@@ -284,7 +284,7 @@ def test_warnlist_reads_are_a_plain_list_and_every_change_reports() -> None:
     row = dep.by_id("tab_group.views")
     lst = dep.WarnList(row, [3, 1, 2])
     assert lst == [3, 1, 2] and len(lst) == 3 and lst[0] == 3 and 2 in lst
-    assert sorted(lst) == [1, 2, 3] and lst + [4] == [3, 1, 2, 4]  # noqa: RUF005
+    assert sorted(lst) == [1, 2, 3]
     assert hits == []
     changes = [
         lambda: lst.append(4),
@@ -328,3 +328,156 @@ def test_no_warning_module_noise_without_a_hit() -> None:
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         dep.WarnList(dep.by_id("tab_group.views"), [1])[0]
+
+
+# == signature shapes of a subclass ==============================================================
+def _context(method: Any) -> Any:
+    class Ctx(api.PluginContext):  # type: ignore[misc]
+        on_will_save = method  # type: ignore[assignment]
+
+    return Ctx
+
+
+def test_rename_only_when_syntaxes_is_a_named_parameter_and_languages_is_not() -> None:
+    got: dict[str, Any] = {}
+
+    def named_new(self: Any, p: Any, *, syntaxes: Any = None) -> None:
+        got["new"] = syntaxes
+
+    def named_old(self: Any, p: Any, *, languages: Any = None) -> None:
+        got["old"] = languages
+
+    def kwargs_only(self: Any, p: Any, **kw: Any) -> None:
+        got["kw"] = dict(kw)
+
+    def old_and_kwargs(self: Any, p: Any, *, languages: Any = None, **kw: Any) -> None:
+        got["ok"] = (languages, dict(kw))
+
+    def both_named(self: Any, p: Any, *, languages: Any = None, syntaxes: Any = None) -> None:
+        got["both"] = (languages, syntaxes)
+
+    def new_and_kwargs(self: Any, p: Any, *, syntaxes: Any = None, **kw: Any) -> None:
+        got["nk"] = (syntaxes, dict(kw))
+
+    hits = collect()
+    for fn in (named_new, named_old, kwargs_only, old_and_kwargs, both_named, new_and_kwargs):
+        dep.reset()
+        _context(fn).on_will_save(None, 1, languages=["py"])
+    assert got == {
+        "new": ["py"],  # renamed
+        "old": ["py"],  # it takes the old name
+        "kw": {"languages": ["py"]},  # **kwargs alone: untouched
+        "ok": (["py"], {}),
+        "both": (["py"], None),  # both named: left as it is
+        "nk": (["py"], {}),  # syntaxes named + **kwargs: renamed
+    }
+    assert len(hits) == 6  # each call reported once
+
+
+def test_both_names_given_are_reported_and_left_alone() -> None:
+    got: dict[str, Any] = {}
+
+    def both(self: Any, p: Any, *, syntaxes: Any = None, **kw: Any) -> None:
+        got.update(syntaxes=syntaxes, kw=dict(kw))
+
+    hits = collect()
+    _context(both).on_will_save(None, 1, languages=["a"], syntaxes=["b"])
+    assert got == {"syntaxes": ["b"], "kw": {"languages": ["a"]}} and len(hits) == 1
+
+
+def _window(method: Any) -> Any:
+    class Win(api.Window):  # type: ignore[misc]
+        open_file = method  # type: ignore[assignment]
+
+    return Win
+
+
+def test_then_is_converted_only_for_a_subclass_without_then_and_kwargs() -> None:
+    got: dict[str, Any] = {}
+
+    def plain(self: Any, path: Any, *, line: Any = None) -> FakePending:
+        got["plain"] = True
+        return FakePending("v")
+
+    def with_kwargs(self: Any, path: Any, **kw: Any) -> None:
+        got["kw"] = sorted(kw)
+
+    def with_then(self: Any, path: Any, *, then: Any = None) -> None:
+        got["then"] = then
+
+    collect()
+    seen: list[Any] = []
+    _window(plain).open_file(None, "a", then=seen.append)
+    dep.reset()
+    _window(with_kwargs).open_file(None, "a", then=seen.append)
+    dep.reset()
+    _window(with_then).open_file(None, "a", then=seen.append)
+    assert seen == ["v"]  # only the converted one called back
+    assert got["kw"] == ["then"] and got["then"] == seen.append
+
+
+def test_a_super_chain_is_one_report() -> None:
+    class Base(api.PluginContext):  # type: ignore[misc]
+        def on_will_save(self, p: Any, *, languages: Any = None, **kw: Any) -> str:  # type: ignore[override]
+            return "base"
+
+    class Child(Base):
+        def on_will_save(self, p: Any, *, languages: Any = None, **kw: Any) -> str:  # type: ignore[override]
+            return super().on_will_save(p, languages=languages, **kw)
+
+    Child.__abstractmethods__ = frozenset()  # an instance without the whole context
+    hits = collect()
+    assert Child.on_will_save(Child.__new__(Child), 1, languages=["x"]) == "base"  # type: ignore[call-arg]
+    assert len(hits) == 1
+    assert not dep._reporting.active  # nothing left set
+
+
+def test_the_guard_is_released_when_the_call_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(self: Any, p: Any, **kw: Any) -> None:
+        raise ValueError("x")
+
+    hits = collect()
+    with pytest.raises(ValueError):
+        _context(boom).on_will_save(None, 1, languages=["x"])
+    assert not dep._reporting.active and len(hits) == 1
+
+
+# == the call sites remembered ===================================================================
+def site(i: int) -> None:
+    exec(compile("dep.report(row, 1)", f"<site-{i}>", "exec"), {"dep": dep, "row": ROW})
+
+
+def test_past_the_cap_the_oldest_sites_are_forgotten_not_everything(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hits = collect()
+    monkeypatch.setattr(dep, "MAX_SEEN", 4)
+    for i in range(6):
+        site(i)
+    assert len(hits) == 6 and len(dep._seen) == 4
+    site(5)  # recent: still remembered
+    site(3)
+    assert len(hits) == 6
+    site(0)  # evicted: reported again (and now evicts site 2)
+    assert len(hits) == 7
+
+
+def test_forget_drops_the_sites_under_a_folder_only(tmp_path: Path) -> None:
+    hits = collect()
+    inside, outside = tmp_path / "plug" / "a.py", tmp_path / "plugger" / "a.py"
+    for f in (inside, outside):
+        exec(compile("dep.report(row, 1)", str(f), "exec"), {"dep": dep, "row": ROW})
+    dep.forget(str(tmp_path / "plug"))
+    for f in (inside, outside):
+        exec(compile("dep.report(row, 1)", str(f), "exec"), {"dep": dep, "row": ROW})
+    assert [Path(h.filename).parent.name for h in hits] == ["plug", "plugger", "plug"]
+
+
+def test_adding_to_a_warnlist_reports_once_and_returns_a_plain_list() -> None:
+    hits = collect()
+    lst = dep.WarnList(dep.by_id("tab_group.views"), [1])
+    out = lst + [2]  # noqa: RUF005
+    assert out == [1, 2] and type(out) is list and len(hits) == 1
+    dep.reset()
+    out = [0] + lst  # noqa: RUF005
+    assert out == [0, 1] and type(out) is list and len(hits) == 2

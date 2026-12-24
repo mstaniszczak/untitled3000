@@ -66,6 +66,7 @@ log = logging.getLogger(__name__)
 
 MANAGER = "plugin-manager"  # "plugin" name of the manager's own Plugins log entries
 LOG_TITLE = "Plugins Log"
+API_WARNINGS_TITLE = "Plugin API Warnings"
 TICK_S = 600.0  # the periodic update check looks this often whether a check is due
 NOTICE_TIMEOUT_S = 300.0  # the clickable update notice stays this long (or until replaced)
 
@@ -772,6 +773,36 @@ class PluginManagerUI:
         listeners.append(follow)
         return view
 
+    # -- the Plugin API warnings tab (API 1.11.0) --------------------------------------------
+    def show_api_warnings(self, frame: MainFrame) -> EditorView:
+        """The read-only report of what plugins used that the Plugin API is retiring. Opens
+        once per window; follows new hits while it is open."""
+        store = self.host.api_warnings
+        for v in frame.views():
+            if getattr(v, "is_api_warnings", False):
+                _set_report_text(v, store.text())
+                frame.focus_view(v)
+                return v
+        view = frame.new_file()
+        view.is_api_warnings = True  # type: ignore[attr-defined]
+        view.buffer.title = API_WARNINGS_TITLE
+        _set_report_text(view, store.text())
+        frame._update_tab(view)
+        post = self.app.dispatcher.post
+
+        def changed(_plugin: str) -> None:  # any thread may record: refresh on the GUI thread
+            post(refresh)
+
+        def refresh() -> None:
+            if not view:
+                if changed in store.listeners:
+                    store.listeners.remove(changed)
+                return
+            _set_report_text(view, store.text())
+
+        store.listeners.append(changed)
+        return view
+
 
 def _ref_code(e: InstalledPlugin) -> str:
     """``v1.2.0 (0123456789)`` — the ref and the code it held (Plugins log)."""
@@ -792,6 +823,16 @@ def _set_log_text(view: EditorView, text: str) -> None:
     view.SetSavePoint()
     view.SetReadOnly(True)
     view.GotoPos(view.GetLength())
+
+
+def _set_report_text(view: EditorView, text: str) -> None:
+    """Replace a read-only report tab's text, keeping the view at the top."""
+    view.SetReadOnly(False)
+    view.SetText(text)
+    view.EmptyUndoBuffer()
+    view.SetSavePoint()
+    view.SetReadOnly(True)
+    view.GotoPos(0)
 
 
 def _append_log(view: EditorView, text: str) -> None:

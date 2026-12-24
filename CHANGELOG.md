@@ -20,6 +20,9 @@ minor versions may still change settings, commands and the plugin API.
   `on_will_save(languages=)`; the other rows (`open_file(then=)`, mutating `TabGroup.views` /
   `StoppedEvent.frames`, the facade's attribute rows) are listed but **not wired yet** (pending
   the next steps of the same release). Migration guide: `docs/dev/plugin-api-2.md`.
+  New command *Plugins: Show API Warnings* (`plugins.show_api_warnings`, Plugins menu): a
+  read-only tab with each plugin's retired names, call sites, replacement and guide anchor,
+  updating while open; *Manage Installed Plugins* notes a plugin that has some.
 - **Live chart** (MicroPython): *MicroPython: Toggle Live Chart* shows a pane that draws the
   numbers your program prints (`1 2 3`, `1,2,3`, `temp:21.5 hum=40` per line) as it runs, with
   pause, a time window, series on/off, clear and *Export CSV...* (all of the buffer). Nothing

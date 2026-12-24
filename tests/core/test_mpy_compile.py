@@ -18,7 +18,8 @@ def test_wants_and_default_excludes() -> None:
     assert not o.wants("data.json") and not o.wants("x.mpy")
     custom = MpyCompileOptions(True, ("tests/**", "*_cfg.py"))
     assert not custom.wants("tests/a/b.py") and not custom.wants("wifi_cfg.py")
-    assert custom.wants("main.py")
+    assert not custom.wants("main.py")  # the board starts these as source, whatever exclude says
+    assert not MpyCompileOptions(True, ()).wants("boot.py")
     assert mpy_rel("lib/x.py") == "lib/x.mpy"
 
 
@@ -82,6 +83,55 @@ def test_graft_and_plan_remove_the_stale_source(tmp_path: Path) -> None:
         is_excluded=lambda r: r == "a.py",
     )
     assert "a.py" not in {i.rel for i in guarded.items}  # protected board files stay
+
+
+def test_the_stale_source_is_deleted_only_with_its_mpy(tmp_path: Path) -> None:
+    out = tmp_path / "c.mpy"
+    out.write_bytes(b"M\x06\x03zz")
+    local = {"a.mpy": LocalFile("a.mpy", out, 5, source="a.py")}
+    remote = {"a.py": RemoteFile("a.py", 6)}
+    plan = make_plan(
+        local, remote, local_root=tmp_path, remote_hashes={}, superseded={"a.py": "a.mpy"}
+    )
+    [stale] = plan.deletes
+    assert stale.replaced_by == "a.mpy"
+    # the .mpy is already on the board (unchanged): the delete stays valid
+    same = make_plan(
+        local,
+        {**remote, "a.mpy": RemoteFile("a.mpy", 5)},
+        local_root=tmp_path,
+        remote_hashes={"a.mpy": __import__("hashlib").sha256(out.read_bytes()).digest()},
+        superseded={"a.py": "a.mpy"},
+    )
+    assert [i.rel for i in same.deletes] == ["a.py"] and [i.rel for i in same.unchanged] == [
+        "a.mpy"
+    ]
+    # the target cannot be uploaded (a directory of that name): the source is kept
+    blocked_dir = make_plan(
+        local,
+        remote,
+        local_root=tmp_path,
+        remote_hashes={},
+        remote_dirs={"a.mpy"},
+        superseded={"a.py": "a.mpy"},
+    )
+    assert not blocked_dir.deletes
+
+
+def test_a_source_that_did_not_compile_keeps_the_boards_mpy(tmp_path: Path) -> None:
+    (tmp_path / "x.py").write_bytes(b"x =\n")
+    local = {"x.py": LocalFile("x.py", tmp_path / "x.py", 4)}
+    remote = {"x.mpy": RemoteFile("x.mpy", 99), "gone.mpy": RemoteFile("gone.mpy", 9)}
+    plan = make_plan(
+        local,
+        remote,
+        local_root=tmp_path,
+        remote_hashes={},
+        delete_remote=True,
+        blocked={"x.py": "compile error"},
+    )
+    assert [i.rel for i in plan.deletes] == ["gone.mpy"]  # x.mpy is not "missing locally"
+    assert "x.mpy" in {i.rel for i in plan.kept}
 
 
 def test_blocked_files_are_conflicts_never_uploads(tmp_path: Path) -> None:

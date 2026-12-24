@@ -251,3 +251,23 @@ def test_edit_cache_is_per_board_not_per_port(tmp_path: Path) -> None:
     assert not model.same_board(found[0], "COM6", "deadbeef0001")
     assert model.same_board("COM5", "COM5", "")  # boards without an id: by port
     assert not model.same_board("COM5", "COM5", "0102")  # opened before the id was known
+
+
+def test_filter_plan_drops_the_stale_delete_with_an_unticked_upload(tmp_path) -> None:
+    from untitled3000.core.mpy_sync import LocalFile, RemoteFile, make_plan
+    from untitled3000.ui.micropython.model import filter_plan
+
+    out = tmp_path / "a.mpy"
+    out.write_bytes(b"M\x06\x03zz")
+    local = {"a.mpy": LocalFile("a.mpy", out, 5, source="a.py")}
+    plan = make_plan(
+        local,
+        {"a.py": RemoteFile("a.py", 6)},
+        local_root=tmp_path,
+        remote_hashes={},
+        superseded={"a.py": "a.mpy"},
+        budget=None,
+    )
+    assert [i.rel for i in plan.deletes] == ["a.py"]
+    assert not filter_plan(plan, {"a.py"}).deletes  # the upload is unticked: the source stays
+    assert [i.rel for i in filter_plan(plan, {"a.py", "a.mpy"}).deletes] == ["a.py"]

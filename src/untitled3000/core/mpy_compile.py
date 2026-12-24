@@ -19,6 +19,7 @@ from untitled3000.core.globs import glob_match
 from untitled3000.core.mpy_sync import LocalFile
 
 DEFAULT_EXCLUDE: tuple[str, ...] = ("main.py", "boot.py")
+ALWAYS_SOURCE = frozenset(DEFAULT_EXCLUDE)  # never compiled (the board starts them as .py)
 SERVER = "mpy-cross"  # the diagnostics source of compile errors
 MAX_OPT_LEVEL = 3
 
@@ -33,8 +34,10 @@ class MpyCompileOptions:
     opt_level: int | None = None  # mpy-cross -O<n>; None = its default
 
     def wants(self, rel: str) -> bool:
-        """``rel`` is a ``.py`` file that is not excluded."""
-        if not rel.endswith(".py"):
+        """``rel`` is a ``.py`` file that is not excluded. The board runs the root ``main.py``
+        and ``boot.py`` as source files, so those are never compiled, whatever ``exclude``
+        says."""
+        if not rel.endswith(".py") or rel in ALWAYS_SOURCE:
             return False
         return not any(glob_match(p, rel) for p in self.exclude)
 

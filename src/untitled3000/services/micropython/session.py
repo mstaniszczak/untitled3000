@@ -952,7 +952,11 @@ class DeviceSession:
                 uploaded.append(item.rel)
                 sent += len(data)
             if not cancelled:
+                present = set(uploaded) | {i.rel for i in plan.unchanged}
                 for item in plan.deletes:
+                    if item.replaced_by is not None and item.replaced_by not in present:
+                        skipped.append(item.rel)  # its compiled replacement is not there
+                        continue
                     try:
                         ops.remove(repl, item.device_path)
                         deleted.append(item.rel)

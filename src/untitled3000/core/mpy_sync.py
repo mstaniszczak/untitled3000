@@ -82,6 +82,9 @@ class SyncItem:
     size: int  # local size for uploads, board size otherwise
     old_size: int | None = None  # size on the board before an upload replaces it
     source: str | None = None  # the ``.py`` a compiled ``.mpy`` comes from (plan: ``x.py → x.mpy``)
+    replaced_by: str | None = (
+        None  # a stale ``x.py``: the ``x.mpy`` that must be on the board first
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -309,6 +312,7 @@ def make_plan(
                     )
                 )
     excluded: list[str] = []
+    acted = {i.rel: i.action for i in items}
     for rel, rf in remote.items():
         if rel in local:
             continue
@@ -316,10 +320,19 @@ def make_plan(
             excluded.append(rel)
             continue
         dev = mpy_paths.join(root_dir, rel)
-        if superseded and rel in superseded:
-            reason = STALE_SOURCE.format(superseded[rel])
-            items.append(SyncItem(rel, "delete", reason, None, dev, rf.size))
-        elif delete_remote:
+        target = superseded.get(rel) if superseded else None
+        if target is not None and acted.get(target) in ("upload", "unchanged"):
+            reason = STALE_SOURCE.format(target)
+            items.append(SyncItem(rel, "delete", reason, None, dev, rf.size, replaced_by=target))
+        elif (
+            blocked
+            and rel.endswith(".mpy")
+            and rel[:-4] + ".py" in blocked
+            and rel[:-4] + ".py" in local
+        ):
+            # the source did not compile: the board's compiled copy stays as it is
+            items.append(SyncItem(rel, "keep", ONLY_ON_DEVICE, None, dev, rf.size))
+        elif delete_remote and target is None:
             items.append(SyncItem(rel, "delete", MISSING_LOCALLY, None, dev, rf.size))
         else:
             items.append(SyncItem(rel, "keep", ONLY_ON_DEVICE, None, dev, rf.size))

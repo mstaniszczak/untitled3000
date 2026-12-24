@@ -4,16 +4,18 @@ quick fix.
 
 :class:`ImportChecks` (one per window, ``frame.micropython.imports``) runs
 :func:`~untitled3000.core.mpy_imports.check_imports` for the Python files **under the sync
-root** of a MicroPython project (a file that imports ``machine``, has a ``# board:`` comment,
-or lives in a project whose ``project.json`` has a ``micropython`` section). Its diagnostics
+root** of a MicroPython project: every file when ``sync_root`` is set, else only a file that
+imports ``machine`` or has a ``# board:`` comment; never a ``.pyi`` or a file the sync's own
+exclude rules leave out. Its diagnostics
 go into the **same store as the pin checks** (``PinChecks.store``; source ``micropython``,
 server key :data:`SERVER`), so Problems, squiggles, F8 and the status counts need nothing new.
 
 * What an import is checked against: the module list of the board (``DeviceBridge.board_modules``:
   read from the stored copy at connect, or by ``micropython.read_board_modules``; the board is
-  never asked here) - warnings; without one, the built-in list of the file's port - hints,
-  "approximate". Plus ``lib/`` of the sync root, the sync root, the project root and the file's
-  own folder (read in the background each run, so an install shows at once).
+  never asked here) - warnings, for a file of the list's own port or with no board of its own;
+  else the built-in list of the file's port - hints, "approximate". Plus ``lib/`` and the sync
+  root only (what reaches the board; read in the background each run, so an install shows at
+  once).
 * The GUI thread only takes the text and applies the result; parsing and listing folders run
   through ``AsyncRuntime.run_blocking``. Typing is debounced like the pin checks (two quiet
   ticks); open, save, tab switch, a board / module-list / settings / project change check at
@@ -69,7 +71,8 @@ class _Project:
 
     sync_root: Path | None  # None: no project folder
     check: bool
-    micropython: bool  # the project has a ``micropython`` section
+    explicit_root: bool  # ``sync_root`` was set: every file under it is the board's
+    excludes: tuple[str, ...] = ()  # the sync's own exclude rules (project + sync_exclude)
 
 
 @dataclass(slots=True)
@@ -84,8 +87,8 @@ class _State:
 class _Job:
     text: str
     sync_root: Path
-    project_root: Path | None
-    folder: Path | None
+    rel: str | None  # the file relative to the sync root (posix), None: unsaved
+    excludes: tuple[str, ...]
     modules: frozenset[str] | None
     label: str
     port: str
@@ -94,6 +97,7 @@ class _Job:
 def _work(job: _Job) -> tuple[bool, list[Diagnostic]]:
     """(stale, diagnostics) - off the GUI thread: parses the text, lists the folders."""
     from untitled3000.core.mpy_imports import ImportEnv, check_imports, collect_imports
+    from untitled3000.core.mpy_sync import make_rules
     from untitled3000.services.micropython.imports import local_module_names
 
     scan = collect_imports(job.text)
@@ -101,8 +105,9 @@ def _work(job: _Job) -> tuple[bool, list[Diagnostic]]:
         return True, []
     if not scan.refs:
         return False, []
-    extra = [job.folder] if job.folder is not None else []
-    local = local_module_names(job.sync_root, job.project_root, extra)
+    if job.rel is not None and make_rules(job.sync_root, job.excludes).is_ignored(job.rel, False):
+        return False, []  # the sync leaves this file out: it never reaches the board
+    local = local_module_names(job.sync_root)
     env = ImportEnv(modules=job.modules, local=local, label=job.label, port=job.port)
     return False, [d.to_diagnostic() for d in check_imports(scan, env)]
 
@@ -167,7 +172,7 @@ class ImportChecks:
         if st is None:
             st = self._states[bid] = _State(view, view_uri(view))
         st.view = view
-        self._start(st, key, res.board, proj)
+        self._start(st, key, res.board, res.source, proj)
 
     def check_all(self) -> None:
         """Every open Python file again (the module list / project changed)."""
@@ -184,7 +189,9 @@ class ImportChecks:
             return False
         if not Path(path_key(path)).is_relative_to(Path(path_key(proj.sync_root))):
             return False
-        if proj.micropython:
+        if path.suffix.lower() == ".pyi":  # stubs (the editor's own typings/) are not run
+            return False
+        if proj.explicit_root:
             return True
         from untitled3000.core.mpy_board_resolve import board_comment, imports_machine
 
@@ -193,7 +200,7 @@ class ImportChecks:
 
     # ------------------------------------------------------------------ running
 
-    def _start(self, st: _State, key: RunKey, board_id: str, proj: _Project) -> None:
+    def _start(self, st: _State, key: RunKey, board_id: str, source: str, proj: _Project) -> None:
         from untitled3000.core.mpy_imports import MAX_CHARS, port_of
 
         view = st.view
@@ -206,15 +213,26 @@ class ImportChecks:
             self._apply(st, False, [])
             return
         known = self.bridge.board_modules
+        file_port = port_of(board_id)
+        # the board's list serves a file of its own port, or one with no board of its own
+        # (the default); a file for another board gets that port's approximate list
+        if known is not None and known.port and file_port != known.port and source != "default":
+            known = None
         path = view.buffer.path
+        rel = None
+        if path is not None:
+            try:
+                rel = path.relative_to(proj.sync_root).as_posix()
+            except ValueError:
+                rel = None
         job = _Job(
             text,
             proj.sync_root,
-            self.frame.project_root,
-            path.parent if path is not None else None,
-            known[1] if known else None,
-            known[0] if known else "",
-            port_of(board_id),
+            rel,
+            proj.excludes,
+            known.names if known else None,
+            known.label if known else "",
+            known.port if known and known.port else file_port,
         )
         st.running = True
         try:
@@ -368,7 +386,12 @@ class ImportChecks:
                 return section.get(k.split(".", 1)[1], default)
 
             s = settings_from(get, cfg.micropython)
-            return _Project(s.local_root(root), s.check_imports, bool(cfg.micropython))
+            return _Project(
+                s.local_root(root),
+                s.check_imports,
+                bool(s.sync_root.strip()),
+                (*cfg.exclude, *s.sync_exclude),
+            )
 
         def done(value: _Project) -> None:
             if self.closed or self._project_key != key:

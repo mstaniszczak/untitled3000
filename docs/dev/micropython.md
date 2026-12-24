@@ -801,16 +801,16 @@ absolute `import` / `from x import` and `__import__("x")` literals with UTF-8 by
 (an `import a.b` alias range; a `from` statement's whole range). Skipped: relative imports, the
 `try` *body* of a `try` whose handlers catch `ImportError` / `ModuleNotFoundError` / `Exception` /
 `BaseException` / bare (handlers, `else`, `finally` are checked), `if TYPE_CHECKING:` / `if False:`
-bodies. `check_imports(scan, ImportEnv(modules, local, label, port))` -> `ImportDiagnostic`s: the
+bodies, and every branch of an `if` whose test reads `sys.platform` / `sys.implementation`. `check_imports(scan, ImportEnv(modules, local, label, port))` -> `ImportDiagnostic`s: the
 top-level name must be in `modules` (the board's list; `None` = `builtin_modules(port)`, result
 `approximate`), `local`, `ALWAYS_THERE`, or be a `u` alias of one of them. `to_diagnostic()` is a
 WARNING (exact list) or HINT (approximate), code `unknown-import`, `raw={"module","top"}`.
 `port_of(board_id)` maps a board id to `rp2` / `esp32` / `esp8266`. The built-in lists are
 hand-written (the stubs module has no module names) and approximate by design.
 
-**Service side.** `services/micropython/imports.py`: `local_module_names(sync_root, project_root,
-extra)` (blocking `scandir`, 5000 names per folder: `lib/`, sync root, project root, the file's
-folder), `cached_modules(DeviceInfo)` (the probe cache, `probe.load_cache`; never asks the board),
+**Service side.** `services/micropython/imports.py`: `local_module_names(sync_root)` (blocking
+`scandir`, 5000 names per folder: `lib/` and the sync root only; a folder is a package when it
+holds a `.py` / `.mpy`; dot folders and `__pycache__` are skipped), `cached_modules(DeviceInfo)` (the probe cache, `probe.load_cache`; never asks the board),
 `board_label`. `mip.cached_index(index)` returns the package index only when it is already cached
 (no download).
 
@@ -819,9 +819,12 @@ mirrors the pin checks' scheduling (`RunKey`, `Settle`, two quiet ticks) and wri
 **`bridge.pins.store`** under the server key `micropython-imports` (the pin checks use
 `micropython`; both clear only their own key). Scope: file under the local sync root
 (`settings_from(...).local_root`, read with `project.json` in the background and again on
-`ProjectConfigChanged`, which also fires after a mip install) and, unless the project has a
-`micropython` section, a file that imports `machine` or has a `# board:` comment. The module
-list comes from `DeviceBridge.board_modules` `(label, names)`: loaded from the cache at connect
+`ProjectConfigChanged`, which also fires after a mip install), not a `.pyi`, and - unless
+`sync_root` is set explicitly - a file that imports `machine` or has a `# board:` comment. The
+worker also applies the sync's own rules (`mpy_sync.make_rules` with the project `exclude` +
+`micropython.sync_exclude`): an ignored file gets no diagnostics. The module
+list comes from `DeviceBridge.board_modules` (`BoardModules(label, names, port)`; used only for
+a file whose board resolves to that port or to no board of its own): loaded from the cache at connect
 (`_load_cached_modules`), set by `micropython.read_board_modules` (`probe(session)`, never
 interrupting), kept after a disconnect, dropped when another board connects with no stored list;
 `on_modules_changed` re-checks every open Python file. The quick fix is an in-process code-action

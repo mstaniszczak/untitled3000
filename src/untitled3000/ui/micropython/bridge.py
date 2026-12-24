@@ -49,6 +49,7 @@ from untitled3000.core.textpos import Pos
 from untitled3000.ui.micropython import dialogs, model
 
 if TYPE_CHECKING:
+    from untitled3000.core.mpy_imports import BoardModules
     from untitled3000.core.mpy_sync import SyncPlan
     from untitled3000.services.micropython import (
         DeviceInfo,
@@ -134,8 +135,8 @@ class DeviceBridge:
         self._board_stamp: tuple[int, int] | None = None  # (view id, change counter) last read
         self._board_timer: Cancellable | None = None
         # the module list of the last board read (``help('modules')``), for the import check:
-        # (label, names); kept after a disconnect, replaced when another board's list is known
-        self.board_modules: tuple[str, frozenset[str]] | None = None
+        # (label, names, port); kept after a disconnect, replaced when another board's list is known
+        self.board_modules: BoardModules | None = None
         self._modules_listeners: list[Callable[[], None]] = []
         self._flash: FlashController | None = None  # firmware flashing (ui/micropython/flash.py)
         self._packages: PackagesController | None = None  # mip (ui/micropython/packages.py)
@@ -525,8 +526,24 @@ class DeviceBridge:
 
         return Disposable(remove)
 
-    def set_board_modules(self, label: str, names: frozenset[str] | None) -> None:
-        new = (label, names) if names else None
+    def _info_port(self) -> str:
+        """The MicroPython port of the connected board (``rp2`` ...), "" when unknown."""
+        from untitled3000.core.mpy_board_resolve import board_from_machine
+        from untitled3000.core.mpy_imports import port_of
+
+        info = self.info
+        return port_of(board_from_machine(info.machine) or "") if info is not None else ""
+
+    def set_board_modules(
+        self, label: str, names: frozenset[str] | None, port: str | None = None
+    ) -> None:
+        from untitled3000.core.mpy_imports import BoardModules
+
+        new = (
+            BoardModules(label, names, self._info_port() if port is None else port)
+            if names
+            else None
+        )
         if new == self.board_modules:
             return
         self.board_modules = new
@@ -552,7 +569,7 @@ class DeviceBridge:
             label, names = found
             if names is not None:
                 self.set_board_modules(label, names)
-            elif self.board_modules is not None and self.board_modules[0] != label:
+            elif self.board_modules is not None and self.board_modules.label != label:
                 self.set_board_modules("", None)  # another board: its list is not known
 
         self._submit(look(), "board module list", done, lambda e: log.debug("modules: %r", e))

@@ -122,7 +122,59 @@ def test_local_modules_and_other_places(u3k, project: Path) -> None:
     set_modules(u3k)
     text = "import requests, drivers, shared, aioble\n"
     view = open_view(u3k, write(project / "firmware" / "app.py", text))
-    assert pump(lambda: tops(u3k, view) == ["aioble"], timeout=8)
+    # only what reaches the board counts: shared.py lies beside the sync root, not in it
+    assert pump(lambda: tops(u3k, view) == ["shared", "aioble"], timeout=8)
+
+
+def test_board_list_serves_only_files_of_its_own_port(u3k, project: Path) -> None:
+    u3k.micropython.set_board_modules("ESP32 v1.29.0", frozenset({"machine", "esp32"}), "esp32")
+    other = "# board: rp2040\nimport rp2\nimport esp32\n"
+    view = open_view(u3k, write(project / "firmware" / "pico.py", other))
+    assert pump(lambda: tops(u3k, view) == ["esp32"], timeout=8)  # the approximate rp2 list
+    assert found(u3k, view)[0].severity.name == "HINT"
+    plain = open_view(u3k, write(project / "firmware" / "plain.py", "import rp2\nimport esp32\n"))
+    assert pump(lambda: tops(u3k, plain) == ["rp2"], timeout=8)  # no board of its own: the list
+    assert found(u3k, plain)[0].severity.name == "WARNING"
+
+
+def _plain_project(u3k: Any, tmp_path: Path, config: str | None) -> Path:
+    root = tmp_path / "plainproj"
+    root.mkdir()
+    if config is not None:
+        write(root / ".untitled" / "project.json", config)
+    u3k.open_folder(root)
+    wait_project(u3k)
+    return root
+
+
+def test_a_cpython_project_is_left_alone(u3k, tmp_path: Path) -> None:
+    root = _plain_project(u3k, tmp_path, None)
+    view = open_view(u3k, write(root / "tool.py", "import nothing_here\n"))
+    assert not pump(lambda: bool(found(u3k, view)), timeout=1.5)
+
+
+def test_a_section_without_sync_root_needs_the_micropython_signal(u3k, tmp_path: Path) -> None:
+    root = _plain_project(u3k, tmp_path, '{"micropython": {"port": "COM3"}}')
+    bad = "import nothing_here\n"
+    by_machine = open_view(u3k, write(root / "app.py", "import machine\n" + bad))
+    by_comment = open_view(u3k, write(root / "pico.py", "# board: rp2040\n" + bad))
+    host = open_view(u3k, write(root / "tools" / "host.py", bad))
+    venv = open_view(u3k, write(root / ".venv" / "lib" / "x.py", "import machine\n" + bad))
+    stubs = open_view(u3k, write(root / "typings" / "machine.pyi", "import machine\n" + bad))
+    assert pump(lambda: tops(u3k, by_machine) == ["nothing_here"], timeout=8)
+    assert pump(lambda: tops(u3k, by_comment) == ["nothing_here"], timeout=8)
+    for skipped in (host, venv, stubs):  # no signal / sync_exclude / a stub file
+        assert found(u3k, skipped) == []
+    assert not pump(lambda: any(found(u3k, v) for v in (host, venv, stubs)), timeout=1.5)
+
+
+def test_project_exclude_rules_are_the_syncs(u3k, tmp_path: Path) -> None:
+    config = '{"exclude": ["scratch/"], "micropython": {"sync_root": "src"}}'
+    root = _plain_project(u3k, tmp_path, config)
+    kept = open_view(u3k, write(root / "src" / "a.py", "import nothing_here\n"))
+    skipped = open_view(u3k, write(root / "src" / "scratch" / "b.py", "import nothing_here\n"))
+    assert pump(lambda: tops(u3k, kept) == ["nothing_here"], timeout=8)
+    assert not pump(lambda: bool(found(u3k, skipped)), timeout=1.5)
 
 
 def test_files_outside_the_sync_root_are_not_checked(u3k, project: Path) -> None:
@@ -246,9 +298,12 @@ def test_read_board_modules_from_the_fake_board(u3k, project: Path, board: FakeB
     br = frame.micropython
     assert pump(lambda: br.state == "connected" and not br.busy, timeout=10)
     assert br.board_modules is None  # connecting never asks for the list
+    assert not [c for c in board.executed if "help(" in c or "_u3k_p(" in c]  # nothing sent
     assert frame.run_command("micropython.read_board_modules")
+    assert pump(lambda: any("help(" in c for c in board.executed), timeout=10)
     assert pump(lambda: br.board_modules is not None, timeout=10)
-    label, names = frame.micropython.board_modules
+    label, names, port = frame.micropython.board_modules
+    assert port == "rp2"
     assert "RP2040" in label and {"machine", "rp2"} <= names
     assert pump(lambda: all(d.severity.name == "WARNING" for d in found(frame, view)), timeout=8)
     assert tops(frame, view) == ["esp32"]

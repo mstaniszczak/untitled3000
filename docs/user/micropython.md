@@ -392,20 +392,26 @@ only when the folder is trusted.
 
 ## Import check
 
-A MicroPython file under the sync root (it imports `machine`, has a `# board:` comment, or the
-project has a `micropython` section in `.untitled/project.json`) is checked for imports nothing
-can satisfy: not in the board's firmware, not under `lib/` of the sync root, not next to the
-file, not in the sync root or the project. They get a squiggle, a Problems row (source
-`micropython`) and F8 like the pin checks.
+A Python file under the sync root is checked for imports nothing can satisfy: not in the
+board's firmware, not under `lib/` or in the sync root (what the sync copies to the board).
+They get a squiggle, a Problems row (source `micropython`) and F8 like the pin checks. Which
+files count: when `micropython.sync_root` is set, every file under it; when it is empty (the
+project folder is the sync root) only files that import `machine` or have a `# board:`
+comment, so host scripts, tests and ordinary Python projects are left alone. Files the sync
+leaves out (`micropython.sync_exclude`, the project's `exclude`, `.gitignore`: `.venv/`,
+`typings/` ...) and `.pyi` stubs are never checked.
 
 - **Which list?** The board's own module list (`help('modules')`) when it is known: it is read
   from the copy stored for that board and firmware each time you connect, and
   *MicroPython: Read Board Modules* asks the board once (it never stops a running program; it
-  says so when the board is busy). Imports it lacks are **warnings** and the message names the
+  says so when the board is busy). It serves files of the board's own port (or with no board of
+  their own); a file with `# board: rp2040` next to an ESP32 list gets the RP2 built-in list.
+  Imports it lacks are **warnings** and the message names the
   board and firmware. Without a known list the check uses a built-in list of the file's port
-  (RP2 / ESP32 / ESP8266) and shows only **hints**, marked "approximate".
+  (RP2 / ESP32 / ESP8266, frozen modules like `ntptime` included) and shows only **hints**, marked "approximate".
 - **Not flagged:** imports inside a `try` that catches `ImportError` / `Exception` (the
-  fallback idiom), under `if TYPE_CHECKING:` / `if False:`, relative imports, `micropython`,
+  fallback idiom), under `if TYPE_CHECKING:` / `if False:`, in an `if` / `elif` / `else` whose
+  test reads `sys.platform` or `sys.implementation` (code for several boards), relative imports, `micropython`,
   `builtins`, `sys`, and `u`-prefixed aliases (`utime` for `time`) of a known module.
 - **Quick fix:** put the caret on the import and run *LSP: Code Actions...* (also in a file with
   no language server): *Install <package> with mip* when the package index, already fetched
@@ -413,8 +419,8 @@ file, not in the sync root or the project. They get a squiggle, a Problems row (
   *Install Package* picker. After an install the open files are checked again. Nothing is
   downloaded to decide a diagnostic.
 - `micropython.check_imports` (project file or user setting) = false turns it off.
-- The stored list is not shared between machines, and a file whose `# board:` differs from the
-  connected board is still judged by that board's list.
+- A module that sits next to the project or the file but not under the sync root is flagged:
+  it never reaches the board.
 
 ## Settings
 

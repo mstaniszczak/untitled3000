@@ -16,15 +16,36 @@ minor versions may still change settings, commands and the plugin API.
   call site as a warning in the Plugins log (and the editor log); nothing is shown to ordinary
   users, and the warnings are forgotten when a plugin is reloaded or removed.
   `U3K_PLUGIN_API_DEPRECATIONS=error` turns every use into an error. A malformed `"api"` is a
-  manifest warning (read as 1). Deprecated: `on_will_save(languages=)` and every attribute of an
-  API object that is not in `untitled3000.api`: `activate(ctx)` gets a facade of the context,
-  and the debug sessions, diagnostic collections, `Pending`, web surfaces and dialogs, preview
-  provider handles, tree views, tab toolbars, tasks and status fields are facades too
-  (`ctx.host`, `tree_view.rt`, `view.editor`, `window.frame` ... still work and warn);
-  `window == window` now compares the frames. Other rows of this release (`open_file(then=)`,
-  mutating `TabGroup.views` / `StoppedEvent.frames`) follow in their own steps.
-  Fixed: removing a running plugin now stops it first. Migration guide:
-  `docs/dev/plugin-api-2.md`.
+  manifest warning (read as 1). New spellings: `Window.open_file` returns a `Pending[View]`
+  that fails when the file cannot be opened (`FileNotFoundError` / `OSError`, `ValueError` for a
+  binary file, `IsADirectoryError` for a folder, `RuntimeError` for a closed window; two
+  requests for one file in flight both settle); `WebDialog` is a `Pending` (`then(fn,
+  on_error=None)`; unchanged: `fn` runs soon after the call, never inside it); a closed window
+  used to make `open_file` raise `RuntimeError` at once, now it returns a failed `Pending`;
+  `on_will_save(syntaxes=)`; the backend error codes (`api.BACKEND_CRASHED`,
+  `api.METHOD_NOT_FOUND` …) are exported by `untitled3000.api`. Deprecated and reported:
+  `open_file(then=)`, `on_will_save(languages=)`, and changing `TabGroup.views` /
+  `StoppedEvent.frames` in place (each plugin now gets its own `StoppedEvent`, so one plugin's
+  change no longer reaches the others; a toolbar button's / toggle's `args` dict is copied
+  when the toolbar is set). `activate(ctx)` gets a facade of the context, and
+  so do the debug sessions, diagnostic collections, `Pending` results, web surfaces and dialogs,
+  preview provider handles, tree views, tab toolbars, tasks and status fields: any public
+  name of the editor's object that is not in `untitled3000.api` (`ctx.host`, `tree_view.rt`,
+  `pending.set_result`, `view.editor`, `window.frame` ...) still works and is reported;
+  `window == window` now compares the frames. Fixed: removing a running plugin now stops it
+  first. Migration guide: `docs/dev/plugin-api-2.md`.
+  New command *Plugins: Show API Warnings* (`plugins.show_api_warnings`, Plugins menu): a
+  read-only tab with each plugin's retired names, call sites, replacement and guide anchor,
+  updating while open; *Manage Installed Plugins* notes a plugin that has some.
+- **MicroPython import check.** An import that neither the board's firmware nor the sync root
+  (with its `lib/`) provides gets a squiggle and a Problems row (source `micropython`), in files
+  under the sync root of a MicroPython project. Judged by the board's own module list when known
+  (warnings; read at connect from the stored copy, or by the new command *MicroPython: Read Board
+  Modules*, `micropython.read_board_modules`), else by a built-in list per port (hints, marked
+  approximate). `try: import x / except ImportError`, `TYPE_CHECKING`, relative imports and `u`
+  aliases are not flagged. *LSP: Code Actions...* offers *Install <package> with mip* (or a search
+  of the index), also in files without a language server. New setting
+  `micropython.check_imports` (default true).
 - **Live chart** (MicroPython): *MicroPython: Toggle Live Chart* shows a pane that draws the
   numbers your program prints (`1 2 3`, `1,2,3`, `temp:21.5 hum=40` per line) as it runs, with
   pause, a time window, series on/off, clear and *Export CSV...* (all of the buffer). Nothing

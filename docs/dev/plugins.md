@@ -179,8 +179,8 @@ check `hasattr(ctx, "outline_provider")` or `api.VERSION` on older editors.
 `commands`, `events`, `settings`, `log`, `window` (active window or None),
 `command(id, *, title, kind, when, description)` (decorator),
 `run_async(work, *, on_done, on_error) -> Task`, `on_dispose(fn)`,
-`on_will_save(participant, *, order=100, languages=None, timeout=None) -> Disposable`
-(1.1.0, [below](#save-participants-api-110)),
+`on_will_save(participant, *, order=100, syntaxes=None, timeout=None) -> Disposable`
+(1.1.0; `syntaxes=` 1.11.0, was `languages=`, [below](#save-participants-api-110)),
 `set_context(key, value, *, view=None)` (1.1.0, [context keys](#context-keys-of-your-own-api-110)),
 `status_field(name, *, width=150, order=100, collapse_when_empty=False, on_click=None,
 menu=None) -> StatusField` (1.1.0, [status bar fields](#status-bar-fields-api-110)),
@@ -252,8 +252,11 @@ Pending[None]`, `inspect(key) -> SettingLayers` (1.3.0, your own settings only �
 settings](#writing-your-own-settings), [layer by layer](#your-settings-layer-by-layer)).
 
 **`Window`** — `project_root`, `active_view()`, `views()`,
-`open_file(path, *, line=None, column=0, then=None)` (asynchronous: `then(view)` once it is
-loaded), `new_file(text="", *, title=None, syntax=None, state=None) -> View` (`state`:
+`open_file(path, *, line=None, column=0) -> Pending[View]` (asynchronous; since 1.11.0 it
+returns a `Pending`: `.then(fn, on_error)` runs `fn(view)` once the tab is there, or
+`on_error(exc)` with `FileNotFoundError` / `PermissionError` / another `OSError`,
+`ValueError` (binary file), `IsADirectoryError` (a folder: it still opens as the project) or
+`RuntimeError` (the window closed); the old `then=` argument is deprecated), `new_file(text="", *, title=None, syntax=None, state=None) -> View` (`state`:
 1.2.0, [per-tab state](#per-tab-state-api-120)),
 `status_message(text, timeout=4.0)`, `show_error(text)`,
 `quick_panel(items: [QuickItem], on_select, *, placeholder="", on_cancel=None)`,
@@ -406,12 +409,22 @@ the status bar. The hooks for the UI:
   `_deprecation.TRANSPARENT_MODULES` makes `report` skip the facade's own frames, so the
   warning names the plugin's line. Not wrapped yet: `Storage` and `Backend` (services objects
   with a few public extras).
+- The new spellings that go with them: `Window.open_file` returns a `Pending[View]` (the editor
+  keeps `then=` in 1.11, so its timing is unchanged); `WebDialog` is a `Pending` (`then(fn,
+  on_error=None)`, `fn` runs soon after the call, never inside it, also for a closed dialog; the
+  shielded `await` stays); `on_will_save(syntaxes=)`; `api` re-exports the backend error codes
+  (`BACKEND_CRASHED`, `BACKEND_STOPPED`, `HANDLER_ERROR`, `METHOD_NOT_FOUND`,
+  `REQUEST_CANCELLED`, `START_FAILED`). Every plugin gets its own `StoppedEvent` (and its own
+  `TabGroup` per call), so a plugin that changed `frames` no longer changed what the others
+  see; the editor copies the `args` of a toolbar button / toggle and of a margin marker when it
+  takes them. Inside the editor an open request carries an error path (`OpenRequest.on_error`,
+  `DocumentController.open_file(on_error=)`); merged reads (D-24) settle every waiter.
 - Tests: `tests/api_deprecations.py` has one trigger per table row (`TRIGGERS`; rows whose
   detector is not built yet are in `PENDING`), `tests/test_api_deprecation.py` checks the table.
 
 ### Save participants (API 1.1.0)
 
-`ctx.on_will_save(participant, *, order=100, languages=None, timeout=None)` registers a
+`ctx.on_will_save(participant, *, order=100, syntaxes=None, timeout=None)` registers a
 function that may change a file's text **just before it is written** — a formatter, an
 import sorter. `participant(save: api.WillSave)` returns the **new full text**, or `None`
 for "no change"; for anything slow it returns an **awaitable** (a coroutine) instead.
@@ -454,7 +467,7 @@ def activate(ctx: api.PluginContext) -> None:
 
         return run()
 
-    ctx.on_will_save(sort_imports, order=10, languages=["python"], timeout=5.0)
+    ctx.on_will_save(sort_imports, order=10, syntaxes=["python"], timeout=5.0)
 ```
 
 (A real plugin runs the *project's* tool, not the editor's Python — see the
@@ -945,7 +958,8 @@ form.onsubmit = () => u3k.close({ host: form.host.value });   // Escape → null
   returned at once: the dialog is modal for the user (the editor's windows take no input)
   but nothing waits. The page reads `u3k.data` and ends with `u3k.close(result)`; Escape,
   the close button or your plugin stopping give `None`. Get the result with
-  `dialog.then(fn)` (GUI thread) or `result = await dialog` in a coroutine you run with
+  `dialog.then(fn, on_error=None)` (GUI thread; the dialog is a `Pending` since 1.11.0, so `fn`
+  runs soon after the call, never inside it) or `result = await dialog` in a coroutine you run with
   `ctx.run_async(...)`. `dialog.done`, `dialog.result()`, `dialog.close(result)`.
   Cancelling the coroutine that awaits it (`asyncio.wait_for`, `Task.cancel()`) does not
   close the dialog — the user still answers it; call `dialog.close()` yourself if you give
@@ -2404,6 +2418,9 @@ it; it can change, e.g. becoming ready, or another project):
 2. Edit the code, then **Plugins: Reload Plugin…** — the plugin is stopped, its manifest and
    code re-read and (if it was running) started again.
 3. Errors, your `ctx.log` lines and why a plugin did not load: **Plugins: Show Log**.
+   Retired Plugin API names your plugin used (once per call site, with what to use instead):
+   **Plugins: Show API Warnings**, a read-only tab that follows new hits; the plugin manager
+   shows one line for a plugin that has some. Nothing reaches the status bar.
 
 Automated tests: keep the logic in pure functions in your own modules (no API, plain
 pytest — see `untitled3000/plugins/line_tools/lines.py` and `tests/core/test_line_tools.py`).

@@ -313,15 +313,26 @@ def report(
 
 
 # == mutation: a list that tells when it is changed ==============================================
+_WARN_LISTS: dict[str, type[WarnList[Any]]] = {}
+
+
 class WarnList[T](list[T]):
     """A ``list`` that reports (:func:`report`) when a plugin changes it, then changes it.
     Reads are the ordinary C-speed list. In 2.0.0 the same field is a tuple."""
 
-    __slots__ = ("_dep",)
+    __slots__ = ()
+    _dep: Deprecation  # set on the per-row subclass :meth:`of` makes
 
-    def __init__(self, dep: Deprecation, items: Iterable[T] = ()) -> None:
-        super().__init__(items)
-        self._dep = dep
+    @classmethod
+    def of(cls, dep: Deprecation) -> type[WarnList[Any]]:
+        """The list class of one table row. The row is a class attribute, so the class can be
+        rebuilt from an iterable alone (``dataclasses.asdict`` / ``astuple`` do that)."""
+        sub = _WARN_LISTS.get(dep.id)
+        if sub is None:
+            sub = _WARN_LISTS[dep.id] = type(
+                f"WarnList[{dep.id}]", (WarnList,), {"_dep": dep, "__slots__": ()}
+            )
+        return sub
 
     def _warn(self) -> None:
         report(self._dep, 3)

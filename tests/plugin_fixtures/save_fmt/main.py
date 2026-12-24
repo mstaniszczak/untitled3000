@@ -61,8 +61,8 @@ def activate(ctx: api.PluginContext) -> None:
 
         return run()
 
-    ctx.on_will_save(sort_participant, order=10, languages=["python"])
-    ctx.on_will_save(spacing_participant, order=20, languages=["python"], timeout=CONFIG["timeout"])
+    ctx.on_will_save(sort_participant, order=10, syntaxes=["python"])
+    ctx.on_will_save(spacing_participant, order=20, syntaxes=["python"], timeout=CONFIG["timeout"])
 
     @ctx.command("save_fmt.format_file", kind="text")
     def format_file(c: api.CommandContext) -> None:

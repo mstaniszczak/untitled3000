@@ -735,6 +735,16 @@ async def find_in_index(
     return await Mip(http=http, index=index).find_in_index(name)
 
 
+def cached_index(index: str = mp.DEFAULT_INDEX) -> dict[str, IndexEntry] | None:
+    """The package index **already fetched this session** (name -> entry), else ``None``.
+    Nothing is downloaded here: the import check offers an install only for what is known."""
+    try:
+        url = mp.check_index_url(index.strip().rstrip("/"))
+    except PackageError:
+        return None
+    return _SHARED_CACHE.by_url.get(url)
+
+
 __all__ = [
     "Http",
     "IndexCache",
@@ -744,6 +754,7 @@ __all__ = [
     "PackageStatus",
     "RemoveResult",
     "UrllibHttp",
+    "cached_index",
     "find_in_index",
     "lib_dir",
     "project_file",

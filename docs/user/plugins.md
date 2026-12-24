@@ -434,6 +434,11 @@ status bar says so once, and the details (with the Python traceback) are in
 that fails while starting is marked *failed* until you reload or re-enable it. Disable it
 if it keeps getting in the way.
 
+A plugin written for an older Plugin API may use names the editor is retiring. It keeps
+working (a plugin that declares `"api": 1` or nothing runs in compatibility mode) and you
+see nothing: no message, no dialog. Plugin authors can open **Plugins: Show API Warnings**;
+**Plugins: Manage Installed Plugins** also notes a plugin that used such names.
+
 Some plugins run part of their work in a **separate process** (a *backend*: a database
 driver, a CAD kernel, the project's own Python). If it hangs or crashes, the editor keeps
 working: the plugin's request fails or times out and the process is restarted; its output

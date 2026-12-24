@@ -32,6 +32,7 @@ def install(frame: MainFrame) -> None:
     from untitled3000.ui.micropython.bridge import DeviceBridge
     from untitled3000.ui.micropython.chart import ChartPane
     from untitled3000.ui.micropython.files import DeviceFilesPane
+    from untitled3000.ui.micropython.imports import ImportChecks
     from untitled3000.ui.micropython.pinout import PinoutPane
     from untitled3000.ui.micropython.pins import PinChecks
     from untitled3000.ui.micropython.repl import ReplPane
@@ -76,6 +77,7 @@ def install(frame: MainFrame) -> None:
     pins = bridge.pins = PinChecks(
         bridge
     )  # pin diagnostics and hover for files that import machine
+    imports = bridge.imports = ImportChecks(bridge)  # unknown imports, in the same store
 
     def keys(focus: Any) -> dict[str, Any]:
         return {
@@ -93,5 +95,6 @@ def install(frame: MainFrame) -> None:
         files.apply_theme(t)
 
     ext.on_theme(theme)
+    ext.on_close(imports.close)
     ext.on_close(pins.close)
     ext.on_close(bridge.close)

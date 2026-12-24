@@ -1,6 +1,6 @@
 """Save participants: which run for a file, in which order, with how much time (pure).
 
-A plugin registers a participant with ``ctx.on_will_save(fn, order=…, languages=…,
+A plugin registers a participant with ``ctx.on_will_save(fn, order=…, syntaxes=…,
 timeout=…)``; on a save the editor runs the participants that apply to the file's syntax
 **one after another**, each getting the previous one's text (``ui/plugins/save_run.py``).
 

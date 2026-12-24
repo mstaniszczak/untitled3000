@@ -174,7 +174,7 @@ def _capture_groups(
                 continue  # documentation viewer
             view = page.view
             dropped = view.buffer.session_id in discard
-            if dropped and view.buffer.is_untitled:
+            if (dropped and view.buffer.is_untitled) or view.buffer.transient:
                 continue
             state, text, history = _view_state(view, discard=dropped, cache=cache)
             tabs.append(state)
@@ -682,7 +682,7 @@ class WorkspaceManager:
             for nb in ws.notebooks():
                 for i in range(nb.GetPageCount()):
                     view = getattr(nb.GetPage(i), "view", None)
-                    if view is not None and view.dirty:
+                    if view is not None and view.dirty and not view.buffer.transient:
                         out.append((ws, view))
         return out
 

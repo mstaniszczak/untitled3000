@@ -415,7 +415,9 @@ def test_script_error_is_reported_not_ok(board: FakeBoard, monkeypatch: pytest.M
 def test_timeout_and_cancel_are_reported_separately(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(probe_mod, "MAX_ANSWER", 50_000_000)
+    # the output cap must stay out of reach within the deadline (a fast CI runner printed
+    # 50 MB in 0.5 s): the deadline, not the cap, has to stop the flood
+    monkeypatch.setattr(probe_mod, "MAX_ANSWER", 1 << 40)
     monkeypatch.setattr(probe_mod, "PROBE_DEADLINE", 0.5)
     b = FakeBoard(help_flood=True)
 

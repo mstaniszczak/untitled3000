@@ -299,6 +299,7 @@
     { "command": "plugins.check_updates" },
     { "command": "plugins.update_all" },
     { "command": "plugins.show_log" },
+    { "command": "plugins.show_api_warnings" },
   ]},
   { "caption": "&Help", "children": [
     { "command": "help.tutorial" },

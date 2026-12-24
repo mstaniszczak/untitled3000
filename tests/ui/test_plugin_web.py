@@ -19,6 +19,7 @@ import wx.aui
 
 from tests.plugin_helpers import GIT, PluginRepo, isolated_git_env
 from tests.ui.conftest import pump
+from untitled3000 import api
 from untitled3000.ui import webview as shared
 
 pytestmark = pytest.mark.needs_webview
@@ -245,6 +246,22 @@ def test_cancelling_the_dialogs_future_closes_it(u3k: Any, webdemo: Any) -> None
     assert pump(lambda: dialog.done and got == [None], timeout=10)
     assert dialog.result() is None
     assert pump(lambda: frame.IsEnabled())
+
+
+def test_dialog_then_is_a_pending_then_never_inside_the_call(u3k: Any, webdemo: Any) -> None:
+    frame = u3k
+    window = frame.app.plugins.records["webdemo"].runtime.window
+    dialog = window.web_dialog("web/dialog.html", title="Pending", data={"question": "?"})
+    assert isinstance(dialog, api.Pending)
+    open_got: list[Any] = []
+    dialog.then(open_got.append, on_error=lambda exc: None)  # while it is open
+    dialog.close({"ok": 1})  # pyright: ignore[reportAttributeAccessIssue]
+    late: list[Any] = []
+    dialog.then(late.append)  # after it closed: still not inside the call
+    assert late == []
+    assert pump(lambda: open_got == [{"ok": 1}] and late == [{"ok": 1}], timeout=10)
+    with pytest.raises(TypeError):
+        dialog.then(late.append, on_error="not callable")  # type: ignore[arg-type]
 
 
 def test_destroying_the_dialog_window_releases_the_other_windows(u3k: Any, webdemo: Any) -> None:

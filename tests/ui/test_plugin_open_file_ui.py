@@ -118,3 +118,47 @@ def test_then_keyword_keeps_working_and_reports(window: Any, tmp_path: Path) -> 
     finally:
         dep.set_sink(None)
     assert [h.dep.id for h in hits] == ["window.open_file.then"]
+
+
+def test_a_failing_waiter_among_merged_ones_does_not_stop_the_plugins(
+    window: Any, tmp_path: Path, u3k: Any
+) -> None:
+    f = tmp_path / "a.txt"
+    f.write_bytes(b"y")
+
+    def broken(view: Any) -> None:
+        raise RuntimeError("the editor's own callback failed")
+
+    u3k.open_file(f, then=broken)  # the editor's own request, first in line
+    out = Outcome(window.open_file(f))
+    assert pump(lambda: out.settled)
+    assert out.views and not out.errors
+
+
+def test_a_closed_window_while_the_file_is_read_fails_the_pending(
+    u3k: Any, window: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Gone:
+        def __bool__(self) -> bool:
+            return False
+
+    f = tmp_path / "a.txt"
+    f.write_bytes(b"x")
+    out = Outcome(window.open_file(f))
+    monkeypatch.setattr(u3k.docs, "window", Gone())  # the frame is gone when the read ends
+    assert pump(lambda: out.settled)
+    assert isinstance(out.errors[0], RuntimeError) and not out.views
+
+
+def test_the_large_file_retry_keeps_the_error_path(u3k: Any, window: Any, tmp_path: Path) -> None:
+    from untitled3000.core.settings import parse_settings_object
+
+    u3k.app.settings.set_layer(
+        "user", parse_settings_object({"files": {"large_file_threshold_mb": 0.001}})
+    )
+    f = tmp_path / "big.bin"
+    f.write_bytes(bytes(range(256)) * 20)  # above the threshold, and binary
+    u3k.open_file(f, preview=True)  # the read that is refused (too large to preview)
+    out = Outcome(window.open_file(f))  # merged into it: the retry reads it in full
+    assert pump(lambda: out.settled, timeout=10)
+    assert isinstance(out.errors[0], ValueError)

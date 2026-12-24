@@ -274,7 +274,9 @@ class LazyTabs:
             try:
                 nb = self.notebook_of(ph) if frame else None
                 if nb is None:
-                    return  # closed, or its workspace was parked meanwhile (loads when shown)
+                    if not ph or not frame:  # closed: nobody will build it
+                        self._fail_waiters(ph, RuntimeError("the tab or window was closed"))
+                    return  # (else its workspace was parked meanwhile: loads when shown)
                 if loaded is None:  # it became a folder
                     self._fail_waiters(
                         ph, IsADirectoryError(errno.EISDIR, "is a folder", str(path))

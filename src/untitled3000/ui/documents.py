@@ -239,7 +239,10 @@ class DocumentController:
                 return
             self.window.set_status_message("")
             if merged.preview and path != self.window._preview_wanted:
-                return  # the highlight moved on (or the panel closed) during the read (W-13)
+                # the highlight moved on (or the panel closed) during the read (W-13). No
+                # plugin waits here: merged.preview means every request was a preview, and a
+                # plugin's open_file never asks for one
+                return
             if loaded is None:  # a folder (checked off the GUI thread)
                 self.window.open_folder(path)
                 merged.fail(IsADirectoryError(errno.EISDIR, "is a folder", str(path)))
@@ -271,7 +274,7 @@ class DocumentController:
                 )
                 return
             if merged is not None and merged.preview and path != self.window._preview_wanted:
-                return  # a preview nobody waits for any more
+                return  # a preview nobody waits for any more (no plugin: see done())
             if isinstance(exc, FileTooLargeError):
                 mb = exc.size / (1024 * 1024)
                 self.window.set_status_message(

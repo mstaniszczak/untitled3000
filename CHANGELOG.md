@@ -15,6 +15,10 @@ minor versions may still change settings, commands and the plugin API.
   `api.PluginApiDeprecationWarning`. A retired spelling still works and is reported once per
   call site as a warning in the Plugins log (and the editor log); nothing is shown to ordinary
   users, and the warnings are forgotten when a plugin is reloaded or removed.
+  *Plugins: Show API Warnings* also lists, in a separate section, retired spellings found by
+  reading the plugin's code at install / reload (code that may never run; heuristic, it may
+  miss aliased uses); `python -m untitled3000.core.plugin_api_lint <plugin folder>` does the
+  same for a plugin repository's own tests.
   `U3K_PLUGIN_API_DEPRECATIONS=error` turns every use into an error. A malformed `"api"` is a
   manifest warning (read as 1). New spellings: `Window.open_file` returns a `Pending[View]`
   that fails when the file cannot be opened (`FileNotFoundError` / `OSError`, `ValueError` for a

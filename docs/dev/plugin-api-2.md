@@ -18,6 +18,12 @@ Without an editor (a plugin's own unit tests on fakes, scripts) the warning is a
 `python -W default`. Make it fail with
 `filterwarnings = ["error::untitled3000.api.PluginApiDeprecationWarning"]`.
 
+The runtime only sees code that runs. When a plugin is installed or reloaded the editor also
+reads its source (`core/plugin_api_lint.py`, nothing is run) and lists the retired keyword and
+attribute spellings it finds in a separate section of *Plugins: Show API Warnings*. It follows
+names, not values, so it may miss aliased uses. A plugin repository runs the same check with
+`python -m untitled3000.core.plugin_api_lint <plugin folder>` (exit 1 when something is found).
+
 Status of the rows while 1.11.0 is being built: `open_file(then=)`, `on_will_save(languages=)`
 and the mutation rows (D1) warn; the attribute rows (F1-F3) are pending R10b: they are in the
 table but nothing reports them yet.

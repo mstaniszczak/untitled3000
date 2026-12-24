@@ -181,3 +181,35 @@ def test_the_tab_is_transient_never_in_the_session_save_all_or_the_unsaved_lists
     frame.save_all()
     assert view not in saved
     assert not view.dirty
+
+
+def test_code_that_never_runs_shows_in_the_static_section(
+    u3k: Any, host: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if GIT is None:
+        pytest.skip("git not found")
+    for k, v in isolated_git_env(tmp_path / "gitcfg").items():
+        monkeypatch.setenv(k, v)
+    repo = PluginRepo(tmp_path / "remote", "oldspell")
+    never = (
+        "def never_called(ctx, window):\n"
+        "    ctx.host\n"  # line 2
+        "    window.open_file('x.py', then=print)\n"  # line 3
+    )
+    repo.publish("1.0.0", edit={"unused.py": never})
+    assert host.manager.install(repo.url)
+    assert pump(lambda: not host.manager.busy, timeout=30)
+    u3k.run_command("plugins.show_api_warnings")
+    view = report_view(u3k)
+    assert pump(lambda: "unused.py:3" in view.GetText(), timeout=10)
+    text = view.GetText()
+    assert "heuristic" in text and "may miss aliased uses" in text
+    # the runtime hit (main.py) comes first, the static section after it, with the code's rows
+    assert text.index(f"oldspell/main.py:{CALL_LINE}") < text.index("may miss aliased uses")
+    assert text.index("may miss aliased uses") < text.index("  at oldspell/unused.py:2")
+    assert "  at oldspell/unused.py:3\n" in text
+    assert host.api_warnings.count("oldspell") == 1  # the manager's line counts runtime hits only
+    # a double click on a static row opens the line, like for a runtime one
+    row = next(i for i, ln in enumerate(text.splitlines()) if ln.endswith("unused.py:2"))
+    path = host.manager.api_warning_site(text.splitlines()[row])
+    assert path is not None and path[0].name == "unused.py" and path[1] == 1

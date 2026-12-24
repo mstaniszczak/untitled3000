@@ -109,6 +109,7 @@ class PluginLoader:
         importlib.invalidate_caches()
         if not rec.builtin:
             self._scan_imports(rec)
+            self._lint_api(rec)
             if USER_PACKAGE not in sys.modules:
                 root = types.ModuleType(USER_PACKAGE)
                 root.__path__ = []
@@ -174,6 +175,30 @@ class PluginLoader:
                 host.app.dispatcher.post(lambda: report(found))
 
         host.app.runtime.run_blocking(work).add_done_callback(done)
+
+    def _lint_api(self, rec: PluginRecord) -> None:
+        """Read the plugin's code for retired Plugin API names (``core/plugin_api_lint.py``, a
+        heuristic) in the background; the API warnings report shows them apart from the hits
+        of the running code."""
+        from untitled3000.core.plugin_api_lint import scan_plugin as lint_plugin
+
+        if rec.manifest is None:
+            return
+        host = self.host
+        path, name = rec.path, rec.name
+        backends = [b.package for b in rec.manifest.backends]
+
+        def done(fut: Any) -> None:
+            try:
+                found = fut.result()
+            except Exception:
+                log.debug("API lint of %s failed", name, exc_info=True)
+                return
+            host.app.dispatcher.post(lambda: host.api_warnings.set_static(name, found))
+
+        host.app.runtime.run_blocking(lambda: lint_plugin(path, skip=backends)).add_done_callback(
+            done
+        )
 
     @staticmethod
     def purge_modules(rec: PluginRecord) -> None:

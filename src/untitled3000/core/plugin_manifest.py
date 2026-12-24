@@ -37,6 +37,7 @@ MANIFEST_FILE = "plugin.json"
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 _ENTRY_RE = re.compile(r"^(?P<module>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*):(?P<func>[A-Za-z_]\w*)$")
+_API_VERSION_RE = re.compile(r"^(\d+)(?:\.\d+){0,2}$")
 _COMMAND_RE = re.compile(r"^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$")
 _SETTING_RE = re.compile(r"^[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)*$")
 _MODULE_RE = re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$")
@@ -354,6 +355,8 @@ def parse_manifest(obj: Any, *, source: str = MANIFEST_FILE, builtin: bool = Fal
         problems.append(f'"min_editor_version": {_q(min_ver)} is not a semantic version')
         min_ver = "0.0.0"
     api_major = obj.get("api", OLDEST_API_MAJOR)
+    if isinstance(api_major, str) and (vm := _API_VERSION_RE.match(api_major)):
+        api_major = int(vm.group(1))  # packs written before the key had a meaning: "1.8"
     if isinstance(api_major, bool) or not isinstance(api_major, int) or api_major < 1:
         problems.append(
             f'"api": {_q(api_major)} must be a whole number, the Plugin API major the plugin is '

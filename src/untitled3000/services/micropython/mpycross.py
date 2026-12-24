@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
-from untitled3000.core import mpy_compile
+from untitled3000.core import mpy_compile, mpy_paths
 from untitled3000.core.mpy_compile import MpyCompileOptions
 from untitled3000.core.mpy_probe import decode_mpy
 from untitled3000.core.mpy_sync import CompileProblem, LocalFile
@@ -169,10 +169,12 @@ class SyncCompiler:
         board_mpy_version: int | None,
         tool_version: str,
         cache: Path | None = None,
+        board_mpy_sub: int | None = None,
     ) -> None:
         self.argv = argv
         self.options = options
         self.board_mpy_version = board_mpy_version
+        self.board_mpy_sub = board_mpy_sub
         self.tool_version = tool_version
         self.cache = cache if cache is not None else build_root()
 
@@ -184,11 +186,14 @@ class SyncCompiler:
         except (OSError, TimeoutError) as e:
             raise MpyCrossError(f"mpy-cross could not run: {e}") from None
 
-    async def compile_one(self, rel: str, src: Path, out: Path) -> CompileProblem | None:
-        """Compile ``src`` to ``out`` (atomically); a source error is returned, an unusable
-        result raises."""
+    async def compile_one(
+        self, rel: str, src: Path, out: Path, name: str | None = None
+    ) -> CompileProblem | None:
+        """Compile ``src`` to ``out`` (atomically); ``name`` is the source name stored in the
+        file (the board path, so tracebacks map back). A source error is returned, an
+        unusable result raises."""
         tmp = out.with_suffix(f".{os.getpid()}.tmp")
-        args = ["-s", rel, "-o", str(tmp)]
+        args = ["-s", name or rel, "-o", str(tmp)]
         if self.options.opt_level is not None:
             args.append(f"-O{self.options.opt_level}")
         done = await self.run_tool([*args, str(src)])
@@ -196,12 +201,13 @@ class SyncCompiler:
             with contextlib.suppress(OSError):
                 tmp.unlink()
             line, message = mpy_compile.parse_error(done.stderr.decode("utf-8", "replace"))
-            return CompileProblem(rel, src, line, message)
+            width = await asyncio.to_thread(_line_width, src, line)
+            return CompileProblem(rel, src, line, message, width)
         try:
             data = await asyncio.to_thread(tmp.read_bytes)
         except OSError:
             raise MpyCrossError("mpy-cross produced no output file") from None
-        problem = mpy_compile.check_header(data, self.board_mpy_version)
+        problem = mpy_compile.check_header(data, self.board_mpy_version, self.board_mpy_sub)
         if problem is not None:
             with contextlib.suppress(OSError):
                 tmp.unlink()
@@ -209,30 +215,39 @@ class SyncCompiler:
         await asyncio.to_thread(os.replace, tmp, out)
         return None
 
-    async def build(self, local: Mapping[str, LocalFile]) -> BuildResult:
+    async def build(
+        self,
+        local: Mapping[str, LocalFile],
+        device_root: str = "/",
+        is_excluded: Callable[[str], bool] | None = None,
+    ) -> BuildResult:
         """The listing with compiled files in place of their sources (see
         :func:`~untitled3000.core.mpy_compile.graft`); a source with an error stays in the
         listing as it is and is ``blocked``."""
         await asyncio.to_thread(self.cache.mkdir, parents=True, exist_ok=True)
         result = BuildResult(dict(local))
         built: dict[str, Path] = {}
-        for rel in mpy_compile.select_sources(local, self.options):
+        for rel in mpy_compile.select_sources(local, self.options, is_excluded):
             lf = local[rel]
             try:
                 data = await asyncio.to_thread(lf.path.read_bytes)
             except OSError as e:
                 result.blocked[rel] = f"cannot read: {e}"
                 continue
+            name = mpy_paths.join(device_root, rel)
             out = self.cache / mpy_compile.cache_name(
-                data, self.tool_version, self.options.opt_level
+                data, self.tool_version, self.options.opt_level, name
             )
             if out.is_file():
                 head = await asyncio.to_thread(_read_head, out)
-                if mpy_compile.check_header(head, self.board_mpy_version) is None:
+                if (
+                    mpy_compile.check_header(head, self.board_mpy_version, self.board_mpy_sub)
+                    is None
+                ):
                     built[rel] = out
                     result.cached += 1
                     continue
-            failure = await self.compile_one(rel, lf.path, out)
+            failure = await self.compile_one(rel, lf.path, out, name)
             if failure is not None:
                 result.problems.append(failure)
                 result.blocked[rel] = failure.reason()
@@ -241,6 +256,20 @@ class SyncCompiler:
             result.compiled += 1
         result.local, result.superseded = mpy_compile.graft(local, built)
         return result
+
+
+def _line_width(path: Path, line: int | None) -> int:
+    """UTF-8 byte width of line ``line`` (1-based) of ``path``; 0 when unknown."""
+    if not line:
+        return 0
+    try:
+        with path.open("rb") as f:
+            for n, raw in enumerate(f, 1):
+                if n == line:
+                    return len(raw.rstrip(b"\r\n"))
+    except OSError:
+        pass
+    return 0
 
 
 def _read_head(path: Path) -> bytes:
@@ -267,7 +296,7 @@ async def make_compiler(
         raise MpyCrossError(
             "Connect to the board first: its firmware decides the mpy-cross version."
         )
-    board_mpy, *_ = decode_mpy(info.mpy)
+    board_mpy, board_sub, *_ = decode_mpy(info.mpy)
     if board_mpy is None:
         raise MpyCrossError(
             f"The board (MicroPython {info.version_str}) does not tell which .mpy format it "
@@ -277,7 +306,7 @@ async def make_compiler(
     if not allow_download and not await asyncio.to_thread(lambda: tool_env.ready):
         return ToolNeeded(tool_env.requirement)
     argv = await tool_env.ensure(progress)
-    compiler = SyncCompiler(argv, options, board_mpy, "", cache)
+    compiler = SyncCompiler(argv, options, board_mpy, "", cache, board_sub)
     await asyncio.to_thread(compiler.cache.mkdir, parents=True, exist_ok=True)
     version = await compiler.run_tool(["--version"])
     text = (

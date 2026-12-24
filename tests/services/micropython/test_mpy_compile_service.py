@@ -100,7 +100,7 @@ def test_build_compiles_cached_and_skips_excluded(tmp_path: Path, log: Path) -> 
     assert out.path.parent == tmp_path / "build" and out.source == "lib/util.py"
     assert out.path.read_bytes()[:3] == b"M\x06\x03"
     args = calls(log)[0]
-    assert args[args.index("-s") + 1] == "lib/util.py" and "-O3" not in args
+    assert args[args.index("-s") + 1] == "/lib/util.py" and "-O3" not in args
     again = build(c, root)  # same source, tool and level: from the cache, no process
     assert again.cached == 1 and again.compiled == 0 and len(calls(log)) == 1
     (root / "lib" / "util.py").write_bytes(b"def f():\n    return 2\n")
@@ -152,7 +152,7 @@ def info(board: FakeBoard) -> Any:
 
 
 def test_make_compiler_asks_before_downloading(tmp_path: Path, log: Path) -> None:
-    board = FakeBoard()
+    board = FakeBoard(mpy=6 | 3 << 8)
     di = info(board)
     stub = StubEnv(ready=False)
     needed = run(make_compiler(di, MpyCompileOptions(True), env=stub, cache=tmp_path / "b"))
@@ -176,7 +176,7 @@ def test_make_compiler_asks_before_downloading(tmp_path: Path, log: Path) -> Non
 def test_make_compiler_refuses_a_mismatch_before_anything(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    di = info(FakeBoard())
+    di = info(FakeBoard(mpy=6 | 3 << 8))
     monkeypatch.setenv("FAKE_MPY_FORMAT", "5")
     with pytest.raises(MpyCrossError, match=r"format 5 .*format 6.*firmware 1\.24\.0"):
         run(
@@ -256,3 +256,68 @@ def test_a_sync_uploads_the_mpy_and_removes_the_stale_source(tmp_path: Path) -> 
     assert (board.fs.get("/lib/util.mpy") or b"")[:3] == b"M\x06\x03"
     assert board.fs.get("/lib/util.py") is None
     assert board.fs.get("/main.py") == b"import lib.util\n"
+
+
+def test_the_source_name_is_the_board_path_and_part_of_the_cache_key(
+    tmp_path: Path, log: Path
+) -> None:
+    from untitled3000.core import mpy_sync
+
+    root = tmp_path / "p"
+    project(root)
+    (root / "lib" / "copy.py").write_bytes((root / "lib" / "util.py").read_bytes())
+    c = compiler(tmp_path)
+    local = mpy_sync.scan_local(root)
+    res = run(c.build(local, "/app"))
+    assert res.compiled == 2 and res.cached == 0  # equal sources, different names
+    names = sorted(a[a.index("-s") + 1] for a in calls(log))
+    assert names == ["/app/lib/copy.py", "/app/lib/util.py"]
+    assert run(c.build(local, "/app")).cached == 2
+    assert run(c.build(local, "/other")).compiled == 2  # another device root, another name
+
+
+def test_a_cached_file_of_another_format_is_not_used(tmp_path: Path, log: Path) -> None:
+    from untitled3000.core import mpy_compile, mpy_sync
+
+    root = tmp_path / "p"
+    project(root)
+    c = compiler(tmp_path)
+    local = mpy_sync.scan_local(root)
+    data = (root / "lib" / "util.py").read_bytes()
+    name = mpy_compile.cache_name(data, "fake 1.29", None, "/lib/util.py")
+    (tmp_path / "build").mkdir()
+    (tmp_path / "build" / name).write_bytes(b"M\x05\x03old")  # a wrong-format leftover
+    res = run(c.build(local))
+    assert res.compiled == 1 and res.cached == 0 and len(calls(log)) == 1
+    assert (tmp_path / "build" / name).read_bytes()[:3] == b"M\x06\x03"
+    native = tmp_path / "build" / name
+    native.write_bytes(b"M\x06" + bytes([3 | (4 << 2)]) + b"x")  # native code in the cache
+    assert run(c.build(local)).compiled == 1
+
+
+def test_sync_excludes_apply_to_the_compiled_target(tmp_path: Path, log: Path) -> None:
+    from untitled3000.core import mpy_sync
+
+    root = tmp_path / "p"
+    project(root)
+    c = compiler(tmp_path)
+    rules = mpy_sync.make_rules(root, ["*.mpy"])
+    res = run(c.build(mpy_sync.scan_local(root), "/", lambda rel: rules.is_ignored(rel, False)))
+    assert "lib/util.py" in res.local and not calls(log)  # left as source: nothing compiled
+
+
+def test_a_newer_sub_version_is_refused(tmp_path: Path) -> None:
+    from untitled3000.core import mpy_compile
+
+    assert mpy_compile.check_header(b"M\x06\x03x", 6, 3) is None
+    assert "6.3" in (mpy_compile.check_header(b"M\x06\x03x", 6, 2) or "")
+    assert "native" in (mpy_compile.check_header(b"M\x06\x13x", 6, 3) or "")
+
+
+def test_a_compile_error_knows_its_line_width(tmp_path: Path) -> None:
+    root = tmp_path / "p"
+    project(root)
+    (root / "bad.py").write_bytes("x = 'zażółć'\ny = (\n".encode())
+    res = build(compiler(tmp_path), root)
+    [p] = res.problems
+    assert p.line is not None and p.end_col > 0

@@ -1118,12 +1118,7 @@ class DeviceBridge:
         now: dict[str, Diagnostic] = {}
         for p in plan.problems:
             line = max((p.line or 1) - 1, 0)
-            try:
-                text = p.path.read_text(encoding="utf-8", errors="replace").splitlines()
-                width = len(text[line].encode("utf-8")) if line < len(text) else 0
-            except OSError:
-                width = 0
-            span = Span(Pos(line, 0), Pos(line, width))
+            span = Span(Pos(line, 0), Pos(line, p.end_col))
             now[path_to_uri(p.path)] = Diagnostic(
                 span, p.message, Severity.ERROR, source=SERVER, server=SERVER
             )

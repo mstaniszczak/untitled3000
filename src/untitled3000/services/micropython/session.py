@@ -830,7 +830,11 @@ class DeviceSession:
         dev_root = mpy_paths.normpath(device_root)
         rules = mpy_sync.make_rules(root, excludes, use_ignore_files=use_ignore_files)
         local = await asyncio.to_thread(mpy_sync.scan_local, root, rules)
-        built = await compiler.build(local) if compiler is not None else None
+        built = (
+            await compiler.build(local, dev_root, lambda rel: rules.is_ignored(rel, False))
+            if compiler is not None
+            else None
+        )
         if built is not None:
             local = built.local
 

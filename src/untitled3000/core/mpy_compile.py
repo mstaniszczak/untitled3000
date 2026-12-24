@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -47,16 +47,28 @@ def mpy_rel(rel: str) -> str:
     return rel[:-3] + ".mpy" if rel.endswith(".py") else rel + ".mpy"
 
 
-def select_sources(local: Mapping[str, LocalFile], options: MpyCompileOptions) -> list[str]:
-    """The files to compile: wanted by ``options`` and without an ``.mpy`` of their own
-    beside them (that one is the user's choice)."""
-    return [r for r in local if options.wants(r) and mpy_rel(r) not in local]
+def select_sources(
+    local: Mapping[str, LocalFile],
+    options: MpyCompileOptions,
+    is_excluded: Callable[[str], bool] | None = None,
+) -> list[str]:
+    """The files to compile: wanted by ``options``, without an ``.mpy`` of their own beside
+    them (that one is the user's choice) and whose ``.mpy`` the sync excludes / ignore rules
+    (``is_excluded``) would not drop."""
+    return [
+        r
+        for r in local
+        if options.wants(r)
+        and mpy_rel(r) not in local
+        and not (is_excluded is not None and is_excluded(mpy_rel(r)))
+    ]
 
 
-def cache_name(data: bytes, tool_version: str, opt_level: int | None) -> str:
-    """``<sha256 of the source>-<hash of the tool version>-O<n>.mpy``."""
+def cache_name(data: bytes, tool_version: str, opt_level: int | None, name: str = "") -> str:
+    """``<sha256 of the source>-<hash of tool version + source name>-O<n>.mpy``. The source
+    name (the board path given to ``-s``) is inside the file, so it is part of the key."""
     sha = hashlib.sha256(data).hexdigest()
-    tool = hashlib.sha256(tool_version.encode("utf-8")).hexdigest()[:10]
+    tool = hashlib.sha256(f"{tool_version}\0{name}".encode()).hexdigest()[:10]
     return f"{sha}-{tool}-O{'x' if opt_level is None else opt_level}.mpy"
 
 
@@ -75,10 +87,13 @@ def parse_header(data: bytes) -> MpyHeader | None:
     return MpyHeader(data[1], data[2] & 3, data[2] >> 2)
 
 
-def check_header(data: bytes, board_version: int | None) -> str | None:
-    """``None`` when ``data`` loads on a board of ``.mpy`` format ``board_version``, else a
-    sentence naming both versions. Only the format version matters: the editor compiles plain
-    bytecode (no ``-march``), for which the sub-version does not."""
+def check_header(
+    data: bytes, board_version: int | None, board_sub: int | None = None
+) -> str | None:
+    """``None`` when ``data`` loads on a board of ``.mpy`` format ``board_version`` (and
+    sub-version ``board_sub``), else a sentence naming both. The editor compiles plain
+    bytecode (no ``-march``): a file with native code, or a sub-version newer than the
+    board's, is refused."""
     head = parse_header(data)
     if head is None:
         return "mpy-cross did not produce a .mpy file"
@@ -89,6 +104,13 @@ def check_header(data: bytes, board_version: int | None) -> str | None:
             f"mpy-cross writes .mpy format {head.version} but the board loads format "
             f"{board_version}"
         )
+    if board_sub is not None and head.sub_version > board_sub:
+        return (
+            f"mpy-cross writes .mpy format {head.version}.{head.sub_version} but the board "
+            f"loads up to {board_version}.{board_sub}"
+        )
+    if head.arch_index != 0:
+        return "mpy-cross wrote native code (the editor compiles plain bytecode only)"
     return None
 
 

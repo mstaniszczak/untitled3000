@@ -60,6 +60,7 @@ class CompileProblem:
     path: Path
     line: int | None
     message: str
+    end_col: int = 0  # UTF-8 byte width of that source line (the squiggle's end)
 
     def reason(self) -> str:
         where = f"line {self.line}: " if self.line else ""

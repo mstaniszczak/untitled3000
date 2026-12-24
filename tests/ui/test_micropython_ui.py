@@ -22,7 +22,9 @@ _names = itertools.count(1)
 
 @pytest.fixture
 def board() -> Iterator[FakeBoard]:
-    b = FakeBoard(files={"/boot.py": "", "/data.txt": "hello board\n"}, reset_delay=0.2)
+    b = FakeBoard(
+        files={"/boot.py": "", "/data.txt": "hello board\n"}, reset_delay=0.2, mpy=6 | 3 << 8
+    )
     b.test_port = f"fake:ui{next(_names)}"  # type: ignore[attr-defined]
     unregister = register_fake(b.test_port.split(":", 1)[1], b)  # type: ignore[attr-defined]
     yield b

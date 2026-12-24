@@ -1,6 +1,6 @@
 """A plugin that uses a retired Plugin API spelling (test fixture) — uses only
-untitled3000.api. ``USE_LINE`` is the line of the retired call, which the tests look for in
-the API warnings tab."""
+untitled3000.api. The retired call is on line 11 (``CALL_LINE`` in the tests): the API
+warnings tab must name exactly that line."""
 
 from __future__ import annotations
 

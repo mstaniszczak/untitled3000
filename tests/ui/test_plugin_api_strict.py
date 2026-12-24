@@ -18,7 +18,14 @@ from untitled3000.api import _deprecation
 from untitled3000.core.plugin_store import InstalledPlugin
 
 #: fixtures that do not activate cleanly by design / need more than a copy of the folder
-LEFT_OUT = {"bad_manifest", "boom", "forbidden", "needs_pkgs", "backend_demo"}
+LEFT_OUT = {
+    "bad_manifest",
+    "boom",
+    "forbidden",
+    "needs_pkgs",
+    "backend_demo",
+    "oldspell",  # uses a retired spelling on purpose (tests/ui/test_plugin_api_warnings_ui.py)
+}
 #: still on a retired spelling: moves with the new spelling's stream
 PENDING = {"save_fmt": "R10c: on_will_save(syntaxes=) is not there yet"}
 

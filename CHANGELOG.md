@@ -20,6 +20,9 @@ minor versions may still change settings, commands and the plugin API.
   `on_will_save(languages=)`; the other rows (`open_file(then=)`, mutating `TabGroup.views` /
   `StoppedEvent.frames`, the facade's attribute rows) are listed but **not wired yet** (pending
   the next steps of the same release). Migration guide: `docs/dev/plugin-api-2.md`.
+  New command *Plugins: Show API Warnings* (`plugins.show_api_warnings`, Plugins menu): a
+  read-only tab with each plugin's retired names, call sites, replacement and guide anchor,
+  updating while open; *Manage Installed Plugins* notes a plugin that has some.
 - **MicroPython import check.** An import that neither the board's firmware nor the sync root
   (with its `lib/`) provides gets a squiggle and a Problems row (source `micropython`), in files
   under the sync root of a MicroPython project. Judged by the board's own module list when known

@@ -2388,6 +2388,9 @@ it; it can change, e.g. becoming ready, or another project):
 2. Edit the code, then **Plugins: Reload Plugin…** — the plugin is stopped, its manifest and
    code re-read and (if it was running) started again.
 3. Errors, your `ctx.log` lines and why a plugin did not load: **Plugins: Show Log**.
+   Retired Plugin API names your plugin used (once per call site, with what to use instead):
+   **Plugins: Show API Warnings**, a read-only tab that follows new hits; the plugin manager
+   shows one line for a plugin that has some. Nothing reaches the status bar.
 
 Automated tests: keep the logic in pure functions in your own modules (no API, plain
 pytest — see `untitled3000/plugins/line_tools/lines.py` and `tests/core/test_line_tools.py`).

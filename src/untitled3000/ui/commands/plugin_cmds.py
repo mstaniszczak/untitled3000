@@ -51,6 +51,7 @@ def _describe(rec: PluginRecord, host: PluginHost) -> str:
         if entry.pinned:
             parts.append("pinned")
     parts.append(_permissions_note(rec, host))
+    parts.append(_api_warnings_note(rec, host))
     mgr = host._manager
     upd = mgr.updates.get(rec.name) if mgr is not None else None
     if upd is not None:
@@ -61,6 +62,15 @@ def _describe(rec: PluginRecord, host: PluginHost) -> str:
     else:
         parts.append(_STATE.get(rec.state, rec.state))
     return " · ".join(p for p in parts if p)
+
+
+def _api_warnings_note(rec: PluginRecord, host: PluginHost) -> str:
+    """One line for a plugin that used retired Plugin API names this session (API 1.11.0);
+    empty for everyone else."""
+    n = host.api_warnings.count(rec.name)
+    if not n:
+        return ""
+    return f"uses {n} retired API name{'s' if n != 1 else ''} — Plugins: Show API Warnings"
 
 
 def _permissions_note(rec: PluginRecord, host: PluginHost) -> str:
@@ -327,6 +337,14 @@ def _actions(ctx: CommandContext, rec: PluginRecord) -> None:
             lambda: frame.run_command("plugins.open_folder", {"name": rec.name}),
         )
     )
+    if host.api_warnings.count(rec.name):
+        acts.append(
+            (
+                "Show API Warnings",
+                _api_warnings_note(rec, host),
+                lambda: frame.run_command("plugins.show_api_warnings"),
+            )
+        )
     if rec.error:
         acts.append(("Show Log", rec.error, lambda: frame.run_command("plugins.show_log")))
     if rec.notes:  # language pack conflicts (API 1.8.0)
@@ -757,6 +775,15 @@ def show_log(ctx: CommandContext) -> None:
     """Open the Plugins log in a tab: what plugins wrote, why one could not load, the
     tracebacks of plugin errors. The tab follows new entries while it is open."""
     _host(ctx).manager.show_log(ctx.window)
+
+
+@commands.command("plugins.show_api_warnings", title="Plugins: Show API Warnings")
+def show_api_warnings(ctx: CommandContext) -> None:
+    """Open a read-only tab listing what plugins used that the Plugin API is retiring (API
+    1.11.0): per plugin and deprecated name the call sites, what to use instead, when it goes
+    and where the migration guide is. For plugin authors: ordinary use shows nothing. The tab
+    follows new hits while it is open; the hits restart with the editor."""
+    _host(ctx).manager.show_api_warnings(ctx.window)
 
 
 @commands.command("plugins.open_folder", title="Plugins: Open Plugins Folder")

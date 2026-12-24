@@ -833,7 +833,9 @@ class DocumentController:
     def save_all(self) -> None:
         self.window.lazy.realize_dirty()  # hot-exit buffers not shown yet hold unsaved text too
         for v in self.window.views():
-            needs_save = v.dirty or (v.buffer.is_untitled and v.GetLength() > 0)
+            needs_save = not v.buffer.transient and (
+                v.dirty or (v.buffer.is_untitled and v.GetLength() > 0)
+            )
             if needs_save and not self.save_view(v):
                 break  # Save As cancelled
 
@@ -927,7 +929,8 @@ class DocumentController:
                 shown = [
                     v
                     for v in self.window.views()
-                    if v.dirty or (v.buffer.is_untitled and v.GetLength() > 0)
+                    if not v.buffer.transient
+                    and (v.dirty or (v.buffer.is_untitled and v.GetLength() > 0))
                 ]
             views = shown + [v for _w, v in at_risk]
             if not views or not evt.CanVeto():

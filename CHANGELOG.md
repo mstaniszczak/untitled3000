@@ -9,34 +9,34 @@ minor versions may still change settings, commands and the plugin API.
 ## [Unreleased]
 
 ### Added
-- **Plugin API 1.11.0** (additive; deprecations ahead of 2.0.0 in editor 0.12.0). New so far:
-  manifest `"api"` (the Plugin API major the plugin is written for: missing = 1; `2` = migrated,
-  so deprecated uses are errors for it; a newer major is refused) and
-  `api.PluginApiDeprecationWarning`. A retired spelling still works and is reported once per
-  call site as a warning in the Plugins log (and the editor log); nothing is shown to ordinary
-  users, and the warnings are forgotten when a plugin is reloaded or removed.
-  `U3K_PLUGIN_API_DEPRECATIONS=error` turns every use into an error. A malformed `"api"` is a
-  manifest warning (read as 1). New spellings: `Window.open_file` returns a `Pending[View]`
-  that fails when the file cannot be opened (`FileNotFoundError` / `OSError`, `ValueError` for a
-  binary file, `IsADirectoryError` for a folder, `RuntimeError` for a closed window; two
-  requests for one file in flight both settle); `WebDialog` is a `Pending` (`then(fn,
-  on_error=None)`; unchanged: `fn` runs soon after the call, never inside it); a closed window
-  used to make `open_file` raise `RuntimeError` at once, now it returns a failed `Pending`;
-  `on_will_save(syntaxes=)`; the backend error codes (`api.BACKEND_CRASHED`,
-  `api.METHOD_NOT_FOUND` …) are exported by `untitled3000.api`. Deprecated and reported:
-  `open_file(then=)`, `on_will_save(languages=)`, and changing `TabGroup.views` /
-  `StoppedEvent.frames` in place (each plugin now gets its own `StoppedEvent`, so one plugin's
-  change no longer reaches the others; a toolbar button's / toggle's `args` dict is copied
-  when the toolbar is set). `activate(ctx)` gets a facade of the context, and
-  so do the debug sessions, diagnostic collections, `Pending` results, web surfaces and dialogs,
-  preview provider handles, tree views, tab toolbars, tasks and status fields: any public
-  name of the editor's object that is not in `untitled3000.api` (`ctx.host`, `tree_view.rt`,
-  `pending.set_result`, `view.editor`, `window.frame` ...) still works and is reported;
-  `window == window` now compares the frames. Fixed: removing a running plugin now stops it
-  first. Migration guide: `docs/dev/plugin-api-2.md`.
-  New command *Plugins: Show API Warnings* (`plugins.show_api_warnings`, Plugins menu): a
-  read-only tab with each plugin's retired names, call sites, replacement and guide anchor,
-  updating while open; *Manage Installed Plugins* notes a plugin that has some.
+- **Plugin API 1.11.0**: the start of the move to Plugin API 2.0.0 (editor 0.12.0). Nothing
+  breaks: a spelling that goes in 2.0.0 still works and is reported once per call site in the
+  Plugins log (and the editor log). Ordinary users see nothing; plugin authors get the new
+  command *Plugins: Show API Warnings* (`plugins.show_api_warnings`, Plugins menu: each
+  plugin's retired names, call sites — double-click to open — replacements and guide links,
+  updating while open) and a note on the plugin in *Manage Installed Plugins*. Reloading or
+  removing a plugin forgets its warnings. `U3K_PLUGIN_API_DEPRECATIONS=error` turns every use
+  into an error, and so does the new manifest key `"api": 2` for that plugin (`"api"`: the API
+  major the plugin is written for; missing = 1; a malformed value is a manifest warning and
+  reads as 1; a major newer than 2 is refused). New: `api.PluginApiDeprecationWarning`;
+  `Window.open_file` returns a `Pending[View]` that fails when the file cannot be opened
+  (`FileNotFoundError` / `OSError`, `ValueError` for a binary file, `IsADirectoryError` for a
+  folder — it still opens as the project — `RuntimeError` for a closed window, which used to
+  raise from `open_file` itself); `WebDialog` is a `Pending` (`then(fn, on_error=None)`;
+  unchanged: `fn` runs soon after the call, never inside it); `on_will_save(syntaxes=)`; the
+  backend error codes (`api.BACKEND_CRASHED`, `api.METHOD_NOT_FOUND` …) are exported by
+  `untitled3000.api`. Reported from now on: `open_file(then=)`, `on_will_save(languages=)`,
+  changing `TabGroup.views` / `StoppedEvent.frames` in place, and any name of the editor's own
+  objects that is not in `untitled3000.api` (`ctx.host`, `tree_view.rt`, `pending.set_result`,
+  `view.editor`, `window.frame`, underscore names …): `activate(ctx)` gets a facade of the
+  context, and so do the debug sessions, diagnostic collections, `Pending` results, web
+  surfaces and dialogs, preview provider handles, tree views, tab toolbars, tasks and status
+  fields (`isinstance(x, api.<Type>)`, `is`, `==`, weak references and setting your own
+  attributes keep working). Each plugin now gets its own `StoppedEvent`, so one plugin's change
+  no longer reaches the others; a toolbar button's / toggle's `args` dict is copied when the
+  toolbar is set; `window == window` compares the frames. Fixed: removing a running plugin now
+  stops it first. Old plugins keep running in 0.12.0 in a compatibility mode until 0.13.0.
+  Migration guide: `docs/dev/plugin-api-2.md`.
 - **MicroPython import check.** An import that neither the board's firmware nor the sync root
   (with its `lib/`) provides gets a squiggle and a Problems row (source `micropython`), in files
   under the sync root of a MicroPython project. Judged by the board's own module list when known

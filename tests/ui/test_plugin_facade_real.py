@@ -6,6 +6,7 @@ minimal fakes: ``tests/test_plugin_facade.py``."""
 from __future__ import annotations
 
 import concurrent.futures
+import inspect
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
@@ -142,3 +143,34 @@ def test_the_facade_of_a_provider_handle_disposes_through_subscriptions(
 def test_a_facade_class_exists_for_every_type() -> None:
     for abc_cls, _row in FACADED:
         assert facade_class(abc_cls).__slots__ == ("_impl",)
+
+
+def test_open_file_returns_an_exposed_pending_without_set_result(rt: PluginRuntime) -> None:
+    from untitled3000.ui.plugins.wx_window import WxWindow
+
+    class Frame:
+        def __bool__(self) -> bool:
+            return True
+
+        def open_file(self, path: Any, *, then: Any, on_error: Any) -> None:
+            on_error(FileNotFoundError(str(path)))
+
+    pending = WxWindow(Frame(), rt).open_file("missing.py")  # type: ignore[arg-type]
+    assert is_facade(pending) and isinstance(pending, api.Pending)
+    assert pending.done
+    with pytest.raises(FileNotFoundError):
+        pending.result()
+    # set_result / set_exception are not API: a hidden name is reported, in 1.11.0 not refused
+    hits: list[dep.Hit] = []
+    dep.set_sink(hits.append)
+    getattr(pending, "set_result")  # noqa: B009
+    getattr(pending, "set_exception")  # noqa: B009
+    assert [h.detail for h in hits] == ["set_result", "set_exception"]
+    assert "set_result" not in public_names(api.Pending)
+
+
+def test_a_web_dialog_facade_is_a_pending_with_then_and_on_error(rt: PluginRuntime) -> None:
+    f = facade_class(api.WebDialog)
+    assert {"then", "result", "done", "future", "post", "on_message"} <= public_names(api.WebDialog)
+    assert callable(f.then) and "on_error" in inspect.signature(f.then).parameters
+    assert "set_result" not in public_names(api.WebDialog)

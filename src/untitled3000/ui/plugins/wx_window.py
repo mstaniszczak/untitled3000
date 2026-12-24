@@ -52,21 +52,35 @@ class WxWindow(api.Window):
         line: int | None = None,
         column: int = 0,
         then: Callable[[api.View], None] | None = None,
-    ) -> None:
+    ) -> api.Pending[api.View]:
+        from untitled3000.ui.plugins.host_services import PendingResult
+
         rt = self._rt
+        pending: PendingResult[api.View] = PendingResult(rt, "open_file")
+        frame = self._frame
+        if not frame:
+            pending.set_exception(RuntimeError("the window was closed"))
+            return pending
 
         def arrived(ed: EditorView) -> None:
-            if line is not None:
-                ln = max(0, min(line, ed.GetLineCount() - 1))
-                start, end = ed.PositionFromLine(ln), ed.GetLineEndPosition(ln)
-                pos = ed.PositionRelative(start, column) if column > 0 else start
-                pos = end if pos < 0 or pos > end or (pos == 0 and column > 0) else pos
-                ed.set_selections([(pos, pos)])
-                ed.EnsureCaretVisible()
-            if then is not None:
-                rt.guard("open_file callback", then, WxView(ed, rt))
+            try:
+                if line is not None:
+                    ln = max(0, min(line, ed.GetLineCount() - 1))
+                    start, end = ed.PositionFromLine(ln), ed.GetLineEndPosition(ln)
+                    pos = ed.PositionRelative(start, column) if column > 0 else start
+                    pos = end if pos < 0 or pos > end or (pos == 0 and column > 0) else pos
+                    ed.set_selections([(pos, pos)])
+                    ed.EnsureCaretVisible()
+                view = WxView(ed, rt)
+                if then is not None:
+                    rt.guard("open_file callback", then, view)
+            except Exception as exc:  # the Pending must settle, whatever went wrong here
+                pending.set_exception(exc)
+                raise
+            pending.set_result(view)
 
-        self.frame.open_file(Path(path), then=arrived)
+        frame.open_file(Path(path), then=arrived, on_error=pending.set_exception)
+        return pending
 
     def new_file(
         self,

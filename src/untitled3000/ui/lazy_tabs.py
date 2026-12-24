@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import errno
 import logging
 import os
 from collections.abc import Callable
@@ -85,6 +86,7 @@ class TabPlaceholder(wx.Panel):
         self.loading = False
         self.focus = False
         self.waiters: list[Callable[[EditorView], None]] = []  # after a successful build
+        self.error_waiters: list[Callable[[BaseException], None]] = []  # after a failed one
         self.settled: list[Callable[[], None]] = []  # after the attempt, whatever happened
 
     @property
@@ -224,10 +226,13 @@ class LazyTabs:
         focus: bool,
         select: bool,
         then: Callable[[EditorView], None] | None = None,
+        on_error: Callable[[BaseException], None] | None = None,
     ) -> None:
         """``frame.open_file`` of a placeholder's path: show it (if asked) and load it."""
         if then is not None:
             ph.waiters.append(then)
+        if on_error is not None:
+            ph.error_waiters.append(on_error)
         frame = self.frame
         area = frame.areas.of_page(ph)
         if area is not None and (select or focus):
@@ -269,8 +274,13 @@ class LazyTabs:
             try:
                 nb = self.notebook_of(ph) if frame else None
                 if nb is None:
-                    return  # closed, or its workspace was parked meanwhile (loads when shown)
+                    if not ph or not frame:  # closed: nobody will build it
+                        self._fail_waiters(ph, RuntimeError("the tab or window was closed"))
+                    return  # (else its workspace was parked meanwhile: loads when shown)
                 if loaded is None:  # it became a folder
+                    self._fail_waiters(
+                        ph, IsADirectoryError(errno.EISDIR, "is a folder", str(path))
+                    )
                     self._drop(ph, f"{path.name} is a folder now — tab closed")
                     return
                 with trace.span("lazy_tab_build"):
@@ -297,7 +307,9 @@ class LazyTabs:
             settled, ph.settled = ph.settled, []
             try:
                 if not ph or not frame:
+                    LazyTabs._fail_waiters(ph, RuntimeError("the tab or window was closed"))
                     return
+                self._fail_waiters(ph, exc)
                 if isinstance(exc, FileNotFoundError | NotADirectoryError):
                     self._drop(ph, f"{path.name} no longer exists — tab closed")
                 elif isinstance(exc, BinaryFileError):
@@ -308,6 +320,16 @@ class LazyTabs:
                 _run_all(settled)
 
         frame.read_file_async(path, done, failed, text=only is None)
+
+    @staticmethod
+    def _fail_waiters(ph: TabPlaceholder, exc: BaseException) -> None:
+        """Tell the plugins' ``open_file`` waiters of ``ph`` that its file did not open."""
+        waiters, ph.error_waiters = ph.error_waiters, []
+        for fn in waiters:
+            try:
+                fn(exc)
+            except Exception:
+                log.exception("open error callback of a restored tab failed")
 
     def _then(self, ph: TabPlaceholder) -> Callable[[EditorView], None]:
         from untitled3000.ui.workspace import apply_view_state
@@ -320,6 +342,7 @@ class LazyTabs:
                 except Exception:
                     log.exception("open callback of a restored tab failed")
             ph.waiters.clear()
+            ph.error_waiters.clear()
 
         return arrived
 

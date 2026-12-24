@@ -6,6 +6,7 @@ import asyncio
 import concurrent.futures
 import contextlib
 import difflib
+import errno
 import functools
 import logging
 import os
@@ -192,9 +193,13 @@ class DocumentController:
         select: bool | None = None,
         preview: bool = False,
         create_missing: bool = False,
+        on_error: Callable[[BaseException], None] | None = None,
     ) -> None:
         """Open ``path`` in a tab (async read). ``then(view)`` runs after it is loaded (or at
-        once if already open). ``select`` (default = ``focus``) shows the tab without taking
+        once if already open); ``on_error(exc)`` when it cannot be opened (not found,
+        binary: ``ValueError``, a folder: ``IsADirectoryError`` after the folder opened, the
+        window closed: ``RuntimeError``, any other ``OSError``; the status-bar message is
+        shown as always). ``select`` (default = ``focus``) shows the tab without taking
         keyboard focus; ``preview`` marks it as the transient Goto Anything preview tab.
         ``create_missing`` (paths from the command line / another start / Finder): a file
         that does not exist yet opens as an empty tab with that path, written on the first
@@ -212,10 +217,14 @@ class DocumentController:
             return
         placeholder = self.window.lazy.find(path)
         if placeholder is not None:  # a restored tab not built yet
-            self.window.lazy.open(placeholder, focus=focus, select=select, then=then)
+            self.window.lazy.open(
+                placeholder, focus=focus, select=select, then=then, on_error=on_error
+            )
             return
         key = path_key(path)
-        request = OpenRequest(focus=focus, select=select, preview=preview, then=then)
+        request = OpenRequest(
+            focus=focus, select=select, preview=preview, then=then, on_error=on_error
+        )
         if not self.loading.add(key, request):
             return  # being read: that read opens it for this request too (D-24)
         self.window.set_status_message(f"Opening {path.name}…", timeout=0)
@@ -226,12 +235,17 @@ class DocumentController:
         def done(loaded: LoadedText | None) -> None:
             merged = self.loading.pop(key) or merge([request])
             if not self.window:
+                merged.fail(RuntimeError("the window was closed"))
                 return
             self.window.set_status_message("")
             if merged.preview and path != self.window._preview_wanted:
-                return  # the highlight moved on (or the panel closed) during the read (W-13)
+                # the highlight moved on (or the panel closed) during the read (W-13). No
+                # plugin waits here: merged.preview means every request was a preview, and a
+                # plugin's open_file never asks for one
+                return
             if loaded is None:  # a folder (checked off the GUI thread)
                 self.window.open_folder(path)
+                merged.fail(IsADirectoryError(errno.EISDIR, "is a folder", str(path)))
                 return
             self._finish_open(
                 path,
@@ -246,13 +260,21 @@ class DocumentController:
         def failed(exc: BaseException) -> None:
             merged = self.loading.pop(key)
             if not self.window:
+                if merged is not None:
+                    merged.fail(RuntimeError("the window was closed"))
                 return
             if isinstance(exc, FileTooLargeError) and merged is not None and not merged.preview:
                 # opened for real while the preview read was refused: read it in full
-                self.open_file(path, focus=merged.focus, select=merged.select, then=merged.then)
+                self.open_file(
+                    path,
+                    focus=merged.focus,
+                    select=merged.select,
+                    then=merged.then,
+                    on_error=merged.on_error,
+                )
                 return
             if merged is not None and merged.preview and path != self.window._preview_wanted:
-                return  # a preview nobody waits for any more
+                return  # a preview nobody waits for any more (no plugin: see done())
             if isinstance(exc, FileTooLargeError):
                 mb = exc.size / (1024 * 1024)
                 self.window.set_status_message(
@@ -263,10 +285,12 @@ class DocumentController:
             elif isinstance(exc, FileNotFoundError):
                 if create_missing and path.parent.is_dir() and self.window.find_view(path) is None:
                     self._open_new_path(path, merged)
-                else:
-                    self.window.show_error(f"File not found: {path}")
+                    return
+                self.window.show_error(f"File not found: {path}")
             else:
                 self.window.show_error(f"Cannot open {path}: {exc}")
+            if merged is not None:
+                merged.fail(exc)
 
         # a preview reads only files up to the large-file threshold (W-13)
         limit = None

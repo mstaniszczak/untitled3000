@@ -26,6 +26,7 @@ once) — and with ``None`` when the window closes.
 from __future__ import annotations
 
 import concurrent.futures
+import dataclasses
 import itertools
 import logging
 import os
@@ -54,6 +55,12 @@ if TYPE_CHECKING:
     from untitled3000.ui.plugins.wx_runtime import PluginRuntime
 
 log = logging.getLogger(__name__)
+
+
+def _own(ev: api.StoppedEvent | None) -> api.StoppedEvent | None:
+    """A copy of ``ev`` for one plugin: its ``frames`` list is its own (not shared)."""
+    return dataclasses.replace(ev, frames=list(ev.frames)) if ev is not None else None
+
 
 STOP_FRAMES = 20  # frames fetched for a StoppedEvent
 
@@ -206,7 +213,7 @@ class _Session(api.DebugSession):
 
     @property
     def last_stop(self) -> api.StoppedEvent | None:
-        return self.record.last_stop
+        return _own(self.record.last_stop)
 
     # -- callbacks ------------------------------------------------------------------------------
     def _add[F](self, fns: list[F], fn: F, what: str) -> Disposable:
@@ -231,7 +238,7 @@ class _Session(api.DebugSession):
 
             def late() -> None:  # registered while stopped: this stop too
                 if rec.stop_gen == gen and fn in self.stopped_fns:
-                    self.rt.guard("debug on_stopped", fn, stop)
+                    self.rt.guard("debug on_stopped", fn, _own(stop))
 
             self.rt.host.app.dispatcher.post(late)
         return d
@@ -248,7 +255,7 @@ class _Session(api.DebugSession):
 
     def fire_stopped(self, ev: api.StoppedEvent) -> None:
         for fn in list(self.stopped_fns):
-            self.rt.guard("debug on_stopped", fn, ev)
+            self.rt.guard("debug on_stopped", fn, _own(ev))
 
     def fire(self, fns: list[Callable[[], None]], what: str) -> None:
         for fn in list(fns):

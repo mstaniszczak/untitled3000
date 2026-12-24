@@ -26,8 +26,8 @@ LEFT_OUT = {
     "backend_demo",
     "oldspell",  # uses a retired spelling on purpose (tests/ui/test_plugin_api_warnings_ui.py)
 }
-#: still on a retired spelling: moves with the new spelling's stream
-PENDING = {"save_fmt": "R10c: on_will_save(syntaxes=) is not there yet"}
+#: still on a retired spelling (none: every fixture is migrated)
+PENDING: dict[str, str] = {}
 
 
 @pytest.fixture

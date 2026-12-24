@@ -12,6 +12,7 @@ No wx here: the panels are reached through ``attach_panel``.
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -46,6 +47,7 @@ def _check_items(rt: PluginRuntime, items: Any) -> tuple[tuple[Any, ...], dict[s
         raise ValueError("a tab toolbar needs items")
     seen: set[str] = set()
     icons: dict[str, Path] = {}
+    taken: list[Any] = []
     for item in items:
         if not isinstance(item, ITEM_TYPES):
             raise TypeError(f"not a toolbar item: {item!r}")
@@ -61,6 +63,8 @@ def _check_items(rt: PluginRuntime, items: Any) -> tuple[tuple[Any, ...], dict[s
                 raise TypeError(f"{item.id}: command must be a command id")
             if item.args is not None and not isinstance(item.args, Mapping):
                 raise TypeError(f"{item.id}: args must be a dict")
+            if item.args is not None:  # our own copy: the plugin may change its dict later
+                item = dataclasses.replace(item, args=dict(item.args))
         if isinstance(item, api.ToolbarButton):
             if item.when is not None:
                 compile_when(item.when)  # WhenError (a ValueError) for a bad clause
@@ -85,7 +89,8 @@ def _check_items(rt: PluginRuntime, items: Any) -> tuple[tuple[Any, ...], dict[s
                 raise ValueError(f"{item.id}: width must be a positive int")
         elif not isinstance(item.text, str):
             raise TypeError(f"{item.id}: text must be a str")
-    return tuple(items), icons
+        taken.append(item)
+    return tuple(taken), icons
 
 
 def _icon_path(root: Path, item_id: str, icon: Any) -> Path:

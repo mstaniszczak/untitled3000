@@ -105,7 +105,6 @@ def _manifest(settings: dict[str, Any], commands: list[Any]) -> Any:
         {
             "name": "cpp",
             "version": "1.0.0",
-            "api": "1.8",
             "entry": "main:activate",
             "contributes": {"settings": settings, "commands": commands},
         }

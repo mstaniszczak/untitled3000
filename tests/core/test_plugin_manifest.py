@@ -359,23 +359,20 @@ def test_api_defaults_to_1_and_accepts_1_and_2() -> None:
     assert check_compatible(m, "0.11.0") is None
 
 
-@pytest.mark.parametrize("bad", [0, -1, "two", 2.0, True, None, [2]])
-def test_api_must_be_a_whole_number_from_1(bad: Any) -> None:
-    with pytest.raises(ManifestError) as e:
-        parse_manifest(good(api=bad))
-    assert any('"api"' in p and "whole number" in p for p in e.value.problems)
-
-
-def test_a_version_string_is_read_by_its_major() -> None:
-    assert parse_manifest(good(api="1.8")).api_major == 1  # early packs wrote it so
-    assert parse_manifest(good(api="2.0.0")).api_major == 2
+@pytest.mark.parametrize("bad", [0, -1, "2", "1.8", 2.0, True, None, [2], "\u0662"])
+def test_a_malformed_api_is_a_warning_and_major_1(bad: Any) -> None:
+    m = parse_manifest(good(api=bad))  # a foreign manifest may use the key otherwise
+    assert m.api_major == 1
+    assert any('"api"' in w and "ignored" in w for w in m.warnings)
+    assert check_compatible(m, "0.11.0") is None
 
 
 def test_a_newer_api_major_is_refused_with_a_clear_message() -> None:
     m = parse_manifest(good(api=3))  # it parses; the editor refuses to run it
     assert m.api_major == 3
     why = check_compatible(m, "0.11.0")
-    assert why is not None and '"api": 3' in why and "newer Untitled 3000" in why
+    assert why is not None and "newer Untitled 3000" in why
+    assert 'this editor understands "api" up to 2' in why
 
 
 def test_api_does_not_warn_as_an_unknown_key() -> None:

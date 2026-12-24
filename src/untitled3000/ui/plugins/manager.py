@@ -32,10 +32,14 @@ hash), and ``plugins.json`` records the accepted permissions. Also with
 from __future__ import annotations
 
 import logging
+import re
 import time
 from collections.abc import Callable, Coroutine
 from dataclasses import replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+import wx.stc as stc
 
 from untitled3000.core.async_bridge import run_async
 from untitled3000.core.plugin_source import (
@@ -45,6 +49,7 @@ from untitled3000.core.plugin_source import (
     short_tag,
 )
 from untitled3000.core.plugin_store import InstalledPlugin, RefKind
+from untitled3000.core.textpos import Pos
 from untitled3000.services.plugin_manager import (
     CodeChanged,
     InstallResult,
@@ -67,6 +72,7 @@ log = logging.getLogger(__name__)
 MANAGER = "plugin-manager"  # "plugin" name of the manager's own Plugins log entries
 LOG_TITLE = "Plugins Log"
 API_WARNINGS_TITLE = "Plugin API Warnings"
+_SITE_ROW = re.compile(r"\s+at (?P<plugin>[^/\s]+)/(?P<inside>.+):(?P<line>\d+)$")
 TICK_S = 600.0  # the periodic update check looks this often whether a check is due
 NOTICE_TIMEOUT_S = 300.0  # the clickable update notice stays this long (or until replaced)
 
@@ -776,7 +782,7 @@ class PluginManagerUI:
     # -- the Plugin API warnings tab (API 1.11.0) --------------------------------------------
     def show_api_warnings(self, frame: MainFrame) -> EditorView:
         """The read-only report of what plugins used that the Plugin API is retiring. Opens
-        once per window; follows new hits while it is open."""
+        once per window; follows new hits while it is open; never saved (a transient tab)."""
         store = self.host.api_warnings
         for v in frame.views():
             if getattr(v, "is_api_warnings", False):
@@ -786,22 +792,45 @@ class PluginManagerUI:
         view = frame.new_file()
         view.is_api_warnings = True  # type: ignore[attr-defined]
         view.buffer.title = API_WARNINGS_TITLE
+        view.buffer.transient = True
         _set_report_text(view, store.text())
         frame._update_tab(view)
-        post = self.app.dispatcher.post
+        post_latest = self.app.dispatcher.post_latest
+        key = ("api_warnings", id(view))
 
         def changed(_plugin: str) -> None:  # any thread may record: refresh on the GUI thread
-            post(refresh)
+            post_latest(key, refresh)
 
         def refresh() -> None:
             if not view:
                 if changed in store.listeners:
                     store.listeners.remove(changed)
                 return
-            _set_report_text(view, store.text())
+            _set_report_text(view, store.text(), keep_place=True)
 
         store.listeners.append(changed)
+        view.Bind(stc.EVT_STC_DOUBLECLICK, lambda evt: self._open_site(frame, view, evt))
         return view
+
+    def _open_site(self, frame: MainFrame, view: EditorView, evt: Any) -> None:
+        """A double click on an ``at <plugin>/<file>:<line>`` row opens that line."""
+        evt.Skip()
+        path = self.api_warning_site(view.GetLine(view.LineFromPosition(evt.GetPosition())))
+        if path is not None:
+            frame.open_at(path[0], Pos(path[1], 0))
+
+    def api_warning_site(self, row: str) -> tuple[Path, int] | None:
+        """The file and 0-based line of an ``  at <plugin>/<file>:<line>`` row of the report."""
+        m = _SITE_ROW.match(row.rstrip("\r\n"))
+        if m is None:
+            return None
+        rec = self.host.records.get(m["plugin"])
+        if rec is None:
+            return None
+        target = (Path(rec.path) / m["inside"]).resolve()
+        if not target.is_file() or not target.is_relative_to(Path(rec.path).resolve()):
+            return None
+        return target, max(0, int(m["line"]) - 1)
 
 
 def _ref_code(e: InstalledPlugin) -> str:
@@ -825,14 +854,22 @@ def _set_log_text(view: EditorView, text: str) -> None:
     view.GotoPos(view.GetLength())
 
 
-def _set_report_text(view: EditorView, text: str) -> None:
-    """Replace a read-only report tab's text, keeping the view at the top."""
+def _set_report_text(view: EditorView, text: str, *, keep_place: bool = False) -> None:
+    """Replace a read-only report tab's text; ``keep_place``: the first visible line and the
+    selection stay (a refresh while the user reads), else the view starts at the top."""
+    first = view.GetFirstVisibleLine()
+    sels = view.selections()
     view.SetReadOnly(False)
     view.SetText(text)
     view.EmptyUndoBuffer()
     view.SetSavePoint()
     view.SetReadOnly(True)
-    view.GotoPos(0)
+    if keep_place:
+        n = view.GetLength()
+        view.set_selections([(min(a, n), min(b, n)) for a, b in sels])
+        view.SetFirstVisibleLine(first)
+    else:
+        view.GotoPos(0)
 
 
 def _append_log(view: EditorView, text: str) -> None:

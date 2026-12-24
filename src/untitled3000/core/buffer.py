@@ -53,6 +53,9 @@ class Buffer:
     # a preview-only tab (Plugin API 1.3.0): the key of the preview provider that shows the
     # file; its text is never read into the editor and the tab is never saved
     preview_only: str | None = None
+    # a transient report tab (generated text such as the Plugin API warnings): never in the
+    # session, never offered for saving, never listed as unsaved; it is simply closed
+    transient: bool = False
 
     def __post_init__(self) -> None:
         if self.path is None and self.untitled_index is None:

@@ -1,6 +1,8 @@
 """Strict built-ins (Plugin API 1.11.0): every built-in plugin and every fixture plugin of the
 test suite activates with ``U3K_PLUGIN_API_DEPRECATIONS=error``, so none of them uses a retired
-spelling. (Fixtures that fail on purpose, need a download or start a process are left out.)"""
+spelling **while activating**. It covers `activate()` only, not the commands, events and
+callbacks a plugin runs later (the static lint of R10f and the plugins' own tests cover those).
+(Fixtures that fail on purpose, need a download or start a process are left out.)"""
 
 from __future__ import annotations
 
@@ -110,6 +112,32 @@ def test_api_2_in_the_manifest_makes_the_same_use_an_error(u3k: Any) -> None:
             e.message for e in host.log.entries
         )
         assert host.api_warnings.count("oldspell") == 0
+    finally:
+        host.shutdown()
+        for mod in [m for m in sys.modules if m.startswith("u3k_plugins")]:
+            del sys.modules[mod]
+
+
+def test_reload_forgets_a_fixed_call_site_and_reports_an_unfixed_one_again(u3k: Any) -> None:
+    host = u3k.app.plugins
+    host.start(defer=False)
+    try:
+        rec = old_plugin(host, None)
+        assert host.activate("oldspell")
+        assert host.api_warnings.count("oldspell") == 1
+        assert host.reload("oldspell")  # not fixed: reported again, not remembered as seen
+        warned = [e for e in host.log.entries if "deprecated" in e.message]
+        assert len(warned) == 2 and host.api_warnings.count("oldspell") == 1
+        (rec.path / "main.py").write_text(
+            SOURCE.replace(', languages=["python"]', ""), encoding="utf-8"
+        )
+        assert host.reload("oldspell")  # fixed: its warnings are gone
+        assert host.api_warnings.count("oldspell") == 0
+        assert len([e for e in host.log.entries if "deprecated" in e.message]) == 2
+        host.deactivate("oldspell")
+        assert host.api_warnings.plugins() == []
+        host.remove_user_plugin("oldspell")
+        assert host.api_warnings.plugins() == []
     finally:
         host.shutdown()
         for mod in [m for m in sys.modules if m.startswith("u3k_plugins")]:

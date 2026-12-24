@@ -13,6 +13,15 @@ A deprecated use is reported once per call site, in the Plugins log (`Plugins: S
 the editor's log file. Set `U3K_PLUGIN_API_DEPRECATIONS=error` (or `"api": 2` in the manifest)
 and every use raises `api.PluginApiDeprecationWarning` at the call site instead.
 
+Without an editor (a plugin's own unit tests on fakes, scripts) the warning is a Python
+`warnings` warning, which Python hides by default: it shows under pytest, or with
+`python -W default`. Make it fail with
+`filterwarnings = ["error::untitled3000.api.PluginApiDeprecationWarning"]`.
+
+Status of the rows while 1.11.0 is being built: `on_will_save(languages=)` warns; the
+`open_file(then=)` and mutation (D1) rows are pending R10c, and the attribute rows (F1-F3)
+pending R10b: they are in the table but nothing reports them yet.
+
 <a id="p1-open-file"></a>
 ## P1: `open_file` returns a result
 

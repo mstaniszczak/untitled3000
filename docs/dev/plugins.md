@@ -109,7 +109,7 @@ manifest still loads in an older editor.
 | `version` | yes | semantic version `x.y.z` (pre-release `-rc.1` allowed) |
 | `entry` | yes, unless the plugin is data only | `"module:function"` — a module of the plugin folder (`main` → `main.py` or `main/__init__.py`, dotted `pkg.mod` allowed) and its activation function. Optional since API 1.8.0: a plugin without `entry` has no code (a [language pack](language-packs.md) made only of data); it then cannot contribute commands, activation events or backends |
 | `min_editor_version` | no | the oldest editor that can run it (default `0.0.0`); older editors refuse to install / load it |
-| `api` | no | the Plugin API major the plugin is written for (API 1.11.0, editor 0.11.0): a whole number, missing = `1`. `2` says "I am migrated": the retired names below are **errors** for this plugin already (the others only warn). Newer than `2` is refused ("needs a newer Untitled 3000"). Older editors only warn "unknown key". See [Retiring names](#retiring-names-before-api-20-api-1110) |
+| `api` | no | the Plugin API major the plugin is written for (API 1.11.0, editor 0.11.0): a whole number, missing = `1` (anything else is a manifest warning and reads as 1). `2` says "I am migrated": the retired names below are **errors** for this plugin already (the others only warn). Newer than `2` is refused ("this editor understands \"api\" up to 2"). Older editors only warn "unknown key". See [Retiring names](#retiring-names-before-api-20-api-1110) |
 | `display_name`, `description`, `author` | no | shown in **Plugins: Manage Installed Plugins** |
 | `activation` | no | extra activation events, see below |
 | `requires` | no | Python packages the plugin needs: PEP 508 requirements (`["requests>=2.31", "psycopg[binary]>=3.2"]`), each package once; no options (`-e`, `--index-url`). See [Python packages](#python-packages-requires-env) |
@@ -383,8 +383,13 @@ the status bar. The hooks for the UI:
 - A hit from an editor file (not a plugin) is an editor-log `debug` line only.
 - `U3K_PLUGIN_API_DEPRECATIONS=error` (or `"api": 2` in a plugin's manifest) makes every use raise
   `api.PluginApiDeprecationWarning` at the call site; without a sink (a plugin's unit tests on
-  fakes) the default is a `warnings` warning, so `filterwarnings = ["error::untitled3000.api.PluginApiDeprecationWarning"]`
+  fakes) the default is a `warnings` warning (Python hides it unless run under pytest or with
+  `-W default`), so `filterwarnings = ["error::untitled3000.api.PluginApiDeprecationWarning"]`
   does the same in pytest.
+- `_deprecation.forget(folder)` and `host.api_warnings.clear(plugin)` run together when a plugin
+  is deactivated, reloaded or removed (`PluginHost._forget_api_warnings`).
+- Wiring status: only the keyword row `on_will_save(languages=)` is live; the `open_file(then=)`
+  and mutation rows wait for R10c, the attribute rows for R10b (their tests are in `PENDING`).
 - Tests: `tests/api_deprecations.py` has one trigger per table row (`TRIGGERS`; rows whose
   detector is not built yet are in `PENDING`), `tests/test_api_deprecation.py` checks the table.
 

@@ -15,7 +15,7 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from untitled3000.api._deprecation import STRICT_API_MAJOR, Hit
+from untitled3000.api._deprecation import STRICT_API_MAJOR, Hit, normalize_path
 from untitled3000.core.plugin_api_warnings import ApiWarningSite
 
 if TYPE_CHECKING:
@@ -25,15 +25,30 @@ log = logging.getLogger(__name__)
 
 
 def _norm(path: str | Path) -> str:
-    return os.path.normcase(os.path.abspath(path))
+    return normalize_path(str(path))
 
 
 class ApiDeprecationSink:
     def __init__(self, host: PluginHost) -> None:
         self.host = host
+        self._owner: dict[str, tuple[str, str]] = {}  # file -> (plugin, path inside it)
+
+    def invalidate(self) -> None:
+        """The set of plugin folders changed (reload, uninstall): forget the cached owners."""
+        self._owner.clear()
 
     def plugin_of(self, filename: str) -> tuple[str, str] | None:
-        """``(plugin name, path inside its folder)`` for a file of a plugin, else None."""
+        """``(plugin name, path inside its folder)`` for a file of a plugin, else None.
+        Cached per file (only the files of plugins; ``invalidate`` empties it)."""
+        cached = self._owner.get(filename)
+        if cached is not None and cached[0] in self.host.records:
+            return cached
+        found = self._find(filename)
+        if found is not None and len(self._owner) < 4096:
+            self._owner[filename] = found
+        return found
+
+    def _find(self, filename: str) -> tuple[str, str] | None:
         target = _norm(filename)
         best: tuple[int, str, str] | None = None
         for rec in list(self.host.records.values()):

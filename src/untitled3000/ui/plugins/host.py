@@ -385,6 +385,7 @@ class PluginHost:
             self.log.write(name, "error", "disposing a subscription failed", err)
         rec.runtime = None
         rec.impls.clear()
+        self._forget_api_warnings(rec)
         if rec.state == "active":
             rec.state = "inactive"
         self.hooks.deactivated(rec)
@@ -485,9 +486,17 @@ class PluginHost:
         self.log.write(name, "info", "reloaded")
         return rec.state in ("inactive", "active")
 
+    def _forget_api_warnings(self, rec: PluginRecord) -> None:
+        """A plugin stopped or is reloaded: what it did wrong is forgotten, so a fixed call
+        site disappears and one that is not fixed is reported again (API 1.11.0)."""
+        _deprecation.forget(str(rec.path))
+        self.api_warnings.clear(rec.name)
+        self._api_sink.invalidate()
+
     def _unload(self, rec: PluginRecord) -> None:
         if rec.state == "active":
             self.deactivate(rec.name)
+        self._forget_api_warnings(rec)
         if rec.contributed:
             self.commands.uncontribute(rec)
 
@@ -521,6 +530,7 @@ class PluginHost:
         else:
             rec = PluginRecord(entry.name, self.app.paths.plugins_dir / entry.name, builtin=False)
             self.records[entry.name] = rec
+            self._api_sink.invalidate()  # a new plugin folder: files may belong to it now
         if entry.enabled:
             self._load(rec, activate=was_active)
             if rec.state == "env_missing" and was_active:

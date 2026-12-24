@@ -100,3 +100,17 @@ def test_the_hosts_sink_is_removed_with_it(tmp_path: Path) -> None:
     dep.clear_sink(host.sink)
     with pytest.warns(dep.PluginApiDeprecationWarning):
         dep.report(THEN, 1)
+
+
+def test_the_owner_of_a_file_is_cached_until_the_folders_change(tmp_path: Path) -> None:
+    host = FakeHost(tmp_path, a=1)
+    f = str(tmp_path / "a" / "m.py")
+    assert host.sink.plugin_of(f) == ("a", "m.py")
+    del host.records["a"]
+    assert host.sink.plugin_of(f) is None  # a removed plugin is not served from the cache
+    host.records["a"] = SimpleNamespace(
+        name="a", path=tmp_path / "a", manifest=SimpleNamespace(api_major=1)
+    )
+    assert host.sink.plugin_of(f) == ("a", "m.py")
+    host.sink.invalidate()
+    assert host.sink._owner == {}

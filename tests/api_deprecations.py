@@ -2,7 +2,7 @@
 old spelling once, so ``tests/test_api_deprecation.py`` can check that every row of the table
 warns exactly once. A row whose detector is not built yet is in ``PENDING`` with the stream
 that builds it (its trigger moves to ``TRIGGERS`` there). The attribute rows read a name of
-a fake implementation through its facade; ``tests/ui/test_plugin_facade_ui.py`` does the same
+a fake implementation through its facade; ``tests/ui/test_plugin_facade_real.py`` does the same
 with the editor's real classes.
 """
 

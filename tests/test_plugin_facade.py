@@ -89,14 +89,20 @@ def test_a_probe_for_an_api_name_does_not_report() -> None:
     assert hits == []
 
 
-def test_underscore_names_are_not_api_and_not_reported() -> None:
+def test_underscore_names_of_the_implementation_are_forwarded_and_reported() -> None:
     hits = collect()
     impl = fake_impl(api.Task)
     impl._private = 1
     f = expose(impl)
-    assert f._impl is impl
+    assert f._impl is impl  # the facade's own slot: no report
+    assert hits == []
+    assert f._private == 1  # 1.11.0: forwarded and reported; 2.0.0 raises
+    assert [h.detail for h in hits] == ["_private"]
+    hits.clear()
     with pytest.raises(AttributeError):
-        f._private  # noqa: B018
+        f._nothing  # noqa: B018
+    with pytest.raises(AttributeError):
+        f.__nothing__  # noqa: B018  # dunders are never forwarded
     assert hits == []
 
 
@@ -280,3 +286,79 @@ def test_a_keyword_deprecation_through_a_facade_blames_the_plugins_line() -> Non
     f.on_will_save(lambda s: None, languages=["python"])
     assert [h.dep.id for h in hits] == ["plugin_context.on_will_save.languages"]
     assert hits[0].filename == __file__
+
+
+# == it still behaves like the object it stood for ===============================================
+def test_a_facade_is_not_callable_unless_the_abc_is() -> None:
+    for abc_cls in ABCS:
+        assert not callable(expose(fake_impl(abc_cls))), abc_cls
+
+
+def test_only_dunders_an_abc_defines_are_forwarded() -> None:
+    assert "__call__" not in vars(facade_class(api.Task))
+    assert "__await__" in vars(facade_class(api.Pending))
+    assert "__await__" in vars(facade_class(api.WebDialog))
+
+
+def test_weak_references_work() -> None:
+    import gc
+    import weakref
+
+    impl = fake_impl(api.PluginContext)
+    f = expose(impl)
+    ref = weakref.ref(f)
+    assert ref() is f
+    cache: weakref.WeakKeyDictionary[Any, int] = weakref.WeakKeyDictionary()
+    cache[f] = 1
+    assert cache[expose(impl)] == 1
+    del f
+    gc.collect()
+    assert ref() is not None  # the implementation keeps its facade
+    del impl
+
+
+def test_attributes_can_be_set_and_read_back() -> None:
+    hits = collect()
+    impl = fake_impl(api.PluginContext)
+    f = expose(impl)
+    f.mine = 1  # a plugin's own note on its ctx: stored on the object, reported (1.11.0)
+    assert impl.mine == 1 and [h.detail for h in hits] == ["mine"]
+    hits.clear()
+    assert f.mine == 1 and [h.detail for h in hits] == ["mine"]
+    hits.clear()
+    impl.subscriptions = api.Subscriptions()
+    f.subscriptions = api.Subscriptions()  # an API name: silent
+    del f.mine
+    assert not hasattr(impl, "mine") and [h.detail for h in hits] == ["mine"]
+
+
+def test_vars_dir_copy_and_pickle() -> None:
+    import copy
+    import pickle
+
+    impl = fake_impl(api.Task)
+    f = expose(impl)
+    assert vars(f) is vars(impl) and "leak" in vars(f)
+    assert "leak" not in dir(f) and "cancel" in dir(f) and "done" in dir(f)
+    g = copy.copy(f)  # a copy of the facade: another facade over the same object
+    assert g._impl is impl and g == f
+    assert copy.deepcopy(f)._impl is not None
+    with pytest.raises((TypeError, AttributeError, pickle.PicklingError)):
+        pickle.dumps(f)  # the local fake class cannot be pickled, as before
+
+
+def test_one_class_is_built_once_from_many_threads() -> None:
+    import threading
+
+    classes: list[type] = []
+    facade._classes.pop(api.StatusField, None)
+
+    def build() -> None:
+        classes.append(facade_class(api.StatusField))
+
+    threads = [threading.Thread(target=build) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len({id(c) for c in classes}) == 1

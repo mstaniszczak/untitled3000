@@ -142,7 +142,7 @@ def test_the_facade_of_a_provider_handle_disposes_through_subscriptions(
 
 def test_a_facade_class_exists_for_every_type() -> None:
     for abc_cls, _row in FACADED:
-        assert facade_class(abc_cls).__slots__ == ("_impl",)
+        assert facade_class(abc_cls).__slots__ == ("_impl", "__weakref__")
 
 
 def test_open_file_returns_an_exposed_pending_without_set_result(rt: PluginRuntime) -> None:
@@ -174,3 +174,32 @@ def test_a_web_dialog_facade_is_a_pending_with_then_and_on_error(rt: PluginRunti
     assert {"then", "result", "done", "future", "post", "on_message"} <= public_names(api.WebDialog)
     assert callable(f.then) and "on_error" in inspect.signature(f.then).parameters
     assert "set_result" not in public_names(api.WebDialog)
+
+
+def test_a_real_context_and_a_pending_behave_like_the_objects_they_stand_for(
+    rt: PluginRuntime,
+) -> None:
+    import copy
+    import gc
+    import weakref
+
+    hits: list[dep.Hit] = []
+    dep.set_sink(hits.append)
+    impls: list[Any] = [rt, PendingResult(rt, "p")]
+    for impl in impls:
+        f: Any = expose(impl)
+        assert not callable(f)
+        ref = weakref.ref(f)
+        cache: weakref.WeakKeyDictionary[Any, int] = weakref.WeakKeyDictionary()
+        cache[f] = 1
+        assert ref() is f and cache[expose(impl)] == 1
+        f.mine = 1  # a plugin's own note: kept on the object, reported once (an internals row)
+        assert vars(f) is vars(impl) and vars(f)["mine"] == 1 and f.mine == 1
+        assert {h.detail for h in hits} >= {"mine"}
+        hits.clear()
+        assert "mine" not in dir(f)
+        g: Any = copy.copy(f)
+        assert is_facade(g) and g == f and g._impl is impl
+        del f, g
+        gc.collect()
+    assert is_facade(expose(rt))

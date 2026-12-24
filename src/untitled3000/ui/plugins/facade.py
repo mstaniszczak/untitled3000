@@ -20,13 +20,16 @@ plugin gets one without calling a facade (a callback, a result of a view or wind
 Views and windows are **not** wrapped (hot path of every key); they only lose ``editor`` /
 ``frame``, which warn (``wx_view.widget_of`` / ``wx_window.frame_of`` are the editor's own way in).
 
-Names with a leading underscore are not API and not reported (``facade._impl`` works, as
-``view._ed`` does): catching them would need ``__getattribute__`` on every access.
+Names with a leading underscore are not API either: in 1.11.0 a read, write or delete of one
+the implementation has is forwarded and reported like any other (2.0.0 refuses it); dunders are
+never forwarded. ``facade._impl`` is the facade's own slot. A facade can be weakly referenced,
+has the implementation's ``vars()``, and a copy of it is a facade over the same object.
 """
 
 from __future__ import annotations
 
 import inspect
+import threading
 from collections.abc import Callable
 from typing import Any
 
@@ -75,10 +78,14 @@ class _FacadeBase:
     __slots__ = ()
     _impl: Any
     _dep: _deprecation.Deprecation
+    _names: frozenset[str]
 
     def __getattr__(self, name: str) -> Any:
         # Called only for names the facade does not have: the API's names are found normally.
-        if not name.startswith("_"):
+        # In 1.11.0 any other name the implementation has (also an underscore one) is reported
+        # and returned; 2.0.0 raises AttributeError. Dunders are never forwarded (copy, pickle
+        # and friends probe them), and a name the implementation lacks is not reported.
+        if not (name.startswith("__") and name.endswith("__")):
             try:
                 value = getattr(object.__getattribute__(self, "_impl"), name)
             except AttributeError:
@@ -87,6 +94,29 @@ class _FacadeBase:
                 _deprecation.report(self._dep, 2, detail=name)
                 return value
         raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        # Everything is set on the implementation (``ctx.mine = 1`` as before). An API name
+        # silently; any other is reported (1.11.0; 2.0.0 refuses it) and found again by a read.
+        if name == "_impl":
+            object.__setattr__(self, name, value)
+            return
+        if name not in type(self)._names:
+            _deprecation.report(self._dep, 2, detail=name)
+        setattr(self._impl, name, value)
+
+    def __delattr__(self, name: str) -> None:
+        if name not in type(self)._names:
+            _deprecation.report(self._dep, 2, detail=name)
+        delattr(self._impl, name)
+
+    @property
+    def __dict__(self) -> dict[str, Any]:  # type: ignore[override]
+        """``vars(facade)`` is the implementation's ``vars``: what a plugin stored is there."""
+        return vars(self._impl)
+
+    def __dir__(self) -> list[str]:
+        return dir(type(self))  # the API's names, not the implementation's __dict__
 
     def __eq__(self, other: object) -> bool:
         if isinstance(other, _FacadeBase):
@@ -151,6 +181,7 @@ def public_names(cls: type) -> set[str]:
 
 
 _classes: dict[type, type] = {}
+_build_lock = threading.RLock()  # facade classes are built once, also from worker threads
 
 
 def facade_class(abc_cls: type) -> type:
@@ -158,16 +189,31 @@ def facade_class(abc_cls: type) -> type:
     cls = _classes.get(abc_cls)
     if cls is not None:
         return cls
+    with _build_lock:
+        return _build(abc_cls)
+
+
+def _build(abc_cls: type) -> type:
+    cls = _classes.get(abc_cls)
+    if cls is not None:  # another thread built it while we waited
+        return cls
     dep = _deprecation.by_id(dict(FACADED)[abc_cls])
-    ns: dict[str, Any] = {"__slots__": ("_impl",), "_dep": dep, "__doc__": abc_cls.__doc__}
-    for name in public_names(abc_cls):
+    names = public_names(abc_cls)
+    ns: dict[str, Any] = {
+        "__slots__": ("_impl", "__weakref__"),  # weak references to a ctx / session work
+        "_dep": dep,
+        "_names": frozenset(names),
+        "__doc__": abc_cls.__doc__,
+    }
+    for name in names:
         raw = inspect.getattr_static(abc_cls, name, None)
         if raw is None or isinstance(raw, property) or _is_data(raw):
             ns[name] = _forward_property(name, raw)
         else:
             ns[name] = _forward_method(name, raw)
     for name in _FORWARDED_DUNDERS:
-        if hasattr(abc_cls, name):
+        # only a dunder some ABC of the type defines itself (``hasattr`` also finds type.__call__)
+        if any(name in vars(k) for k in abc_cls.__mro__ if k is not object):
             ns[name] = _forward_method(name, inspect.getattr_static(abc_cls, name))
     bases: tuple[type, ...] = (_FacadeBase,)
     if issubclass(abc_cls, Disposable):  # Subscriptions.add() tests isinstance(x, Disposable)
@@ -224,8 +270,10 @@ def _facade_of(obj: Any, abc_cls: type) -> Any:
         return cached
     cls = facade_class(abc_cls)
     facade = object.__new__(cls)
-    facade._impl = obj
+    object.__setattr__(facade, "_impl", obj)
     d = getattr(obj, "__dict__", None)
     if d is None:
-        return facade  # no __dict__ (slots): a new facade per call, equal to the others
+        # an implementation without __dict__ (slots) cannot remember its facade: a new one per
+        # call, equal to the others (``==`` / ``hash`` go through ``_impl``; ``is`` does not hold)
+        return facade
     return d.setdefault(_FACADE_ATTR, facade)  # two threads racing: one facade wins

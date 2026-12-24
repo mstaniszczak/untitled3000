@@ -135,7 +135,7 @@ def parse_message(text: str | bytes) -> Message:
     """One received WebSocket text frame → a message; :class:`ProtocolError` otherwise."""
     try:
         data = json.loads(text)
-    except (ValueError, UnicodeDecodeError) as e:
+    except (ValueError, RecursionError) as e:  # bad UTF-8, JSON, a huge integer
         raise ProtocolError(PARSE_ERROR, f"Parse error: {e}") from None
     if not isinstance(data, dict) or data.get("jsonrpc") != "2.0":
         msg_id = data.get("id") if isinstance(data, dict) else None

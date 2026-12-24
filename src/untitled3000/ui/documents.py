@@ -1162,9 +1162,18 @@ class DocumentController:
         b = view.buffer
         page = self._page_of(view)
         bar = page.conflict_bar
-        bar.on_reload = lambda: self.reload_view(view, encoding=b.fmt.encoding, confirm=False)
-        bar.on_keep = lambda: self._keep_mine(view)
-        bar.on_diff = lambda: self.show_disk_diff(view)
+
+        def run(command: str) -> Callable[[], None]:
+            def go() -> None:
+                live = live_view(view) or view
+                live.SetFocus()  # the commands act on the active tab
+                self.window_of(live).run_command(command, None, "button")
+
+            return go
+
+        bar.on_reload = run("file.reload_from_disk")
+        bar.on_keep = run("file.keep_my_version")
+        bar.on_diff = run("file.show_disk_diff")
         name = b.path.name if b.path is not None else b.display_name
         page.show_conflict(f"{name} changed on disk, and you have unsaved changes.")
         self.window_of(view)._update_tab(view)
@@ -1202,7 +1211,7 @@ class DocumentController:
 
         run_async(self.app.runtime, self.app.dispatcher, check(), on_done=done, on_error=failed)
 
-    def _keep_mine(self, view: EditorView) -> None:
+    def keep_mine(self, view: EditorView) -> None:
         view.buffer.conflict = False  # saving now overwrites the disk version on purpose
         self._page_of(view).hide_conflict()
         self.window_of(view)._update_tab(view)

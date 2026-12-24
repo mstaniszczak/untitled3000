@@ -457,7 +457,11 @@ class LazyTabs:
                 self.frame.set_status_message(f"No longer on disk, tabs closed: {names}", 8)
 
         app = self.frame.app
-        run_async(app.runtime, app.dispatcher, work(), on_done=done, on_error=lambda e: None)
+
+        def failed(exc: BaseException) -> None:
+            log.warning("checking for tabs of deleted files failed: %s", exc)
+
+        run_async(app.runtime, app.dispatcher, work(), on_done=done, on_error=failed)
 
     # -- files renamed / deleted in the file tree -----------------------------------------
     def remap(self, old: Path, new: Path) -> None:

@@ -70,6 +70,7 @@ Every feature is a named command. Run it from the command palette (**Ctrl+Shift+
 | `debug.continue` | Debug: Continue |  |  | window | Let the paused program run until the next breakpoint (F5 does this too). |
 | `debug.disable_all_breakpoints` | Debug: Disable All Breakpoints |  |  | window | Disable every breakpoint of the project (they stay where they are). |
 | `debug.edit_breakpoint` | Debug: Edit Breakpoint… | `Shift+F9` | `field`: str = `'condition'` | window | Set the condition, hit count or log message of the breakpoint on the caret's line (adds one if there is none). `field`: which box gets the cursor (`condition`, `hit_condition`, `log_message`). |
+| `debug.edit_watch` | Debug: Edit Watch Expression… |  | `watch_id`: int | None = `None` | window | Change the expression of a watch: the one selected in the Watch pane (or `watch_id`); with several watches and none selected, pick it from a list. |
 | `debug.enable_all_breakpoints` | Debug: Enable All Breakpoints |  |  | window | Enable every breakpoint of the project. |
 | `debug.evaluate_selection` | Debug: Evaluate in Debug Console |  |  | window | Evaluate the selection (or the name at the caret) in the paused frame; the result is printed in the Debug Console. |
 | `debug.focus_console` | Debug: Focus Debug Console | `Ctrl+Shift+Y` |  | window | Show the Debug Console and put the cursor in its input line. |
@@ -77,10 +78,15 @@ Every feature is a named command. Run it from the command palette (**Ctrl+Shift+
 | `debug.pause` | Debug: Pause | `F6` |  | window | Pause the running program where it is. |
 | `debug.pause_unavailable` | *(hidden from palette)* | `F6` |  | window | F6 for a debugger that cannot pause the program (a pack's ``can_pause: false``): show the reason in the status bar. |
 | `debug.remove_all_breakpoints` | Debug: Remove All Breakpoints | `Ctrl+Shift+F9` |  | window | Remove every breakpoint of the project. |
+| `debug.remove_all_watches` | Debug: Remove All Watches |  |  | window | Remove every watch expression of the project. |
+| `debug.remove_watch` | Debug: Remove Watch |  | `watch_id`: int | None = `None` | window | Remove the watch selected in the Watch pane (or `watch_id`). |
 | `debug.restart` | Debug: Restart | `Ctrl+Shift+F5` |  | window | Stop the program and start the same configuration again (same inputs). |
 | `debug.run_to_cursor` | Debug: Run to Cursor | `Ctrl+F10` |  | window | Continue until the program reaches the caret's line (a temporary breakpoint). |
 | `debug.run_without_debugging` | Debug: Run Without Debugging | `Ctrl+F5` |  | window | Run the last used launch configuration without the debugger (breakpoints are ignored); the output goes to the Debug Console. |
 | `debug.select_config` | Debug: Select and Start Configuration… |  |  | window | Pick a launch configuration (the one used last is on top) and start it; the choice is remembered per project for F5. |
+| `debug.set_exception_condition` | Debug: Set Exception Breakpoint Condition… |  | `filter`: str | None = `None`<br>`condition`: str | None = `None` | window | Break on an exception only when a condition holds (an expression of the debugged language; empty: always). `filter` picks the kind of exception (a list when omitted), `condition` skips the question. |
+| `debug.set_exception_filter` | Debug: Toggle Exception Breakpoint… |  | `filter`: str | None = `None`<br>`enabled`: bool | None = `None` | window | Break (or stop breaking) when the program raises an exception of a kind the debugger offers (Raised, Uncaught, ...). Without `filter` pick the kind from a list; without `enabled` the setting flips. |
+| `debug.set_variable_value` | Debug: Set Variable Value… |  | `parent_ref`: int | None = `None`<br>`name`: str | None = `None`<br>`value`: str | None = `None` | window | Change the value of a variable while the program is paused; asks for the new value (an expression of the debugged language). Only for debuggers that support it. The pane menus pass the clicked row (`parent_ref`: the container's reference, `name`, its current `value`); without them it takes the variable selected in the pane that has the focus (Variables, else the children of a watch). |
 | `debug.start` | Debug: Start / Continue | `F5` | `name`: str | None = `None` | window | Start debugging with the launch configuration used last (the first time: pick one from `.untitled/launch.json`, or the built-in ones such as "Python: Current File"); while the program is paused, continue it. `name` starts that configuration. |
 | `debug.step_into` | Debug: Step Into | `F11` |  | window | Step into the function called on the current line. |
 | `debug.step_out` | Debug: Step Out | `Shift+F11` |  | window | Run until the current function returns. |
@@ -209,8 +215,10 @@ Every feature is a named command. Run it from the command palette (**Ctrl+Shift+
 |---|---|---|---|---|---|
 | `file.close` | File: Close | `Ctrl+W`<br>`Ctrl+F4` |  | window | Close the active tab (asks to save if modified); also a diff tab or the documentation viewer. |
 | `file.close_all` | File: Close All |  |  | window | Close all tabs (asks once about modified files). |
+| `file.keep_my_version` | File: Keep My Version (Overwrite the Disk File on Save) |  |  | window | The "changed on disk" bar's Keep mine: hide the bar and keep the unsaved text; the next save overwrites the disk file. Only while the tab shows that bar. |
 | `file.new` | File: New File | `Ctrl+N` |  | window | Open a new untitled tab. |
 | `file.open` | File: Open… | `Ctrl+O` | `path`: str | None = `None` | window | Open a file (dialog if no path is given). |
+| `file.reload_from_disk` | File: Reload from Disk (Discard My Changes) |  |  | window | The "changed on disk" bar's Reload: discard the unsaved changes of this tab and load the file from disk. Only while the tab shows that bar. |
 | `file.reopen_as_text` | File: Reopen as Text |  |  | window | Open a file that a plugin shows as a preview only (a waveform, a model …) in the text editor instead, in the same tab position. Opening the file again later shows the preview again. |
 | `file.reopen_closed` | File: Reopen Closed File | `Ctrl+Shift+T` |  | window | Reopen the most recently closed file. |
 | `file.reopen_with_encoding` | File: Reopen with Encoding… |  | `encoding`: str | None = `None` | window | Reload the file from disk decoded with a chosen encoding. After a load with decoding errors, the encodings that read the file without errors are marked. |
@@ -219,6 +227,7 @@ Every feature is a named command. Run it from the command palette (**Ctrl+Shift+
 | `file.save_as` | File: Save As… | `Ctrl+Shift+S` |  | window | Save the active file under a new name. |
 | `file.save_with_encoding` | File: Save with Encoding… |  | `encoding`: str | None = `None`<br>`bom`: bool | None = `None` | window | Save the file in a chosen encoding (UTF-8, UTF-16, cp1250, ...). |
 | `file.set_line_endings` | File: Set Line Endings… |  | `eol`: str | None = `None` | text | Convert all line endings in the buffer (marks it modified). |
+| `file.show_disk_diff` | File: Show Diff Against the File on Disk |  |  | window | The "changed on disk" bar's Show diff: open a diff from the file on disk to the text in this tab. Only while the tab shows that bar. |
 
 ## `find.*`
 
@@ -374,7 +383,9 @@ Every feature is a named command. Run it from the command palette (**Ctrl+Shift+
 | `micropython.cancel_flash` | MicroPython: Cancel Firmware Flashing |  |  | window | Stop the firmware flash that is running (asks first: a board stopped in the middle of the write may be left without working firmware until it is flashed again). |
 | `micropython.clear_live_chart` | MicroPython: Clear Live Chart |  |  | window | Empty the Live chart's buffer and start the series list and the time axis over. |
 | `micropython.connect` | MicroPython: Connect |  | `port`: str | None = `None` | window | Connect to the board: `port`, else the port picked for this project in the port picker, else `micropython.port` (project file first; `"auto"` = the first USB port that looks like a MicroPython board). Stops the running program (Ctrl+C) to read the board's version unless `micropython.interrupt_on_connect` is false. |
+| `micropython.delete_device_file` | MicroPython: Delete Selected Device File… |  | `path`: str | None = `None` | window | Delete a file or folder from the board (asks first; a folder goes with everything in it): `path`, else the one selected in the Device Files pane. |
 | `micropython.disconnect` | MicroPython: Disconnect |  |  | window | Close the board's serial port (the board keeps running; the port is free for other tools) and stop automatic reconnecting. |
+| `micropython.download_device_file` | MicroPython: Download Selected Device File… |  | `path`: str | None = `None` | window | Save a copy of a board file (`path`, else the one selected in the Device Files pane) on this computer. |
 | `micropython.download_file` | MicroPython: Download File… |  |  | window | Pick a file on the board and save a copy on this computer. |
 | `micropython.export_chart_csv` | MicroPython: Export Live Chart as CSV… |  |  | window | Save the samples in the Live chart's buffer (not only the visible window) as a CSV file: `time_s` and one column per series, an empty field is a gap. |
 | `micropython.flash_firmware` | MicroPython: Flash Firmware… |  |  | window | Write MicroPython firmware to a board. Pick the board, the firmware file (`.bin` for ESP32 boards, `.uf2` for the Raspberry Pi Pico), the serial port (ESP32: optionally erase the flash first, which removes the board's files) or the BOOTSEL drive (Pico). The file is checked against the board first; flashing asks once, shows progress in the status bar, closes the REPL connection while it runs and reconnects afterwards. esptool runs from a private environment created on first use (needs internet once). |
@@ -382,7 +393,11 @@ Every feature is a named command. Run it from the command palette (**Ctrl+Shift+
 | `micropython.hard_reset` | MicroPython: Hard Reset |  |  | window | Reboot the board (`machine.reset()`), wait up to `micropython.reconnect_timeout_s` for it to come back and reconnect. |
 | `micropython.install_package` | MicroPython: Install Package (mip)… |  | `spec`: str | None = `None` | window | Install a micropython-lib package into `lib/` of the sync root (the board needs no network: the next sync uploads it). Pick from the package index (`micropython.mip_index`) or choose "Other source…" for `name@version`, `github:org/repo[/path][@ref]`, `gitlab:…`, `codeberg:…` or an https link to a package.json / .py / .mpy. Dependencies are installed too; files are `.mpy` for a connected board (its bytecode version), else `.py`. Files are checked against their published hash; what was installed is recorded in `.untitled/project.json` (`micropython.packages`). Pass `spec` to skip the picker. |
 | `micropython.list_packages` | MicroPython: List Packages |  |  | window | Show the packages recorded in the project (version, source, files) and which of their files are missing or changed in `lib/`. Downloads nothing. |
+| `micropython.new_device_folder` | MicroPython: New Folder on the Board… |  | `folder`: str | None = `None` | window | Create a folder (asks for the name) in `folder`, else in the folder selected in the Device Files pane. |
+| `micropython.open_device_file` | MicroPython: Open Selected Device File |  | `path`: str | None = `None` | window | Open a file of the Device Files pane for editing on the board (saving writes it back to the board): `path`, else the selected one. |
+| `micropython.refresh_device_files` | MicroPython: Refresh Device Files |  |  | window | Read the board's folder listing again (the Device Files pane); without a connection the pane is emptied and says so. |
 | `micropython.remove_package` | MicroPython: Remove Package… |  |  | window | Pick an installed package and delete its files from `lib/` (a file you changed is kept and reported); the package leaves the project's list. The board keeps its copy until a sync that deletes board files (`micropython.sync_delete_remote`). |
+| `micropython.rename_device_file` | MicroPython: Rename Selected Device File… |  | `path`: str | None = `None` | window | Rename a file or folder on the board (asks for the new name): `path`, else the one selected in the Device Files pane. |
 | `micropython.restore_packages` | MicroPython: Restore Packages… |  |  | window | Install the project's recorded packages again (missing files only) and check every file against the sha256 recorded when it was installed. A folder that is not trusted asks first, naming the places the packages would be downloaded from. |
 | `micropython.run_current_file` | MicroPython: Run Current File on the Board | `F7` |  | window | Run the active tab's text on the board without copying it (like `mpremote run`; connects first if needed). Output streams into the REPL pane, traceback lines link to the project files; stop it with Ctrl+C in the REPL or MicroPython: Stop. |
 | `micropython.select_board` | MicroPython: Select Board… |  |  | window | Pick the board your MicroPython files are checked against (pin numbers and capabilities): one of the known boards, or "Detect from device / default". Stored as `micropython.board` in the project's `.untitled/project.json` when a project is open, else in the user settings. A `# board: <name>` comment in a file wins over it. |
@@ -396,6 +411,8 @@ Every feature is a named command. Run it from the command palette (**Ctrl+Shift+
 | `micropython.toggle_pinout` | MicroPython: Toggle Pinout Pane |  |  | window | Show/hide the Pinout pane: the GPIO table of the board of the active file (ADC, touch, DAC, input-only and strapping / flash pin notes) with the pins the file uses; click a use to jump to it. The board comes from the file's `# board:` comment, the `micropython.board` setting or the connected board; the pane has a picker for it. Does nothing while hidden. |
 | `micropython.toggle_repl` | MicroPython: Toggle REPL | `Ctrl+K, Ctrl+R` |  | window | Show/hide the MicroPython REPL pane (a terminal on the board: typing, history, Tab completion, Ctrl+C / Ctrl+D / Ctrl+E, clickable tracebacks). |
 | `micropython.upload_current_file` | MicroPython: Upload Current File | `Ctrl+Shift+F7` |  | window | Write the active tab's text (saved or not) to the board: to its place under `micropython.device_root` when the file is inside the sync root, else asks for the board path. |
+| `micropython.upload_files` | MicroPython: Upload Files to the Board… |  | `folder`: str | None = `None` | window | Pick local files and copy them into a board folder: `folder`, else the folder selected in the Device Files pane (the board's root when none is selected). |
+| `micropython.upload_selected_in_files` | MicroPython: Upload Selected File or Folder from the Files Pane |  | `folder`: str | None = `None` | window | Copy the file or folder selected in the project's Files pane into a board folder: `folder`, else the folder selected in the Device Files pane. |
 
 ## `palette.*`
 
@@ -488,14 +505,17 @@ Every feature is a named command. Run it from the command palette (**Ctrl+Shift+
 
 | Command id | Title (palette) | Default keys | Args | Kind | Description |
 |---|---|---|---|---|---|
+| `sidebar.copy_path` | Sidebar: Copy Full Path |  | `path`: str | None = `None` | window | Copy the full path of the file or folder to the clipboard (without a `path`: the selected tree item, else the active tab's file). |
 | `sidebar.delete` | Sidebar: Delete… | `Delete` | `path`: str | None = `None` | window | Delete a file or folder (in the tree: Delete) after a confirmation: to the Recycle Bin on local fixed disks; WSL / network locations and removable drives (USB sticks, memory cards) have none, so they ask again before deleting permanently. Open unmodified tabs close; modified ones ask (Save As / Close / Keep). |
 | `sidebar.find_in_folder` | Sidebar: Find in Folder… |  | `path`: str | None = `None` | window | Open Find in Files searching only this folder (on a file: its folder). |
 | `sidebar.focus` | View: Focus Files Pane |  |  | window | Show the Files pane and move keyboard focus to the file tree. |
 | `sidebar.new_file` | Sidebar: New File… |  | `path`: str | None = `None` | window | Create a file in the folder (on a file: next to it). The name is typed in the file tree (a dialog when the folder isn't shown there); the new file opens. |
 | `sidebar.new_folder` | Sidebar: New Folder… |  | `path`: str | None = `None` | window | Create a folder in the folder (on a file: next to it); the name is typed in the tree. |
+| `sidebar.open` | Sidebar: Open File |  | `path`: str | None = `None` | window | Open the file in a tab (the file tree's Open; a folder is not opened). |
 | `sidebar.refresh_folder` | Sidebar: Refresh Folder |  | `path`: str | None = `None` | window | Rescan a folder recursively (default: the folder selected in the tree), incl. the Goto Anything index for it. |
 | `sidebar.refresh_selected` | *(hidden from palette)* | `F5` |  | window | F5 in the sidebar: the selected folder, or the whole project on the root. |
 | `sidebar.rename` | Sidebar: Rename… | `F2` | `path`: str | None = `None` | window | Rename a file or folder (in the tree: F2). Open tabs follow (title, syntax, language server, git); a modified tab asks Save / Don't Save / Cancel first (Don't Save keeps the edits in the renamed tab). Never overwrites an existing name. |
+| `sidebar.reveal` | Sidebar: Reveal in File Manager |  | `path`: str | None = `None` | window | Show the file or folder in the system file manager (Explorer, Finder; on Linux its folder is opened). |
 
 ## `tab.*`
 
@@ -515,15 +535,20 @@ Every feature is a named command. Run it from the command palette (**Ctrl+Shift+
 
 | Command id | Title (palette) | Default keys | Args | Kind | Description |
 |---|---|---|---|---|---|
-| `terminal.clear` | Terminal: Clear |  |  | window | Clear the shown terminal's screen and scrollback (the program keeps running). |
-| `terminal.kill` | Terminal: Kill Terminal |  |  | window | End the shown terminal's process and everything it started; a terminal whose process already ended is closed. |
+| `terminal.clear` | Terminal: Clear |  | `terminal`: str | None = `None` | window | Clear the shown terminal's screen and scrollback (the program keeps running). `terminal`: the id of the terminal a menu was opened on. |
+| `terminal.copy` | Terminal: Copy |  | `terminal`: str | None = `None` | window | Copy the selected text of the shown terminal to the clipboard (nothing happens without a selection). In the terminal itself Ctrl+C stays the program's interrupt. Only while the Terminal pane is shown; `terminal`: the id a menu was opened on. |
+| `terminal.kill` | Terminal: Kill Terminal |  | `terminal`: str | None = `None` | window | End the shown terminal's process and everything it started; a terminal whose process already ended is closed. `terminal`: the id of the terminal a menu was opened on. |
 | `terminal.new` | Terminal: New Terminal… |  | `profile`: str | None = `None` | window | Start a new terminal in the project folder: pick its profile (PowerShell, WSL, a shell, Claude Code or one of your own from ``terminal.profiles``). |
 | `terminal.new_claude` | Terminal: New Claude Code |  |  | window | Start Claude Code (the ``claude`` CLI, your own login) in the project folder — for a project inside WSL the distribution's own ``claude``; connected to the editor's IDE bridge when it runs. Unavailable while the window hides the Claude integration (``claude.enabled``; *Claude: Check Installation*). |
 | `terminal.new_default` | Terminal: New Terminal (Default Profile) | `` Ctrl+Shift+` `` |  | window | Start a new terminal with the project's default profile (``.untitled/project.json`` ``terminal.default_profile``; inside WSL the project's distribution; else the setting ``terminal.default_profile``). |
 | `terminal.new_powershell` | Terminal: New PowerShell |  |  | window | Start PowerShell in the project folder (PowerShell 7 ``pwsh.exe`` when installed, else Windows PowerShell). |
 | `terminal.new_shell` | Terminal: New Shell |  |  | window | Start your login shell (``$SHELL``) in the project folder (Linux, macOS). |
 | `terminal.new_wsl` | Terminal: New WSL |  |  | window | Start a WSL shell: for a project inside WSL in its own distribution and Linux folder, else the default distribution in the project folder. |
+| `terminal.next` | Terminal: Next Terminal |  |  | window | Switch to the next terminal tab of the project (the first after the last). |
+| `terminal.paste` | Terminal: Paste |  | `terminal`: str | None = `None` | window | Paste the clipboard into the shown terminal (control characters removed; text with a line break asks first unless the program accepts bracketed paste). Only while the Terminal pane is shown; `terminal`: the id a menu was opened on. |
+| `terminal.previous` | Terminal: Previous Terminal |  |  | window | Switch to the previous terminal tab of the project (the last before the first). |
 | `terminal.run_script` | Terminal: Run Project Script… |  | `name`: str | None = `None`<br>`runner`: str | None = `None` | window | Run one of the project's scripts in a new terminal tab: pick it from the ``"scripts"`` of the ``package.json`` and the ``composer.json`` nearest to the active file (up to the project folder; else the project folder's). ``package.json`` scripts run with the project's package manager (``pnpm-lock.yaml`` / ``yarn.lock`` / ``bun.lock`` → pnpm / yarn / bun, else ``packageManager``, else npm), Composer's with ``composer run-script`` (its event hooks are left out). The tab opens in the folder of the file that declares the script, with the project's terminal profile (a WSL project: in WSL; a compose profile: in its service), and keeps the output when the script ends. A script is a program the project chose: in a folder that is not trusted the editor asks first. ``name`` (and ``runner``) run that script without the picker. |
+| `terminal.select_all` | Terminal: Select All |  | `terminal`: str | None = `None` | window | Select everything on the shown terminal's screen and in its scrollback. Only while the Terminal pane is shown; `terminal`: the id a menu was opened on. |
 | `terminal.toggle` | Terminal: Toggle Terminal | `` Ctrl+` `` |  | window | Show the Terminal pane and put the keyboard focus into it (with ``terminal.start_on_show`` a project without a terminal gets one with its default profile); hide the pane when the terminal already has the focus. |
 
 ## `view.*`

@@ -576,6 +576,32 @@ class TerminalManager:
         if t is not None and self.view is not None:
             self.view.call("clear", t.id)
 
+    def copy_selection(self, t: Terminal | None = None) -> None:
+        """Copy the selected text of the terminal's screen to the clipboard."""
+        t = t or self.current()
+        if t is not None and self.view is not None:
+            self.view.call("copy", t.id)
+
+    def paste_clipboard(self, t: Terminal | None = None) -> None:
+        """Paste the clipboard into the terminal (:meth:`page_paste`)."""
+        t = t or self.current()
+        if t is not None:
+            self.page_paste(t.id)
+
+    def select_all(self, t: Terminal | None = None) -> None:
+        """Select everything on the terminal's screen and in its scrollback."""
+        t = t or self.current()
+        if t is not None and self.view is not None:
+            self.view.call("selectAll", t.id)
+
+    def cycle(self, step: int) -> None:
+        """Show the next (``1``) or previous (``-1``) terminal of the project, wrapping."""
+        cur = self.current()
+        mine = self.of_project(self.frame.project_root)
+        if cur is None or len(mine) < 2 or cur not in mine:
+            return
+        self.select(mine[(mine.index(cur) + step) % len(mine)].id)
+
     def kill_all(self) -> None:
         """The window closes: every process tree dies (also via the job objects)."""
         self.closed = True
@@ -718,14 +744,21 @@ class TerminalManager:
         view = self.view
         if t is None or view is None:
             return
+        frame = self.frame
+
+        def run(command: str) -> None:
+            frame.run_command(
+                command, {"terminal": tid} if command != "terminal.new_default" else None, "menu"
+            )
+
         entries: list[tuple[str, Any]] = [
-            ("Copy", (lambda: view.call("copy", tid)) if has_selection else None),
-            ("Paste", lambda: self.page_paste(tid)),
-            ("Select All", lambda: view.call("selectAll", tid)),
-            ("Clear", lambda: self.clear(t)),
+            ("Copy", (lambda: run("terminal.copy")) if has_selection else None),
+            ("Paste", lambda: run("terminal.paste")),
+            ("Select All", lambda: run("terminal.select_all")),
+            ("Clear", lambda: run("terminal.clear")),
             ("-", None),
-            ("New Terminal", lambda: self.new_terminal()),
-            ("Kill Terminal" if t.alive else "Close Terminal", lambda: self.kill(t)),
+            ("New Terminal", lambda: run("terminal.new_default")),
+            ("Kill Terminal" if t.alive else "Close Terminal", lambda: run("terminal.kill")),
         ]
         self.pane.popup(entries)
 
@@ -782,7 +815,9 @@ class TerminalManager:
         elif action == "close" and t is not None:
             self.kill(t)
         elif action == "menu" and t is not None:
-            self.select(t.id, focus=False)
+            cur = self.current()
+            if cur is None or cur.id != t.id:  # the menu acts on the clicked tab by id
+                self.select(t.id, focus=False)
             self.page_menu(t.id, False)
         elif action == "view" and tid:  # a bottom tab: ``tid`` is the view's key
             cur = self.current()

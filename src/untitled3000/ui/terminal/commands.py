@@ -33,6 +33,17 @@ def _has_terminal(ctx: CommandContext) -> bool:
     return ctx.window.ext.has("terminal") and _term(ctx).current() is not None
 
 
+def _terminal_shown(ctx: CommandContext) -> bool:
+    """The Terminal pane is shown and has a terminal (clipboard commands never act on a
+    hidden terminal)."""
+    return _has_terminal(ctx) and bool(_term(ctx).pane_shown())
+
+
+def _target(ctx: CommandContext, terminal: str | None) -> Any:
+    """The terminal ``terminal`` (an id a menu names), else the current one."""
+    return _term(ctx).terminals.get(terminal) if terminal else None
+
+
 @COMMANDS.command(
     "terminal.toggle",
     title="Terminal: Toggle Terminal",
@@ -216,13 +227,51 @@ def new_claude(ctx: CommandContext) -> None:
 
 
 @COMMANDS.command("terminal.kill", title="Terminal: Kill Terminal", is_enabled=_has_terminal)
-def kill(ctx: CommandContext) -> None:
+def kill(ctx: CommandContext, terminal: str | None = None) -> None:
     """End the shown terminal's process and everything it started; a terminal whose process
-    already ended is closed."""
-    _term(ctx).kill()
+    already ended is closed. `terminal`: the id of the terminal a menu was opened on."""
+    _term(ctx).kill(_target(ctx, terminal))
 
 
 @COMMANDS.command("terminal.clear", title="Terminal: Clear", is_enabled=_has_terminal)
-def clear(ctx: CommandContext) -> None:
-    """Clear the shown terminal's screen and scrollback (the program keeps running)."""
-    _term(ctx).clear()
+def clear(ctx: CommandContext, terminal: str | None = None) -> None:
+    """Clear the shown terminal's screen and scrollback (the program keeps running).
+    `terminal`: the id of the terminal a menu was opened on."""
+    _term(ctx).clear(_target(ctx, terminal))
+
+
+@COMMANDS.command("terminal.copy", title="Terminal: Copy", is_enabled=_terminal_shown)
+def copy(ctx: CommandContext, terminal: str | None = None) -> None:
+    """Copy the selected text of the shown terminal to the clipboard (nothing happens
+    without a selection). In the terminal itself Ctrl+C stays the program's interrupt.
+    Only while the Terminal pane is shown; `terminal`: the id a menu was opened on."""
+    _term(ctx).copy_selection(_target(ctx, terminal))
+
+
+@COMMANDS.command("terminal.paste", title="Terminal: Paste", is_enabled=_terminal_shown)
+def paste(ctx: CommandContext, terminal: str | None = None) -> None:
+    """Paste the clipboard into the shown terminal (control characters removed; text with a
+    line break asks first unless the program accepts bracketed paste). Only while the
+    Terminal pane is shown; `terminal`: the id a menu was opened on."""
+    _term(ctx).paste_clipboard(_target(ctx, terminal))
+
+
+@COMMANDS.command("terminal.select_all", title="Terminal: Select All", is_enabled=_terminal_shown)
+def select_all(ctx: CommandContext, terminal: str | None = None) -> None:
+    """Select everything on the shown terminal's screen and in its scrollback. Only while
+    the Terminal pane is shown; `terminal`: the id a menu was opened on."""
+    _term(ctx).select_all(_target(ctx, terminal))
+
+
+@COMMANDS.command("terminal.next", title="Terminal: Next Terminal", is_enabled=_has_terminal)
+def next_terminal(ctx: CommandContext) -> None:
+    """Switch to the next terminal tab of the project (the first after the last)."""
+    _term(ctx).cycle(1)
+
+
+@COMMANDS.command(
+    "terminal.previous", title="Terminal: Previous Terminal", is_enabled=_has_terminal
+)
+def previous_terminal(ctx: CommandContext) -> None:
+    """Switch to the previous terminal tab of the project (the last before the first)."""
+    _term(ctx).cycle(-1)

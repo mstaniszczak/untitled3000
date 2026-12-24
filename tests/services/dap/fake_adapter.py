@@ -329,6 +329,17 @@ def handle(req: dict[str, Any]) -> None:
     elif cmd == "variables":
         respond(req, {"variables": variables(args)})
     elif cmd == "evaluate":
+        if args["expression"] == "big":  # a watch with children (the paged list of the locals)
+            respond(
+                req,
+                {
+                    "result": "[0, 1, …]",
+                    "type": "list",
+                    "variablesReference": 2000,
+                    "indexedVariables": 250,
+                },
+            )
+            return
         try:
             value = eval(args["expression"], {}, dict(STATE["locals"]))
         except Exception as e:

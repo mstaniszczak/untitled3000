@@ -101,3 +101,34 @@ def find_in_folder(ctx: CommandContext, path: str | None = None) -> None:
     t = target(ctx, path)
     if t is not None:
         ctx.window.file_ops.find_in_folder(_folder(t))
+
+
+@commands.command("sidebar.open", title="Sidebar: Open File", is_enabled=_can_create)
+def open_file(ctx: CommandContext, path: str | None = None) -> None:
+    """Open the file in a tab (the file tree's Open; a folder is not opened)."""
+    t = target(ctx, path)
+    sb = ctx.window.sidebar
+    if t is not None and not t[1] and sb is not None:
+        sb.on_open(t[0])
+
+
+@commands.command("sidebar.copy_path", title="Sidebar: Copy Full Path", is_enabled=_can_create)
+def copy_path(ctx: CommandContext, path: str | None = None) -> None:
+    """Copy the full path of the file or folder to the clipboard (without a `path`: the
+    selected tree item, else the active tab's file)."""
+    from untitled3000.ui.sidebar import copy_text
+
+    t = target(ctx, path)
+    if t is not None:
+        copy_text(str(t[0]))
+
+
+@commands.command("sidebar.reveal", title="Sidebar: Reveal in File Manager", is_enabled=_can_create)
+def reveal(ctx: CommandContext, path: str | None = None) -> None:
+    """Show the file or folder in the system file manager (Explorer, Finder; on Linux its
+    folder is opened)."""
+    from untitled3000.ui.sidebar import reveal as reveal_in_manager
+
+    t = target(ctx, path)
+    if t is not None:
+        reveal_in_manager(t[0])

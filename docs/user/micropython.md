@@ -139,6 +139,10 @@ first, with sizes; folders are listed when you expand them.
   **New Folder…**, **Rename…** (F2), **Delete…** (Delete key; asks; folders with their
   contents), **Download to…**, **Refresh**.
 - **MicroPython: Download File…** picks any board file from a list and saves a copy.
+- Each action of the pane is also a command (palette, keybindings): *MicroPython: Open
+  Selected Device File*, *Download Selected Device File…*, *Upload Files to the Board…*,
+  *New Folder on the Board…*, *Rename Selected Device File…*, *Delete Selected Device File…*
+  and *Refresh Device Files*.
 
 ## Resets
 

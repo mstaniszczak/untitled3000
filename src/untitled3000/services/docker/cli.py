@@ -376,8 +376,8 @@ class DockerCli:
             data = json.loads(out.stdout or b"{}")
             client = str((data.get("Client") or {}).get("Version") or "")
             server = str((data.get("Server") or {}).get("Version") or "")
-        except ValueError:
-            pass
+        except ValueError, AttributeError, TypeError, RecursionError:
+            pass  # not the JSON shape docker prints: treated like no version
         if not client and out.returncode == 127:
             where = f" in WSL ({self.place.distro})" if self.place.in_wsl else ""
             return DockerInfo(cli=False, problem=f"docker not found{where}")

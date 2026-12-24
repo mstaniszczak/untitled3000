@@ -192,24 +192,94 @@ def test_code_that_never_runs_shows_in_the_static_section(
         monkeypatch.setenv(k, v)
     repo = PluginRepo(tmp_path / "remote", "oldspell")
     never = (
-        "def never_called(ctx, window):\n"
-        "    ctx.host\n"  # line 2
-        "    window.open_file('x.py', then=print)\n"  # line 3
+        "from untitled3000 import api\n\n"
+        "def never_called(ctx: api.PluginContext) -> None:\n"
+        "    ctx.host\n"  # line 4
+        "    ctx.window.open_file('x.py', then=print)\n"  # line 5
     )
     repo.publish("1.0.0", edit={"unused.py": never})
     assert host.manager.install(repo.url)
     assert pump(lambda: not host.manager.busy, timeout=30)
     u3k.run_command("plugins.show_api_warnings")
     view = report_view(u3k)
-    assert pump(lambda: "unused.py:3" in view.GetText(), timeout=10)
+    assert pump(lambda: "unused.py:5" in view.GetText(), timeout=10)
     text = view.GetText()
     assert "heuristic" in text and "may miss aliased uses" in text
     # the runtime hit (main.py) comes first, the static section after it, with the code's rows
     assert text.index(f"oldspell/main.py:{CALL_LINE}") < text.index("may miss aliased uses")
-    assert text.index("may miss aliased uses") < text.index("  at oldspell/unused.py:2")
-    assert "  at oldspell/unused.py:3\n" in text
+    assert text.index("may miss aliased uses") < text.index("  at oldspell/unused.py:4")
+    assert "  at oldspell/unused.py:5\n" in text
     assert host.api_warnings.count("oldspell") == 1  # the manager's line counts runtime hits only
     # a double click on a static row opens the line, like for a runtime one
-    row = next(i for i, ln in enumerate(text.splitlines()) if ln.endswith("unused.py:2"))
+    row = next(i for i, ln in enumerate(text.splitlines()) if ln.endswith("unused.py:4"))
     path = host.manager.api_warning_site(text.splitlines()[row])
-    assert path is not None and path[0].name == "unused.py" and path[1] == 1
+    assert path is not None and path[0].name == "unused.py" and path[1] == 3
+
+
+def _hold_lint(host: Any, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """Make the API lint finish only when the test says so: returns the futures it started."""
+    from concurrent.futures import Future
+
+    held: list[Any] = []
+    real = host.app.runtime.run_blocking
+
+    def run_blocking(fn: Any, *a: Any, **kw: Any) -> Any:
+        if "lint_plugin" in getattr(getattr(fn, "__code__", None), "co_freevars", ()):
+            fut: Future[Any] = Future()
+            held.append((fut, fn))
+            return fut
+        return real(fn, *a, **kw)
+
+    monkeypatch.setattr(host.app.runtime, "run_blocking", run_blocking)
+    return held
+
+
+def _finish(held: list[Any], index: int) -> None:
+    fut, fn = held[index]
+    fut.set_result(fn())
+
+
+def test_a_lint_that_finishes_after_the_plugin_was_removed_or_reloaded_is_dropped(
+    u3k: Any, host: Any, oldspell: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    held = _hold_lint(host, monkeypatch)
+    assert host.reload("oldspell")
+    assert host.reload("oldspell")
+    assert len(held) == 2
+    _finish(held, 1)  # the newest run finishes first
+    assert pump(lambda: "oldspell" in host.api_warnings._static)
+    host.api_warnings.set_static("oldspell", [])  # forget it, then the older run arrives
+    _finish(held, 0)
+    pump(lambda: False, timeout=0.3)
+    assert "oldspell" not in host.api_warnings._static  # dropped: it was superseded
+    assert host.reload("oldspell")
+    _finish(held, 2)
+    assert pump(lambda: "oldspell" in host.api_warnings._static)
+    assert host.reload("oldspell")
+    host.records.pop("oldspell")  # removed while the lint is running
+    _finish(held, 3)
+    pump(lambda: False, timeout=0.3)
+    assert "oldspell" not in host.api_warnings._static
+
+
+def test_a_plugin_that_fails_at_import_is_still_linted(
+    u3k: Any, host: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if GIT is None:
+        pytest.skip("git not found")
+    for k, v in isolated_git_env(tmp_path / "gitcfg").items():
+        monkeypatch.setenv(k, v)
+    repo = PluginRepo(tmp_path / "remote", "oldspell")
+    broken = (
+        "from untitled3000 import api\n"
+        "def activate(ctx: api.PluginContext) -> None:\n"
+        "    ctx.window.open_file('x', then=print)\n"  # line 3
+        "raise RuntimeError('broken at import')\n"
+    )
+    repo.publish("1.0.0", edit={"main.py": broken})
+    host.manager.install(repo.url)
+    assert pump(lambda: not host.manager.busy, timeout=30)
+    assert host.records["oldspell"].state != "active"
+    assert pump(lambda: bool(host.api_warnings.static_entries("oldspell")), timeout=10)
+    site = host.api_warnings.static_entries("oldspell")[0].sites[0]
+    assert (site.where, site.line) == ("oldspell/main.py", 3)

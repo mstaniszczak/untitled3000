@@ -33,6 +33,7 @@ class PluginLoader:
 
     def __init__(self, host: PluginHost) -> None:
         self.host = host
+        self._lint_generation: dict[str, int] = {}  # plugin -> the newest API lint run
 
     # == discovery ===============================================================================
     def discover(self) -> list[PluginRecord]:
@@ -187,6 +188,12 @@ class PluginLoader:
         host = self.host
         path, name = rec.path, rec.name
         backends = [b.package for b in rec.manifest.backends]
+        generation = self._lint_generation[name] = self._lint_generation.get(name, 0) + 1
+
+        def apply(found: list[Any]) -> None:
+            # a result of an older run, or of a plugin that was removed meanwhile, is dropped
+            if host.records.get(name) is rec and self._lint_generation.get(name) == generation:
+                host.api_warnings.set_static(name, found)
 
         def done(fut: Any) -> None:
             try:
@@ -194,7 +201,7 @@ class PluginLoader:
             except Exception:
                 log.debug("API lint of %s failed", name, exc_info=True)
                 return
-            host.app.dispatcher.post(lambda: host.api_warnings.set_static(name, found))
+            host.app.dispatcher.post(lambda: apply(found))
 
         host.app.runtime.run_blocking(lambda: lint_plugin(path, skip=backends)).add_done_callback(
             done

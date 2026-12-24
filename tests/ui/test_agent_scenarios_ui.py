@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -278,16 +279,27 @@ class Scenario:
         # with the next layout event, past the hold below: have it now
         rv.pane_shown()
         assert pump(lambda: idle() and not rv._dirty and not rv._unscanned, 20)
+        refresh_now = rv.refresh_now
         disp = rv.app.dispatcher
         later = disp.call_later
 
         def no_timed_refresh(delay: float, fn: Any) -> Any:
             # a refresh timer is the one way a file event can still reach the list here
             # (seen on a busy machine: it fired between the write and the press)
-            return later(delay, (lambda: None) if fn == rv.refresh_now else fn)
+            return later(delay, (lambda: None) if fn == refresh_now else fn)
+
+        def not_for_a_layout_change() -> None:
+            # the other way a list is made without the user asking: ``pane_shown`` after any
+            # layout change, when the pane was made visible meanwhile (``_dirty``: the press
+            # of a button shows the list first, and on a busy or slow display that is a new
+            # layout) — a listing then reads the file's new text and the revert that must
+            # be refused goes through (seen once on a CI display; the only unheld way left)
+            if sys._getframe(1).f_code.co_name != "pane_shown":
+                refresh_now()
 
         with monkeypatch.context() as m:
             m.setattr(rv, "request_refresh", lambda *_a, **_kw: None)
+            m.setattr(rv, "refresh_now", not_for_a_layout_change)
             m.setattr(disp, "call_later", no_timed_refresh)
             yield
 

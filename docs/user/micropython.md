@@ -425,6 +425,11 @@ network: **MicroPython: Sync Project to the Board** uploads them like the rest o
 - **MicroPython: List Packages** - the recorded packages and which of their files are missing
   or changed. Downloads nothing.
 
+With `micropython.device_root` other than `/` (for example `/app`), `lib/` is synced to
+`/app/lib`, which MicroPython does not search by default (it looks in `/lib`): add it in
+`boot.py` (`import sys; sys.path.append("/app/lib")`). The import check counts `lib/` as present
+either way.
+
 **`.mpy` or `.py`?** With a board connected, packages are installed as compiled `.mpy` files
 for that board's bytecode version (smaller, faster to load); with no board connected, or a
 board that reports no bytecode version (old firmware, ESP8266), you get the `.py` source and

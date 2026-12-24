@@ -16,10 +16,15 @@ minor versions may still change settings, commands and the plugin API.
   call site as a warning in the Plugins log (and the editor log); nothing is shown to ordinary
   users, and the warnings are forgotten when a plugin is reloaded or removed.
   `U3K_PLUGIN_API_DEPRECATIONS=error` turns every use into an error. A malformed `"api"` is a
-  manifest warning (read as 1). In this step the table and the warnings work for
-  `on_will_save(languages=)`; the other rows (`open_file(then=)`, mutating `TabGroup.views` /
-  `StoppedEvent.frames`, the facade's attribute rows) are listed but **not wired yet** (pending
-  the next steps of the same release). Migration guide: `docs/dev/plugin-api-2.md`.
+  manifest warning (read as 1). Deprecated: `on_will_save(languages=)` and every attribute of an
+  API object that is not in `untitled3000.api`: `activate(ctx)` gets a facade of the context,
+  and the debug sessions, diagnostic collections, `Pending`, web surfaces and dialogs, preview
+  provider handles, tree views, tab toolbars, tasks and status fields are facades too
+  (`ctx.host`, `tree_view.rt`, `view.editor`, `window.frame` ... still work and warn);
+  `window == window` now compares the frames. Other rows of this release (`open_file(then=)`,
+  mutating `TabGroup.views` / `StoppedEvent.frames`) follow in their own steps.
+  Fixed: removing a running plugin now stops it first. Migration guide:
+  `docs/dev/plugin-api-2.md`.
 - **Live chart** (MicroPython): *MicroPython: Toggle Live Chart* shows a pane that draws the
   numbers your program prints (`1 2 3`, `1,2,3`, `temp:21.5 hum=40` per line) as it runs, with
   pause, a time window, series on/off, clear and *Export CSV...* (all of the buffer). Nothing

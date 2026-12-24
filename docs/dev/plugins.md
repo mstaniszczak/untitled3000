@@ -368,8 +368,7 @@ The table of retired spellings is one list, `src/untitled3000/api/_deprecation.p
 (`DEPRECATIONS`); each row has the replacement text, `since` / `removed_in` and an anchor in
 the [migration guide](plugin-api-2.md). Three detectors read it: **keywords** (the api ABCs
 `View`, `Window`, `PluginContext` wrap the methods a subclass defines, so the editor's own
-class and a plugin's test fake both report), **attributes** (the facade of R10b, not part of
-this change) and **mutation** (`WarnList`, a `list` that reports when it is changed).
+class and a plugin's test fake both report), **attributes** (the facades, below) and **mutation** (`WarnList`, a `list` that reports when it is changed).
 
 `_deprecation.report(dep, stacklevel)` reports once per `(deprecation, file, line)` to the
 sink the host installed (`ui/plugins/api_warnings.py`): a `warning` in the Plugins log
@@ -388,8 +387,25 @@ the status bar. The hooks for the UI:
   does the same in pytest.
 - `_deprecation.forget(folder)` and `host.api_warnings.clear(plugin)` run together when a plugin
   is deactivated, reloaded or removed (`PluginHost._forget_api_warnings`).
-- Wiring status: only the keyword row `on_will_save(languages=)` is live; the `open_file(then=)`
-  and mutation rows wait for R10c, the attribute rows for R10b (their tests are in `PENDING`).
+- **Facades** (`ui/plugins/facade.py`, F1-F3): `activate(ctx)` gets a facade of the runtime, and
+  every other object the API hands out (debug sessions, `ctx.debug`, diagnostic collections,
+  `Pending`, web surfaces and dialogs, preview provider handles, tree views, tab toolbars,
+  tasks, status fields) is one too. A facade class is built once per API type from the ABC: it
+  forwards exactly the ABC's public names (methods, properties with setters, annotated
+  attributes, `__await__` ...), is registered as a virtual subclass (`isinstance(x, api.TreeView)`
+  holds) and has one slot, `_impl`. Any **other public** name of the implementation (`ctx.host`,
+  `tree_view.rt`, `pending.set_result`) is reported (the row `<type>.internals`) and **still
+  returns the real attribute** in 1.11.0; a name the implementation lacks is a plain
+  `AttributeError`, so `getattr(ctx, "x", None)` probes stay quiet. Underscore names are not API
+  and are not reported. One facade per implementation object (cached on it), so `is`, `==` and
+  `hash` hold. The editor's own code hands objects out with `facade.expose(obj)` where a plugin
+  gets one without calling a facade (a callback, a result of a view or window method); a result
+  of a facade method is exposed automatically. Views and windows are **not** wrapped (the
+  per-key path): `View.editor` / `Window.frame` are warning properties, and the editor reads
+  the widget and the frame with `wx_view.widget_of(view)` / `wx_window.frame_of(window)`.
+  `_deprecation.TRANSPARENT_MODULES` makes `report` skip the facade's own frames, so the
+  warning names the plugin's line. Not wrapped yet: `Storage` and `Backend` (services objects
+  with a few public extras).
 - Tests: `tests/api_deprecations.py` has one trigger per table row (`TRIGGERS`; rows whose
   detector is not built yet are in `PENDING`), `tests/test_api_deprecation.py` checks the table.
 

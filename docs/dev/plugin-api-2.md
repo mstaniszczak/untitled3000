@@ -38,7 +38,8 @@ window.open_file(path, line=10).then(
 `exc` is `FileNotFoundError` (not found), `PermissionError` or another `OSError`,
 `ValueError` (a binary file), `IsADirectoryError` (a folder; it opens as the project, as
 before) or `RuntimeError` (the window was closed). The callback runs soon after the call, never
-inside it, and never after your plugin stopped. In 1.11 `then=` keeps its timing and warns.
+inside it, and never after your plugin stopped. (A closed window used to raise `RuntimeError` from `open_file` itself; now the
+Pending fails with it.) In 1.11 `then=` keeps its timing and warns.
 `WebDialog` is a `Pending` the same way: `dialog.then(fn, on_error=None)`.
 
 <a id="n1-syntaxes"></a>

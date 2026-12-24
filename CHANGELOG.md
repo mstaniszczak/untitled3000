@@ -20,7 +20,8 @@ minor versions may still change settings, commands and the plugin API.
   that fails when the file cannot be opened (`FileNotFoundError` / `OSError`, `ValueError` for a
   binary file, `IsADirectoryError` for a folder, `RuntimeError` for a closed window; two
   requests for one file in flight both settle); `WebDialog` is a `Pending` (`then(fn,
-  on_error=None)`; `fn` now always runs soon after the call, also for a closed dialog);
+  on_error=None)`; unchanged: `fn` runs soon after the call, never inside it); a closed window
+  used to make `open_file` raise `RuntimeError` at once, now it returns a failed `Pending`;
   `on_will_save(syntaxes=)`; the backend error codes (`api.BACKEND_CRASHED`,
   `api.METHOD_NOT_FOUND` …) are exported by `untitled3000.api`. Deprecated and reported:
   `open_file(then=)`, `on_will_save(languages=)`, and changing `TabGroup.views` /

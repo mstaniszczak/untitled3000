@@ -154,8 +154,8 @@ class WebDialog(WebSurface, Pending[Any]):
     ) -> None:
         """Call ``fn(result)`` on the GUI thread once the dialog has closed (soon after this
         call when it already has, never inside it). A dialog does not fail, so ``on_error``
-        is only accepted for the sake of :class:`~untitled3000.api.Pending` (API 1.11.0;
-        before it ``then`` ran ``fn`` at once for a closed dialog)."""
+        is only accepted for the sake of :class:`~untitled3000.api.Pending` (API 1.11.0). The
+        delivery is unchanged: never inside this call, also for a closed dialog."""
 
     @abc.abstractmethod
     def close(self, result: Any = None) -> None:

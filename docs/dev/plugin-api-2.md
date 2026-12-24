@@ -61,7 +61,17 @@ tuples. Build a new list instead: `views = [*group.views, view]`. Every plugin g
 ## F1, F3: only the API's own names
 
 The plugin context and every other object the API hands out have the names of
-`untitled3000.api` and nothing else.
+`untitled3000.api` and nothing else. In 1.11.0 each of them is a facade: a name of the editor's
+object that is not in the API (`ctx.host`, `ctx.record`, `tree_view.rt`, `pending.set_result`,
+`session.fire_stopped` ...) still works and is reported once per call site; in 2.0.0 it is an
+`AttributeError`. Nothing to change when you use only the documented names. If you used an
+internal, ask for an API for it. Names with a leading underscore are not API: 1.11.0 reports them
+too (when the editor's object has one), 2.0.0 raises `AttributeError`. Setting your own attribute
+on one of these objects (`ctx.mine = 1`) is reported as well; keep your state elsewhere.
 
 <a id="f2-view-window"></a>
 ## F2: no `view.editor`, no `window.frame`
+
+The Scintilla widget and the main frame behind a view / a window are the editor's own. Reading
+`view.editor` or `window.frame` is reported in 1.11.0 and gone in 2.0.0; there is no replacement
+(the API has `View.substr`, `Window.quick_panel`, ... for what plugins need).

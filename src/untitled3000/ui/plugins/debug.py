@@ -46,6 +46,7 @@ from untitled3000.core.plugin_debug import (
     session_config,
     stop_frame,
 )
+from untitled3000.ui.plugins.facade import expose
 from untitled3000.ui.plugins.host_services import PendingResult
 
 if TYPE_CHECKING:
@@ -389,7 +390,7 @@ class _DebugApi(api.Debug):
 
     @property
     def sessions(self) -> list[api.DebugSession]:
-        return [r.handle(self.rt) for r in self._owner.live_records()]
+        return [expose(r.handle(self.rt)) for r in self._owner.live_records()]
 
     def start(
         self,
@@ -505,7 +506,7 @@ class PluginDebug:
     def _fire(self, kind: str, rec: _Record) -> None:
         for k, rt, fn in list(self._listeners):
             if k == kind and not rt.stopped:
-                rt.guard(f"debug on_session_{kind}", fn, rec.handle(rt))
+                rt.guard(f"debug on_session_{kind}", fn, expose(rec.handle(rt)))
 
     def add_listener(
         self, rt: PluginRuntime, kind: str, fn: Callable[[api.DebugSession], None]
@@ -564,7 +565,7 @@ class PluginDebug:
             rec = self._record(bridge, sid)
             if rec.started_by is None:
                 rec.started_by, rec.config = rt.name, raw
-            pending.set_result(rec.handle(rt))
+            pending.set_result(expose(rec.handle(rt)))
 
         def failed(exc: BaseException) -> None:
             self._expect.pop(id(bridge), None)

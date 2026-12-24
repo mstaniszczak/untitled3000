@@ -25,7 +25,7 @@ from untitled3000.ui.editor.preview_registry import (
 from untitled3000.ui.editor.toolbar_registry import TabToolbars
 from untitled3000.ui.plugins.plugin_ui import PluginUI
 from untitled3000.ui.plugins.previews import SessionDriver
-from untitled3000.ui.plugins.wx_api import PluginRuntime
+from untitled3000.ui.plugins.wx_api import PluginRuntime, widget_of
 
 
 class FakeHost:
@@ -506,12 +506,12 @@ def test_tab_toolbar_values_per_tab(plugin: Path) -> None:
     )
     bar: Any = rt.tab_toolbar("bar", items=items)
     v1, v2 = _view(rt, 1), _view(rt, 2)
-    p1, p2 = FakePanel(v1.editor), FakePanel(v2.editor)
+    p1, p2 = FakePanel(widget_of(v1)), FakePanel(widget_of(v2))
     bar.attach_panel(p1)
     detach2 = bar.attach_panel(p2)
     bar.set_value(v1, "status", "running")
-    assert bar.value(v1.editor, "status") == "running"
-    assert bar.value(v2.editor, "status") is None
+    assert bar.value(widget_of(v1), "status") == "running"
+    assert bar.value(widget_of(v2), "status") is None
     assert p1.refreshed == ["status"] and p2.refreshed == []
     with pytest.raises(ValueError, match="no item"):
         bar.set_value(v1, "nope", "x")
@@ -522,23 +522,23 @@ def test_tab_toolbar_values_per_tab(plugin: Path) -> None:
     with pytest.raises(TypeError, match=r"api\.View"):
         bar.set_value("view", "status", "x")
     bar.set_value(v2, "flag", False)  # a toggle: until `checked` is read again
-    assert bar.value(v2.editor, "flag") is False
+    assert bar.value(widget_of(v2), "flag") is False
     bar.update(v2)
-    assert bar.value(v2.editor, "flag") is None
+    assert bar.value(widget_of(v2), "flag") is None
     assert p2.refreshed == ["flag", None] and p1.refreshed == ["status"]
     bar.update()
     assert p1.refreshed == ["status", None] and p2.refreshed == ["flag", None, None]
 
     choice = bar.items[1]
-    assert bar.choices(choice, v2.editor) == ["x", "v2"]
-    bar.changed(choice, v2.editor, "v2")
-    assert seen == [(2, "v2")] and bar.value(v2.editor, "conn") == "v2"
+    assert bar.choices(choice, widget_of(v2)) == ["x", "v2"]
+    bar.changed(choice, widget_of(v2), "v2")
+    assert seen == [(2, "v2")] and bar.value(widget_of(v2), "conn") == "v2"
     toggle = bar.items[3]
-    assert bar.checked(toggle, v1.editor) is True
+    assert bar.checked(toggle, widget_of(v1)) is True
 
     host.bus.emit(BufferClosed(1, None))  # the tab closed: its values go
-    assert bar.value(v1.editor, "status") is None
-    assert bar.value(v2.editor, "conn") == "v2"
+    assert bar.value(widget_of(v1), "status") is None
+    assert bar.value(widget_of(v2), "conn") == "v2"
     detach2()
     bar.update()
     assert p2.refreshed == ["flag", None, None]  # a panel that went hears nothing
@@ -558,7 +558,7 @@ def test_tab_toolbar_callbacks_that_fail_are_logged(plugin: Path) -> None:
             api.ToolbarToggle("flag", "F", command="x", checked=broken),
         ],
     )
-    ed = _view(rt, 1).editor
+    ed = widget_of(_view(rt, 1))
     assert bar.choices(bar.items[0], ed) == []
     assert bar.checked(bar.items[1], ed) is False
     bar.changed(bar.items[0], ed, "a")

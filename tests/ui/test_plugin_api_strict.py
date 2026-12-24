@@ -149,3 +149,30 @@ def test_reload_forgets_a_fixed_call_site_and_reports_an_unfixed_one_again(u3k: 
         host.shutdown()
         for mod in [m for m in sys.modules if m.startswith("u3k_plugins")]:
             del sys.modules[mod]
+
+
+def test_removing_a_running_plugin_deactivates_it(u3k: Any) -> None:
+    host = u3k.app.plugins
+    host.start(defer=False)
+    try:
+        folder = host.app.paths.plugins_dir / "runner"
+        folder.mkdir(parents=True)
+        (folder / "plugin.json").write_text(
+            '{"name": "runner", "version": "1.0.0", "entry": "main:activate", '
+            '"min_editor_version": "0.0.1", "activation": []}',
+            encoding="utf-8",
+        )
+        (folder / "main.py").write_text(
+            "def activate(ctx):\n    pass\n\ndef deactivate():\n    pass\n",
+            encoding="utf-8",
+        )
+        rec = host.add_user_plugin(InstalledPlugin("runner"))
+        assert host.activate("runner") and rec.runtime is not None
+        rt = rec.runtime
+        host.remove_user_plugin("runner")
+        assert rt.stopped and rec.runtime is None and "runner" not in host.records
+        assert any("deactivated" in e.message for e in host.log.entries if e.plugin == "runner")
+    finally:
+        host.shutdown()
+        for mod in [m for m in sys.modules if m.startswith("u3k_plugins")]:
+            del sys.modules[mod]

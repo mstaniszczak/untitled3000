@@ -190,9 +190,9 @@ def test_dialog_result_from_the_page_and_from_escape(u3k: Any, webdemo: Any) -> 
     # Escape / the close button: None
     assert frame.run_command("webdemo.ask")
     second = webdemo.SURFACES["dialog"]
-    assert pump(lambda: second._page is not None and second._page.ready, timeout=20)
+    assert pump(lambda: second._impl._page is not None and second._impl._page.ready, timeout=20)
     shared.run_script(
-        second._page.web,
+        second._impl._page.web,
         'window.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape", code: "Escape"}));',
     )
     assert pump(lambda: second.done, timeout=10)
@@ -211,7 +211,7 @@ def test_dialog_can_be_awaited_from_a_coroutine(u3k: Any, webdemo: Any) -> None:
         return await dialog
 
     rt.run_async(wait(), on_done=results.append)
-    assert pump(lambda: dialog._page is not None and dialog._page.ready, timeout=20)
+    assert pump(lambda: dialog._impl._page is not None and dialog._impl._page.ready, timeout=20)
     dialog.close({"answer": "x"})
     assert pump(lambda: results == [{"answer": "x"}], timeout=10)
 
@@ -269,7 +269,7 @@ def test_destroying_the_dialog_window_releases_the_other_windows(u3k: Any, webde
     window = frame.app.plugins.records["webdemo"].runtime.window
     dialog = window.web_dialog("web/dialog.html", title="Gone", data={"question": "?"})
     assert not frame.IsEnabled()
-    dialog._dialog.Destroy()  # e.g. destroyed together with its parent (at the next idle)
+    dialog._impl._dialog.Destroy()  # e.g. destroyed together with its parent (at the next idle)
     assert pump(lambda: dialog.done, timeout=10)
     assert dialog.result() is None
     assert pump(lambda: frame.IsEnabled())
@@ -305,7 +305,7 @@ def test_dialog_opened_in_a_nested_loop_closes_after_that_loop_ended(
     assert opened
     dialog = opened[0]
     assert not frame.IsEnabled()  # still modal
-    assert pump(lambda: dialog._page is not None and dialog._page.ready, timeout=20)
+    assert pump(lambda: dialog._impl._page is not None and dialog._impl._page.ready, timeout=20)
     dialog.close({"answer": "x"})
     assert dialog.result() == {"answer": "x"}
     assert pump(lambda: frame.IsEnabled())

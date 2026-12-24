@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from untitled3000 import api
 from untitled3000.core.disposable import Disposable
-from untitled3000.ui.plugins.wx_window import WxWindow
+from untitled3000.ui.plugins.wx_window import WxWindow, frame_of
 
 if TYPE_CHECKING:
     from untitled3000.ui.editor.view import EditorView
@@ -96,7 +96,7 @@ class _StatusField(api.StatusField):
         if window is not None:
             if not isinstance(window, WxWindow):
                 raise TypeError("window must be an api.Window of this editor")
-            target = window.frame
+            target = frame_of(window)
         self._text = text
         self._frames = [(f, d) for f, d in self._frames if f]  # closed windows
         for frame, _d in self._frames:

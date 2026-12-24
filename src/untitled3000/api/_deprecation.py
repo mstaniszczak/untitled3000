@@ -39,6 +39,7 @@ __all__ = [
     "ENV_VAR",
     "OLDEST_API_MAJOR",
     "STRICT_API_MAJOR",
+    "TRANSPARENT_MODULES",
     "Deprecation",
     "Hit",
     "PluginApiDeprecationWarning",
@@ -62,6 +63,10 @@ OLDEST_API_MAJOR = 1
 STRICT_API_MAJOR = 2
 """A plugin declaring this major in ``plugin.json`` (``"api": 2``) is migrated: its deprecated
 uses are errors, and it is the newest major a manifest may name."""
+
+TRANSPARENT_MODULES: set[str] = set()
+"""Modules whose frames never are the call site (the editor's facades, which forward a plugin's
+call to the implementation): :func:`report` blames the first frame outside them."""
 
 MAX_SEEN = 4096  # call sites remembered for "once"; past it the oldest are forgotten
 
@@ -172,7 +177,7 @@ DEPRECATIONS: tuple[Deprecation, ...] = (
     _attr("WebSurface", "web_surface"),
     _attr("Task", "task"),
     _attr("StatusField", "status_field"),
-    _attr("Disposable", "disposable"),
+    _attr("PreviewProvider", "preview_provider"),
 )
 
 _BY_ID = {d.id: d for d in DEPRECATIONS}
@@ -275,6 +280,8 @@ def report(
         frame = sys._getframe(stacklevel)
     except ValueError:  # fewer frames than asked for: blame the outermost one
         frame = sys._getframe(1)
+    while frame.f_globals.get("__name__") in TRANSPARENT_MODULES and frame.f_back is not None:
+        frame = frame.f_back  # a facade only forwards the call: the plugin's line is outside it
     filename, lineno = frame.f_code.co_filename, frame.f_lineno
     del frame
     hit = Hit(dep, filename, lineno, detail)

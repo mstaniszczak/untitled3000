@@ -42,6 +42,7 @@ from untitled3000.core.plugin_store import InstalledPlugin, PluginStore
 from untitled3000.ui.plugins.api_warnings import ApiDeprecationSink
 from untitled3000.ui.plugins.contributions import PluginContributions
 from untitled3000.ui.plugins.event_hub import PluginEvents
+from untitled3000.ui.plugins.facade import expose
 from untitled3000.ui.plugins.formatters import PluginFormatters
 from untitled3000.ui.plugins.hooks import PluginHooks
 from untitled3000.ui.plugins.host_commands import PluginCommands
@@ -347,7 +348,7 @@ class PluginHost:
                         when=mark.when,
                         description=mark.description,
                     )
-            entry(rt)
+            entry(expose(rt))  # a facade: only the names of api.PluginContext (F1)
             if rec.manifest.panes:  # declared panes it did not make itself
                 self.ui.web.create_declared(rt)
             if rec.manifest.tree_views:  # declared tree views: made in activate
@@ -557,9 +558,10 @@ class PluginHost:
             rec.error = message
 
     def remove_user_plugin(self, name: str) -> None:
-        rec = self.records.pop(name, None)
+        rec = self.records.get(name)
         if rec is not None:
-            self._unload(rec)
+            self._unload(rec)  # while it is still known: deactivate(name) looks it up
+            self.records.pop(name, None)
             self.contributions.rebuild_layers()
         self.store.remove(name)
         self.store.save()

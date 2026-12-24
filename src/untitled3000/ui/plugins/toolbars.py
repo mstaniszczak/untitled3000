@@ -217,8 +217,8 @@ class PluginTabToolbar(api.TabToolbar):
 
 
 def _editor(view: Any) -> Any:
-    from untitled3000.ui.plugins.wx_view import WxView
+    from untitled3000.ui.plugins.wx_view import WxView, widget_of
 
     if not isinstance(view, WxView):
         raise TypeError("view must be an api.View of this editor")
-    return view.editor
+    return widget_of(view)

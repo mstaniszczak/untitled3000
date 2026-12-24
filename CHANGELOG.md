@@ -27,8 +27,13 @@ minor versions may still change settings, commands and the plugin API.
   `open_file(then=)`, `on_will_save(languages=)`, and changing `TabGroup.views` /
   `StoppedEvent.frames` in place (each plugin now gets its own `StoppedEvent`, so one plugin's
   change no longer reaches the others; a toolbar button's / toggle's `args` dict is copied
-  when the toolbar is set). The facade's attribute rows are **not wired yet** (pending the
-  next steps of the same release). Migration guide: `docs/dev/plugin-api-2.md`.
+  when the toolbar is set). `activate(ctx)` gets a facade of the context, and
+  so do the debug sessions, diagnostic collections, `Pending` results, web surfaces and dialogs,
+  preview provider handles, tree views, tab toolbars, tasks and status fields: any public
+  name of the editor's object that is not in `untitled3000.api` (`ctx.host`, `tree_view.rt`,
+  `pending.set_result`, `view.editor`, `window.frame` ...) still works and is reported;
+  `window == window` now compares the frames. Fixed: removing a running plugin now stops it
+  first. Migration guide: `docs/dev/plugin-api-2.md`.
   New command *Plugins: Show API Warnings* (`plugins.show_api_warnings`, Plugins menu): a
   read-only tab with each plugin's retired names, call sites, replacement and guide anchor,
   updating while open; *Manage Installed Plugins* notes a plugin that has some.

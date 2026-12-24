@@ -90,14 +90,6 @@ minor versions may still change settings, commands and the plugin API.
   `micropython.delete_device_file`, `micropython.refresh_device_files`; `sidebar.open`,
   `sidebar.copy_path`, `sidebar.reveal`; `file.reload_from_disk`, `file.keep_my_version`,
   `file.show_disk_diff` (the buttons of the "changed on disk" bar).
-
-### Fixed
-- A number with thousands of digits in `settings.jsonc`, a saved undo history, an update
-  check or plugin tag answer, a Claude Code lock file or message, or the output of
-  `docker version` no longer escapes as an unexpected error: the file or answer is treated
-  as invalid like any other bad input.
-- Errors while reading a project's settings in the background or while checking for tabs of
-  deleted files are logged instead of dropped silently.
 - **Compile to `.mpy` at sync** (settings `micropython.mpy_compile`, `mpy_exclude` (default
   `main.py`, `boot.py`), `mpy_opt_level`; off by default): the sync compiles `.py` files with
   mpy-cross, matching the board's firmware, from a private environment downloaded once after you
@@ -111,6 +103,14 @@ minor versions may still change settings, commands and the plugin API.
 - New command **`micropython.board_info`** (*MicroPython: Board Info*): firmware, machine, free
   RAM, flash, CPU frequency and `.mpy` format of the connected board. A running program is
   only interrupted after you confirm.
+
+### Fixed
+- A number with thousands of digits in `settings.jsonc`, a saved undo history, an update
+  check or plugin tag answer, a Claude Code lock file or message, or the output of
+  `docker version` no longer escapes as an unexpected error: the file or answer is treated
+  as invalid like any other bad input.
+- Errors while reading a project's settings in the background or while checking for tabs of
+  deleted files are logged instead of dropped silently.
 
 ## [0.10.2] - 2026-12-23
 

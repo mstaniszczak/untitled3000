@@ -155,6 +155,7 @@ class CodeEdits:
             if not actions and not native_items:
                 self.frame.set_status_message("No code actions here")
                 return
+            have = {it.text for it in native_items}  # a built-in action is not listed twice
             items = [
                 QuickItem(
                     str(act.get("title", "?")),
@@ -162,13 +163,24 @@ class CodeEdits:
                     ("action", act),
                 )
                 for act in actions or []
+                if str(act.get("title", "?")) not in have
             ]
             preferred = [i for i, it in enumerate(items) if it.payload[1].get("isPreferred")]
             if preferred:
                 items.insert(0, items.pop(preferred[0]))
             self._show(native_items + items, doc, snapshot)
 
-        self._when_done(fut, arrived, "Code actions")
+        def failed(f: Any) -> None:  # the server could not answer: the built-in actions still do
+            if native_items and not f.cancelled() and f.exception() is not None:
+
+                def show() -> None:
+                    if self.frame:
+                        self._show(native_items, None, {})
+
+                self.frame.app.dispatcher.post(show)
+
+        fut.add_done_callback(failed)
+        self._when_done(fut, arrived, "Code actions", quiet=bool(native_items))
 
     def _show(
         self, items: list[QuickItem], doc: ViewDoc | None, snapshot: dict[str, tuple[int, int]]

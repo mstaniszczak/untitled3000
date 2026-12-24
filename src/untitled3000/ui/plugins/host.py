@@ -557,9 +557,10 @@ class PluginHost:
             rec.error = message
 
     def remove_user_plugin(self, name: str) -> None:
-        rec = self.records.pop(name, None)
+        rec = self.records.get(name)
         if rec is not None:
-            self._unload(rec)
+            self._unload(rec)  # while it is still known: deactivate(name) looks it up
+            self.records.pop(name, None)
             self.contributions.rebuild_layers()
         self.store.remove(name)
         self.store.save()

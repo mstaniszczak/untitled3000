@@ -153,7 +153,9 @@ command of yours (visible only after activation).
 
 The module docstrings are the reference; the overview. **1.11.0** (editor 0.11.0) starts the
 move to API 2.0.0: names that go in 2.0.0 keep working and **warn** —
-[Retiring names](#retiring-names-before-api-20-api-1110); the manifest takes `"api"`.
+[Retiring names](#retiring-names-before-api-20-api-1110); the manifest takes `"api"`. What to
+change, and when old plugins stop running (compatibility mode in 0.12.0, gone in 0.13.0): the
+[migration guide](plugin-api-2.md).
 **1.10.0** (editor 0.10.2) added the
 `can_pause` key of a pack debugger ([`contributes.debuggers`](language-packs.md#contributesdebuggers)).
 The same version added `width=` (DIPs) to `ctx.web_pane` / `ctx.tree_view` and a `"width"`

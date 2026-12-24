@@ -25,6 +25,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
+from untitled3000.api._deprecation import WarnList, by_id
+
 if TYPE_CHECKING:
     from untitled3000.api.host import Pending
     from untitled3000.core.disposable import Disposable
@@ -72,12 +74,20 @@ class StoppedEvent:
     ``"step"``, ``"exception"``, ``"pause"``, ``"entry"`` …), the ``thread_id`` that
     stopped, its ``frames`` (the top ones, at most 20; :meth:`DebugSession.stack_trace` for
     all) and ``frame_id``: the frame the stop is at — the top frame with a source file (the
-    one the editor shows), else the top frame (None: no frames). Added in API 1.3.0."""
+    one the editor shows), else the top frame (None: no frames). Added in API 1.3.0.
+
+    Every plugin gets its own event, so ``frames`` is yours; do not change it (since API
+    1.11.0 it reports when you do; it is a tuple in 2.0.0)."""
 
     reason: str
     thread_id: int | None
     frame_id: int | None
     frames: list[StackFrame] = field(default_factory=list[StackFrame])
+
+    def __post_init__(self) -> None:
+        # your own copy of the list: do not change it (it reports when you do since API
+        # 1.11.0 — a tuple in 2.0.0)
+        object.__setattr__(self, "frames", WarnList(by_id("stopped_event.frames"), self.frames))
 
 
 @dataclass(frozen=True, slots=True)

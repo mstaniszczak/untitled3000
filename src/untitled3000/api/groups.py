@@ -9,6 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
+from untitled3000.api._deprecation import WarnList, by_id
+
 if TYPE_CHECKING:
     from untitled3000.api import View
 
@@ -29,7 +31,8 @@ class TabGroup:
       :meth:`~untitled3000.api.Window.focus_group` and
       :meth:`~untitled3000.api.Window.active_group` use.
     * ``views``: its editor tabs in tab order (like :meth:`~untitled3000.api.Window.views`:
-      restored tabs not shown yet and documentation tabs are not listed).
+      restored tabs not shown yet and documentation tabs are not listed). Your own copy: do
+      not change it (a list that reports when you do since API 1.11.0; a tuple in 2.0.0).
     * ``active_view``: the tab it shows (None: it shows another kind of tab, e.g. one still
       loading).
     * ``rect``: ``(x, y, width, height)`` of the group (its tab bar included) in pixels,
@@ -43,3 +46,6 @@ class TabGroup:
     active_view: View | None
     rect: tuple[int, int, int, int]
     window: int = 0
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "views", WarnList(by_id("tab_group.views"), self.views))

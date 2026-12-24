@@ -140,6 +140,10 @@ from untitled3000.api.project_files import ProjectFiles
 from untitled3000.api.providers import DefinitionProvider, Hover, HoverProvider, Location
 from untitled3000.core.disposable import Disposable
 
+# -- API 1.11: retiring names before 2.0.0
+from . import _deprecation
+from ._deprecation import PluginApiDeprecationWarning
+
 # -- API 1.3: completion
 from .completion import COMPLETION_KINDS, CompletionItem, CompletionKind, CompletionProvider
 
@@ -289,6 +293,7 @@ __all__ = [
     "OutlineSource",
     "PanePlacement",
     "Pending",
+    "PluginApiDeprecationWarning",
     "PluginContext",
     "PositionEncoding",
     "PreviewCondition",
@@ -353,7 +358,7 @@ __all__ = [
     "command",
 ]
 
-VERSION = "1.10.0"
+VERSION = "1.11.0"
 """API version (semver): a new major number = a breaking change for plugins."""
 
 type CommandKind = Literal["application", "window", "text"]
@@ -588,6 +593,10 @@ class Logger(abc.ABC):
 class View(abc.ABC):
     """An editor tab's text. Methods that change the text are undoable; a ``kind="text"``
     command is one undo step as a whole, elsewhere group edits with :meth:`edit`."""
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        _deprecation.adapt_subclass(cls, "View")  # retired spellings report (API 1.11.0)
 
     @property
     @abc.abstractmethod
@@ -895,6 +904,10 @@ class View(abc.ABC):
 
 class Window(abc.ABC):
     """An editor window."""
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        _deprecation.adapt_subclass(cls, "Window")  # retired spellings report (API 1.11.0)
 
     @property
     @abc.abstractmethod
@@ -1244,6 +1257,10 @@ class Subscriptions:
 
 class PluginContext(abc.ABC):
     """What ``activate(ctx)`` gets."""
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        _deprecation.adapt_subclass(cls, "PluginContext")  # retired spellings report (API 1.11.0)
 
     subscriptions: Subscriptions
 

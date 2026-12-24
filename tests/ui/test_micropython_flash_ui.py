@@ -518,7 +518,7 @@ def test_changed_page_layout_offers_the_page_in_the_browser(
         seen: dict[str, Any] = {}
 
         def act(sub: Any) -> None:
-            seen["status"] = sub.status.GetLabel()
+            seen["status"] = " ".join(sub.status.GetLabel().split())  # GTK wraps with newlines
             seen["download"] = sub.download_button.IsEnabled()
             click(sub.page_button)
             sub.EndModal(wx.ID_CANCEL)
@@ -545,7 +545,7 @@ def test_a_failed_download_says_why_and_changes_nothing(rig: Rig, tmp_path: Path
             click(sub.download_button)
 
             def after() -> None:
-                seen["status"] = sub.status.GetLabel()
+                seen["status"] = " ".join(sub.status.GetLabel().split())  # GTK wraps with newlines
                 seen["again"] = sub.download_button.IsEnabled()
                 sub.EndModal(wx.ID_CANCEL)
 

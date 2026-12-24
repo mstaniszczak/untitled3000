@@ -206,10 +206,13 @@ def test_the_connected_boards_bytecode_version_chooses_the_files(
     monkeypatch.setattr(dialogs, "show_text", lambda parent, title, text: shown.append(text))
     board, unregister = connected_board(u3k, mpy)
     try:
-        u3k.micropython.packages().install("aioble")
+        packages = u3k.micropython.packages()
+        packages.install("aioble")
         lib = project / "firmware" / "lib" / "aioble"
         want = "core.mpy" if mpy else "core.py"
-        assert pump(lambda: (lib / want).is_file(), timeout=10), status(u3k)
+        # the files are written on a worker; the note is shown when the result is handled
+        # on the GUI thread, in the same call that clears ``busy``
+        assert pump(lambda: (lib / want).is_file() and not packages.busy, timeout=10), status(u3k)
         if mpy:
             assert not shown  # a board is connected and answered: nothing to apologise for
         else:

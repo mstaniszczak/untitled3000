@@ -23,7 +23,7 @@ from __future__ import annotations
 import ast
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Final
+from typing import Final, NamedTuple
 
 from untitled3000.core.diagnostics import Diagnostic
 from untitled3000.core.diagnostics import Severity as DiagSeverity
@@ -88,8 +88,17 @@ _COMMON: Final = [
 #: ids (``esp32``, ``esp8266``, ``rp2``).
 _EXTRA: Final = {
     "rp2": "rp2 _rp2 _onewire",
-    "esp32": "esp esp32 espnow btree _onewire lwip",
-    "esp8266": "esp espnow btree _onewire upip webrepl",
+    # frozen modules of the stock builds (``ntptime`` ... ``inisetup`` ship in the ESP ports'
+    # manifests; ``upysh`` / ``webrepl*`` are on both ESP ports in the usual builds but a
+    # custom build may drop them - hints only, never errors)
+    "esp32": (
+        "esp esp32 espnow btree _onewire lwip ntptime webrepl webrepl_setup upysh "
+        "flashbdev inisetup _boot"
+    ),
+    "esp8266": (
+        "esp espnow btree _onewire upip ntptime webrepl webrepl_setup upysh "
+        "flashbdev inisetup _boot port_diag"
+    ),
 }
 _REMOVE: Final = {"esp8266": {"_thread", "bluetooth", "deflate", "cryptolib", "heapq"}}
 
@@ -113,6 +122,16 @@ def builtin_modules(port: str) -> frozenset[str]:
     names = set(_COMMON) | set(_EXTRA.get(port, "").split())
     names -= _REMOVE.get(port, set())
     return frozenset(names)
+
+
+class BoardModules(NamedTuple):
+    """The module list of a board that was read: how to name it, the names, and its port
+    (``rp2`` / ``esp32`` / ``esp8266``; "" when unknown) so a file for another port is not
+    judged by it."""
+
+    label: str
+    names: frozenset[str]
+    port: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,6 +211,19 @@ def _never_runs(test: ast.expr) -> bool:
     return isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"
 
 
+def _mentions_platform(test: ast.expr) -> bool:
+    """The test reads ``sys.platform`` / ``sys.implementation`` (``if sys.platform == "rp2":``)."""
+    for n in ast.walk(test):
+        if (
+            isinstance(n, ast.Attribute)
+            and n.attr in ("platform", "implementation")
+            and isinstance(n.value, ast.Name)
+            and n.value.id == "sys"
+        ):
+            return True
+    return False
+
+
 def _span(node: ast.AST) -> Span:
     line = getattr(node, "lineno", 1) - 1
     col = getattr(node, "col_offset", 0)
@@ -238,6 +270,8 @@ class _Collector(ast.NodeVisitor):
         self._try(node)
 
     def visit_If(self, node: ast.If) -> None:
+        if _mentions_platform(node.test):  # cross-board code: every branch is for some board
+            return
         if not _never_runs(node.test):
             for stmt in node.body:
                 self.visit(stmt)
@@ -263,14 +297,19 @@ def collect_imports(text: str) -> ImportScan:
 
 # == resolving ================================================================================
 def is_known(top: str, env: ImportEnv) -> bool:
-    """``top`` (a top-level module name) is satisfied by the board, the project or an alias."""
+    """``top`` (a top-level module name) is satisfied by the board, the project or an alias:
+    the name itself, its ``u``-less form (``utime`` -> ``time``) or its ``u`` form
+    (``requests`` -> ``urequests``) - the alias counts only when that base name is known."""
     modules = env.modules if env.modules is not None else builtin_modules(env.port)
-    if top in ALWAYS_THERE or top in modules or top in env.local:
+
+    def have(name: str) -> bool:
+        return name in ALWAYS_THERE or name in modules or name in env.local
+
+    if have(top):
         return True
-    # u-prefixed aliases of older firmware: ``utime`` for ``time``, ``time`` for ``utime``
-    if top.startswith("u") and top[1:] and (top[1:] in modules or top[1:] in env.local):
+    if top.startswith("u") and len(top) > 1 and have(top[1:]):
         return True
-    return f"u{top}" in modules
+    return have(f"u{top}")
 
 
 def message_for(name: str, env: ImportEnv) -> str:
@@ -320,6 +359,7 @@ __all__ = [
     "ALWAYS_THERE",
     "CODE",
     "SOURCE",
+    "BoardModules",
     "ImportDiagnostic",
     "ImportEnv",
     "ImportRef",

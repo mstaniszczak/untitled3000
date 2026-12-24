@@ -117,3 +117,29 @@ def test_local_names() -> None:
 def test_unicode_columns_are_bytes() -> None:
     (ref,) = collect_imports("x = 'żółw'; import zzz\n").refs
     assert ref.range.start.col == len("x = 'żółw'; import ".encode())
+
+
+def test_platform_branches_are_cross_board_code() -> None:
+    text = (
+        "import sys\n"
+        "if sys.platform == 'rp2':\n    import rp2\n"
+        "elif sys.platform == 'esp32':\n    import esp32\n"
+        "else:\n    import other\n"
+        "if sys.implementation.name == 'micropython':\n    import mp_only\n"
+        "if sys.version_info[0] == 3:\n    import three\n"
+    )
+    assert mods(text) == ["sys", "three"]
+
+
+def test_alias_rule_consults_always_there_and_needs_a_known_base() -> None:
+    env = ImportEnv(modules=frozenset({"requests", "time"}))
+    assert missing("import usys, ubuiltins, urequests, utime, uzzz\n", env) == ["uzzz"]
+    only_u = ImportEnv(modules=frozenset({"urequests"}))
+    assert missing("import requests\n", only_u) == []
+    assert missing("import requests\n", ImportEnv(modules=frozenset({"x"}))) == ["requests"]
+
+
+def test_frozen_modules_of_the_esp_ports_are_known() -> None:
+    for port in ("esp32", "esp8266"):
+        assert {"ntptime", "webrepl", "upysh", "flashbdev", "inisetup"} <= builtin_modules(port)
+    assert "ntptime" not in builtin_modules("rp2")

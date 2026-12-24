@@ -602,6 +602,13 @@ def test_board_info_asks_before_stopping_a_program(
     assert pump(lambda: u3k.micropython.running is None, timeout=5)
 
 
+def _click(win: Any) -> None:
+    """Press a button the way the toolkit does: a button event through its own handler."""
+    evt = wx.CommandEvent(wx.wxEVT_BUTTON, win.GetId())
+    evt.SetEventObject(win)
+    win.GetEventHandler().ProcessEvent(evt)
+
+
 def test_sync_plan_warns_when_the_files_do_not_fit(
     u3k, board: FakeBoard, tmp_path: Path, monkeypatch
 ) -> None:
@@ -618,33 +625,95 @@ def test_sync_plan_warns_when_the_files_do_not_fit(
     seen: dict[str, Any] = {}
     questions: list[str] = []
 
-    def review(parent: Any, plan: Any) -> set[str]:
-        dlg = dialogs.SyncDialog(parent, plan)
-        try:
-            seen["head"] = dlg.head.GetLabel()
-            monkeypatch.setattr(
-                dialogs, "confirm", lambda p, m, *, action="OK": questions.append(m) or False
-            )
-            evt = wx.CommandEvent(wx.wxEVT_BUTTON, wx.ID_OK)
-            dlg._on_sync(evt)  # Sync clicked: refused, the dialog stays
-            seen["declined"] = not evt.GetSkipped()
-            dlg.list.Check(0, False)  # untick blob.py: only small.py is left
-            seen["head_after"] = (dlg._refresh_head(), dlg.head.GetLabel())[1]
-            evt2 = wx.CommandEvent(wx.wxEVT_BUTTON, wx.ID_OK)
-            dlg._on_sync(evt2)
-            seen["fits_then"] = evt2.GetSkipped()
-            return dlg.selected()
-        finally:
-            dlg.Destroy()
+    def dialog() -> Any:
+        return next(w for w in wx.GetTopLevelWindows() if isinstance(w, dialogs.SyncDialog))
+
+    def step_one() -> None:  # the plan does not fit: Sync asks, the answer is no
+        dlg = dialog()
+        seen["head"] = dlg.head.GetLabel()
+        monkeypatch.setattr(
+            dialogs, "confirm", lambda p, m, *, action="OK": questions.append(m) or False
+        )
+        _click(dlg.FindWindow(wx.ID_OK))
+        seen["still_open"] = dlg.IsModal()
+        dlg.list.Check(0, False)  # untick blob.py: only small.py is left
+        evt = wx.CommandEvent(wx.wxEVT_CHECKLISTBOX, dlg.list.GetId())
+        evt.SetInt(0)
+        dlg.list.GetEventHandler().ProcessEvent(evt)
+        seen["head_after"] = dlg.head.GetLabel()
+        wx.CallLater(50, step_two)
+
+    def step_two() -> None:  # it fits now: Sync closes the dialog without a question
+        _click(dialog().FindWindow(wx.ID_OK))
+
+    real = dialogs.review_sync
+
+    def review(parent: Any, plan: Any) -> Any:
+        wx.CallLater(300, step_one)
+        return real(parent, plan)
 
     monkeypatch.setattr(dialogs, "review_sync", review)
     u3k.run_command("micropython.sync")
-    assert pump(lambda: "fits_then" in seen, timeout=10)
+    assert pump(lambda: board.fs.get("/small.py") is not None, timeout=15)
     assert "after sync:" in seen["head"] and "does not fit" in seen["head"]
-    assert seen["declined"] and len(questions) == 1 and "too small" in questions[0]
-    assert "does not fit" not in seen["head_after"] and seen["fits_then"]
-    assert pump(lambda: board.fs.get("/small.py") is not None, timeout=10)
+    assert seen["still_open"] and len(questions) == 1 and "too small" in questions[0]
+    assert "does not fit" not in seen["head_after"]
     assert board.fs.get("/blob.py") is None
+
+
+def test_unticking_the_mpy_keeps_the_stale_source(
+    u3k, board: FakeBoard, tmp_path: Path, monkeypatch
+) -> None:
+    from untitled3000.services.micropython import mpycross
+    from untitled3000.ui.micropython import dialogs
+
+    root = tmp_path / "proj"
+    _compile_project(root)
+    board.fs.put("/lib/util.py", "old source\n")
+    monkeypatch.setattr(mpycross, "MpyCrossEnv", _StubCrossEnv)
+    connect(u3k, board)
+    u3k.open_folder(root)
+    wait_project(u3k)
+    monkeypatch.setattr(dialogs, "confirm", lambda *a, **k: True)
+    chosen: list[set[str]] = []
+
+    def review(parent: Any, plan: Any) -> set[str]:
+        keep = {i.rel for i in plan.items if i.action in ("upload", "delete")} - {"lib/util.mpy"}
+        chosen.append(keep)
+        return keep
+
+    monkeypatch.setattr(dialogs, "review_sync", review)
+    u3k.run_command("micropython.sync")
+    assert pump(lambda: bool(chosen), timeout=15)
+    assert "lib/util.py" in chosen[0]  # the plan offered the delete ...
+    assert pump(lambda: board.fs.get("/main.py") is not None, timeout=10)
+    assert board.fs.get("/lib/util.py") == b"old source\n"  # ... but it went with the upload
+    assert board.fs.get("/lib/util.mpy") is None
+
+
+def test_upload_folder_asks_when_it_does_not_fit(
+    u3k, board: FakeBoard, tmp_path: Path, monkeypatch
+) -> None:
+    from untitled3000.ui.micropython import dialogs
+
+    folder = tmp_path / "pack"
+    write(folder / "blob.py", "X = '" + "x" * 9000 + "'\n")
+    board.statvfs_result = (4096, 4096, 8, 3, 3, 0, 0, 0, 0, 255)  # 12 KB free
+    board.fs.put("/fill.bin", b"\0" * (5 * 4096))
+    connect(u3k, board)
+    asked: list[str] = []
+    answers = iter([False, True])
+    monkeypatch.setattr(
+        dialogs, "confirm", lambda p, m, *, action="OK": asked.append(m) or next(answers)
+    )
+    u3k.micropython.upload_files([folder], "/")
+    assert pump(lambda: len(asked) == 1, timeout=10)
+    assert "too small" in asked[0] and "pack" in asked[0]
+    assert pump(lambda: "uploaded 0 item" in u3k.status.GetStatusText(0), timeout=10)
+    assert board.fs.get("/pack/blob.py") is None  # declined: nothing was written
+    u3k.micropython.upload_files([folder], "/")
+    assert pump(lambda: len(asked) == 2, timeout=10)
+    assert pump(lambda: board.fs.get("/pack/blob.py") is not None, timeout=10)
 
 
 # ------------------------------------------------------------------ compiling at sync
@@ -752,3 +821,32 @@ def test_a_compile_error_is_a_diagnostic_and_the_rest_syncs(
     u3k.run_command("micropython.sync")
     assert pump(lambda: board.fs.get("/lib/broken.mpy") is not None, timeout=15)
     assert not store.get(uri)
+
+
+def test_compile_diagnostics_go_when_compiling_is_switched_off(
+    u3k, board: FakeBoard, tmp_path: Path, monkeypatch
+) -> None:
+    from untitled3000.core.uris import path_to_uri
+    from untitled3000.services.micropython import mpycross
+    from untitled3000.ui.micropython import dialogs
+
+    root = tmp_path / "proj"
+    _compile_project(root, bad=True)
+    monkeypatch.setattr(mpycross, "MpyCrossEnv", _StubCrossEnv)
+    connect(u3k, board)
+    u3k.open_folder(root)
+    wait_project(u3k)
+    monkeypatch.setattr(dialogs, "confirm", lambda *a, **k: True)
+    monkeypatch.setattr(
+        dialogs,
+        "review_sync",
+        lambda parent, plan: {i.rel for i in plan.items if i.action in ("upload", "delete")},
+    )
+    u3k.run_command("micropython.sync")
+    store = u3k.micropython.pins.store
+    uri = path_to_uri(root / "lib" / "broken.py")
+    assert pump(lambda: bool(store.get(uri)), timeout=15)
+    write(root / ".untitled" / "project.json", '{"micropython": {"mpy_compile": false}}\n')
+    u3k.run_command("micropython.sync")
+    assert pump(lambda: not store.get(uri), timeout=10)
+    assert pump(lambda: board.fs.get("/lib/broken.py") is not None, timeout=15)  # plain source

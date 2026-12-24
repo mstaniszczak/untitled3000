@@ -301,7 +301,20 @@ board could not answer, or was not asked):
   then `make_plan(superseded=, blocked=, problems=)`: stale `x.py` on the board -> a `delete`
   item (not for protected / excluded board files), a blocked file -> a `conflict` item.
   `SyncItem.source` makes the dialog say `x.py → x.mpy`.
-- **UI**: `DeviceBridge.sync(download_ok=)`; errors go to the pin checks' diagnostic store
+- **Stale source**: the delete of `x.py` carries `SyncItem.replaced_by = "x.mpy"`; it exists only
+  when the `.mpy` is an upload / unchanged item, `filter_plan` drops it with an unticked upload
+  and `apply_sync` skips it unless the `.mpy` was uploaded (or unchanged). The root `main.py` /
+  `boot.py` are never compiled (`ALWAYS_SOURCE`); a blocked `x.py` keeps the board's `x.mpy`.
+- **Cache key and names**: `<sha256 of source>-<hash of tool version + board path>-O<n>`; the
+  board path (`mpy_paths.join(device_root, rel)`) is the `-s` source name. `check_header` also
+  refuses a newer sub-version than the board's and native code; the cache-hit path re-checks.
+  `select_sources` honours the sync's ignore rules for the `.mpy` name; `CompileProblem.end_col`
+  is read in the worker.
+- **Install**: `UV_NO_BUILD=1` (binary wheels only); `explain_env_failure` turns uv's text into
+  connection / no platform build / no mpy-cross for this firmware line.
+- **UI**: `DeviceBridge.sync(download_ok=)` (clears the `mpy-cross` diagnostics first);
+  `upload_files` asks (`_confirm_async`, the question on the GUI thread) when a folder does not
+  fit; errors go to the pin checks' diagnostic store
   under the source name `mpy-cross` (`_publish_compile_problems`; cleared when the file
   compiles again).
 - **Tests**: `tests/fake_mpy_cross.py` (CPython `compile` for the syntax check, header with

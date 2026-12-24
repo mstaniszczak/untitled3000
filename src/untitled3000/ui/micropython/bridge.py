@@ -1065,6 +1065,7 @@ class DeviceBridge:
                 compiler=compiler,
             )
 
+        self._clear_compile_problems()  # a plan that fails (or compiles nothing) leaves none
         self.frame.set_status_message("MicroPython: comparing files with the board…", timeout=0)
         self._submit(plan(), "MicroPython: sync", self._review_plan)
 
@@ -1102,6 +1103,16 @@ class DeviceBridge:
             self.frame.set_status_message("MicroPython: sync cancelled")
             return
         self.apply_plan(model.filter_plan(plan, keep))
+
+    def _clear_compile_problems(self) -> None:
+        pins = self.pins
+        if pins is None:
+            return
+        from untitled3000.core.mpy_compile import SERVER
+
+        for uri in self._compile_uris:
+            pins.store.set(uri, SERVER, [])
+        self._compile_uris = set()
 
     def _publish_compile_problems(self, plan: SyncPlan) -> None:
         """mpy-cross errors as diagnostics on the source line (the pin checks' store, its own
@@ -1210,6 +1221,22 @@ class DeviceBridge:
             f"MicroPython: upload {path}", lambda r, s: s.write_file(path, data), done
         )
 
+    async def _confirm_async(self, message: str, action: str) -> bool:
+        """Ask the user from a coroutine on the loop: the question is shown on the GUI thread."""
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[bool] = loop.create_future()
+
+        def ask() -> None:
+            try:
+                answer = dialogs.confirm(self.frame, message, action=action)
+            except Exception as e:
+                loop.call_soon_threadsafe(fut.set_exception, e)
+                return
+            loop.call_soon_threadsafe(fut.set_result, answer)
+
+        self.app.dispatcher.post(ask)
+        return await fut
+
     def upload_files(self, locals_: list[Path], device_dir: str) -> None:
         from untitled3000.core.mpy_paths import join
 
@@ -1223,6 +1250,13 @@ class DeviceBridge:
                     plan = await s.plan_sync(
                         p, device_root=join(device_dir, p.name), excludes=r.settings.sync_exclude
                     )
+                    est = plan.flash_estimate()
+                    if est is not None and not est.fits:
+                        ok = await self._confirm_async(
+                            f"{est.warning()}\n\nUpload {p.name} anyway?", "Upload anyway"
+                        )
+                        if not ok:
+                            continue
                     await s.apply_sync(plan)
                 else:
                     await s.upload(p, join(device_dir, p.name))

@@ -406,7 +406,8 @@ the status bar. The hooks for the UI:
   reported like any other (2.0.0 refuses it); dunders are never forwarded. A facade can be
   weakly referenced, a name set on it lands on the implementation (reported unless it is an API
   name), `vars(f)` is the implementation's, `copy.copy(f)` is a facade over the same object,
-  and `callable(f)` is false unless the ABC defines `__call__`. One facade per implementation object (cached on it), so `is`, `==` and
+  and `callable(f)` is false unless the ABC defines `__call__`. A facade method binds when it is read, like a plain bound method
+  (`real = f.m; f.m = wrapper` keeps `real` calling the original), and equal reads compare equal. One facade per implementation object (cached on it), so `is`, `==` and
   `hash` hold. The editor's own code hands objects out with `facade.expose(obj)` where a plugin
   gets one without calling a facade (a callback, a result of a view or window method); a result
   of a facade method is exposed automatically. Views and windows are **not** wrapped (the

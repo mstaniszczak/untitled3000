@@ -420,3 +420,83 @@ def test_a_facade_method_keeps_the_apis_signature_and_doc() -> None:
     assert list(inspect.signature(field.set).parameters) == ["text", "window"]
     cls_sig = inspect.signature(facade_class(api.StatusField).set)
     assert list(cls_sig.parameters) == ["self", "text", "window"]
+
+
+def test_chained_wrappers_each_call_the_one_before() -> None:
+    _impl, field, calls = _status_field()
+    order: list[str] = []
+    first = field.set
+    field.set = lambda text, **kw: (order.append("a"), first(text, **kw))[1]
+    second = field.set
+    field.set = lambda text, **kw: (order.append("b"), second(text, **kw))[1]
+    field.set("x")
+    assert order == ["b", "a"]
+    assert calls == ["x"]
+
+
+def test_restoring_the_original_method_does_not_nest() -> None:
+    impl, field, calls = _status_field()
+    real = field.set
+    field.set = lambda text, **kw: calls.append("wrapper")
+    assert field.set != real  # equality against an impl method replaced by a wrapper
+    field.set = real
+    assert field.set == real
+    assert impl.__dict__["set"]._target == real._target  # stored once, not wrapped again
+    field.set("x")
+    assert calls == ["x"]
+
+
+def test_a_forwarded_method_read_from_the_class_is_the_template_function() -> None:
+    import inspect
+
+    fn = facade_class(api.StatusField).set
+    assert inspect.isfunction(fn)
+    assert fn.__name__ == "set"
+
+
+def test_dunders_go_through_the_descriptor() -> None:
+    class Impl:
+        def __call__(self, x: int) -> int:
+            return x + 1
+
+        def __enter__(self) -> str:
+            return "in"
+
+        def __exit__(self, *exc: object) -> None:
+            self.left = True
+
+        def __iter__(self):
+            return iter([1, 2])
+
+    class Abc:
+        def __call__(self, x: int) -> int: ...
+        def __enter__(self) -> Any: ...
+        def __exit__(self, *exc: object) -> Any: ...
+        def __iter__(self) -> Any: ...
+
+    ns = {
+        n: facade._forward_method(n, getattr(Abc, n))
+        for n in ("__call__", "__enter__", "__exit__", "__iter__")
+    }
+    fc: Any = type("F", (facade._FacadeBase,), {"__slots__": ("_impl",), **ns})()
+    object.__setattr__(fc, "_impl", impl := Impl())
+    assert fc(1) == 2
+    with fc as v:
+        assert v == "in"
+    assert impl.left
+    assert list(fc) == [1, 2]
+
+
+def test_a_staticmethod_signature_keeps_its_first_parameter() -> None:
+    import inspect
+
+    class Abc:
+        @staticmethod
+        def make(a: int, b: int) -> int: ...
+
+    m = facade._forward_method("make", inspect.getattr_static(Abc, "make"))
+    holder: Any = type(
+        "H", (), {"make": m, "_impl": type("I", (), {"make": staticmethod(lambda a, b: a + b)})()}
+    )()
+    assert list(inspect.signature(holder.make).parameters) == ["a", "b"]
+    assert holder.make(1, 2) == 3

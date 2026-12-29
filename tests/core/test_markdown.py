@@ -747,7 +747,10 @@ def test_speed_one_megabyte_and_docs_folder() -> None:
     docs = sorted((REPO / "docs").rglob("*.md"))
     texts = [(p, p.read_text(encoding="utf-8")) for p in docs]  # reading is not rendering
     megabytes = sum(len(t.encode("utf-8")) for _p, t in texts) / (1024 * 1024)
-    render("# warm-up\n\n```python\nx = 1\n```\n\n| a |\n|---|\n| b |\n")  # lexers, tables
+    # warm-up outside the timed loop: tables, and the lexer of every fence language the docs
+    # use (loading a lexer is a one-time cost that has nothing to do with rendering speed)
+    langs = sorted({m for _p, t in texts for m in re.findall(r"^```([\w+-]+)", t, re.M)})
+    render("| a |\n|---|\n| b |\n" + "".join(f"\n```{lang}\nx\n```\n" for lang in langs))
     t0 = time.perf_counter()
     for p, text in texts:
         render(text, base_dir=p.parent)

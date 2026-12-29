@@ -1,0 +1,8 @@
+Preparing noise
+hello from a test
+U3K-RESULT {"id": "test_math.MathTests.test_add", "file": "/proj/tests/test_math.py", "outcome": "passed", "message": "", "traceback": "", "duration": 0.001}
+U3K-RESULT {"id": "test_math.MathTests.test_wrong", "file": "/proj/tests/test_math.py", "outcome": "failed", "message": "AssertionError: 4 != 5", "traceback": "Traceback (most recent call last):\n  File \"/u3k/lib/unittest/__init__.py\", line 90, in assertEqual\n  File \"/proj/tests/test_math.py\", line 12, in test_wrong\nAssertionError: 4 != 5\n", "duration": 0.002}
+U3K-RESULT {"id": "test_math.MathTests.test_skip", "file": "/proj/tests/test_math.py", "outcome": "skipped", "message": "not now", "traceback": "", "duration": 0.0}
+U3K-RESULT {"id": "test_pins", "file": "/proj/tests/test_pins.py", "outcome": "error", "message": "ImportError: no module named 'machine'", "traceback": "Traceback (most recent call last):\n  File \"/u3k/u3k_runner.py\", line 150, in run_file\n  File \"/proj/tests/test_pins.py\", line 1, in <module>\nImportError: no module named 'machine'\n", "duration": 0.0}
+U3K-RESULT {"id": "test_syntax", "file": "/proj/tests/test_syntax.py", "outcome": "error", "message": "SyntaxError: invalid syntax", "traceback": "Traceback (most recent call last):\n  File \"/proj/tests/test_syntax.py\", line 3\nSyntaxError: invalid syntax\n", "duration": 0.0}
+U3K-SUMMARY {"ran": 5, "failed": 1, "errors": 2, "skipped": 1, "files": 3}

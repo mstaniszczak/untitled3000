@@ -164,6 +164,23 @@ WSL (Windows 11, WSLg): the AppImage runs inside a WSL distribution like on a Li
 `untitled3000-<version>-macos-arm64.dmg` — macOS 11 or newer on **Apple silicon (arm64)
 only**; Intel Macs are not supported.
 
+### Installing with Homebrew
+
+```
+brew install --cask mstaniszczak/untitled3000/untitled3000
+```
+
+The command adds the third-party tap `mstaniszczak/untitled3000` and installs the same
+signed and notarised package as the `.dmg` (Apple silicon, from 0.11.1 on). Write the name in
+full: Homebrew 6 loads code from a third-party tap only after you trust it, and installing by
+the full name trusts exactly this cask. A short `brew install --cask untitled3000` after
+`brew tap` is refused with *"Refusing to load cask ... from untrusted tap"*; run
+`brew trust --cask mstaniszczak/untitled3000/untitled3000` once (or
+`brew trust mstaniszczak/untitled3000` for the whole tap) and it works. Update with
+`brew upgrade --cask untitled3000` (the editor's [update notice](updates.md) only tells you
+that a newer version exists), remove with `brew uninstall --cask untitled3000` (`--zap` also deletes its settings,
+cache and logs). The tap follows each final release a few minutes after it is published.
+
 ### Installing on macOS
 
 1. Open the `.dmg` and drag **Untitled 3000** onto **Applications**.

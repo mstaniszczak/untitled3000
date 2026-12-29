@@ -8,6 +8,11 @@ minor versions may still change settings, commands and the plugin API.
 
 ## [Unreleased]
 
+### Added
+- **Homebrew**: on macOS, `brew install --cask mstaniszczak/untitled3000/untitled3000` installs
+  the signed package from the project's own tap and `brew upgrade --cask untitled3000` updates it;
+  the release pipeline keeps the tap in step with every final release.
+
 ## [0.11.0] - 2026-12-29
 
 ### Added

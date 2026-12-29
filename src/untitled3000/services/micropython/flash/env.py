@@ -73,17 +73,14 @@ class EsptoolEnv(ManagedToolEnv):
         build once."""
 
         def fail(reason: str) -> FlashEnvError:
-            if reason == no_python:
-                return FlashEnvError(no_python)
             return FlashEnvError(
                 f"Could not prepare esptool {self.esptool_version}: {reason}. "
                 "Check the connection and try again."
             )
 
-        no_python = "The esptool environment has no interpreter."
         return await self._build(
             progress,
             preparing=f"Preparing esptool {self.esptool_version} (first use)…",
             fail=fail,
-            no_python=no_python,
+            no_python=FlashEnvError("The esptool environment has no interpreter."),
         )

@@ -76,12 +76,12 @@ class ManagedToolEnv:
         *,
         preparing: str,
         fail: Callable[[str], Exception],
-        no_python: str,
+        no_python: Exception,
     ) -> list[str]:
         """Make the environment ready (build it when needed) and return the argv prefix
         ``[<python>, "-m", module]``. A failed build raises ``fail(str(error))``, a missing
-        interpreter ``fail(no_python)``; cancelling kills uv and removes the half-built
-        folder. Concurrent calls over the same root build once."""
+        interpreter raises the ready-made ``no_python``; cancelling kills uv and removes the
+        half-built folder. Concurrent calls over the same root build once."""
         async with root_lock(self.root):
             info = await asyncio.to_thread(self.info)
             if not info.ready:
@@ -94,7 +94,7 @@ class ManagedToolEnv:
                     log.warning("%s environment: %s", self.env_name, e)
                     raise fail(str(e)) from None
             if info.python is None:
-                raise fail(no_python)
+                raise no_python
             return [str(info.python), "-m", self.module]
 
     async def remove(self) -> None:

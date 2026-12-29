@@ -52,3 +52,21 @@ def test_stale_tmp_files_go_and_folders_stay(tmp_path: Path) -> None:
 
 def test_missing_folder_is_fine(tmp_path: Path) -> None:
     assert prune_build_cache(tmp_path / "nope", now=NOW) == 0
+
+
+def test_a_symlink_is_never_followed_or_deleted(tmp_path: Path) -> None:
+    import pytest
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target = _file(outside, "precious.mpy", 100, 60 * DAY)
+    root = tmp_path / "cache"
+    root.mkdir()
+    link = root / "link.mpy"
+    try:
+        link.symlink_to(target)
+    except OSError, NotImplementedError:
+        pytest.skip("symlinks need a privilege here")
+    assert prune_build_cache(root, now=NOW, max_bytes=1) == 0
+    assert link.is_symlink()
+    assert target.exists()

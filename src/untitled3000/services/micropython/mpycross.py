@@ -160,18 +160,15 @@ class MpyCrossEnv(ManagedToolEnv):
     async def ensure(self, progress: Callable[[str], None] | None = None) -> list[str]:
         """Build the environment when needed; the argv prefix ``[<python>, "-m", "mpy_cross"]``.
         Raises :class:`MpyCrossError`; cancelling kills uv and removes the half-built folder."""
-        no_python = "The mpy-cross environment has no interpreter."
 
         def fail(reason: str) -> MpyCrossError:
-            if reason == no_python:
-                return MpyCrossError(no_python)
             return MpyCrossError(explain_env_failure(reason, self.line, self.requirement))
 
         return await self._build(
             progress,
             preparing=f"Preparing {self.requirement} (first use)…",
             fail=fail,
-            no_python=no_python,
+            no_python=MpyCrossError("The mpy-cross environment has no interpreter."),
         )
 
 

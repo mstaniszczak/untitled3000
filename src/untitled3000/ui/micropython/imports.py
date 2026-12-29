@@ -378,7 +378,7 @@ class ImportChecks:
 
         async def read() -> _Project:
             from untitled3000.core.project import load_project_config
-            from untitled3000.services.micropython import settings_from
+            from untitled3000.services.micropython import settings_from, target_from
 
             cfg, _err = await asyncio.to_thread(load_project_config, path)
 
@@ -386,11 +386,12 @@ class ImportChecks:
                 return section.get(k.split(".", 1)[1], default)
 
             s = settings_from(get, cfg.micropython)
+            t = target_from(get, cfg.micropython)
             return _Project(
-                s.local_root(root),
+                t.local_root(root),
                 s.check_imports,
-                bool(s.sync_root.strip()),
-                (*cfg.exclude, *s.sync_exclude),
+                bool(t.sync_root.strip()),
+                (*cfg.exclude, *t.sync_exclude),
             )
 
         def done(value: _Project) -> None:

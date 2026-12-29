@@ -7,7 +7,7 @@ from pathlib import Path
 from untitled3000.core import mpy_compile
 from untitled3000.core.mpy_compile import MpyCompileOptions, graft, mpy_rel, select_sources
 from untitled3000.core.mpy_sync import LocalFile, RemoteFile, make_plan
-from untitled3000.services.micropython.config import settings_from
+from untitled3000.services.micropython.config import target_from
 
 
 def test_wants_and_default_excludes() -> None:
@@ -142,13 +142,13 @@ def test_blocked_files_are_conflicts_never_uploads(tmp_path: Path) -> None:
 
 
 def test_settings_are_read_in_one_place() -> None:
-    s = settings_from(lambda k, d: d)
+    s = target_from(lambda k, d: d)
     o = s.compile_options
     assert not o.enabled and o.exclude == ("main.py", "boot.py") and o.opt_level is None
-    s = settings_from(
+    s = target_from(
         lambda k, d: d,
         {"mpy_compile": True, "mpy_exclude": ["lib/**"], "mpy_opt_level": 3},
     )
     assert s.compile_options == MpyCompileOptions(True, ("lib/**",), 3)
-    bad = settings_from(lambda k, d: d, {"mpy_opt_level": 9})
+    bad = target_from(lambda k, d: d, {"mpy_opt_level": 9})
     assert bad.compile_options.opt_level is None

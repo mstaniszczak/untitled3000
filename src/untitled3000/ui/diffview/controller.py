@@ -309,6 +309,10 @@ class DiffController:
         self.ready = True
         if self._init_msg is not None:
             msg = dict(self._init_msg, keepPosition=False)
+            if self.annotations is not None and "annotations" in msg:
+                # what the providers said since the init was made: an ``annotations`` message
+                # that went out before the page was ready is dropped there (no init yet)
+                msg["annotations"] = self._init_msg["annotations"] = self.annotations.resend()
             self.send(msg)
             self._send_reveal()
 

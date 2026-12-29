@@ -18,6 +18,8 @@ minor versions may still change settings, commands and the plugin API.
 ### Fixed
 - The *Plugins Log* tab is no longer kept in the session (it came back as an empty "Untitled"
   tab after a restart) and *Save All* / the unsaved-changes list no longer offer to save it.
+- A diff tab whose page loaded after the review annotations were ready showed none of them
+  (no risk badges, no folded cosmetic hunks) until the next refresh.
 
 ## [0.11.0] - 2026-12-29
 

@@ -214,7 +214,10 @@ Additive to the [diff view protocol](diffview.md#page---host-protocol).
 - `{"op": "annotations", "version": int, "hunks": [...]}` — the **whole** merged list of
   document `version` (not a delta), sent when a provider answers after the init, when a
   provider runs again (`changed`, an action) or a provider leaves. The page drops one for
-  another version.
+  another version, and one that arrives before its `init`: when the web view loads after the
+  providers answered, the init the controller sends on the page's `ready` is rebuilt with
+  the annotations as they are then (`AnnotationChannel.resend`), not the stale `annotations`
+  of the first init.
 
 Each item of `annotations` / `hunks`:
 

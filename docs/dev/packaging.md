@@ -623,8 +623,8 @@ pre-release version or a malformed checksum). Facts in the template come from th
 the app `Untitled 3000.app`, bundle id `com.mstaniszczak.untitled3000` (the `zap` paths:
 `Preferences/<bundle id>.plist` and `Saved Application State/<bundle id>.savedState` are
 written by macOS / Cocoa for any app; the others are the platformdirs folders of
-`core/paths.py`), arm64 only, `depends_on macos: ">= :big_sur"` (= `LSMinimumSystemVersion`
-11.0), the asset `untitled3000-<version>-macos-arm64.dmg` of the release, and `livecheck`
+`core/paths.py`), arm64 only, `depends_on :macos` (no minimum: the bundle's `LSMinimumSystemVersion`
+11.0 is below the oldest macOS Homebrew itself runs on), the asset `untitled3000-<version>-macos-arm64.dmg` of the release, and `livecheck`
 with `strategy :github_latest`.
 
 The job's order: the dmg is downloaded from the *published* release and its checksum must

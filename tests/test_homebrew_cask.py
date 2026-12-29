@@ -47,6 +47,9 @@ def test_the_cask_matches_the_package(hc: ModuleType) -> None:
         ROOT / ".github" / "workflows" / "release.yml"
     ).read_text(encoding="utf-8")
     assert "depends_on arch: :arm64" in text
+    # no minimum version: 11.0 is below what Homebrew itself runs on (redundant, and the
+    # `">= :big_sur"` form is not documented)
+    assert "depends_on :macos\n" in text and "big_sur" not in text
     assert "strategy :github_latest" in text
 
 
@@ -59,14 +62,27 @@ def test_zap_lists_only_folders_the_app_uses(hc: ModuleType) -> None:
 
 
 @pytest.mark.parametrize(
-    "version", ["", "0.11", "v0.11.1", "0.11.1.dev0", "0.12.0-rc1", "1.0.0+b1", "01.2.3", "1.2.3\n"]
+    "version",
+    [
+        "",
+        "0.11",
+        "v0.11.1",
+        "0.11.1.dev0",
+        "0.12.0-rc1",
+        "1.0.0+b1",
+        "01.2.3",
+        "1.2.3\n",
+        "\u0661.\u0662.\u0663",
+    ],
 )
 def test_a_version_that_is_not_a_release_is_refused(hc: ModuleType, version: str) -> None:
     with pytest.raises(ValueError, match=r"X\.Y\.Z"):
         hc.render(version, SHA)
 
 
-@pytest.mark.parametrize("sha", ["", "ab" * 31, "ab" * 33, "AB" * 32, "zz" * 32, SHA + "\n"])
+@pytest.mark.parametrize(
+    "sha", ["", "ab" * 31, "ab" * 33, "AB" * 32, "zz" * 32, SHA + "\n", "\u0661" * 64]
+)
 def test_a_checksum_that_is_not_64_hex_is_refused(hc: ModuleType, sha: str) -> None:
     with pytest.raises(ValueError, match="sha256"):
         hc.render("0.11.1", sha)

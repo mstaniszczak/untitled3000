@@ -8,6 +8,16 @@ minor versions may still change settings, commands and the plugin API.
 
 ## [Unreleased]
 
+### Added
+- **MicroPython tests without a board.** *MicroPython: Run Tests (No Board)*
+  (`micropython.run_tests`), *Run Current Test File (No Board)* (`micropython.run_test_file`)
+  and *Cancel Tests* (`micropython.cancel_tests`) run your `unittest` tests on the unix port
+  of MicroPython. Docker is the default (the official `micropython/unix` image, no network,
+  project read-only; the image is downloaded only after you confirm); a `micropython` program
+  (also `wsl -e micropython`) is the alternative. Output in the Debug Console, failures as
+  Problems rows, results as JUnit XML in `.untitled/local/mpy-tests.xml`. New settings
+  `micropython.unix_runner`, `unix_image`, `unix_command` (machine scope) and `test_glob`.
+
 ## [0.11.0] - 2026-12-29
 
 ### Added

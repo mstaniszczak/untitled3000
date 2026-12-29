@@ -496,6 +496,39 @@ leaves out (`micropython.sync_exclude`, the project's `exclude`, `.gitignore`: `
 - A module that sits next to the project or the file but not under the sync root is flagged:
   it never reaches the board.
 
+## Tests without a board
+
+**MicroPython: Run Tests (No Board)** runs your `unittest` tests on this computer with the
+*unix port* of MicroPython, so you can test the logic of a project without a board:
+
+- **Docker is the first choice.** The tests run in the official `micropython/unix` image
+  (MicroPython v1.29.0, pinned by its digest): **no network**, your project and the tools
+  folder mounted **read-only**, no extra privileges. The first run asks "Download the
+  MicroPython unix image (about 330 MB)?" - nothing is downloaded before you say yes. The image
+  is built for `linux/amd64`; on an ARM computer (Apple Silicon) Docker runs it emulated, which
+  is slower. For a project inside WSL Docker is the only way.
+- **A `micropython` program is the alternative**: set `micropython.unix_runner` to `command`
+  and `micropython.unix_command` to the program - `micropython` on Linux / macOS (Debian and
+  Ubuntu have a `micropython` package; it may be old), or `wsl -e micropython` on Windows (the
+  drive paths are passed to WSL as `/mnt/c/...`).
+- The unix port has no `unittest`. The first run downloads it from micropython-lib (host side,
+  https, checked) into the editor's cache (`.../mpy-unix/lib`) and says so in the output; later
+  runs need no network at all.
+- Test files are the ones matching `micropython.test_glob` (default `tests/test_*.py`, relative
+  to the project); modules are found in the sync root, its `lib/` and the test file's own
+  folder. **MicroPython: Run Current Test File (No Board)** runs only the active (saved) file.
+  **MicroPython: Cancel Tests** stops a run (the container is killed too).
+- The run shows in the **Debug Console** (one line per test, then a summary); each failing or
+  erroring test is a row in **Problems** on the line it failed at (cleared when the next run
+  starts); `.untitled/local/mpy-tests.xml` has the results as JUnit XML. A test file that cannot
+  be loaded (a syntax error, a missing module) is one error.
+- **`machine`, `network` and the other board modules do not exist on the unix port**: a test
+  that imports them fails with `ImportError`. Fake them in the test, for example
+  `sys.modules["machine"] = FakeMachine()` before the import of the code under test.
+- Tests run your code, so the folder must be trusted (Project: Trust This Folder). The program
+  settings (`unix_runner`, `unix_image`, `unix_command`) are machine settings: a project cannot
+  change them unless its folder is trusted.
+
 ## Settings
 
 All under `"micropython"` (reference: [settings](reference/settings.md)); a project can
@@ -503,7 +536,8 @@ override the connection / run / sync keys in `.untitled/project.json`:
 `port`, `baudrate`, `interrupt_on_connect`, `reconnect_timeout_s`, `run_timeout_s`,
 `soft_reset_before_run`, `board`, `pin_checks`, `check_imports`, `sync_root`, `device_root`, `sync_exclude`, `sync_delete_remote`;
 editor UI: `repl_max_lines`, `open_repl_on_connect`, `reconnect_auto_s`, `chart_max_points`;
-packages: `mip_index` (machine scope).
+packages: `mip_index` (machine scope);
+tests without a board: `test_glob`, and the machine settings `unix_runner`, `unix_image`, `unix_command`.
 
 ## Pin checks
 

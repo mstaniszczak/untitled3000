@@ -69,6 +69,7 @@ if TYPE_CHECKING:
     from untitled3000.ui.micropython.packages import PackagesController
     from untitled3000.ui.micropython.pins import PinChecks
     from untitled3000.ui.micropython.repl import ReplPane
+    from untitled3000.ui.micropython.unit_tests import UnitTestsController
 
 log = logging.getLogger(__name__)
 
@@ -142,6 +143,7 @@ class DeviceBridge:
         self._modules_listeners: list[Callable[[], None]] = []
         self._flash: FlashController | None = None  # firmware flashing (ui/micropython/flash.py)
         self._packages: PackagesController | None = None  # mip (ui/micropython/packages.py)
+        self._tests: UnitTestsController | None = None  # unix-port tests (unit_tests.py)
         self._subs = [
             self.app.bus.on(BufferSaved, self._on_saved, owner="window"),
             self.app.bus.on(SettingsChanged, self._on_settings, owner="window"),
@@ -182,6 +184,13 @@ class DeviceBridge:
             self._packages = PackagesController(self)
         return self._packages
 
+    def unit_tests(self) -> UnitTestsController:
+        if self._tests is None:
+            from untitled3000.ui.micropython.unit_tests import UnitTestsController
+
+            self._tests = UnitTestsController(self)
+        return self._tests
+
     def flash_close_warnings(self) -> list[str]:
         return self._flash.close_warnings() if self._flash is not None else []
 
@@ -211,6 +220,8 @@ class DeviceBridge:
         self.closed = True
         if self._flash is not None:
             self._flash.close()
+        if self._tests is not None:
+            self._tests.close()
         self._stop_reconnect()
         self._stop_board_timer()
         for s in self._subs:

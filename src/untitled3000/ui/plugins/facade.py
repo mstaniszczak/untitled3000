@@ -28,6 +28,7 @@ has the implementation's ``vars()``, and a copy of it is a facade over the same 
 
 from __future__ import annotations
 
+import contextlib
 import inspect
 import threading
 from collections.abc import Callable
@@ -138,7 +139,88 @@ def _is_data(raw: object) -> bool:
     )
 
 
-def _forward_method(name: str, raw: Any) -> Callable[..., Any]:
+class _BoundForward:
+    # A facade method read from a facade: the implementation's method, captured at that moment.
+    #
+    # A plain bound method binds when it is read, so ``real = obj.m; obj.m = wrapper`` keeps
+    # ``real`` calling the original. A facade method that looked the name up at call time would
+    # find the wrapper and recurse forever. Equality and hash follow the captured method (a bound
+    # method compares by ``__self__`` + ``__func__``), so a callback registered with a facade
+    # method is found again by equality. The metadata is served from the class attribute that
+    # made this object (computed once there), so a read costs one small object.
+
+    __slots__ = ("_info", "_target")
+
+    def __init__(self, target: Callable[..., Any], info: _ForwardedMethod) -> None:
+        # ``fc.m = real`` puts a _BoundForward on the implementation: do not nest it
+        while isinstance(target, _BoundForward):
+            target = target._target
+        self._target = target
+        self._info = info
+
+    @property
+    def __doc__(self) -> str | None:  # type: ignore[override]
+        return self._info._template.__doc__
+
+    def __getattr__(self, name: str) -> Any:
+        # the metadata of a function (a class cannot have ``__name__`` as a property)
+        if name in ("__name__", "__qualname__"):
+            return getattr(self._info._template, name)
+        if name in ("__signature__", "__wrapped__"):
+            info = self._info
+            sig = info.signature
+            if sig is not None:  # no signature to show: do not point at a ``self`` one
+                return sig if name == "__signature__" else info._template.__wrapped__  # type: ignore[attr-defined]
+        raise AttributeError(name)
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return expose(self._target(*args, **kwargs))
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, _BoundForward):
+            return bool(self._target == other._target)
+        return NotImplemented
+
+    def __hash__(self) -> int:
+        return hash(self._target)
+
+    def __repr__(self) -> str:
+        return f"<facade method {self._target!r}>"
+
+
+class _ForwardedMethod:
+    """Class attribute of a facade class: reading it from an instance captures the method."""
+
+    __slots__ = ("_bound", "_name", "_sig", "_template")
+
+    def __init__(self, name: str, template: Callable[..., Any], bound: bool = True) -> None:
+        self._name = name
+        self._template = template
+        self._bound = bound  # False: a staticmethod (no ``self`` to hide)
+        self._sig: inspect.Signature | bool | None = False  # False: not computed yet
+
+    @property
+    def signature(self) -> inspect.Signature | None:
+        """The API's signature without ``self`` / ``cls`` (None: it cannot be told)."""
+        if self._sig is False:
+            sig = None
+            wrapped = getattr(self._template, "__wrapped__", None)
+            if wrapped is not None:
+                with contextlib.suppress(TypeError, ValueError):
+                    sig = inspect.signature(wrapped)
+                    params = list(sig.parameters.values())
+                    if self._bound and params and params[0].name in ("self", "cls"):
+                        sig = sig.replace(parameters=params[1:])
+            self._sig = sig
+        return self._sig  # type: ignore[return-value]
+
+    def __get__(self, obj: Any, owner: type | None = None) -> Any:
+        if obj is None:
+            return self._template  # ``FacadeClass.method``: the function with the API's signature
+        return _BoundForward(getattr(obj._impl, self._name), self)
+
+
+def _forward_method(name: str, raw: Any) -> _ForwardedMethod:
     def method(self: Any, *args: Any, **kwargs: Any) -> Any:
         return expose(getattr(self._impl, name)(*args, **kwargs))
 
@@ -148,7 +230,7 @@ def _forward_method(name: str, raw: Any) -> Callable[..., Any]:
     wrapped = getattr(raw, "__func__", raw)
     if callable(wrapped):
         method.__wrapped__ = wrapped  # type: ignore[attr-defined]  # inspect.signature shows the API's
-    return method
+    return _ForwardedMethod(name, method, bound=not isinstance(raw, staticmethod))
 
 
 def _forward_property(name: str, raw: Any) -> property:

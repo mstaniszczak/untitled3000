@@ -364,3 +364,25 @@ def test_env_failures_are_explained(
     monkeypatch.setenv("FAKE_UV_FAIL_TEXT", uv_error)
     with pytest.raises(MpyCrossError, match=expected):
         run(_env(tmp_path).ensure())
+
+
+def test_build_prunes_old_cache_entries_and_a_hit_refreshes_its_file(
+    tmp_path: Path, log: Path
+) -> None:
+    import os
+    import time
+
+    root = tmp_path / "p"
+    project(root)
+    c = compiler(tmp_path)
+    res = build(c, root)
+    compiled = res.local["lib/util.mpy"].path
+    stale = c.cache / "stale-0000000000-Ox.mpy"
+    stale.write_bytes(b"M")
+    month_and_more = time.time() - 40 * 86400
+    os.utime(stale, (month_and_more, month_and_more))
+    weeks_ago = time.time() - 20 * 86400
+    os.utime(compiled, (weeks_ago, weeks_ago))  # still inside the age limit: a hit refreshes it
+    again = build(c, root)
+    assert again.cached == 1 and not stale.exists()
+    assert compiled.exists() and time.time() - compiled.stat().st_mtime < 3600

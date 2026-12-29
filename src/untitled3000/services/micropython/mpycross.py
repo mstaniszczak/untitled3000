@@ -43,6 +43,9 @@ TOOLS_DIR = "mpy-tools"
 BUILD_DIR = "mpy-build"
 ENV_NAME = "mpy-cross"
 COMPILE_TIMEOUT = 60.0  # s per file
+CACHE_MAX_AGE_S = 30 * 24 * 3600.0  # a compiled file not used for 30 days is dropped
+CACHE_MAX_BYTES = 256 * 2**20  # the folder is trimmed (least recently used first) to this
+CACHE_MIN_AGE_S = 3600.0  # never touch anything younger: it may belong to a running compile
 _DROP_ENV = ("VIRTUAL_ENV", "PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP", "UV_PROJECT_ENVIRONMENT")
 _PROBE_SOURCE = b"x = 1\n"
 
@@ -61,6 +64,52 @@ def requirement_for(version: tuple[int, ...]) -> str:
 
 def build_root() -> Path:
     return cache_dir() / BUILD_DIR
+
+
+def prune_build_cache(
+    root: Path,
+    *,
+    now: float | None = None,
+    max_age: float = CACHE_MAX_AGE_S,
+    max_bytes: int = CACHE_MAX_BYTES,
+    min_age: float = CACHE_MIN_AGE_S,
+) -> int:
+    """Bound the compiled-file cache (blocking; run it in a thread): delete files whose last
+    use (mtime; a cache hit refreshes it) is older than ``max_age``, then the least recently
+    used ones until the total is within ``max_bytes``. Files younger than ``min_age`` are never
+    deleted, so a compile running now (its ``.tmp``, a fresh result) is safe. Returns the
+    number of files deleted; unreadable entries are skipped."""
+    import time
+
+    now = time.time() if now is None else now
+    entries: list[tuple[float, int, Path]] = []
+    try:
+        with os.scandir(root) as it:
+            for e in it:
+                if not e.is_file(follow_symlinks=False):
+                    continue
+                try:
+                    st = e.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                entries.append((st.st_mtime, st.st_size, Path(e.path)))
+    except OSError:
+        return 0
+    entries.sort(key=lambda t: t[0])  # oldest first
+    total = sum(size for _, size, _ in entries)
+    deleted = 0
+    for mtime, size, path in entries:
+        if now - mtime < min_age:
+            break  # sorted: everything after is younger
+        if now - mtime <= max_age and total <= max_bytes:
+            break
+        try:
+            path.unlink()
+        except OSError:
+            continue
+        total -= size
+        deleted += 1
+    return deleted
 
 
 class ToolEnv(Protocol):
@@ -235,6 +284,7 @@ class SyncCompiler:
         :func:`~untitled3000.core.mpy_compile.graft`); a source with an error stays in the
         listing as it is and is ``blocked``."""
         await asyncio.to_thread(self.cache.mkdir, parents=True, exist_ok=True)
+        await asyncio.to_thread(prune_build_cache, self.cache)  # before this build's own files
         result = BuildResult(dict(local))
         built: dict[str, Path] = {}
         for rel in mpy_compile.select_sources(local, self.options, is_excluded):
@@ -256,6 +306,8 @@ class SyncCompiler:
                 ):
                     built[rel] = out
                     result.cached += 1
+                    with contextlib.suppress(OSError):
+                        await asyncio.to_thread(os.utime, out)  # used now: keeps it cached
                     continue
             failure = await self.compile_one(rel, lf.path, out, name)
             if failure is not None:

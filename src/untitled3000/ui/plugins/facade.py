@@ -28,6 +28,7 @@ has the implementation's ``vars()``, and a copy of it is a facade over the same 
 
 from __future__ import annotations
 
+import contextlib
 import inspect
 import threading
 from collections.abc import Callable
@@ -138,7 +139,65 @@ def _is_data(raw: object) -> bool:
     )
 
 
-def _forward_method(name: str, raw: Any) -> Callable[..., Any]:
+class _BoundForward:
+    """A facade method read from a facade: the implementation's method, captured at that moment.
+
+    A plain bound method binds when it is read, so ``real = obj.m; obj.m = wrapper`` keeps
+    ``real`` calling the original. A facade method that looked the name up at call time would
+    find the wrapper and recurse forever. Equality and hash follow the captured method (a bound
+    method compares by ``__self__`` + ``__func__``), so a callback registered with a facade
+    method is found again by equality."""
+
+    def __init__(self, target: Callable[..., Any], template: Callable[..., Any]) -> None:
+        self._target = target
+        self.__name__ = template.__name__
+        self.__qualname__ = template.__qualname__
+        self.__doc__ = template.__doc__
+        wrapped = getattr(template, "__wrapped__", None)
+        if wrapped is not None:
+            self.__wrapped__ = wrapped
+            with contextlib.suppress(TypeError, ValueError):
+                self.__signature__ = _without_self(inspect.signature(wrapped))
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return expose(self._target(*args, **kwargs))
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, _BoundForward):
+            return bool(self._target == other._target)
+        return NotImplemented
+
+    def __hash__(self) -> int:
+        return hash(self._target)
+
+    def __repr__(self) -> str:
+        return f"<facade method {self._target!r}>"
+
+
+def _without_self(sig: inspect.Signature) -> inspect.Signature:
+    params = list(sig.parameters.values())
+    return sig.replace(parameters=params[1:]) if params else sig
+
+
+class _ForwardedMethod:
+    """Class attribute of a facade class: reading it from an instance captures the method."""
+
+    __slots__ = ("_name", "_template")
+
+    def __init__(self, name: str, template: Callable[..., Any]) -> None:
+        self._name = name
+        self._template = template
+
+    def __get__(self, obj: Any, owner: type | None = None) -> Any:
+        if obj is None:
+            return self._template  # ``FacadeClass.method``: the function with the API's signature
+        return _BoundForward(getattr(obj._impl, self._name), self._template)
+
+    def __set_name__(self, owner: type, name: str) -> None:
+        pass
+
+
+def _forward_method(name: str, raw: Any) -> _ForwardedMethod:
     def method(self: Any, *args: Any, **kwargs: Any) -> Any:
         return expose(getattr(self._impl, name)(*args, **kwargs))
 
@@ -148,7 +207,7 @@ def _forward_method(name: str, raw: Any) -> Callable[..., Any]:
     wrapped = getattr(raw, "__func__", raw)
     if callable(wrapped):
         method.__wrapped__ = wrapped  # type: ignore[attr-defined]  # inspect.signature shows the API's
-    return method
+    return _ForwardedMethod(name, method)
 
 
 def _forward_property(name: str, raw: Any) -> property:

@@ -362,3 +362,61 @@ def test_one_class_is_built_once_from_many_threads() -> None:
     for t in threads:
         t.join()
     assert len({id(c) for c in classes}) == 1
+
+
+# == a method binds when it is read (like a plain bound method) ===================================
+def _status_field() -> tuple[Any, Any, list[str]]:
+    calls: list[str] = []
+
+    class Impl(api.StatusField):
+        name = "n"  # type: ignore[assignment]
+        text = ""  # type: ignore[assignment]
+
+        def set(self, text: str, *, window: Any = None) -> None:
+            calls.append(text)
+
+        def dispose(self) -> None:
+            calls.append("dispose")
+
+    impl = Impl()
+    return impl, expose(impl), calls
+
+
+def test_wrapping_a_facade_method_does_not_recurse() -> None:
+    _impl, field, calls = _status_field()
+    seen: list[str] = []
+    real = field.set
+    field.set = lambda text, **kw: (seen.append(text), real(text, **kw))[1]
+    field.set("x")
+    assert seen == ["x"]  # the wrapper saw the call
+    assert calls == ["x"]  # the original ran once
+
+
+def test_two_reads_of_a_facade_method_are_equal() -> None:
+    impl, field, _calls = _status_field()
+    assert field.set == field.set
+    assert hash(field.set) == hash(field.set)
+    assert field.set == expose(impl).set
+    assert field.set != field.dispose
+    other = _status_field()[1]
+    assert field.set != other.set
+
+
+def test_a_callback_registered_with_a_facade_method_is_removed_by_equality() -> None:
+    _impl, field, _calls = _status_field()
+    registered = [field.set]
+    assert field.set in registered
+    registered.remove(field.set)
+    assert registered == []
+
+
+def test_a_facade_method_keeps_the_apis_signature_and_doc() -> None:
+    import inspect
+
+    _impl, field, _calls = _status_field()
+    assert callable(field.set)
+    assert field.set.__name__ == "set"
+    assert field.set.__doc__ == api.StatusField.set.__doc__
+    assert list(inspect.signature(field.set).parameters) == ["text", "window"]
+    cls_sig = inspect.signature(facade_class(api.StatusField).set)
+    assert list(cls_sig.parameters) == ["self", "text", "window"]

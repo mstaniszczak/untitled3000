@@ -19,6 +19,8 @@ minor versions may still change settings, commands and the plugin API.
   terminal (*Console* / *Agent changes*) from the palette or a key binding, not only by click.
 
 ### Fixed
+- Plugin API: wrapping a method of an editor object (`real = view.method; view.method =
+  wrapper`) recursed forever since 1.11.0.
 - The compiled `.mpy` cache no longer grows forever: entries unused for 30 days are removed, and
   the folder is kept under 256 MB (least recently used first) when a sync compiles.
 - The *Plugins Log* tab is no longer kept in the session (it came back as an "Untitled"

@@ -8,6 +8,8 @@ minor versions may still change settings, commands and the plugin API.
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-29
+
 ### Added
 - **Plugin API 1.11.0**: the start of the move to Plugin API 2.0.0 (editor 0.12.0). Nothing
   breaks: a spelling that goes in 2.0.0 still works and is reported once per call site in the

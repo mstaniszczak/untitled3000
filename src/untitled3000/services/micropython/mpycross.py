@@ -20,7 +20,6 @@ import contextlib
 import logging
 import os
 import re
-import weakref
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -30,11 +29,12 @@ from untitled3000.core import mpy_compile, mpy_paths
 from untitled3000.core.mpy_compile import MpyCompileOptions
 from untitled3000.core.mpy_probe import decode_mpy
 from untitled3000.core.mpy_sync import CompileProblem, LocalFile
-from untitled3000.core.paths import cache_dir, path_key
+from untitled3000.core.paths import cache_dir
 from untitled3000.core.plugin_env import EnvSpec
 from untitled3000.services import process
 from untitled3000.services.micropython.models import DeviceInfo
-from untitled3000.services.plugin_env import EnvError, EnvInfo, PluginEnvs, UvLocator, find_uv
+from untitled3000.services.micropython.tool_env import ManagedToolEnv
+from untitled3000.services.plugin_env import UvLocator
 
 log = logging.getLogger(__name__)
 
@@ -45,10 +45,6 @@ ENV_NAME = "mpy-cross"
 COMPILE_TIMEOUT = 60.0  # s per file
 _DROP_ENV = ("VIRTUAL_ENV", "PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP", "UV_PROJECT_ENVIRONMENT")
 _PROBE_SOURCE = b"x = 1\n"
-
-_locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Lock]] = (
-    weakref.WeakKeyDictionary()
-)
 
 
 class MpyCrossError(Exception):
@@ -78,10 +74,13 @@ class ToolEnv(Protocol):
     async def ensure(self, progress: Callable[[str], None] | None = None) -> list[str]: ...
 
 
-class MpyCrossEnv:
+class MpyCrossEnv(ManagedToolEnv):
     """The environment of one firmware line under ``root`` (default
     ``<cache>/mpy-tools/mpy-cross/<X.Y>``). ``uv`` / ``python`` / ``env`` as for
     :class:`~untitled3000.services.plugin_env.PluginEnvs` (tests: a fake uv)."""
+
+    env_name = ENV_NAME
+    module = "mpy_cross"
 
     def __init__(
         self,
@@ -95,13 +94,12 @@ class MpyCrossEnv:
         major, minor = (*version, 0, 0)[:2]
         self.line = f"{major}.{minor}"
         self.requirement = requirement_for(version)
-        self.root = (
-            root if root is not None else cache_dir() / TOOLS_DIR / "mpy-cross" / f"{major}.{minor}"
-        )
         # binary wheels only: never build mpy-cross from source on the user's machine
-        self._envs = PluginEnvs(
-            self.root,
-            uv=uv if uv is not None else (lambda: find_uv()),
+        super().__init__(
+            root
+            if root is not None
+            else cache_dir() / TOOLS_DIR / "mpy-cross" / f"{major}.{minor}",
+            uv=uv,
             python=python,
             env={**(env or {}), "UV_NO_BUILD": "1"},
         )
@@ -110,33 +108,22 @@ class MpyCrossEnv:
     def spec(self) -> EnvSpec:
         return EnvSpec((self.requirement,))
 
-    def info(self) -> EnvInfo:
-        return self._envs.info(ENV_NAME, self.spec)
-
-    @property
-    def ready(self) -> bool:
-        return self.info().ready
-
     async def ensure(self, progress: Callable[[str], None] | None = None) -> list[str]:
         """Build the environment when needed; the argv prefix ``[<python>, "-m", "mpy_cross"]``.
         Raises :class:`MpyCrossError`; cancelling kills uv and removes the half-built folder."""
-        per_loop = _locks.setdefault(asyncio.get_running_loop(), {})
-        async with per_loop.setdefault(path_key(self.root), asyncio.Lock()):
-            info = await asyncio.to_thread(self.info)
-            if not info.ready:
-                if progress is not None:
-                    progress(f"Preparing {self.requirement} (first use)…")
-                self.root.mkdir(parents=True, exist_ok=True)
-                try:
-                    info = await self._envs.ensure(ENV_NAME, self.root, self.spec, progress)
-                except EnvError as e:
-                    log.warning("mpy-cross environment: %s", e)
-                    raise MpyCrossError(
-                        explain_env_failure(str(e), self.line, self.requirement)
-                    ) from None
-            if info.python is None:
-                raise MpyCrossError("The mpy-cross environment has no interpreter.")
-            return [str(info.python), "-m", "mpy_cross"]
+        no_python = "The mpy-cross environment has no interpreter."
+
+        def fail(reason: str) -> MpyCrossError:
+            if reason == no_python:
+                return MpyCrossError(no_python)
+            return MpyCrossError(explain_env_failure(reason, self.line, self.requirement))
+
+        return await self._build(
+            progress,
+            preparing=f"Preparing {self.requirement} (first use)…",
+            fail=fail,
+            no_python=no_python,
+        )
 
 
 def explain_env_failure(text: str, line: str, requirement: str) -> str:

@@ -43,3 +43,22 @@ def test_the_result_still_arrives() -> None:
         return await dialog
 
     assert asyncio.run(main()) == {"ok": 1}
+
+
+# == WebDialog is a Pending (API 1.11.0) =========================================================
+def test_a_web_dialog_is_a_pending_and_still_a_surface() -> None:
+    assert issubclass(api.WebDialog, api.Pending)
+    assert issubclass(api.WebDialog, api.WebSurface)
+
+
+def test_then_takes_on_error_like_every_pending() -> None:
+    import inspect
+
+    params = inspect.signature(api.WebDialog.then).parameters
+    assert list(params) == ["self", "fn", "on_error"]
+    assert params["on_error"].default is None
+
+
+def test_await_stays_the_shielded_one_not_the_pendings() -> None:
+    assert api.WebDialog.__await__ is not api.Pending.__await__
+    assert "shield" in __import__("inspect").getsource(api.WebDialog.__await__)

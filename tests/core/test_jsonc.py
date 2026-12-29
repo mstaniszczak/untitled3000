@@ -90,3 +90,8 @@ def test_project_exclude_one_reading() -> None:
     for raw, want in (({"exclude": "x"}, ["x"]), ({"exclude": ["a", 1]}, ["a"]), ({}, [])):
         assert ProjectConfig(raw).exclude == want
         assert ProjectLayer(None, None, [], raw).excludes == want  # type: ignore[arg-type]
+
+
+def test_integer_beyond_the_digit_limit_is_a_jsonc_error() -> None:
+    with pytest.raises(jsonc.JsoncError):
+        jsonc.loads('{"a": ' + "9" * 5000 + "}")

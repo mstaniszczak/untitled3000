@@ -12,6 +12,7 @@ import ast
 from collections.abc import Callable, Sequence
 
 from untitled3000.core import mpy_paths
+from untitled3000.core.mpy_probe import BoardFacts, parse_probe, probe_code
 from untitled3000.services.micropython.errors import (
     OperationCancelled,
     RemoteError,
@@ -57,6 +58,16 @@ _u3k_i=_u3k_sys.implementation
 print(repr((_u3k_i.name,tuple(_u3k_i.version),getattr(_u3k_i,'_machine',''),_u3k_sys.platform,_u3k_sys.version,_u3k_u,_u3k_h,getattr(_u3k_i,'_mpy',None),_u3k_id)))
 """
 )
+
+
+def board_facts(repl: RawRepl) -> BoardFacts | None:
+    """The device probe without the module listing (file system size, memory ...) on the
+    worker thread of the session; ``None`` when the board could not run it."""
+    try:
+        out = repl.exec(probe_code(modules=False), context="probe")
+    except RemoteError:
+        return None
+    return parse_probe(out, modules_asked=False)
 
 
 def probe(repl: RawRepl) -> DeviceInfo:

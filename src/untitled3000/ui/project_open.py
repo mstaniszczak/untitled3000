@@ -40,6 +40,10 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
+def _log_read_failure(exc: BaseException) -> None:
+    log.warning("reading the project settings failed: %s", exc)
+
+
 @dataclass
 class ProjectPrep:
     """What a project needs from disk before its tree / index exist (worker thread)."""
@@ -161,7 +165,7 @@ class ProjectOpener:
                 self.sync_excludes(root, layer)
                 app.trust.check(frame, root)
 
-        run_async(app.runtime, app.dispatcher, work(), on_done=done, on_error=lambda e: None)
+        run_async(app.runtime, app.dispatcher, work(), on_done=done, on_error=_log_read_failure)
 
     # -- .untitled/project.json --------------------------------------------------------------
     def watch_config(self, root: Path) -> None:
@@ -212,7 +216,7 @@ class ProjectOpener:
                 self.sync_excludes(root, layer)
                 app.trust.check(frame, root)
 
-        run_async(app.runtime, app.dispatcher, work(), on_done=done, on_error=lambda e: None)
+        run_async(app.runtime, app.dispatcher, work(), on_done=done, on_error=_log_read_failure)
 
     def layer_of(self, root: Path) -> ProjectLayer | None:
         """The ``project.json`` last read for this window's project ``root`` (None: not read

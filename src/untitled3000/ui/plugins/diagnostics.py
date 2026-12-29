@@ -141,10 +141,10 @@ class _Collection(api.DiagnosticCollection):
     def _target(self, target: object) -> tuple[str, EditorView | None, Path | None]:
         """``(uri, open view or None, path or None)``."""
         from untitled3000.core.paths import normalize_path
-        from untitled3000.ui.plugins.wx_view import WxView
+        from untitled3000.ui.plugins.wx_view import WxView, widget_of
 
         if isinstance(target, WxView):
-            ed = target.editor  # RuntimeError: closed
+            ed = widget_of(target)  # RuntimeError: closed
             return view_uri(ed), ed, ed.buffer.path
         if isinstance(target, api.View):
             raise TypeError("target must be an api.View of this editor or a path")

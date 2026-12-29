@@ -14,6 +14,12 @@ from untitled3000.core.mpy_flash import DEFAULT_BAUD, Phase, flash_method
 #: Baud rates offered for esptool boards (the first is the default; 115200 is the slow, safe one).
 BAUDS: tuple[int, ...] = (DEFAULT_BAUD, 115200)
 DOWNLOAD_URL = "https://micropython.org/download/"
+DOWNLOAD_NOTE = (
+    "The file comes from https://micropython.org and is kept in the editor's cache. The site "
+    "publishes no checksums, so the editor checks the connection (https to micropython.org "
+    "only), the size and the image itself, and pins the file's sha256 at the first download "
+    "(shown after it)."
+)
 PREPARING_TEXT = "Preparing esptool… (first time only, needs internet)"
 
 CANCEL_CONFIRM = (

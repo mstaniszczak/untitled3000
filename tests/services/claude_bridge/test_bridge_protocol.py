@@ -162,3 +162,10 @@ def test_uri_path_accepts_vscode_spellings() -> None:
     assert P.uri_path("file:///c%3A/Work/x.py") == "C:/Work/x.py"
     assert P.uri_path("file://localhost/home/x") == "/home/x"
     assert P.uri_path("/plain/path") == "/plain/path"
+
+
+@pytest.mark.parametrize("text", ["9" * 5000, "[" * 200_000])
+def test_parse_message_hostile_json_is_a_parse_error(text: str) -> None:
+    with pytest.raises(P.ProtocolError) as e:
+        P.parse_message(text)
+    assert e.value.code == P.PARSE_ERROR

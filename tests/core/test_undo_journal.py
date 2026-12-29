@@ -416,3 +416,8 @@ def test_speed_long_run_of_inserts_in_one_step() -> None:
         j.record(Op.insert(i * 200, chunk), start=False)
     assert j.steps[0][0].nbytes == 4_000_000
     assert time.perf_counter() - t < 1.0
+
+
+def test_undo_file_with_a_huge_integer_is_ignored() -> None:
+    assert JournalSnapshot.loads(b'{"steps": ' + b"9" * 5000 + b"}", "h1") is None
+    assert JournalSnapshot.loads(b"[" * 200_000, "h1") is None

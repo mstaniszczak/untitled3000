@@ -267,3 +267,131 @@ def test_drives_for_board() -> None:
     assert [d.path for d in f.drives_for_board(BOARDS["rp2040"], [pico, feather, rp2350])] == [
         "E:\\"
     ]
+
+
+# -- RP2350 UF2 files, new ESP chips ------------------------------------------------------------
+ABS, DATA, ARM_S, RISCV = 0xE48BFF57, 0xE48BFF58, 0xE48BFF59, 0xE48BFF5A
+RP2350_BOARDS = ("rp2350", "rp2350w")
+
+
+def check_uf2_for(board: str, *parts: bytes) -> f.FirmwareCheck:
+    data = b"".join(parts)
+    return f.check_firmware(BOARDS[board], "fw.uf2", len(data), data)
+
+
+@pytest.mark.parametrize("board", RP2350_BOARDS)
+def test_rp2350_file_is_absolute_plus_one_family(board: str) -> None:
+    # the shape of the real RPI_PICO2 files: one absolute block, then the image
+    assert check_uf2_for(board, uf2(1, ABS), uf2(5, ARM_S)) == f.FirmwareCheck()
+    assert check_uf2_for(board, uf2(1, ABS), uf2(5, RISCV)) == f.FirmwareCheck()
+    assert check_uf2_for(board, uf2(1, ABS), uf2(1, DATA), uf2(5, ARM_S)) == f.FirmwareCheck()
+    assert check_uf2_for(board, uf2(5, ARM_S)) == f.FirmwareCheck()  # no absolute block: fine
+
+
+@pytest.mark.parametrize("board", RP2350_BOARDS)
+def test_rp2350_board_rejects_other_files(board: str) -> None:
+    rp2040 = check_uf2_for(board, uf2(3))
+    assert not rp2040.ok and "RP2040" in rp2040.errors[0] and "not for RP2350" in rp2040.errors[0]
+    only_abs = check_uf2_for(board, uf2(2, ABS))
+    assert not only_abs.ok and "no RP2350 image" in only_abs.errors[0]
+    both = check_uf2_for(board, uf2(1, ABS), uf2(2, ARM_S), uf2(2, RISCV))
+    assert not both.ok and "mixes" in both.errors[0]
+    esp = check_uf2_for(board, uf2(1, ABS), uf2(2, 0xC47E5767))
+    assert not esp.ok and "ESP32-S3" in esp.errors[0]
+
+
+def test_rp2040_board_rejects_an_rp2350_file_clearly() -> None:
+    check = check_uf2_for("rp2040", uf2(1, ABS), uf2(4, ARM_S))
+    assert not check.ok and "RP2350 (ARM)" in check.errors[0] and "mixes" not in check.errors[0]
+    assert "absolute" not in check.errors[0]
+    riscv = check_uf2_for("rp2040w", uf2(1, ABS), uf2(4, RISCV))
+    assert "RISC-V" in riscv.errors[0]
+    stray = check_uf2_for("rp2040", uf2(1, ABS), uf2(4))  # RP2040 image with an absolute block
+    assert not stray.ok and "absolute" in stray.errors[0]
+    assert not check_uf2_for("rp2040", uf2(2, ABS)).ok
+
+
+def test_uf2_family_names() -> None:
+    assert f.UF2_FAMILIES[ABS] == "RP2 (absolute)" and f.UF2_FAMILIES[0xE48BFF5B]
+
+
+def test_plan_new_esp_boards() -> None:
+    def args(board: str) -> tuple[str, ...]:
+        return f.plan_esptool(BOARDS[board], "COM5", "fw.bin", erase=False)[-1].args
+
+    fw = str(Path("fw.bin").resolve())
+    base = ("--port", "COM5", "--baud", str(f.DEFAULT_BAUD), "write-flash")
+    assert args("esp32c6") == ("--chip", "esp32c6", *base, "0x0", fw)
+    assert args("esp32c5") == ("--chip", "esp32c5", *base, "0x2000", fw)
+    assert args("esp8266") == ("--chip", "esp8266", *base, "--flash-size", "detect", "0x0", fw)
+    assert f.flash_method(BOARDS["esp8266"]) == "esptool"
+    assert f.flash_method(BOARDS["rp2350w"]) == "uf2"
+    # the erase step has no write options
+    erase = f.plan_esptool(BOARDS["esp8266"], "COM5", "fw.bin", erase=True)[0]
+    assert erase.args[-1] == "erase-flash" and "--flash-size" not in erase.args
+
+
+def esp_image(chip_id: int | None, size: int = 16) -> bytes:
+    head = bytes([0xE9, 4, 2, 0x40]) + bytes(8)
+    return (head + (chip_id or 0).to_bytes(2, "little") + bytes(size))[:size]
+
+
+@pytest.mark.parametrize(
+    ("board", "chip_id"),
+    [
+        ("esp32", 0),
+        ("esp32s2", 2),
+        ("esp32c3", 5),
+        ("esp32s3", 9),
+        ("esp32c6", 13),
+        ("esp32c5", 23),
+    ],
+)
+def test_esp_image_chip_id(board: str, chip_id: int) -> None:
+    data = esp_image(chip_id)
+    assert f.check_firmware(BOARDS[board], "fw.bin", 1000, data) == f.FirmwareCheck()
+
+
+def test_esp_image_for_another_chip_is_an_error() -> None:
+    data = esp_image(13)  # an ESP32-C6 image
+    check = f.check_firmware(BOARDS["esp32c5"], "ESP32_GENERIC_C6.bin", 1000, data)
+    assert not check.ok and "ESP32-C6" in check.errors[0] and "ESP32-C5" in check.errors[0]
+    unknown = f.check_firmware(BOARDS["esp32"], "fw.bin", 1000, esp_image(99))
+    assert not unknown.ok and "chip id 99" in unknown.errors[0]
+
+
+def test_esp8266_image_is_checked_for_the_marker_only() -> None:
+    assert f.check_firmware(BOARDS["esp8266"], "fw.bin", 1000, esp_image(13)).ok
+    assert f.check_firmware(BOARDS["esp8266"], "fw.bin", 1000, esp_image(0)).warnings == ()
+    assert f.check_firmware(BOARDS["esp8266"], "fw.bin", 1000, b"MZ" + bytes(14)).warnings
+
+
+def test_drives_for_rp2350_boards() -> None:
+    pico = f.parse_uf2_info("E:\\", INFO)
+    pico2 = f.parse_uf2_info("G:\\", "Model: Raspberry Pi RP2350\nBoard-ID: RP2350\n")
+    feather = f.parse_uf2_info("F:\\", "Model: Feather M4\nBoard-ID: SAMD51J19A-Feather-v0\n")
+    assert pico2.is_rp2350 and not pico2.is_rp2040 and not pico.is_rp2350
+    for board in RP2350_BOARDS:
+        got = f.drives_for_board(BOARDS[board], [pico, feather, pico2])
+        assert [d.path for d in got] == ["G:\\"]
+
+
+def test_uf2_cut_at_a_block_boundary_is_rejected() -> None:
+    whole = uf2(6)
+    check = f.check_firmware(BOARDS["rp2040"], "a.uf2", 3 * 512, whole[: 3 * 512])
+    assert not check.ok and "incomplete" in check.errors[0] and "cut short" in check.errors[0]
+    cut = uf2(1, ABS) + uf2(6, ARM_S)[: 3 * 512]
+    assert not check_uf2_for("rp2350", cut).ok
+    assert check_uf2_for("rp2040", whole) == f.FirmwareCheck()
+
+
+def test_uf2_count_may_include_the_absolute_block() -> None:
+    # files whose numBlocks counts every block of the file, the absolute one too
+    image = bytearray(uf2(5, ARM_S))
+    for i in range(5):
+        struct.pack_into("<I", image, i * 512 + 24, 6)
+    absolute = bytearray(uf2(1, ABS))
+    struct.pack_into("<I", absolute, 24, 6)
+    assert check_uf2_for("rp2350", bytes(absolute), bytes(image)) == f.FirmwareCheck()
+    short = bytes(absolute) + bytes(image)[: 4 * 512]  # one block missing: 5 of 6
+    assert not check_uf2_for("rp2350", short).ok

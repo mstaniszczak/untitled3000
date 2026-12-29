@@ -2,10 +2,11 @@
 
 * :func:`flash_method` / :func:`plan_esptool` — what to run for a board: an ESP32-family
   board (``Board.esptool_chip`` set) is flashed with esptool (optional ``erase-flash``, then
-  ``write-flash <offset> <file>``); any other board (the RP2040: ``esptool_chip is None``) by
-  copying a ``.uf2`` file to its BOOTSEL drive;
+  ``write-flash [options] <offset> <file>``); any other board (the RP2040 / RP2350:
+  ``esptool_chip is None``) by copying a ``.uf2`` file to its BOOTSEL drive;
 * :func:`check_firmware` — is this file plausible firmware for that board (extension, size,
-  UF2 structure and family, ESP image magic byte): errors block flashing, warnings do not;
+  UF2 structure and family, ESP image magic byte and chip id): errors block flashing,
+  warnings do not;
 * :class:`EsptoolProgress` — esptool's output (it rewrites a line with ``\\r``) as
   :class:`ProgressEvent` s, and :func:`classify_failure` — its common failures as short
   messages for the user;
@@ -34,6 +35,24 @@ type Phase = Literal["preparing", "connecting", "erasing", "writing", "verifying
 DEFAULT_BAUD = 460800
 MAX_FIRMWARE_BYTES = 32 * 1024 * 1024
 ESP_IMAGE_MAGIC = 0xE9
+#: ESP image header, bytes 12-13 (little endian): the chip the image is for (esptool's
+#: ``IMAGE_CHIP_ID``). Only the chips with a board entry; the ESP8266's header has no such field.
+ESP_CHIP_IDS: dict[str, int] = {
+    "esp32": 0,
+    "esp32s2": 2,
+    "esp32c3": 5,
+    "esp32s3": 9,
+    "esp32c6": 13,
+    "esp32c5": 23,
+}
+_ESP_CHIP_LABELS = {
+    0: "ESP32",
+    2: "ESP32-S2",
+    5: "ESP32-C3",
+    9: "ESP32-S3",
+    13: "ESP32-C6",
+    23: "ESP32-C5",
+}
 INFO_FILE = "INFO_UF2.TXT"
 
 # UF2 (https://github.com/microsoft/uf2): 512-byte blocks
@@ -61,8 +80,17 @@ UF2_FAMILIES: dict[int, str] = {
     0x55114460: "SAMD51",
     0xADA52840: "nRF52840",
 }
-#: Board chip (``Board.chip``) → the UF2 family ids it accepts.
-_CHIP_FAMILIES: dict[str, tuple[int, ...]] = {"RP2040": (0xE48BFF56,)}
+UF2_RP2_ABSOLUTE = 0xE48BFF57
+UF2_RP2_DATA = 0xE48BFF58
+#: Family ids that go with an image, never alone: an RP2350 MicroPython file starts with one
+#: "absolute" block (a flash-layout hint) before the real image.
+_RP2_EXTRA = frozenset({UF2_RP2_ABSOLUTE, UF2_RP2_DATA})
+#: Board chip (``Board.chip``) → the UF2 family ids of its image (one of them per file).
+_CHIP_FAMILIES: dict[str, tuple[int, ...]] = {
+    "RP2040": (0xE48BFF56,),
+    "RP2350": (0xE48BFF59, 0xE48BFF5A, 0xE48BFF5B),
+}
+_CHIPS_WITH_EXTRA = frozenset({"RP2350"})  # chips whose files carry the absolute / data blocks
 
 
 # -- what to run --------------------------------------------------------------------------------
@@ -84,7 +112,8 @@ def plan_esptool(
     board: Board, port: str, firmware_path: str, *, erase: bool, baud: int = DEFAULT_BAUD
 ) -> list[FlashStep]:
     """The esptool runs that flash ``firmware_path`` to ``board`` on ``port``: ``erase-flash``
-    first when ``erase``, then ``write-flash <board.firmware_offset> <file>``. Raises
+    first when ``erase``, then ``write-flash [board.write_flash_args] <board.firmware_offset>
+    <file>`` (the ESP8266 adds ``--flash-size detect``). Raises
     ``ValueError`` for a board esptool does not flash, a bad port (empty, starting with ``-`` or
     ``@`` — esptool would read it as an option / argument file —, or with control characters:
     ``micropython.port`` may come from an untrusted project file) or a bad baud rate. The
@@ -100,13 +129,20 @@ def plan_esptool(
         raise ValueError(f"bad baud rate: {baud}")
     firmware_path = str(Path(firmware_path).resolve())
     common = ("--chip", board.esptool_chip, "--port", port, "--baud", str(baud))
+    write_extra = board.write_flash_args
     steps: list[FlashStep] = []
     if erase:
         steps.append(FlashStep("Erasing the flash", (*common, "erase-flash"), "erasing"))
     steps.append(
         FlashStep(
             "Writing the firmware",
-            (*common, "write-flash", f"0x{board.firmware_offset:x}", firmware_path),
+            (
+                *common,
+                "write-flash",
+                *write_extra,
+                f"0x{board.firmware_offset:x}",
+                firmware_path,
+            ),
             "writing",
         )
     )
@@ -138,6 +174,29 @@ def uf2_families(data: bytes) -> set[int]:
     return out
 
 
+def _uf2_count_error(data: bytes) -> str:
+    """ "" when every run of blocks (same family flag / id) is as long as its blocks'
+    ``numBlocks`` says — or as long as the whole file, for files that count the absolute block
+    in; else a message (a block-aligned cut file, a file with blocks missing)."""
+    total = len(data) // UF2_BLOCK
+    runs: list[tuple[int, int, int]] = []  # (family key, numBlocks, length)
+    for index in range(total):
+        off = index * UF2_BLOCK
+        flags, _addr, _size, _no, num, fam = struct.unpack_from("<IIIIII", data, off + 8)
+        key = fam if flags & UF2_FLAG_FAMILY else 0
+        if runs and runs[-1][0] == key and runs[-1][1] == num:
+            runs[-1] = (key, num, runs[-1][2] + 1)
+        else:
+            runs.append((key, num, 1))
+    for _key, num, length in runs:
+        if num not in (length, total):
+            return (
+                f"The UF2 file is incomplete or damaged: its blocks say {num} blocks, "
+                f"{length} are there (was the download cut short?)."
+            )
+    return ""
+
+
 def check_uf2(data: bytes, board: Board) -> FirmwareCheck:
     """Structure and family of a UF2 file (the whole file's bytes)."""
     if len(data) % UF2_BLOCK:
@@ -148,8 +207,10 @@ def check_uf2(data: bytes, board: Board) -> FirmwareCheck:
         (end,) = struct.unpack_from("<I", data, off + UF2_BLOCK - 4)
         if start0 != UF2_MAGIC_START0 or start1 != UF2_MAGIC_START1 or end != UF2_MAGIC_END:
             return FirmwareCheck((f"Not a valid UF2 file: block {index} has wrong magic numbers.",))
+    cut = _uf2_count_error(data)
+    if cut:
+        return FirmwareCheck((cut,))
     families = uf2_families(data) - {0}
-    accepted = set(_CHIP_FAMILIES.get(board.chip, ()))
     if not families:
         return FirmwareCheck(
             warnings=(
@@ -157,15 +218,29 @@ def check_uf2(data: bytes, board: Board) -> FirmwareCheck:
                 f"{board.chip}.",
             )
         )
+    accepted = set(_CHIP_FAMILIES.get(board.chip, ()))
+    real = families - _RP2_EXTRA  # the image's own families (an RP2350 file: absolute + one)
+    if not real:
+        return FirmwareCheck((f"This UF2 file has no {board.chip} image (no firmware blocks).",))
     # every family-flagged block must be for this board; mixed families are never right
-    foreign = families - accepted if accepted else (families if len(families) > 1 else set())
+    foreign = real - accepted if accepted else (real if len(real) > 1 else set())
+    if len(real) > 1:
+        names = ", ".join(sorted(UF2_FAMILIES.get(f, f"0x{f:08X}") for f in foreign or real))
+        return FirmwareCheck(
+            (f"This UF2 file mixes chip families ({names} do not fit {board.chip}).",)
+        )
     if foreign:
         names = ", ".join(sorted(UF2_FAMILIES.get(f, f"0x{f:08X}") for f in foreign))
-        if len(families) > 1:
-            message = f"This UF2 file mixes chip families ({names} do not fit {board.chip})."
-        else:
-            message = f"This UF2 file is for {names}, not for {board.chip} ({board.name})."
-        return FirmwareCheck((message,))
+        return FirmwareCheck(
+            (f"This UF2 file is for {names}, not for {board.chip} ({board.name}).",)
+        )
+    if families & _RP2_EXTRA and board.chip not in _CHIPS_WITH_EXTRA:
+        return FirmwareCheck(
+            (
+                f"This UF2 file has RP2 absolute / data blocks, which the {board.chip} "
+                f"({board.name}) does not use: it is probably for another chip.",
+            )
+        )
     return FirmwareCheck()
 
 
@@ -199,7 +274,22 @@ def check_firmware(board: Board, filename: str, size: int, data: bytes) -> Firmw
                 "it may not be a firmware image for this chip.",
             )
         )
-    return FirmwareCheck()
+    return _check_esp_chip(board, name, data)
+
+
+def _check_esp_chip(board: Board, name: str, data: bytes) -> FirmwareCheck:
+    """The chip id of the image header (bytes 12-13) against the board's chip. The ESP8266's
+    header has no such field; a short ``data`` or a chip without an entry is not checked."""
+    expected = ESP_CHIP_IDS.get(board.esptool_chip or "")
+    if expected is None or len(data) < 14:
+        return FirmwareCheck()
+    (found,) = struct.unpack_from("<H", data, 12)
+    if found == expected:
+        return FirmwareCheck()
+    which = _ESP_CHIP_LABELS.get(found, f"chip id {found}")
+    return FirmwareCheck(
+        (f"'{name}' is an image for the {which}, not for the {board.chip} ({board.name}).",)
+    )
 
 
 # -- esptool output ------------------------------------------------------------------------------
@@ -374,6 +464,10 @@ class Uf2Drive:
     version: str = ""
 
     @property
+    def is_rp2350(self) -> bool:
+        return "RP2350" in self.board_id.upper() or "RP2350" in self.model.upper()
+
+    @property
     def is_rp2040(self) -> bool:
         return (
             self.board_id.upper().startswith("RPI-RP2")
@@ -410,8 +504,12 @@ def find_uf2_drives(candidates: Iterable[tuple[str, str | None]]) -> list[Uf2Dri
 
 
 def drives_for_board(board: Board, drives: Iterable[Uf2Drive]) -> list[Uf2Drive]:
-    """The drives that can take ``board``'s firmware: for the RP2040 the RP2 bootloader
-    drives (a SAMD or nRF UF2 drive is not one); other boards: every UF2 drive."""
-    if board.chip.upper().startswith("RP2"):
+    """The drives that can take ``board``'s firmware: for the RP2040 / RP2350 the drives of
+    that chip's ROM bootloader (a SAMD or nRF UF2 drive is not one, nor is the other RP2);
+    other boards: every UF2 drive."""
+    chip = board.chip.upper()
+    if chip == "RP2350":
+        return [d for d in drives if d.is_rp2350]
+    if chip.startswith("RP2"):
         return [d for d in drives if d.is_rp2040]
     return list(drives)

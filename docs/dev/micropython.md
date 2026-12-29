@@ -14,6 +14,8 @@ browser, commands) sits on top of `DeviceSession` — see *UI side* below.
 | `core/mpy_sync.py` | `scan_local` (ignore rules), `make_plan` (pure compare), `SyncPlan` / `SyncItem` |
 | `services/micropython/rawrepl.py` | `Link` protocol, `RawRepl`: the raw REPL protocol (blocking, chunked reads, cancel flag, idle timeouts) |
 | `services/micropython/ops.py` | board operations as small MicroPython scripts (probe, ls, walk, stat, hash, read, write, mkdir, rm, rename, hard reset) |
+| `core/mpy_probe.py` | the device probe: `probe_code()` (script for the board) and `parse_probe()` → `BoardFacts`; `decode_mpy`, `parse_modules` — pure |
+| `services/micropython/probe.py` | `probe(session)` and the per-board cache (`<data>/micropython/boards/`) |
 | `services/micropython/ports.py` | port discovery (`list_ports`, VID/PID → board guess, `resolve_port("auto")`), `open_link` (serial, `socket://`, `fake:`), fake registry |
 | `services/micropython/session.py` | `DeviceSession`: device thread, REPL pump, operation queue, async API |
 | `services/micropython/events.py` | events to the sink |
@@ -204,6 +206,121 @@ Stubs: `stub_advice(info)` → `StubAdvice(port, version, package, requirement,
 board_package, target_dir, install_commands, pyright_settings, text)`. Show `text`; never
 install anything automatically.
 
+## Device probe (`core/mpy_probe.py`, `services/micropython/probe.py`)
+
+One raw-REPL round trip answers what later features need (import check, `mip`, the
+resource budget): `await probe(session, modules=True, interrupt=False)` returns a
+`ProbeResult` whose `facts` is a frozen `BoardFacts`. Every field is optional (`None` = the
+board could not answer, or was not asked):
+
+| Field | From |
+|---|---|
+| `version`, `release`, `build` | `sys.implementation.version[:3]`, `os.uname().release`, `os.uname().version` (build date, preview tag) |
+| `machine`, `platform` | `sys.implementation._machine` (else `os.uname().machine`), `sys.platform` |
+| `mpy`, `mpy_version`, `mpy_sub`, `arch_index`, `arch`, `arch_flags` | `sys.implementation._mpy`: bits 0-7, 8-9, 10-15 (name from `ARCH_NAMES`; `None` for index 0 = no native emitter), 16+ |
+| `modules` | `help('modules')`: names, `pkg/__init__` -> `pkg`, `pkg/sub` -> `pkg` and `pkg.sub`; the footer is dropped |
+| `fs_total`, `fs_free`, `fs_block` | `os.statvfs('/')`: fragment size (`f_frsize`, else block size) x blocks / free blocks; the fragment size itself (an old two-item answer leaves `fs_block` `None`) |
+| `mem_free`, `mem_alloc` | `gc.mem_free()` / `gc.mem_alloc()` after `gc.collect()` |
+| `freq` | `machine.freq()` (first item of a tuple) |
+
+- **The script** (`probe_code`) is under 1.6 KB, uses no f-strings, reads each fact inside
+  its own `try` (ESP8266 and old firmware answer what they can), prints one `repr((key,
+  value))` line per fact, then `#modules` + the raw listing + `#end` (`#fail` when
+  `help('modules')` raised: a partial listing is never used), and deletes its `_u3k_` names. `modules=False` leaves the listing out. The parser ignores lines it does
+  not understand and never raises; a listing without the `#end` marker (cut off) gives
+  `modules=None`, because a cut list would report present modules as missing.
+- **Bounded**: `DeviceSession.exec(..., max_output=, total_timeout=)` keeps the first
+  `max_output` bytes (256 KiB for the probe) and sends Ctrl+C when the board prints more or
+  runs past the total timeout (60 s); the result says `interrupted`. `ProbeResult` then has
+  `truncated` (cap or timeout; `timed_out` for the timeout), `cancelled` for a cancel, and
+  `error` (the traceback tail) when the script died on the board; `ok` is false for the last
+  two. The idle timeout of `RawRepl.follow` alone would never end a board that keeps
+  printing.
+- **Refusals** (a result, not an exception): `refused="busy"` while an operation holds the
+  board (a run, a transfer); `refused="program"` when the session attached with
+  `interrupt_on_connect=False` and has not entered the raw REPL yet (`session.raw_entered`;
+  any operation or a probe with `interrupt=True` sets it, so later probes are not refused;
+  entering the raw REPL would stop a program that may be running).
+  `interrupt=True` probes anyway (and stops a running
+  `session.run` first). Connection errors are raised like for any session operation.
+- **Cache**: keyed by `machine` + version + `_mpy` + build string (`uname().version`, so a
+  preview or rebuilt firmware of the same version differs); taken from `session.info`, known
+  after connect. One JSON file per key under `<data>/micropython/boards/` named
+  `<machine>-<version>-<hash of the key>.json`, written atomically, read with a 1 MiB cap.
+  It keeps `modules` and the key only, never `fs_*` / `mem_*` / `freq`. On a hit the script
+  asks without the listing (`from_cache=True`); the live figures are always read. A corrupt,
+  oversized, foreign (other `kind` / `format`), mismatching or empty file is ignored and
+  rewritten. When the board answers with another identity than `session.info` (re-flashed
+  after connect) the cached modules are dropped, the listing is asked in a second round trip
+  and the cache is rewritten for the real identity. A
+  session without `info` (silent attach, then `interrupt=True`) always asks for the listing
+  and writes the cache.
+- **Fake board**: `FakeBoard(mpy=None, has_statvfs=False, help_modules=<text>|None,
+  help_flood=True)` model a board without `_mpy` / `statvfs` / `help`, a huge listing and a
+  board that never stops printing.
+
+## Resource budget and Board Info (`core/mpy_budget.py`)
+
+- `SyncPlan.budget` (`FlashFacts`: total, free, block) is read by `DeviceSession.plan_sync` with
+  one more probe round trip (`ops.board_facts`: the probe script without `help('modules')`);
+  `None` when the board has no `os.statvfs`. `SyncItem.old_size` is the board size an upload
+  replaces (`None` = new file).
+- `SyncPlan.flash_estimate()` -> `estimate_flash(...)` (pure): every file rounded up to the
+  block (unknown block = 4096, `approximate`), one block per created directory, then the order
+  of `apply_sync`: uploads (`peak` = the old and the new copy together, because a file is
+  written as `.u3k-part` and renamed over the old one), then deletes. `fits` is `peak <= total`.
+  It is computed from the items, so `model.filter_plan` results get their own figure; the sync
+  dialog refreshes it on every checkbox and asks for a confirmation on **Sync** when it does
+  not fit (`dialogs.confirm`).
+- `micropython.board_info` -> `DeviceBridge.board_info`: `probe(session, modules=False)`; a
+  `refused` answer (a run in progress, or a silent attach) becomes a confirmation, then
+  `interrupt=True`. The text is `mpy_budget.describe_board(facts)`, shown with
+  `dialogs.show_info` (tests monkeypatch both dialogs).
+
+## Compiling to .mpy at sync (`core/mpy_compile.py`, `services/micropython/mpycross.py`)
+
+- **Settings** `micropython.mpy_compile` / `mpy_exclude` / `mpy_opt_level` (-1 = default) are
+  read by `settings_from` and exposed as one value, `MicroPythonSettings.compile_options`
+  (`MpyCompileOptions`); a later per-target layout only has to nest them there.
+- **Environment**: `MpyCrossEnv(version)` is the esptool pattern (`PluginEnvs`, bundled uv,
+  `<cache>/mpy-tools/mpy-cross/<X.Y>/`), requirement `mpy-cross>=X.Y.0,<X.(Y+1).0`; run as
+  `[python, -m, mpy_cross]`, never imported. mpy-cross is MIT, a third-party wheel; the
+  package is not a dependency of the editor.
+- **`make_compiler(info, options, allow_download=)`** returns `ToolNeeded` while the
+  environment is missing and no download was allowed (the UI confirms and asks again), else a
+  `SyncCompiler`: it ran `--version` (cache key) and compiled a probe file whose header
+  (`M`, format, sub-version | arch << 2) must match the board's `_mpy` format
+  (`MpyCrossError` naming both). A board without `_mpy` or without facts refuses.
+- **`SyncCompiler.build(local)`** compiles `select_sources` (`.py`, not excluded, no `.mpy`
+  beside) into `<cache>/mpy-build/<sha256>-<tool hash>-O<n>.mpy` (written as `.tmp`, renamed;
+  every cached file's header is checked again), runs `-s <rel> -o <tmp> [-O<n>] <src>`, and
+  returns `BuildResult`: the listing with `graft`ed `.mpy` entries (`LocalFile.source` = the
+  `.py`), `superseded` (`x.py` -> `x.mpy`) and `blocked` / `problems` for sources mpy-cross
+  refused.
+- **`DeviceSession.plan_sync(compiler=)`** scans locally first (off the device thread), builds,
+  then `make_plan(superseded=, blocked=, problems=)`: stale `x.py` on the board -> a `delete`
+  item (not for protected / excluded board files), a blocked file -> a `conflict` item.
+  `SyncItem.source` makes the dialog say `x.py → x.mpy`.
+- **Stale source**: the delete of `x.py` carries `SyncItem.replaced_by = "x.mpy"`; it exists only
+  when the `.mpy` is an upload / unchanged item, `filter_plan` drops it with an unticked upload
+  and `apply_sync` skips it unless the `.mpy` was uploaded (or unchanged). The root `main.py` /
+  `boot.py` are never compiled (`ALWAYS_SOURCE`); a blocked `x.py` keeps the board's `x.mpy`.
+- **Cache key and names**: `<sha256 of source>-<hash of tool version + board path>-O<n>`; the
+  board path (`mpy_paths.join(device_root, rel)`) is the `-s` source name. `check_header` also
+  refuses a newer sub-version than the board's and native code; the cache-hit path re-checks.
+  `select_sources` honours the sync's ignore rules for the `.mpy` name; `CompileProblem.end_col`
+  is read in the worker.
+- **Install**: `UV_NO_BUILD=1` (binary wheels only); `explain_env_failure` turns uv's text into
+  connection / no platform build / no mpy-cross for this firmware line.
+- **UI**: `DeviceBridge.sync(download_ok=)` (clears the `mpy-cross` diagnostics first);
+  `upload_files` asks (`_confirm_async`, the question on the GUI thread) when a folder does not
+  fit; errors go to the pin checks' diagnostic store
+  under the source name `mpy-cross` (`_publish_compile_problems`; cleared when the file
+  compiles again).
+- **Tests**: `tests/fake_mpy_cross.py` (CPython `compile` for the syntax check, header with
+  `FAKE_MPY_FORMAT`, `FAKE_MPY_LOG`); the managed environment with `tests/fake_uv.py`; no
+  real tool is ever downloaded.
+
 ## Fake board
 
 `FakeBoard(files={...}, platform="rp2", machine="…", version=(1, 24, 0), has_hashlib=True,
@@ -334,11 +451,14 @@ unplug → auto reconnect / manual reconnect, port picker memory, resets, stub h
 
 ## Boards and pin analysis (`core/mpy_boards/`, `core/mpy_pins.py`; pure, wx-free)
 
-**Board data.** `mpy_boards.BOARDS` maps an id (`esp32`, `esp32s2`, `esp32s3`, `esp32c3`,
-`rp2040` = Pico, `rp2040w` = Pico W) to a `Board`: `pins` (`gpio -> PinInfo`: `adc` label such
+**Board data.** `mpy_boards.BOARDS` maps an id (`esp32`, `esp32-wrover`, `esp32s2`, `esp32s3`,
+`esp32c3`, `esp32c6`, `esp32c5`, `esp8266`, `rp2040` = Pico, `rp2040w` = Pico W, `rp2350` =
+Pico 2, `rp2350w` = Pico 2 W) to a `Board`: `pins` (`gpio -> PinInfo`: `adc` label such
 as `ADC1_CH4` / `ADC2_CH0`, `touch`, `dac`, `rtc`, `input_only`, `no_pull`, `notes`),
 `named` (`Pin("LED")`; `None` = a name that is not a GPIO), rp2 ADC channel maps, and the
-flashing facts (`esptool_chip`, `firmware_offset`). A `Note` has a severity (`error` = does
+flashing facts (`esptool_chip`, `firmware_offset`, `write_flash_args` = extra `write-flash`
+options, `--flash-size detect` for the ESP8266) and `firmware_board`, the board's name on
+micropython.org/download (`RPI_PICO2`, `ESP32_GENERIC_C6` ...). A `Note` has a severity (`error` = does
 not work / crashes, `warning` = works under conditions, `info` = only worth knowing) and a
 tag; the tags `flash`, `psram`, `strap`, `uart0`, `usb`, `wifi` (CYW43) back the
 `PinInfo.flash` / `.psram` / `.strapping` / `.uart0` / `.usb` / `.cyw43` properties.
@@ -381,7 +501,8 @@ pane): `bridge.board_for(view) -> Resolution(board, source, problem)`.
 **Pure part** (wx-free, `tests/core/test_mpy_board_resolve.py`): `board_comment(text)` ->
 `(name, line)` (first 30 lines, `# board: x` / `# board=x`), `imports_machine(text)`,
 `board_from_machine(machine)` (the chip after `with` decides; `spiram` -> `esp32-wrover`;
-`Pico W` -> `rp2040w`; None for chips without data), `resolve_board(comment=, setting=,
+`Pico W` -> `rp2040w`, `Pico2 W` / `Pico 2 W` -> `rp2350w`, `ESP module with ESP8266` ->
+`esp8266`; None for chips without data), `resolve_board(comment=, setting=,
 machine=)`. Precedence: comment, setting, device, `DEFAULT_BOARD` (`source == "default"`,
 `is_fallback`). An unknown name (`find_board` fails) adds `unknown board 'x' in …` to
 `Resolution.problem` and resolution continues; `describe()` / `field_text()` give the tooltip
@@ -457,15 +578,17 @@ hover, untitled tab, closing).
 The non-GUI part of "Flash Firmware…" (the dialog / command / status-bar progress, closing and
 reopening the device session are the UI step's job). Two methods, chosen by
 `core.mpy_flash.flash_method(board)`: `Board.esptool_chip` set (ESP32 family) -> **esptool**;
-`None` (RP2040) -> copy a **`.uf2`** to the BOOTSEL drive.
+`None` (RP2040 / RP2350) -> copy a **`.uf2`** to the BOOTSEL drive.
 
 | Module | Role |
 |---|---|
-| `core/mpy_flash.py` | pure: `plan_esptool` (argv steps), `check_firmware` (extension, size <= 32 MB, UF2 structure + family, ESP magic byte as a *warning*), `EsptoolProgress` (output chunks -> `ProgressEvent`), `classify_failure` (short user message), `find_uf2_drives` / `drives_for_board` (`INFO_UF2.TXT`) |
+| `core/mpy_flash.py` | pure: `plan_esptool` (argv steps), `check_firmware` (extension, size <= 32 MB, UF2 structure + family (RP2350: one "absolute" / "data" block set + exactly one RP2350 family; an RP2040 file for an RP2350 board and the reverse are errors), ESP magic byte as a *warning*, the ESP chip id of the image header (bytes 12-13) as an *error* when it names another chip; the ESP8266 header has none), `EsptoolProgress` (output chunks -> `ProgressEvent`), `classify_failure` (short user message), `find_uf2_drives` / `drives_for_board` (`INFO_UF2.TXT`) |
 | `flash/env.py` | `EsptoolEnv`: managed environment, `ESPTOOL_VERSION` (the ONE pin) |
 | `flash/esp.py` | `flash_esp(...)` |
 | `flash/uf2.py` | `list_uf2_drives()`, `flash_uf2(...)` |
 | `flash/firmware.py` | `validate_firmware(board, path)` (reads the file in a worker thread) |
+| `core/mpy_firmware_index.py` | pure: `parse_download_page(html, BOARD)` (strict regex on `/resources/firmware/{BOARD}[-{VARIANT}]-{YYYYMMDD}-v{X.Y.Z}[-preview...].{uf2|bin}` hrefs), `releases`, `variants_of`, `page_url`, `is_official_firmware_url` |
+| `flash/download.py` | `list_firmware` / `download_firmware` (+ `_async`), `Http` seam, `UrllibHttp` (https, host `micropython.org` only, same-host redirects, size cap), cache `<cache>/mpy-firmware/<BOARD>/<file>` + `<file>.sha256` pin, `checks_text` |
 | `flash/models.py` | `FlashProgress`, `FlashResult`, `FlashCancel`, `SessionHook` |
 | `platform/__init__.py` | `removable_roots()`: drive letters (Windows, `GetLogicalDrives`) / FAT mount points (Linux `/proc/self/mounts`, macOS `getmntinfo`), read fresh |
 
@@ -577,6 +700,56 @@ Tests: `tests/core/test_mpy_pinout.py`, `tests/core/test_pinout_js.py`, GUI
 `tests/ui/test_micropython_pinout_ui.py` (model for an ESP32 file, jump, picker, hidden = no
 work; the page's own DOM is not driven).
 
+## Live chart (`core/mpy_chart.py`, `ui/micropython/chart.py`, `data/webview/chart/`)
+
+Commands `micropython.toggle_live_chart`, `micropython.export_chart_csv`,
+`micropython.clear_live_chart` (the last two enabled while the pane is shown), setting
+`micropython.chart_max_points` (20000, clamped to 100..200000 by `clamp_max_points`; read
+again every tick). AUI pane `mpy_chart` (bottom, hidden by default), one `WebPage` (label
+`mpy-chart`).
+
+**Pure part** (`tests/core/test_mpy_chart.py`): `parse_line(line)` -> `[(series, value)]` or
+None (columns `1`, `2` ... or `name:value` / `name=value` pairs; ANSI sequences removed, a
+leading `>>> ` / `... ` (with its space) skipped, ASCII digits, `nan` / `inf` / beyond 1e300 = a gap, a line with nothing finite is dropped, a comma always separates). `ChartBuffer`:
+`feed(text)` is incremental (the unfinished last line is carried, over-long lines skipped to
+their end, at most `MAX_FEED_CHARS` read per call - the older text of a flood is dropped and
+counted in `dropped`), stable series list (`MAX_SERIES` = 32, new name = new column, missing
+value = NaN gap), columnar lists with a lazy trim (`_start`) so the ring costs O(1) per
+sample, per-sample time (seconds since the first sample; samples of one chunk are spread over
+at most `SPREAD_S` before the chunk's arrival, never backwards), `snapshot(kind, value,
+buckets)` (window `all` / `seconds` / `samples`, min / max per bucket, raw when the window
+has at most `buckets` samples), `rows()`, `to_csv()` / `format_csv()`, `clear()`, `version`
+(bumps on every change). `parse_command(data)` validates the page's messages.
+
+**Tap**: `DeviceBridge.output_taps` (list of `tap(text, stream)`) is called from the bridge's
+event drain for every `OutputEvent`, next to the REPL write (the REPL is untouched). `ChartPane`
+registers `on_output` only in `activate()` (pane shown) and removes it in `deactivate()`; it
+takes the streams `repl` and `stdout`, never `stderr`. **Free while hidden**: no tap, no
+`ChartBuffer`, no timer (`layout_changed` via `ext.on_layout_change`, also checked by the
+tick for the pane's close button); showing starts an empty buffer.
+
+**Frame batching**: the tap only queues the text (a bounded deque, `PENDING_CHARS`; the oldest
+is dropped and counted in `buffer.dropped`); a 0.12 s tick parses the queue (`flush()`, one
+`feed()` capped at `MAX_FEED_CHARS`) and builds the data message only when `buffer.version`
+changed and the pane is not paused: the window and plot width the page asked for, decimated
+by `snapshot` (`hi` is sent only when `decimated`), values rounded to 7 digits. The tick
+lengthens itself (x5 of the build time, up to 2 s) while building takes over 30 ms (a
+200000-sample buffer takes ~17 ms). While paused the buffer still parses; `snapshot(until_total=)`
+keeps the page's window on what was shown at pause.
+
+**Page messages** (page -> host, `type: "message"`): `{op: "view", window, value, width}`,
+`{op: "pause", on}`, `{op: "clear"}`, `{op: "export"}`. Host -> page: `{type: "data", names, t,
+lo, hi, count, buffered, total, dropped, max_points, paused}`. Export: the pane takes a
+snapshot of `rows()` on the GUI thread, asks `_ask_path()` (the native save dialog; tests
+replace it) and formats / writes on a worker thread (`run_async`). `chart.js` draws on a
+canvas (own renderer: grid, nice ticks, min / max bars, hover read-out), series names reach
+the DOM through `textContent` only.
+
+Tests: `tests/core/test_mpy_chart.py` (parser, buffer, decimation, speed),
+`tests/core/test_chart_js.py` (the page's script under node with a DOM stub, skipped without
+node), GUI `tests/ui/test_micropython_chart_ui.py` (fake board prints numbers, hidden pane =
+no parsing, pause / clear / view, CSV export, the real page loads). Not done: zoom / pan.
+
 ## Firmware flashing UI (`ui/micropython/flash.py`, `core/mpy_flash_ui.py`)
 
 Commands `micropython.flash_firmware` / `micropython.cancel_flash`, context key
@@ -596,6 +769,16 @@ apart and offers *Retry*) then `flash_esp`. Progress goes through `post_latest` 
 task is cancelled while the environment is being built). Test seams on the controller: `env`,
 `esptool_cmd`, `extra_env`, `drive_roots`.
 
+**Firmware download.** `FlashDialog` has *Download…* (enabled when the board has a
+`Board.firmware_board`): `ui/micropython/firmware_download.py` (`FirmwareDownloadDialog`) lists
+releases / variants through `ctl.firmware_list_coro`, downloads through
+`ctl.firmware_download_coro` and returns a `DownloadedFirmware`; `FlashDialog.use_download` puts
+the cached path into the firmware box (so the usual validation runs) and shows `checks_text`.
+No checksum is published, hence: fixed host + https + size cap + image checks + a sha256 pinned
+on first download. A page without a link of the known shape raises `DownloadError(layout=True)`
+and the dialog offers the page in the browser. Seams on the controller: `http` (a fake in tests:
+`tests/fake_firmware_http.py`, pages under `tests/fixtures/micropython_org/`), `firmware_cache`.
+
 **Session.** `before` (service hook) disconnects the session when it was connected to the flashed
 port (a UF2 board: when the bridge had a port, connected / reconnecting / lost) and the bridge's
 auto-reconnect is stopped. The session is reopened from the result handler, not `after`: only
@@ -613,3 +796,103 @@ project. The last browsed folder is `app.state.misc["micropython.flash_folder"]`
 
 **Tests.** `tests/ui/test_micropython_flash_ui.py` (GUI): fake esptool (`FAKE_ESPTOOL_MODE`),
 fake uv, a temp folder as the BOOTSEL drive, the fake board for the session close / reopen.
+
+## Packages: mip (`core/mpy_packages.py`, `services/micropython/mip.py`, `ui/micropython/packages.py`)
+
+Host-side `mpremote mip install`: resolve on the computer, write to `<sync root>/lib/`, let the
+normal sync upload. Formats are taken from mpremote 1.29's `mip.py` and pinned by recorded
+shapes in `tests/fixtures/mip/` (index.json `v` 2; package.json `v` 1 with `hashes` /
+`urls` / `deps`; only the flavours `"6"` and `"py"` exist in the index).
+
+**Pure part (`core/mpy_packages.py`).** `parse_spec` -> `PackageSpec` (`index` / `json` /
+`file`); `rewrite_url` (`github:` / `gitlab:` / `codeberg:` -> https raw URL, `http://` refused);
+`index_package_url` / `index_file_url`; `mpy_flavour(bytecode, no_mpy)` ("6" or "py");
+`validate_package_json`; `check_target_path` (the one gate for every path from a package or
+from a project.json record: relative, `/` only, no `..` / drive / `:` / Windows device names,
+length and depth caps). `resolve(spec, fetch_json=...)` walks dependencies (dependencies first,
+a package seen before is taken once = cycle guard, `MAX_DEPTH` 8, `MAX_PACKAGES` 40, `MAX_FILES_TOTAL`
+800, the same path from two sources is an error; paths are compared case-folded and a file may not
+be a folder prefix of another) and falls back to the `py` flavour only when the package's *own*
+JSON is a 404 (a missing dependency is an error). `pins` (name -> version) make restore resolve
+recorded dependencies at their recorded version. Relative `urls` resolve against the package.json's folder
+(`..` and `\` are refused). `PackageRecord` / `parse_records` read the project.json list
+defensively (an entry with an unsafe path or a bad hash is skipped and reported, so a hostile
+file cannot make `remove` delete outside `lib/`).
+
+**Service (`services/micropython/mip.py`).** `Mip(http=, index=, cache=)`: `install`, `restore`,
+`remove`, `check_installed`, `list_packages`, `index_entries` / `find_in_index` / `search`.
+Blocking work runs in `asyncio.to_thread`; one operation at a time per `Mip` (project.json is
+read-modify-written). `Http.get(url, max_bytes, cancel)` is the injectable layer (`UrllibHttp`:
+https only incl. redirects, size cap, socket timeout + total deadline; the CA bundle comes from
+`update_check._ssl_context`). Order of an install: read the records (a broken project.json fails
+before any download) -> resolve -> download everything into memory, verifying the published
+short hash (index) or the recorded sha256 (restore) -> conflict check (a file that exists, differs
+and is not the recorded file of the same package fails the whole install; targets are also
+checked after `realpath` so a symlink cannot lead out of `lib/`) -> atomic writes -> drop files
+of the older version that the new one no longer has (only when unchanged) -> write
+`micropython.packages` with `services.settings_writer.write_setting` through
+`mp.update_raw_records`: only the touched records change, entries that fail validation and
+unknown keys inside records stay as they are, as do the file's comments and layout.
+`_checked_lib` refuses a `lib/` whose realpath is not inside the project folder (every
+operation); `_file_sha` / `_delete_file` re-check each path with `realpath` (links, junctions).
+One `threading.Lock` per project folder (`_project_lock`, module level) serialises writers
+across `Mip` instances and windows; cancel is checked before the writes. Restore enforces
+the pins: a planned package that is not recorded, or a file that is not in its record, fails
+before anything is written. `UrllibHttp` has a `ProxyHandler`; `read_body` is the testable
+reader. The index URL is checked only where it is used (`Mip.index_url()`: install of an
+index package, search). `find_in_index(name)` (module-level, shared session cache) is what the import check
+calls.
+
+**UI (`ui/micropython/packages.py`, `bridge.packages()`).** Commands `micropython.install_package`
+(`spec` argument skips the picker) / `remove_package` / `restore_packages` / `list_packages`.
+The board's bytecode version is `core.mpy_probe.decode_mpy(bridge.info.mpy)[0]` when connected
+(`info.mpy` is filled at connect), else `.py` is chosen and the message says why (no board / the
+board reports none). Restore in a folder where `app.trust.is_trusted(root)` is false shows
+`dialogs.confirm` with every source first. `PackagesController.http` is the test seam.
+
+**Tests.** `tests/core/test_mpy_packages.py` (specs, URLs, malicious package.json / records,
+resolver), `tests/services/micropython/test_mpy_mip.py` with `fake_mip_site.FakeSite` (index,
+dependencies, cycle, hash mismatch, oversize, http redirect, conflicts, restore, remove),
+`tests/ui/test_micropython_packages_ui.py` (GUI scenarios: picker -> install -> list -> remove,
+other source -> restore, untrusted restore asks).
+
+## Import check (`core/mpy_imports.py`, `services/micropython/imports.py`, `ui/micropython/imports.py`)
+
+**Pure (`core/mpy_imports.py`, `ast` only).** `collect_imports(text)` -> `ImportScan(refs, stale)`:
+absolute `import` / `from x import` and `__import__("x")` literals with UTF-8 byte ranges
+(an `import a.b` alias range; a `from` statement's whole range). Skipped: relative imports, the
+`try` *body* of a `try` whose handlers catch `ImportError` / `ModuleNotFoundError` / `Exception` /
+`BaseException` / bare (handlers, `else`, `finally` are checked), `if TYPE_CHECKING:` / `if False:`
+bodies, and every branch of an `if` whose test reads `sys.platform` / `sys.implementation`. `check_imports(scan, ImportEnv(modules, local, label, port))` -> `ImportDiagnostic`s: the
+top-level name must be in `modules` (the board's list; `None` = `builtin_modules(port)`, result
+`approximate`), `local`, `ALWAYS_THERE`, or be a `u` alias of one of them. `to_diagnostic()` is a
+WARNING (exact list) or HINT (approximate), code `unknown-import`, `raw={"module","top"}`.
+`port_of(board_id)` maps a board id to `rp2` / `esp32` / `esp8266`. The built-in lists are
+hand-written (the stubs module has no module names) and approximate by design.
+
+**Service side.** `services/micropython/imports.py`: `local_module_names(sync_root)` (blocking
+`scandir`, 5000 names per folder: `lib/` and the sync root only; a folder is a package when it
+holds a `.py` / `.mpy`; dot folders and `__pycache__` are skipped), `cached_modules(DeviceInfo)` (the probe cache, `probe.load_cache`; never asks the board),
+`board_label`. `mip.cached_index(index)` returns the package index only when it is already cached
+(no download).
+
+**UI (`ui/micropython/imports.py`).** `ImportChecks` (`bridge.imports`, created after `PinChecks`)
+mirrors the pin checks' scheduling (`RunKey`, `Settle`, two quiet ticks) and writes into
+**`bridge.pins.store`** under the server key `micropython-imports` (the pin checks use
+`micropython`; both clear only their own key). Scope: file under the local sync root
+(`settings_from(...).local_root`, read with `project.json` in the background and again on
+`ProjectConfigChanged`, which also fires after a mip install), not a `.pyi`, and - unless
+`sync_root` is set explicitly - a file that imports `machine` or has a `# board:` comment. The
+worker also applies the sync's own rules (`mpy_sync.make_rules` with the project `exclude` +
+`micropython.sync_exclude`): an ignored file gets no diagnostics. The module
+list comes from `DeviceBridge.board_modules` (`BoardModules(label, names, port)`; used only for
+a file whose board resolves to that port or to no board of its own): loaded from the cache at connect
+(`_load_cached_modules`), set by `micropython.read_board_modules` (`probe(session)`, never
+interrupting), kept after a disconnect, dropped when another board connects with no stored list;
+`on_modules_changed` re-checks every open Python file. The quick fix is an in-process code-action
+source: `LspBridge.add_native_actions(source)` with `source.code_actions(view, start, end) ->
+[(title, run)]`, merged first into `LspFeatures.code_actions` (works without a language server).
+Its actions run `micropython.install_package` (with `spec`, or the picker).
+
+Tests: `tests/core/test_mpy_imports.py`, `tests/services/micropython/test_mpy_imports_service.py`,
+`tests/ui/test_micropython_imports_ui.py` (GUI scenarios incl. the fake mip site and fake board).

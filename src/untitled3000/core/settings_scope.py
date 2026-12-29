@@ -69,6 +69,7 @@ MACHINE_SCOPE: tuple[str, ...] = (
     "format.formatters.*.languages",  # … or point it at other files
     "format.formatters.*.mode",  # how the text reaches it (a temp copy is a file it writes)
     "format.formatters.*.cwd",  # the folder it runs in
+    "micropython.mip_index",  # where packages are downloaded from (https only)
     "terminal.profiles",  # what a terminal runs: program, arguments, environment, folder
     "terminal.confirm_multiline_paste",  # a folder must not switch this safety question off
     "claude.config_dir",  # Claude Code's configuration (its hooks run programs)

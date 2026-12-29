@@ -21,6 +21,10 @@ starts the default profile. When a program ends, its tab says *(exited)* and kee
 (setting `terminal.close_on_exit`: by default a tab closes by itself only when its program
 ended with exit code 0).
 
+Everything in the right-click menu is also a command (palette, keybindings): *Terminal: Copy*,
+*Paste*, *Select All*, *Clear*, *Kill Terminal*, *Next Terminal* and *Previous Terminal*
+(none has a default key: in the terminal the keys belong to the program).
+
 ## Keys inside the terminal
 
 While a terminal has the focus it gets what a shell or a TUI needs: typing, Enter, **Escape**

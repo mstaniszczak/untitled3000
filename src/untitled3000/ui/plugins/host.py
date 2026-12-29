@@ -35,10 +35,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from untitled3000 import __version__
+from untitled3000.api import _deprecation
 from untitled3000.core.disposable import Disposable
+from untitled3000.core.plugin_api_warnings import PluginApiWarnings
 from untitled3000.core.plugin_store import InstalledPlugin, PluginStore
+from untitled3000.ui.plugins.api_warnings import ApiDeprecationSink
 from untitled3000.ui.plugins.contributions import PluginContributions
 from untitled3000.ui.plugins.event_hub import PluginEvents
+from untitled3000.ui.plugins.facade import expose
 from untitled3000.ui.plugins.formatters import PluginFormatters
 from untitled3000.ui.plugins.hooks import PluginHooks
 from untitled3000.ui.plugins.host_commands import PluginCommands
@@ -86,6 +90,10 @@ class PluginHost:
         self.store = PluginStore(app.paths.data_dir / "plugins.json")
         self.records: dict[str, PluginRecord] = {}
         self.log = PluginLog(post=app.dispatcher.post)
+        # retired Plugin API names (API 1.11.0): the plugins' hits, and where they are told
+        self.api_warnings = PluginApiWarnings()
+        self._api_sink = ApiDeprecationSink(self)
+        _deprecation.set_sink(self._api_sink, strict_for=self._api_sink.strict_for)
         self.event_hub = PluginEvents(self)  # ctx.events handlers, the editor's bus
         self._bus: list[Disposable] = []
         self.loader = PluginLoader(self)  # discovery, manifests, modules
@@ -271,6 +279,7 @@ class PluginHost:
                 self.event_hub.activate_syntax(view.buffer.syntax)
 
     def shutdown(self) -> None:
+        _deprecation.clear_sink(self._api_sink)
         if self._manager is not None:
             self._manager.stop_periodic()
         if self._envs is not None:
@@ -339,7 +348,7 @@ class PluginHost:
                         when=mark.when,
                         description=mark.description,
                     )
-            entry(rt)
+            entry(expose(rt))  # a facade: only the names of api.PluginContext (F1)
             if rec.manifest.panes:  # declared panes it did not make itself
                 self.ui.web.create_declared(rt)
             if rec.manifest.tree_views:  # declared tree views: made in activate
@@ -377,6 +386,7 @@ class PluginHost:
             self.log.write(name, "error", "disposing a subscription failed", err)
         rec.runtime = None
         rec.impls.clear()
+        self._forget_api_warnings(rec)
         if rec.state == "active":
             rec.state = "inactive"
         self.hooks.deactivated(rec)
@@ -477,9 +487,17 @@ class PluginHost:
         self.log.write(name, "info", "reloaded")
         return rec.state in ("inactive", "active")
 
+    def _forget_api_warnings(self, rec: PluginRecord) -> None:
+        """A plugin stopped or is reloaded: what it did wrong is forgotten, so a fixed call
+        site disappears and one that is not fixed is reported again (API 1.11.0)."""
+        _deprecation.forget(str(rec.path))
+        self.api_warnings.clear(rec.name)
+        self._api_sink.invalidate()
+
     def _unload(self, rec: PluginRecord) -> None:
         if rec.state == "active":
             self.deactivate(rec.name)
+        self._forget_api_warnings(rec)
         if rec.contributed:
             self.commands.uncontribute(rec)
 
@@ -513,6 +531,7 @@ class PluginHost:
         else:
             rec = PluginRecord(entry.name, self.app.paths.plugins_dir / entry.name, builtin=False)
             self.records[entry.name] = rec
+            self._api_sink.invalidate()  # a new plugin folder: files may belong to it now
         if entry.enabled:
             self._load(rec, activate=was_active)
             if rec.state == "env_missing" and was_active:
@@ -539,9 +558,10 @@ class PluginHost:
             rec.error = message
 
     def remove_user_plugin(self, name: str) -> None:
-        rec = self.records.pop(name, None)
+        rec = self.records.get(name)
         if rec is not None:
-            self._unload(rec)
+            self._unload(rec)  # while it is still known: deactivate(name) looks it up
+            self.records.pop(name, None)
             self.contributions.rebuild_layers()
         self.store.remove(name)
         self.store.save()

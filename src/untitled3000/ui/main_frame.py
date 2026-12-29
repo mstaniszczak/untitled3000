@@ -794,6 +794,7 @@ class MainFrame(wx.Frame):
         select: bool | None = None,
         preview: bool = False,
         create_missing: bool = False,
+        on_error: Callable[[BaseException], None] | None = None,
     ) -> None:
         """See :meth:`DocumentController.open_file`."""
         self.docs.open_file(
@@ -803,6 +804,7 @@ class MainFrame(wx.Frame):
             select=select,
             preview=preview,
             create_missing=create_missing,
+            on_error=on_error,
         )
 
     def read_file_async(

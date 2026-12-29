@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, cast
 from untitled3000 import api
 from untitled3000.core.jsonrpc import ResponseError
 from untitled3000.core.pack_tools import PACK_SERVERS
+from untitled3000.ui.plugins.facade import expose
 from untitled3000.ui.plugins.wx_positions import to_byte
 
 if TYPE_CHECKING:
@@ -101,7 +102,7 @@ class WxLsp(api.Lsp):
         doc = ed.lsp_doc if ed is not None and view.is_alive else None
         if ed is None or doc is None:
             pending.set_exception(api.LspError("the file is not open in a language server"))
-            return pending
+            return expose(pending)
         pos = None
         if position is not None:
             byte = to_byte(ed, position)
@@ -140,4 +141,4 @@ class WxLsp(api.Lsp):
                 pending.set_exception(api.LspError(str(exc) or type(exc).__name__))
 
         fut.add_done_callback(done)
-        return pending
+        return expose(pending)

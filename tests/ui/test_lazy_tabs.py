@@ -120,6 +120,47 @@ def test_open_file_of_a_placeholder_path_materialises_it(u3k, tmp_path: Path) ->
     assert u3k.notebook.GetPage(3) is got[0].page
 
 
+def test_open_file_of_a_placeholder_whose_file_is_gone_reports_the_failure(
+    u3k, tmp_path: Path
+) -> None:
+    root, files = _project(tmp_path)
+    _save(u3k, root, [_state(f) for f in files], active=0)
+    u3k.workspace.load(root)
+    wait_project(u3k)
+    wait_tabs(u3k)
+    files[3].unlink()
+    got, failed = [], []
+    u3k.open_file(files[3], then=got.append, on_error=failed.append)
+    assert pump(lambda: bool(failed))
+    assert isinstance(failed[0], FileNotFoundError) and not got
+
+
+@pytest.mark.parametrize("change", ["binary", "folder", "closed"])
+def test_open_file_of_a_placeholder_reports_why_it_did_not_open(
+    u3k, tmp_path: Path, change: str
+) -> None:
+    root, files = _project(tmp_path)
+    _save(u3k, root, [_state(f) for f in files], active=0)
+    u3k.workspace.load(root)
+    wait_project(u3k)
+    wait_tabs(u3k)
+    target = files[3]
+    if change == "binary":
+        target.write_bytes(bytes(range(256)) * 8)
+    elif change == "folder":
+        target.unlink()
+        target.mkdir()
+    got, failed = [], []
+    u3k.open_file(target, then=got.append, on_error=failed.append)
+    if change == "closed":
+        ph = u3k.lazy.find(target)
+        u3k.lazy.close(ph)  # the tab goes while its file is being read
+    assert pump(lambda: bool(failed) or bool(got))
+    assert not got
+    expected = {"binary": ValueError, "folder": IsADirectoryError, "closed": RuntimeError}
+    assert isinstance(failed[0], expected[change])
+
+
 def test_close_others_and_save_all_with_placeholders(u3k, tmp_path: Path) -> None:
     root, files = _project(tmp_path)
     _save(u3k, root, [_state(f) for f in files], active=0)

@@ -103,7 +103,8 @@ def format_selection(ctx: CommandContext) -> None:
 @commands.command("lsp.code_actions", title="LSP: Code Actions…", kind="text")
 def code_actions(ctx: CommandContext) -> None:
     """Quick fixes and refactorings for the caret / selection (fix a problem, add a missing
-    import, organize imports, `noqa` …) — pick one from the list."""
+    import, organize imports, `noqa` …) — pick one from the list. On a MicroPython import
+    the check flagged, it offers "Install … with mip" (also without a language server)."""
     if ctx.view is not None:
         _features(ctx).code_actions(ctx.view)
 

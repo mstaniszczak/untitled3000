@@ -47,6 +47,23 @@ from untitled3000.core.mpy_boards import BOARDS, DEFAULT_BOARD
         ("Board with ESP32 S3 8MB", "esp32s3"),
         ("Raspberry Pi Pico WH with RP2040", "rp2040w"),
         ("Raspberry Pi Pico W with RP2040", "rp2040w"),
+        ("Raspberry Pi Pico2 with RP2350", "rp2350"),
+        ("Raspberry Pi Pico 2 with RP2350", "rp2350"),
+        ("Raspberry Pi Pico2 W with RP2350", "rp2350w"),
+        ("Raspberry Pi Pico 2 W with RP2350", "rp2350w"),
+        ("Raspberry Pi Pico 2 WH with RP2350", "rp2350w"),
+        ("Adafruit Feather RP2350 with RP2350", "rp2350"),
+        ("Pimoroni Pico Plus 2 W with RP2350", "rp2350w"),
+        ("Pimoroni Pico Plus 2 with RP2350", "rp2350"),
+        ("Pimoroni Pico Plus 2W with RP2350", "rp2350w"),
+        ("Some Pico Wifi 2 board with RP2350", "rp2350"),
+        ("ESP32C6 module with ESP32C6", "esp32c6"),
+        ("Generic ESP32C6 module with ESP32-C6", "esp32c6"),
+        ("ESP32C5 module with ESP32C5", "esp32c5"),
+        ("Generic ESP32C5 module with ESP32C5", "esp32c5"),
+        ("ESP module with ESP8266", "esp8266"),
+        ("ESP module (1M) with ESP8266", "esp8266"),
+        ("NodeMCU with ESP8266", "esp8266"),
     ],
 )
 def test_board_from_machine(machine: str, board: str) -> None:
@@ -59,20 +76,14 @@ def test_board_from_machine(machine: str, board: str) -> None:
     [
         "",
         "   ",
-        "Raspberry Pi Pico 2 with RP2350",
-        "Raspberry Pi Pico 2 W with RP2350",
-        "ESP32C6 module with ESP32C6",
         "ESP32H2 module with ESP32H2",
-        "Generic ESP32C5 module with ESP32C5",
         "ESP32C2 module with ESP32-C2",
         "ESP32C61 module with ESP32C61",
         "ESP32H4 module with ESP32H4",
         "ESP32S31 module with ESP32S31",
         "ESP32-P4 board",
-        "Raspberry Pi Pico 2 WH with RP2350",
         "ESP32-P4 board with ESP32P4",
         "PYBv1.1 with STM32F405RG",
-        "ESP module with ESP8266",
         "Generic board",
     ],
 )
@@ -189,9 +200,11 @@ def test_unknown_everywhere_falls_back_with_every_problem() -> None:
 
 
 def test_unmapped_device_is_a_fallback_that_says_so() -> None:
-    r = resolve_board(machine="Raspberry Pi Pico 2 with RP2350")
+    r = resolve_board(machine="PYBv1.1 with STM32F405RG")
     assert (r.board, r.source) == (DEFAULT_BOARD, "default")
-    assert "RP2350" in r.problem
+    assert "STM32F405RG" in r.problem
+    r = resolve_board(machine="Raspberry Pi Pico 2 with RP2350")
+    assert (r.board, r.source) == ("rp2350", "device") and not r.problem
 
 
 def test_a_valid_comment_hides_the_other_sources_problems() -> None:
@@ -211,6 +224,7 @@ def test_short_names_and_field_text() -> None:
     assert [short_name(b) for b in BOARDS] and all(short_name(b) for b in BOARDS)
     assert short_name("esp32s3") == "ESP32-S3"
     assert short_name("rp2040w") == "Pico W"
+    assert short_name("rp2350w") == "Pico 2 W" and short_name("esp8266") == "ESP8266"
     assert short_name("unknown") == "unknown"
     assert field_text(Resolution("esp32s3", "comment")) == "board: ESP32-S3"
     assert field_text(Resolution("esp32", "default")) == "board: ESP32 ?"

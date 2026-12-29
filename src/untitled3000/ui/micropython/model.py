@@ -294,7 +294,13 @@ class PortMemory:
 def filter_plan(plan: SyncPlan, keep: Collection[str]) -> SyncPlan:
     """``plan`` with only the uploads / deletes whose ``rel`` is in ``keep`` (the rest of
     the items stay for the summary); directories nobody needs are not created."""
-    items = tuple(i for i in plan.items if i.action not in ("upload", "delete") or i.rel in keep)
+    dropped = {i.rel for i in plan.items if i.action == "upload" and i.rel not in keep}
+    items = tuple(
+        i
+        for i in plan.items
+        if (i.action not in ("upload", "delete") or i.rel in keep)
+        and not (i.replaced_by is not None and i.replaced_by in dropped)
+    )
     uploads = [i.device_path for i in items if i.action == "upload"]
     mkdirs = tuple(
         d for d in plan.mkdirs if any(u.startswith(d.rstrip("/") + "/") for u in uploads)

@@ -161,6 +161,44 @@ def reopen_with_encoding(ctx: CommandContext, encoding: str | None = None) -> No
     ctx.window.reload_view(view, encoding=encoding)
 
 
+def _in_conflict(ctx: CommandContext) -> bool:
+    return ctx.view is not None and bool(ctx.view.buffer.conflict)
+
+
+@commands.command(
+    "file.reload_from_disk",
+    title="File: Reload from Disk (Discard My Changes)",
+    is_enabled=_in_conflict,
+)
+def reload_from_disk(ctx: CommandContext) -> None:
+    """The "changed on disk" bar's Reload: discard the unsaved changes of this tab and load
+    the file from disk. Only while the tab shows that bar."""
+    view = ctx.view
+    ctx.window.reload_view(view, encoding=view.buffer.fmt.encoding, confirm=False)
+
+
+@commands.command(
+    "file.keep_my_version",
+    title="File: Keep My Version (Overwrite the Disk File on Save)",
+    is_enabled=_in_conflict,
+)
+def keep_my_version(ctx: CommandContext) -> None:
+    """The "changed on disk" bar's Keep mine: hide the bar and keep the unsaved text; the
+    next save overwrites the disk file. Only while the tab shows that bar."""
+    ctx.window.docs.keep_mine(ctx.view)
+
+
+@commands.command(
+    "file.show_disk_diff",
+    title="File: Show Diff Against the File on Disk",
+    is_enabled=_in_conflict,
+)
+def show_disk_diff(ctx: CommandContext) -> None:
+    """The "changed on disk" bar's Show diff: open a diff from the file on disk to the text
+    in this tab. Only while the tab shows that bar."""
+    ctx.window.docs.show_disk_diff(ctx.view)
+
+
 @commands.command(
     "file.reopen_as_text",
     title="File: Reopen as Text",

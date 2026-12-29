@@ -49,6 +49,7 @@ from untitled3000.core.textpos import Pos
 from untitled3000.ui.micropython import dialogs, model
 
 if TYPE_CHECKING:
+    from untitled3000.core.mpy_imports import BoardModules
     from untitled3000.core.mpy_sync import SyncPlan
     from untitled3000.services.micropython import (
         DeviceInfo,
@@ -59,10 +60,13 @@ if TYPE_CHECKING:
         RunResult,
         SyncResult,
     )
+    from untitled3000.services.micropython.mpycross import ToolNeeded
     from untitled3000.ui.editor.view import EditorView
     from untitled3000.ui.main_frame import MainFrame
     from untitled3000.ui.micropython.files import DeviceFilesPane
     from untitled3000.ui.micropython.flash import FlashController
+    from untitled3000.ui.micropython.imports import ImportChecks
+    from untitled3000.ui.micropython.packages import PackagesController
     from untitled3000.ui.micropython.pins import PinChecks
     from untitled3000.ui.micropython.repl import ReplPane
 
@@ -113,7 +117,12 @@ class DeviceBridge:
         self.running: Any = None  # concurrent future of micropython.run_current_file
         self.running_name = ""
         self.closed = False
+        # listeners of the board's output, ``tap(text, stream)`` (the Live chart while shown);
+        # the REPL is fed independently of them
+        self.output_taps: list[Callable[[str, str], None]] = []
+        self._compile_uris: set[str] = set()  # files with an mpy-cross diagnostic
         self.pins: PinChecks | None = None  # pin diagnostics + hover (ui/micropython/pins.py)
+        self.imports: ImportChecks | None = None  # unknown imports (ui/micropython/imports.py)
         self.ports = model.PortMemory(self.app.paths.data_dir / "micropython.json")
         self.cache_root = self.app.paths.data_dir / "micropython" / "device-files"
         self._events: collections.deque[MpyEvent] = collections.deque()
@@ -127,7 +136,12 @@ class DeviceBridge:
         self._board_seen: tuple[int | None, Resolution | None] = (None, None)
         self._board_stamp: tuple[int, int] | None = None  # (view id, change counter) last read
         self._board_timer: Cancellable | None = None
+        # the module list of the last board read (``help('modules')``), for the import check:
+        # (label, names, port); kept after a disconnect, replaced when another board's list is known
+        self.board_modules: BoardModules | None = None
+        self._modules_listeners: list[Callable[[], None]] = []
         self._flash: FlashController | None = None  # firmware flashing (ui/micropython/flash.py)
+        self._packages: PackagesController | None = None  # mip (ui/micropython/packages.py)
         self._subs = [
             self.app.bus.on(BufferSaved, self._on_saved, owner="window"),
             self.app.bus.on(SettingsChanged, self._on_settings, owner="window"),
@@ -160,6 +174,13 @@ class DeviceBridge:
 
             self._flash = FlashController(self)
         return self._flash
+
+    def packages(self) -> PackagesController:
+        if self._packages is None:
+            from untitled3000.ui.micropython.packages import PackagesController
+
+            self._packages = PackagesController(self)
+        return self._packages
 
     def flash_close_warnings(self) -> list[str]:
         return self._flash.close_warnings() if self._flash is not None else []
@@ -355,6 +376,8 @@ class DeviceBridge:
                     flush()
                     stream = ev.stream
                 out.append(ev.text)
+                for tap in tuple(self.output_taps):
+                    tap(ev.text, ev.stream)
                 continue
             flush()
             if isinstance(ev, ConnectionStateEvent):
@@ -411,6 +434,8 @@ class DeviceBridge:
         self.repl.set_header(self.header_text(), self.state, lost=self.lost)
         if ev.state in ("connected", "disconnected"):
             self.refresh_board()  # the device is a source of the board
+        if ev.state == "connected":
+            self._load_cached_modules()
 
     def header_text(self) -> str:
         if self._reconnect is not None:
@@ -490,6 +515,94 @@ class DeviceBridge:
         return resolve_board(
             comment=found[0] if found else None, setting=self.board_setting(), machine=machine
         )
+
+    # ------------------------------------------------------------------ module list
+
+    def on_modules_changed(self, callback: Callable[[], None]) -> Disposable:
+        """``callback()`` whenever :attr:`board_modules` changed (the import check looks again)."""
+        self._modules_listeners.append(callback)
+
+        def remove() -> None:
+            if callback in self._modules_listeners:
+                self._modules_listeners.remove(callback)
+
+        return Disposable(remove)
+
+    def _info_port(self) -> str:
+        """The MicroPython port of the connected board (``rp2`` ...), "" when unknown."""
+        from untitled3000.core.mpy_board_resolve import board_from_machine
+        from untitled3000.core.mpy_imports import port_of
+
+        info = self.info
+        return port_of(board_from_machine(info.machine) or "") if info is not None else ""
+
+    def set_board_modules(
+        self, label: str, names: frozenset[str] | None, port: str | None = None
+    ) -> None:
+        from untitled3000.core.mpy_imports import BoardModules
+
+        new = (
+            BoardModules(label, names, self._info_port() if port is None else port)
+            if names
+            else None
+        )
+        if new == self.board_modules:
+            return
+        self.board_modules = new
+        for cb in list(self._modules_listeners):
+            try:
+                cb()
+            except Exception:
+                log.exception("modules listener failed")
+
+    def _load_cached_modules(self) -> None:
+        """After a connect: the board's module list from the cache of an earlier read (the
+        board is not asked - ``micropython.read_board_modules`` does that)."""
+        info = self.info
+        if info is None:
+            return
+
+        async def look() -> tuple[str, frozenset[str] | None]:
+            from untitled3000.services.micropython.imports import board_label, cached_modules
+
+            return board_label(info), await asyncio.to_thread(cached_modules, info)
+
+        def done(found: tuple[str, frozenset[str] | None]) -> None:
+            label, names = found
+            if names is not None:
+                self.set_board_modules(label, names)
+            elif self.board_modules is not None and self.board_modules.label != label:
+                self.set_board_modules("", None)  # another board: its list is not known
+
+        self._submit(look(), "board module list", done, lambda e: log.debug("modules: %r", e))
+
+    def read_board_modules(self) -> None:
+        """Ask the connected board for its module list (the device probe, once per board and
+        firmware, then cached) - never stops a running program."""
+        from untitled3000.services.micropython.probe import ProbeResult, probe
+
+        async def go(r: Resolved, s: DeviceSession) -> ProbeResult:
+            return await probe(s, interrupt=False)
+
+        def done(res: ProbeResult) -> None:
+            from untitled3000.services.micropython.imports import board_label
+
+            say = self.frame.set_status_message
+            if res.refused == "busy":
+                say("MicroPython: the board is busy; try again when it is idle")
+            elif res.refused == "program":
+                say(
+                    "MicroPython: the board may be running a program; stop it "
+                    "(MicroPython: Stop) and read the modules again"
+                )
+            elif res.facts is None or res.facts.modules is None:
+                say("MicroPython: the board did not list its modules")
+            else:
+                label = board_label(self.info)
+                self.set_board_modules(label, res.facts.modules)
+                say(f"MicroPython: {len(res.facts.modules)} board modules read ({label})")
+
+        self._with_session("MicroPython: read board modules", go, done)
 
     def _board_event(self, ev: Any) -> None:
         if not self.closed:
@@ -960,10 +1073,52 @@ class DeviceBridge:
 
         self._with_session("MicroPython: hard reset", lambda r, s: s.hard_reset(), done)
 
+    # ------------------------------------------------------------------ board info
+
+    def board_info(self) -> None:
+        """Read the board's facts (firmware, RAM, flash, ``.mpy`` version) on demand. A
+        board that is running a program is only read after the user agreed to interrupt it."""
+        from untitled3000.services.micropython.probe import probe
+
+        def ask(interrupt: bool) -> None:
+            async def go(r: Resolved, s: DeviceSession) -> Any:
+                return await probe(s, modules=False, interrupt=interrupt)
+
+            self.frame.set_status_message("MicroPython: reading the board…", timeout=0)
+            self._with_session("MicroPython: board info", go, done, failed)
+
+        def done(res: Any) -> None:
+            self.frame.set_status_message("")
+            if res.refused is not None:
+                if dialogs.confirm(
+                    self.frame,
+                    "A program is running on the board. Reading the board info stops it.",
+                    action="Stop it and read",
+                ):
+                    ask(True)
+                return
+            if res.cancelled or res.facts is None:
+                self.frame.set_status_message("MicroPython: board info cancelled")
+                return
+            from untitled3000.core.mpy_budget import describe_board
+
+            text = describe_board(res.facts)
+            if res.error:
+                text += f"\n\nThe board reported an error: {res.error}"
+            dialogs.show_info(self.frame, "Board info", text)
+
+        def failed(exc: BaseException) -> None:
+            self.frame.set_status_message("")
+            self.report("MicroPython: board info", exc)
+
+        ask(False)
+
     # ------------------------------------------------------------------ sync / upload
 
-    def sync(self) -> None:
-        """Plan (dry run) → review dialog → apply with progress."""
+    def sync(self, *, download_ok: bool = False) -> None:
+        """Plan (dry run) → review dialog → apply with progress. With
+        ``micropython.mpy_compile`` the ``.py`` files are compiled first; the mpy-cross tool is
+        downloaded only after the user agreed (``download_ok``)."""
         snap, root = self._snapshot()
         if root is None:
             self.frame.show_error(
@@ -971,32 +1126,115 @@ class DeviceBridge:
             )
             return
 
-        async def plan() -> SyncPlan:
+        async def plan() -> SyncPlan | ToolNeeded:
+            from untitled3000.services.micropython.mpycross import (
+                MpyCrossError,
+                ToolNeeded,
+                make_compiler,
+            )
+
             r, s = await self._connect_coro(snap, root)
             st = r.settings
             local = st.local_root(root)
             if not await asyncio.to_thread(local.is_dir):
                 raise UiError(f"the sync root {local} does not exist (micropython.sync_root)")
+            compiler = None
+            if st.compile_options.enabled:
+                try:
+                    tool = await make_compiler(
+                        s.info,
+                        st.compile_options,
+                        allow_download=download_ok,
+                        progress=lambda line: self.app.dispatcher.post(
+                            lambda: self.frame.set_status_message(f"MicroPython: {line}", timeout=0)
+                        ),
+                    )
+                except MpyCrossError as e:
+                    raise UiError(str(e)) from None
+                if isinstance(tool, ToolNeeded):
+                    return tool
+                compiler = tool
             return await s.plan_sync(
                 local,
                 device_root=st.device_root,
                 excludes=[*r.project_exclude, *st.sync_exclude],
                 delete_remote=st.sync_delete_remote,
+                compiler=compiler,
             )
 
+        self._clear_compile_problems()  # a plan that fails (or compiles nothing) leaves none
         self.frame.set_status_message("MicroPython: comparing files with the board…", timeout=0)
         self._submit(plan(), "MicroPython: sync", self._review_plan)
 
-    def _review_plan(self, plan: SyncPlan) -> None:
+    def _review_plan(self, plan: SyncPlan | ToolNeeded) -> None:
         self.frame.set_status_message("")
+        from untitled3000.services.micropython.mpycross import ToolNeeded
+
+        if isinstance(plan, ToolNeeded):
+            if dialogs.confirm(
+                self.frame,
+                f"Compiling to .mpy needs the tool mpy-cross ({plan.requirement}), matching "
+                "this board's firmware. It is downloaded once from PyPI into the editor's cache "
+                "(nothing is installed system-wide).",
+                action="Download and sync",
+            ):
+                self.sync(download_ok=True)
+            else:
+                self.frame.set_status_message("MicroPython: sync cancelled")
+            return
+        self._publish_compile_problems(plan)
+        if plan.problems:
+            first = plan.problems[0]
+            self.frame.set_status_message(
+                f"MicroPython: {len(plan.problems)} file(s) not compiled "
+                f"({first.rel}: {first.reason()})"
+            )
         if plan.is_noop:
-            self.frame.set_status_message(f"MicroPython: board is up to date ({plan.summary()})")
+            if not plan.problems:
+                self.frame.set_status_message(
+                    f"MicroPython: board is up to date ({plan.summary()})"
+                )
             return
         keep = dialogs.review_sync(self.frame, plan)
         if keep is None:
             self.frame.set_status_message("MicroPython: sync cancelled")
             return
         self.apply_plan(model.filter_plan(plan, keep))
+
+    def _clear_compile_problems(self) -> None:
+        pins = self.pins
+        if pins is None:
+            return
+        from untitled3000.core.mpy_compile import SERVER
+
+        for uri in self._compile_uris:
+            pins.store.set(uri, SERVER, [])
+        self._compile_uris = set()
+
+    def _publish_compile_problems(self, plan: SyncPlan) -> None:
+        """mpy-cross errors as diagnostics on the source line (the pin checks' store, its own
+        source name); files that compile now lose their old ones."""
+        pins = self.pins
+        if pins is None:
+            return
+        from untitled3000.core.diagnostics import Diagnostic, Severity
+        from untitled3000.core.mpy_compile import SERVER
+        from untitled3000.core.textpos import Pos, Span
+        from untitled3000.core.uris import path_to_uri
+
+        store = pins.store
+        now: dict[str, Diagnostic] = {}
+        for p in plan.problems:
+            line = max((p.line or 1) - 1, 0)
+            span = Span(Pos(line, 0), Pos(line, p.end_col))
+            now[path_to_uri(p.path)] = Diagnostic(
+                span, p.message, Severity.ERROR, source=SERVER, server=SERVER
+            )
+        for uri in self._compile_uris - set(now):
+            store.set(uri, SERVER, [])
+        for uri, diag in now.items():
+            store.set(uri, SERVER, [diag])
+        self._compile_uris = set(now)
 
     def apply_plan(
         self, plan: SyncPlan, on_done: Callable[[SyncResult], None] | None = None
@@ -1080,6 +1318,22 @@ class DeviceBridge:
             f"MicroPython: upload {path}", lambda r, s: s.write_file(path, data), done
         )
 
+    async def _confirm_async(self, message: str, action: str) -> bool:
+        """Ask the user from a coroutine on the loop: the question is shown on the GUI thread."""
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[bool] = loop.create_future()
+
+        def ask() -> None:
+            try:
+                answer = dialogs.confirm(self.frame, message, action=action)
+            except Exception as e:
+                loop.call_soon_threadsafe(fut.set_exception, e)
+                return
+            loop.call_soon_threadsafe(fut.set_result, answer)
+
+        self.app.dispatcher.post(ask)
+        return await fut
+
     def upload_files(self, locals_: list[Path], device_dir: str) -> None:
         from untitled3000.core.mpy_paths import join
 
@@ -1093,6 +1347,13 @@ class DeviceBridge:
                     plan = await s.plan_sync(
                         p, device_root=join(device_dir, p.name), excludes=r.settings.sync_exclude
                     )
+                    est = plan.flash_estimate()
+                    if est is not None and not est.fits:
+                        ok = await self._confirm_async(
+                            f"{est.warning()}\n\nUpload {p.name} anyway?", "Upload anyway"
+                        )
+                        if not ok:
+                            continue
                     await s.apply_sync(plan)
                 else:
                     await s.upload(p, join(device_dir, p.name))

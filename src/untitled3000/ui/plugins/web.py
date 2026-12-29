@@ -598,9 +598,11 @@ class DialogSurface(_Base, api.WebDialog):
             raise RuntimeError("the dialog is still open")
         return self._result
 
-    def then(self, fn: Callable[[Any], None]) -> None:
-        if not callable(fn):
-            raise TypeError("then needs a function")
+    def then(
+        self, fn: Callable[[Any], None], on_error: Callable[[BaseException], None] | None = None
+    ) -> None:
+        if not callable(fn) or (on_error is not None and not callable(on_error)):
+            raise TypeError("then needs functions")
         if self.done:
             self.rt.host.app.dispatcher.post(lambda: self._call(fn))
         else:

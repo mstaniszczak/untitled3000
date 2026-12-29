@@ -23,6 +23,7 @@ import concurrent.futures
 from collections.abc import Callable, Generator
 from typing import Any, Literal
 
+from untitled3000.api.host import Pending
 from untitled3000.core.disposable import Disposable
 
 __all__ = [
@@ -125,16 +126,18 @@ class WebSurface(abc.ABC):
         subscriptions; ``dispose()`` removes the handler. Added in API 1.3.0."""
 
 
-class WebDialog(WebSurface):
+class WebDialog(WebSurface, Pending[Any]):
     """A modal dialog with a plugin page (:meth:`Window.web_dialog`) — and the result the
-    page ends it with. Added in API 1.2.0.
+    page ends it with. Added in API 1.2.0; a :class:`~untitled3000.api.Pending` since API
+    1.11.0.
 
     Await it in a coroutine (``result = await dialog``, e.g. inside
     :meth:`PluginContext.run_async`), or get the result on the GUI thread with
-    :meth:`then`. The result is what the page passed to ``u3k.close(result)``; ``None``
-    when the user pressed Escape or closed the dialog, or the plugin stopped. Cancelling
-    the awaiting task (a timeout, ``Task.cancel()``) leaves the dialog open for the user
-    to close; cancelling :meth:`future` itself closes it with ``None``."""
+    :meth:`then` (like every ``Pending``, ``fn`` runs soon after the call, never inside it,
+    also when the dialog has closed already). The result is what the page passed to
+    ``u3k.close(result)``; ``None`` when the user pressed Escape or closed the dialog, or the
+    plugin stopped. Cancelling the awaiting task (a timeout, ``Task.cancel()``) leaves the
+    dialog open for the user to close; cancelling :meth:`future` itself closes it with ``None``."""
 
     @property
     @abc.abstractmethod
@@ -146,9 +149,13 @@ class WebDialog(WebSurface):
         """The result; ``RuntimeError`` while the dialog is open."""
 
     @abc.abstractmethod
-    def then(self, fn: Callable[[Any], None]) -> None:
-        """Call ``fn(result)`` on the GUI thread once the dialog has closed (at once when it
-        already has)."""
+    def then(
+        self, fn: Callable[[Any], None], on_error: Callable[[BaseException], None] | None = None
+    ) -> None:
+        """Call ``fn(result)`` on the GUI thread once the dialog has closed (soon after this
+        call when it already has, never inside it). A dialog does not fail, so ``on_error``
+        is only accepted for the sake of :class:`~untitled3000.api.Pending` (API 1.11.0). The
+        delivery is unchanged: never inside this call, also for a closed dialog."""
 
     @abc.abstractmethod
     def close(self, result: Any = None) -> None:

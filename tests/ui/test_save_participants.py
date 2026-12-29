@@ -109,7 +109,7 @@ def test_other_syntax_and_unchanged_text_save_as_before(u3k: Any, fmt: Any, tmp_
     view.SetText("x=1\n")
     assert u3k.save_view(view)
     assert saved(view, txt, "x=1\n")
-    assert fmt.CALLS == []  # languages=["python"]
+    assert fmt.CALLS == []  # syntaxes=["python"]
     py = tmp_path / "ok.py"
     view = open_file(u3k, py, "")
     view.SetText(FORMATTED)

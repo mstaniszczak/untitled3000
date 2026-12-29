@@ -1,0 +1,137 @@
+/*
+ * Untitled 3000 — the Live chart pane. Colours only from the editor's --u3k-* theme variables
+ * (pushed by the bridge for light and dark); the fallbacks are the dark defaults.
+ */
+:root {
+  --bg: var(--u3k-bg, #1e1f22);
+  --fg: var(--u3k-fg, #d4d4d4);
+  --muted: var(--u3k-muted, #8b8f97);
+  --border: var(--u3k-border, #3c3f45);
+  --accent: var(--u3k-accent, #4fa6ff);
+  --hover: var(--u3k-hover, #2a2b2e);
+  --panel-bg: var(--u3k-panel-bg, #2b2d30);
+  --panel-fg: var(--u3k-panel-fg, #bcbec4);
+  --input-bg: var(--u3k-input-bg, #25262a);
+  --input-fg: var(--u3k-input-fg, #d4d4d4);
+  --font: var(--u3k-font, system-ui, "Segoe UI", -apple-system, "Noto Sans", sans-serif);
+  --font-size: var(--u3k-font-size, 10pt);
+  --mono: var(--u3k-mono, Consolas, "Cascadia Mono", "DejaVu Sans Mono", monospace);
+}
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  margin: 0;
+  height: 100%;
+}
+body {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font);
+  font-size: var(--font-size);
+}
+.muted {
+  color: var(--muted);
+}
+#bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  padding: 4px 8px;
+  background: var(--panel-bg);
+  color: var(--panel-fg);
+  border-bottom: 1px solid var(--border);
+}
+#bar button,
+#bar select {
+  font: inherit;
+  color: var(--input-fg);
+  background: var(--input-bg);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 2px 8px;
+}
+#bar button:hover {
+  background: var(--hover);
+}
+#bar button:focus-visible,
+#bar select:focus-visible,
+.series:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+#bar button[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+#status {
+  margin-left: auto;
+}
+#legend {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  padding: 3px 8px;
+  font-family: var(--mono);
+}
+#legend:empty {
+  display: none;
+}
+.series {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  user-select: none;
+  padding: 1px 4px;
+  border-radius: 3px;
+}
+.series:hover {
+  background: var(--hover);
+}
+.series .swatch {
+  width: 12px;
+  height: 3px;
+  border-radius: 1px;
+}
+.series.off {
+  opacity: 0.45;
+  text-decoration: line-through;
+}
+.series .value {
+  color: var(--muted);
+  min-width: 6ch;
+}
+#plot {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 60px;
+}
+#canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+#empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 16px;
+  pointer-events: none;
+}
+#empty[hidden] {
+  display: none;
+}
+code {
+  font-family: var(--mono);
+}

@@ -399,3 +399,11 @@ def test_lock_file_helpers(tmp_path: Path) -> None:
     lockfile.write_lock(p, "{}")
     lockfile._remove_all()  # what atexit runs
     assert not p.exists()
+
+
+def test_read_lock_ignores_hostile_content(tmp_path: Path) -> None:
+    p = tmp_path / "7.lock"
+    p.write_text("[" * 200_000, encoding="utf-8")
+    assert lockfile.read_lock(p) is None
+    p.write_text("9" * 5000, encoding="utf-8")
+    assert lockfile.read_lock(p) is None

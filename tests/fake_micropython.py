@@ -58,6 +58,16 @@ from typing import Any
 
 from serial import SerialException
 
+# What ``help('modules')`` prints on an rp2 build: columns of names, a footer.
+DEFAULT_MODULES_LISTING = """__main__          _asyncio          _onewire          _thread
+_webrepl          array             asyncio/__init__  asyncio/core
+binascii          builtins          collections       errno
+gc                hashlib           json              machine
+math              micropython       os                rp2
+select            struct            sys               time
+Plus any modules on the filesystem
+"""
+
 ENOENT, EIO, EACCES, EEXIST, ENODEV, ENOTDIR, EISDIR, EINVAL = 2, 5, 13, 17, 19, 20, 21, 22
 _ERRNO_NAMES = {
     ENOENT: "ENOENT",
@@ -471,6 +481,10 @@ class FakeBoard:
     ``has_hashlib``: False = a minimal build without ``hashlib``.
     ``raw_paste``: False = an old firmware without raw-paste mode.
     ``run_main``: run ``/boot.py`` and ``/main.py`` on (soft) reboot like a real board.
+    ``mpy``: ``sys.implementation._mpy`` (None = the attribute does not exist, old firmware);
+    ``has_statvfs``: False = ``os.statvfs`` is missing; ``help_modules``: what
+    ``help('modules')`` prints (a string, the default is a recorded-shaped rp2 listing; None =
+    ``help`` does not exist); ``help_flood``: ``help('modules')`` never stops printing.
     ``reset_keeps_port``: True = the board sits behind a USB-UART bridge (CP210x, CH340):
     ``machine.reset()`` keeps the connection; False (default) = native USB, the port
     disappears for ``reset_delay`` seconds.
@@ -489,6 +503,10 @@ class FakeBoard:
         run_main: bool = True,
         reset_delay: float = 0.3,
         reset_keeps_port: bool = False,
+        mpy: int | None = 6,
+        has_statvfs: bool = True,
+        help_modules: str | None = DEFAULT_MODULES_LISTING,
+        help_flood: bool = False,
         name: str = "fake",
         unique_id: bytes = b"\xde\xad\xbe\xef\x00\x01",
     ) -> None:
@@ -504,6 +522,12 @@ class FakeBoard:
         self.run_main = run_main
         self.reset_delay = reset_delay
         self.reset_keeps_port = reset_keeps_port
+        self.mpy = mpy
+        self.has_statvfs = has_statvfs
+        # (bsize, frsize, blocks, bfree, bavail, files, ffree, favail, flag, namemax)
+        self.statvfs_result: tuple[int, ...] = (4096, 4096, 256, 200, 200, 0, 0, 0, 0, 255)
+        self.help_modules = help_modules
+        self.help_flood = help_flood
         self.name = name
         self.unique_id = unique_id
 
@@ -1005,7 +1029,21 @@ class FakeBoard:
                 stdout.write(prompt)
             return self._input_line(echo=True)
 
+        def _help(what: Any = None) -> None:
+            if what != "modules":
+                stdout.write("Welcome to MicroPython!\n")
+                return
+            if self.help_flood:
+                while True:
+                    stdout.write("x" * 200 + "\n")
+                    self._check_interrupt()
+            stdout.write(self.help_modules or "")
+
         b.update(print=_print, open=_open, input=_input, __import__=self._import)
+        if self.help_modules is not None or self.help_flood:
+            b["help"] = _help
+        else:
+            b.pop("help", None)
         b.pop("exit", None)
         b.pop("quit", None)
         self._fake_modules = self._make_modules(stdout)
@@ -1114,10 +1152,11 @@ class FakeBoard:
             uname=lambda: uname_t(
                 self.platform, self.platform, v, f"v{v} on {self.build_date}", self.machine
             ),
-            statvfs=lambda path: (4096, 4096, 256, 200, 200, 0, 0, 0, 0, 255),
             sync=lambda: None,
             sep="/",
         )
+        if self.has_statvfs:
+            osmod.__dict__["statvfs"] = lambda path: self.statvfs_result
         mods["uos"] = osmod
 
         class Implementation:
@@ -1126,7 +1165,12 @@ class FakeBoard:
 
             name = "micropython"
             version = (*self.version, "")
-            _mpy = 6
+
+            @property
+            def _mpy(self) -> int:
+                if board.mpy is None:
+                    raise AttributeError("_mpy")
+                return board.mpy
 
             @property
             def _machine(self) -> str:

@@ -328,7 +328,7 @@ def http_get(url: str, *, etag: str | None, user_agent: str, timeout: float) -> 
         raise UpdateCheckError("the answer is too large")
     try:
         payload = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as e:
+    except (ValueError, RecursionError) as e:
         raise UpdateCheckError(f"malformed answer from GitHub: {e}") from e
     return HttpAnswer(200, new_etag, payload)
 

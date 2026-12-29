@@ -36,7 +36,9 @@ from untitled3000.ui.plugins.wx_view import CARET_INS_MASK as CARET_INS_MASK
 from untitled3000.ui.plugins.wx_view import WxView as WxView
 from untitled3000.ui.plugins.wx_view import _document as _document
 from untitled3000.ui.plugins.wx_view import _place_of as _place_of
+from untitled3000.ui.plugins.wx_view import widget_of as widget_of
 from untitled3000.ui.plugins.wx_window import WxWindow as WxWindow
+from untitled3000.ui.plugins.wx_window import frame_of as frame_of
 
 if TYPE_CHECKING:
     pass

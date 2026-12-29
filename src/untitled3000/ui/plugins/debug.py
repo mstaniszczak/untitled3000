@@ -26,6 +26,7 @@ once) — and with ``None`` when the window closes.
 from __future__ import annotations
 
 import concurrent.futures
+import dataclasses
 import itertools
 import logging
 import os
@@ -45,6 +46,7 @@ from untitled3000.core.plugin_debug import (
     session_config,
     stop_frame,
 )
+from untitled3000.ui.plugins.facade import expose
 from untitled3000.ui.plugins.host_services import PendingResult
 
 if TYPE_CHECKING:
@@ -54,6 +56,12 @@ if TYPE_CHECKING:
     from untitled3000.ui.plugins.wx_runtime import PluginRuntime
 
 log = logging.getLogger(__name__)
+
+
+def _own(ev: api.StoppedEvent | None) -> api.StoppedEvent | None:
+    """A copy of ``ev`` for one plugin: its ``frames`` list is its own (not shared)."""
+    return dataclasses.replace(ev, frames=list(ev.frames)) if ev is not None else None
+
 
 STOP_FRAMES = 20  # frames fetched for a StoppedEvent
 
@@ -206,7 +214,7 @@ class _Session(api.DebugSession):
 
     @property
     def last_stop(self) -> api.StoppedEvent | None:
-        return self.record.last_stop
+        return _own(self.record.last_stop)
 
     # -- callbacks ------------------------------------------------------------------------------
     def _add[F](self, fns: list[F], fn: F, what: str) -> Disposable:
@@ -231,7 +239,7 @@ class _Session(api.DebugSession):
 
             def late() -> None:  # registered while stopped: this stop too
                 if rec.stop_gen == gen and fn in self.stopped_fns:
-                    self.rt.guard("debug on_stopped", fn, stop)
+                    self.rt.guard("debug on_stopped", fn, _own(stop))
 
             self.rt.host.app.dispatcher.post(late)
         return d
@@ -248,7 +256,7 @@ class _Session(api.DebugSession):
 
     def fire_stopped(self, ev: api.StoppedEvent) -> None:
         for fn in list(self.stopped_fns):
-            self.rt.guard("debug on_stopped", fn, ev)
+            self.rt.guard("debug on_stopped", fn, _own(ev))
 
     def fire(self, fns: list[Callable[[], None]], what: str) -> None:
         for fn in list(fns):
@@ -382,7 +390,7 @@ class _DebugApi(api.Debug):
 
     @property
     def sessions(self) -> list[api.DebugSession]:
-        return [r.handle(self.rt) for r in self._owner.live_records()]
+        return [expose(r.handle(self.rt)) for r in self._owner.live_records()]
 
     def start(
         self,
@@ -498,7 +506,7 @@ class PluginDebug:
     def _fire(self, kind: str, rec: _Record) -> None:
         for k, rt, fn in list(self._listeners):
             if k == kind and not rt.stopped:
-                rt.guard(f"debug on_session_{kind}", fn, rec.handle(rt))
+                rt.guard(f"debug on_session_{kind}", fn, expose(rec.handle(rt)))
 
     def add_listener(
         self, rt: PluginRuntime, kind: str, fn: Callable[[api.DebugSession], None]
@@ -557,7 +565,7 @@ class PluginDebug:
             rec = self._record(bridge, sid)
             if rec.started_by is None:
                 rec.started_by, rec.config = rt.name, raw
-            pending.set_result(rec.handle(rt))
+            pending.set_result(expose(rec.handle(rt)))
 
         def failed(exc: BaseException) -> None:
             self._expect.pop(id(bridge), None)

@@ -213,7 +213,7 @@ class PinChecks:
         st.board_id = analysis.board_id
         old_uri, st.uri = st.uri, view_uri(view)
         if old_uri != st.uri:
-            self.store.clear_uri(old_uri)  # an untitled tab saved under a name
+            self.store.set(old_uri, SOURCE, [])  # an untitled tab saved under a name
         keep = analysis.stale and analysis.micropython and previous_board == analysis.board_id
         if not keep:  # a stale result of the same board: the shifted squiggles are better
             diags = [replace(d.to_diagnostic(), server=SOURCE) for d in analysis.diagnostics]
@@ -232,7 +232,7 @@ class PinChecks:
         st = self._states.pop(bid, None)
         if st is None:
             return
-        self.store.clear_uri(st.uri)
+        self.store.set(st.uri, SOURCE, [])  # the store is shared with the import check
         if st.view:
             self.frame.lsp.sync_plugin_hover(st.view)
             self._notify(st.view, None)
@@ -303,7 +303,7 @@ class PinChecks:
         if not now:
             for bid in list(self._states):
                 self._drop(bid)
-            self.store.clear()
+            self.store.clear_server(SOURCE)
         else:
             self._check_active()
 

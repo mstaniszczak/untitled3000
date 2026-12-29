@@ -6,6 +6,7 @@
   "author": "Untitled 3000",
   "entry": "commands:activate",
   "min_editor_version": "0.0.1",
+  "api": 2,
   "activation": [],
   "contributes": {
     "commands": [

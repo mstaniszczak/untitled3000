@@ -9,7 +9,7 @@ import pytest
 
 from untitled3000.core.buffer import Buffer
 from untitled3000.core.document import DocumentOwner
-from untitled3000.ui.plugins.wx_api import WxView
+from untitled3000.ui.plugins.wx_api import WxView, widget_of
 
 
 class _Editor:
@@ -34,7 +34,7 @@ def test_a_handle_follows_its_tab_to_a_new_editor() -> None:
     owner.detach(old)
     old.alive = False
     assert handle.is_alive
-    assert handle.editor is new
+    assert widget_of(handle) is new
     assert handle == WxView(new, None)  # type: ignore[arg-type]
     assert hash(handle) == hash(WxView(new, None))  # type: ignore[arg-type]
     assert handle.id == owner.buffer.id
@@ -47,7 +47,7 @@ def test_a_handle_of_a_closed_tab_is_dead() -> None:
     ed.alive = False
     assert not handle.is_alive
     with pytest.raises(RuntimeError):
-        _ = handle.editor
+        _ = widget_of(handle)
 
 
 def test_handles_of_two_documents_differ() -> None:

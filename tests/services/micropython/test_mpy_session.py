@@ -24,6 +24,7 @@ from untitled3000.services.micropython import (
     NotConnected,
     PortError,
     RemoteOSError,
+    SyncResult,
     TransferProgressEvent,
     ports,
     rawrepl,
@@ -741,3 +742,60 @@ def test_overlapping_connects_open_the_port_once(board: FakeBoard) -> None:
         assert len(opened) == 2
 
     run(main())
+
+
+def test_sync_plan_reads_the_file_system_size(board: FakeBoard, tmp_path: Path) -> None:
+    _project(tmp_path)
+    rec = Recorder()
+
+    async def main(has_statvfs: bool) -> mpy_sync.SyncPlan:
+        b = board if has_statvfs else FakeBoard(files={"/boot.py": ""}, has_statvfs=False)
+        s = make_session(b, rec)
+        await s.connect()
+        try:
+            return await s.plan_sync(tmp_path, excludes=["*.md", "data/"])
+        finally:
+            await s.disconnect()
+
+    plan = asyncio.run(main(True))
+    assert plan.budget is not None
+    assert (plan.budget.total, plan.budget.free, plan.budget.block) == (
+        4096 * 256,
+        4096 * 200,
+        4096,
+    )
+    est = plan.flash_estimate()
+    assert est is not None and est.fits and est.used_after > est.used_before
+    # a board without os.statvfs: the plan still works, without a figure
+    again = asyncio.run(main(False))
+    assert again.budget is None and again.flash_estimate() is None and again.uploads
+
+
+def test_a_stale_source_is_not_deleted_when_its_mpy_failed(
+    board: FakeBoard, tmp_path: Path
+) -> None:
+    board.fs.put("/a.py", "source\n")
+    good = tmp_path / "ok.mpy"
+    good.write_bytes(b"M\x06\x03zz")
+    items = (
+        mpy_sync.SyncItem("a.mpy", "upload", "new", tmp_path / "missing.mpy", "/a.mpy", 5),
+        mpy_sync.SyncItem("a.py", "delete", "stale", None, "/a.py", 7, replaced_by="a.mpy"),
+        mpy_sync.SyncItem("b.mpy", "upload", "new", good, "/b.mpy", 5),
+        mpy_sync.SyncItem("b.py", "delete", "stale", None, "/b.py", 7, replaced_by="b.mpy"),
+    )
+    board.fs.put("/b.py", "source\n")
+    plan = mpy_sync.SyncPlan(tmp_path, "/", items)
+
+    async def main() -> SyncResult:
+        s = make_session(board, Recorder())
+        await s.connect()
+        try:
+            return await s.apply_sync(plan)
+        finally:
+            await s.disconnect()
+
+    res = asyncio.run(main())
+    assert [f.path for f in res.failed] == ["a.mpy"]  # the upload could not read its file
+    assert board.fs.get("/a.py") == b"source\n"  # kept: the .mpy never arrived
+    assert board.fs.get("/b.py") is None and board.fs.get("/b.mpy") == b"M\x06\x03zz"
+    assert "a.py" in res.skipped

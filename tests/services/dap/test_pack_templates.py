@@ -208,7 +208,7 @@ def test_a_bad_starter_file_refuses_the_manifest(tmp_path: Path) -> None:
     from untitled3000.core.plugin_manifest import ManifestError, load_manifest
 
     (tmp_path / "plugin.json").write_text(json.dumps({
-        "name": "bad_pack", "version": "1.0.0", "api": "1.8", "min_editor_version": "0.10.0",
+        "name": "bad_pack", "version": "1.0.0", "min_editor_version": "0.10.0",
         "contributes": {"debuggers": [{"type": "bad-dbg", "label": "Bad",
                                        "command": ["bad-dap"], "starter_file": "s.jsonc"}]},
     }))  # fmt: skip

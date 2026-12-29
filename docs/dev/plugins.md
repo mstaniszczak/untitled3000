@@ -109,6 +109,7 @@ manifest still loads in an older editor.
 | `version` | yes | semantic version `x.y.z` (pre-release `-rc.1` allowed) |
 | `entry` | yes, unless the plugin is data only | `"module:function"` — a module of the plugin folder (`main` → `main.py` or `main/__init__.py`, dotted `pkg.mod` allowed) and its activation function. Optional since API 1.8.0: a plugin without `entry` has no code (a [language pack](language-packs.md) made only of data); it then cannot contribute commands, activation events or backends |
 | `min_editor_version` | no | the oldest editor that can run it (default `0.0.0`); older editors refuse to install / load it |
+| `api` | no | the Plugin API major the plugin is written for (API 1.11.0, editor 0.11.0): a whole number, missing = `1` (anything else is a manifest warning and reads as 1). `2` says "I am migrated": the retired names below are **errors** for this plugin already (the others only warn). Newer than `2` is refused ("this editor understands \"api\" up to 2"). Older editors only warn "unknown key". See [Retiring names](#retiring-names-before-api-20-api-1110) |
 | `display_name`, `description`, `author` | no | shown in **Plugins: Manage Installed Plugins** |
 | `activation` | no | extra activation events, see below |
 | `requires` | no | Python packages the plugin needs: PEP 508 requirements (`["requests>=2.31", "psycopg[binary]>=3.2"]`), each package once; no options (`-e`, `--index-url`). See [Python packages](#python-packages-requires-env) |
@@ -148,9 +149,14 @@ A command listed in the manifest must be **implemented** at activation (with
 `when` win. A command registered at activation but *not* in the manifest becomes a normal
 command of yours (visible only after activation).
 
-## The API (`untitled3000.api`, `VERSION = "1.10.0"`)
+## The API (`untitled3000.api`, `VERSION = "1.11.0"`)
 
-The module docstrings are the reference; the overview. **1.10.0** (editor 0.10.2) added the
+The module docstrings are the reference; the overview. **1.11.0** (editor 0.11.0) starts the
+move to API 2.0.0: names that go in 2.0.0 keep working and **warn** —
+[Retiring names](#retiring-names-before-api-20-api-1110); the manifest takes `"api"`. What to
+change, and when old plugins stop running (compatibility mode in 0.12.0, gone in 0.13.0): the
+[migration guide](plugin-api-2.md).
+**1.10.0** (editor 0.10.2) added the
 `can_pause` key of a pack debugger ([`contributes.debuggers`](language-packs.md#contributesdebuggers)).
 The same version added `width=` (DIPs) to `ctx.web_pane` / `ctx.tree_view` and a `"width"`
 key to `contributes.panes` / `tree_views`: a `"right"` pane that asks for one
@@ -175,8 +181,8 @@ check `hasattr(ctx, "outline_provider")` or `api.VERSION` on older editors.
 `commands`, `events`, `settings`, `log`, `window` (active window or None),
 `command(id, *, title, kind, when, description)` (decorator),
 `run_async(work, *, on_done, on_error) -> Task`, `on_dispose(fn)`,
-`on_will_save(participant, *, order=100, languages=None, timeout=None) -> Disposable`
-(1.1.0, [below](#save-participants-api-110)),
+`on_will_save(participant, *, order=100, syntaxes=None, timeout=None) -> Disposable`
+(1.1.0; `syntaxes=` 1.11.0, was `languages=`, [below](#save-participants-api-110)),
 `set_context(key, value, *, view=None)` (1.1.0, [context keys](#context-keys-of-your-own-api-110)),
 `status_field(name, *, width=150, order=100, collapse_when_empty=False, on_click=None,
 menu=None) -> StatusField` (1.1.0, [status bar fields](#status-bar-fields-api-110)),
@@ -248,8 +254,11 @@ Pending[None]`, `inspect(key) -> SettingLayers` (1.3.0, your own settings only �
 settings](#writing-your-own-settings), [layer by layer](#your-settings-layer-by-layer)).
 
 **`Window`** — `project_root`, `active_view()`, `views()`,
-`open_file(path, *, line=None, column=0, then=None)` (asynchronous: `then(view)` once it is
-loaded), `new_file(text="", *, title=None, syntax=None, state=None) -> View` (`state`:
+`open_file(path, *, line=None, column=0) -> Pending[View]` (asynchronous; since 1.11.0 it
+returns a `Pending`: `.then(fn, on_error)` runs `fn(view)` once the tab is there, or
+`on_error(exc)` with `FileNotFoundError` / `PermissionError` / another `OSError`,
+`ValueError` (binary file), `IsADirectoryError` (a folder: it still opens as the project) or
+`RuntimeError` (the window closed); the old `then=` argument is deprecated), `new_file(text="", *, title=None, syntax=None, state=None) -> View` (`state`:
 1.2.0, [per-tab state](#per-tab-state-api-120)),
 `status_message(text, timeout=4.0)`, `show_error(text)`,
 `quick_panel(items: [QuickItem], on_select, *, placeholder="", on_cancel=None)`,
@@ -358,9 +367,70 @@ project_root)` (1.1.0), `Environment(kind, ready, python, bin_dir, site_packages
   groups you left open are ended. Module
   globals survive only until then — the modules are removed from `sys.modules`.
 
+### Retiring names before API 2.0 (API 1.11.0)
+
+The table of retired spellings is one list, `src/untitled3000/api/_deprecation.py`
+(`DEPRECATIONS`); each row has the replacement text, `since` / `removed_in` and an anchor in
+the [migration guide](plugin-api-2.md). Three detectors read it: **keywords** (the api ABCs
+`View`, `Window`, `PluginContext` wrap the methods a subclass defines, so the editor's own
+class and a plugin's test fake both report), **attributes** (the facades, below) and **mutation** (`WarnList`, a `list` that reports when it is changed).
+
+`_deprecation.report(dep, stacklevel)` reports once per `(deprecation, file, line)` to the
+sink the host installed (`ui/plugins/api_warnings.py`): a `warning` in the Plugins log
+(mirrored to the editor log under `untitled3000.plugins.<name>`) and an entry in
+`host.api_warnings` (`core/plugin_api_warnings.py`, in memory for the session). Nothing reaches
+the status bar. The hooks for the UI:
+
+- `host.api_warnings.count(plugin)`: how many different deprecations a plugin used (the manager's
+  line); `.entries(plugin)` / `.plugins()` / `.text()` (the report of *Plugins: Show API
+  Warnings*); `.listeners` (called with the plugin's name after a change); `.clear(plugin)`.
+- A hit from an editor file (not a plugin) is an editor-log `debug` line only.
+- `U3K_PLUGIN_API_DEPRECATIONS=error` (or `"api": 2` in a plugin's manifest) makes every use raise
+  `api.PluginApiDeprecationWarning` at the call site; without a sink (a plugin's unit tests on
+  fakes) the default is a `warnings` warning (Python hides it unless run under pytest or with
+  `-W default`), so `filterwarnings = ["error::untitled3000.api.PluginApiDeprecationWarning"]`
+  does the same in pytest.
+- `_deprecation.forget(folder)` and `host.api_warnings.clear(plugin)` run together when a plugin
+  is deactivated, reloaded or removed (`PluginHost._forget_api_warnings`).
+- **Facades** (`ui/plugins/facade.py`, F1-F3): `activate(ctx)` gets a facade of the runtime, and
+  every other object the API hands out (debug sessions, `ctx.debug`, diagnostic collections,
+  `Pending`, web surfaces and dialogs, preview provider handles, tree views, tab toolbars,
+  tasks, status fields) is one too. A facade class is built once per API type from the ABC: it
+  forwards exactly the ABC's public names (methods, properties with setters, annotated
+  attributes, `__await__` ...), is registered as a virtual subclass (`isinstance(x, api.TreeView)`
+  holds) and has one slot, `_impl`. Any **other public** name of the implementation (`ctx.host`,
+  `tree_view.rt`, `pending.set_result`) is reported (the row `<type>.internals`) and **still
+  returns the real attribute** in 1.11.0; a name the implementation lacks is a plain
+  `AttributeError`, so `getattr(ctx, "x", None)` probes stay quiet. Underscore names are not API
+  either: in 1.11.0 a read, write or delete of one the implementation has is forwarded and
+  reported like any other (2.0.0 refuses it); dunders are never forwarded. A facade can be
+  weakly referenced, a name set on it lands on the implementation (reported unless it is an API
+  name), `vars(f)` is the implementation's, `copy.copy(f)` is a facade over the same object,
+  and `callable(f)` is false unless the ABC defines `__call__`. One facade per implementation object (cached on it), so `is`, `==` and
+  `hash` hold. The editor's own code hands objects out with `facade.expose(obj)` where a plugin
+  gets one without calling a facade (a callback, a result of a view or window method); a result
+  of a facade method is exposed automatically. Views and windows are **not** wrapped (the
+  per-key path): `View.editor` / `Window.frame` are warning properties, and the editor reads
+  the widget and the frame with `wx_view.widget_of(view)` / `wx_window.frame_of(window)`.
+  `_deprecation.TRANSPARENT_MODULES` makes `report` skip the facade's own frames, so the
+  warning names the plugin's line. Not wrapped yet: `Storage` and `Backend` (services objects
+  with a few public extras).
+- The new spellings that go with them: `Window.open_file` returns a `Pending[View]` (the editor
+  keeps `then=` in 1.11, so its timing is unchanged); `WebDialog` is a `Pending` (`then(fn,
+  on_error=None)`, `fn` runs soon after the call, never inside it, also for a closed dialog; the
+  shielded `await` stays); `on_will_save(syntaxes=)`; `api` re-exports the backend error codes
+  (`BACKEND_CRASHED`, `BACKEND_STOPPED`, `HANDLER_ERROR`, `METHOD_NOT_FOUND`,
+  `REQUEST_CANCELLED`, `START_FAILED`). Every plugin gets its own `StoppedEvent` (and its own
+  `TabGroup` per call), so a plugin that changed `frames` no longer changed what the others
+  see; the editor copies the `args` of a toolbar button / toggle and of a margin marker when it
+  takes them. Inside the editor an open request carries an error path (`OpenRequest.on_error`,
+  `DocumentController.open_file(on_error=)`); merged reads (D-24) settle every waiter.
+- Tests: `tests/api_deprecations.py` has one trigger per table row (`TRIGGERS`; rows whose
+  detector is not built yet are in `PENDING`), `tests/test_api_deprecation.py` checks the table.
+
 ### Save participants (API 1.1.0)
 
-`ctx.on_will_save(participant, *, order=100, languages=None, timeout=None)` registers a
+`ctx.on_will_save(participant, *, order=100, syntaxes=None, timeout=None)` registers a
 function that may change a file's text **just before it is written** — a formatter, an
 import sorter. `participant(save: api.WillSave)` returns the **new full text**, or `None`
 for "no change"; for anything slow it returns an **awaitable** (a coroutine) instead.
@@ -403,7 +473,7 @@ def activate(ctx: api.PluginContext) -> None:
 
         return run()
 
-    ctx.on_will_save(sort_imports, order=10, languages=["python"], timeout=5.0)
+    ctx.on_will_save(sort_imports, order=10, syntaxes=["python"], timeout=5.0)
 ```
 
 (A real plugin runs the *project's* tool, not the editor's Python — see the
@@ -894,7 +964,8 @@ form.onsubmit = () => u3k.close({ host: form.host.value });   // Escape → null
   returned at once: the dialog is modal for the user (the editor's windows take no input)
   but nothing waits. The page reads `u3k.data` and ends with `u3k.close(result)`; Escape,
   the close button or your plugin stopping give `None`. Get the result with
-  `dialog.then(fn)` (GUI thread) or `result = await dialog` in a coroutine you run with
+  `dialog.then(fn, on_error=None)` (GUI thread; the dialog is a `Pending` since 1.11.0, so `fn`
+  runs soon after the call, never inside it) or `result = await dialog` in a coroutine you run with
   `ctx.run_async(...)`. `dialog.done`, `dialog.result()`, `dialog.close(result)`.
   Cancelling the coroutine that awaits it (`asyncio.wait_for`, `Task.cancel()`) does not
   close the dialog — the user still answers it; call `dialog.close()` yourself if you give
@@ -2353,6 +2424,9 @@ it; it can change, e.g. becoming ready, or another project):
 2. Edit the code, then **Plugins: Reload Plugin…** — the plugin is stopped, its manifest and
    code re-read and (if it was running) started again.
 3. Errors, your `ctx.log` lines and why a plugin did not load: **Plugins: Show Log**.
+   Retired Plugin API names your plugin used (once per call site, with what to use instead):
+   **Plugins: Show API Warnings**, a read-only tab that follows new hits; the plugin manager
+   shows one line for a plugin that has some. Nothing reaches the status bar.
 
 Automated tests: keep the logic in pure functions in your own modules (no API, plain
 pytest — see `untitled3000/plugins/line_tools/lines.py` and `tests/core/test_line_tools.py`).

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<!--
+  The Live chart pane (docs/dev/micropython.md, "Live chart"): the numbers a MicroPython
+  program prints, drawn as they arrive. Served by ui.webview.page.WebPage, which injects the
+  CSP (no network, no inline scripts, no eval) and the u3k.js bridge.
+-->
+<meta name="color-scheme" content="dark light">
+<title>Live chart</title>
+<link rel="stylesheet" href="chart.css">
+</head>
+<body>
+<header id="bar">
+  <button id="pause" type="button" title="Pause / resume the drawing (the buffer keeps filling)">Pause</button>
+  <label>Window
+    <select id="window" aria-label="Time window"></select>
+  </label>
+  <button id="clear" type="button" title="Empty the buffer and start over">Clear</button>
+  <button id="export" type="button" title="Save everything in the buffer as a CSV file">Export CSV…</button>
+  <span id="status" class="muted" aria-live="polite"></span>
+</header>
+<div id="legend" role="group" aria-label="Series"></div>
+<main id="plot"><canvas id="canvas"></canvas>
+  <div id="empty" class="muted">Waiting for numbers. Print lines such as <code>1 2 3</code>,
+    <code>1,2,3</code> or <code>temp:21.5 hum=40</code> from the program on the board.</div>
+</main>
+<script src="chart.js"></script>
+</body>
+</html>

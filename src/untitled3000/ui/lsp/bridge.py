@@ -34,7 +34,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import logging
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -89,6 +89,7 @@ class LspBridge:
         self.counted_stores: list[DiagnosticStore] = []  # extra stores in the status counts
         self._extra_subs: list[Disposable] = []
         self.native_hovers: list[Any] = []  # in-process hover sources (see add_native_hover)
+        self.native_actions: list[Any] = []  # in-process code-action sources
         self.hub.listeners.append(self._on_project_state)
         self._features: LspFeatures | None = None
         self._status_timer: Any = None  # re-render of the status field (dots, "ready")
@@ -334,6 +335,30 @@ class LspBridge:
                 self.plugin_hover_changed()
 
         return Disposable(remove)
+
+    def add_native_actions(self, source: Any) -> Disposable:
+        """Register an in-process code-action source (a built-in feature): an object with
+        ``code_actions(view, start, end) -> list[(title, run)]`` (byte offsets of the
+        selection; cheap, GUI thread). Its actions are listed first in *Code Actions…*, also
+        in a tab without a language server."""
+        self.native_actions.append(source)
+
+        def remove() -> None:
+            if source in self.native_actions:
+                self.native_actions.remove(source)
+
+        return Disposable(remove)
+
+    def native_code_actions(
+        self, view: EditorView, start: int, end: int
+    ) -> list[tuple[str, Callable[[], None]]]:
+        out: list[tuple[str, Callable[[], None]]] = []
+        for source in list(self.native_actions):
+            try:
+                out.extend(source.code_actions(view, start, end))
+            except Exception:
+                log.exception("code-action source failed")
+        return out
 
     def native_hover_applies(self, view: EditorView) -> bool:
         return any(s.applies(view) for s in self.native_hovers)

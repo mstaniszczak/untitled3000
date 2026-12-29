@@ -810,3 +810,12 @@ def test_real_monorepo_zip_fallback(plugins_dir: Path, tmp_path: Path) -> None:
     assert res.entry.source == "zip" and res.manifest.name == "black_format"
     assert leftovers(plugins_dir) == ["black_format"]
     assert "black_format/v0.1.0" in run(mgr.versions(res.entry))
+
+
+def test_api_tags_with_a_hostile_answer_is_an_install_error(plugins_dir: Path) -> None:
+    for body in (b"9" * 5000, b"[" * 200_000):
+        mgr = PluginManager(
+            plugins_dir, GitRunner("nope"), editor_version="0.0.1", fetch=lambda url, b=body: b
+        )
+        with pytest.raises(PluginInstallError):
+            run(mgr.api_tags("https://github.com/a/b"))

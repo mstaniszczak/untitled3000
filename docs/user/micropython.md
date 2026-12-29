@@ -117,9 +117,78 @@ files that are missing locally are deleted only with `micropython.sync_delete_re
 and excluded board files never. Files with secrets (e.g. `config.py` with Wi-Fi passwords)
 are copied to the board like any other file — and nowhere else.
 
+### Flash space
+
+The plan also tells how full the board's file system will be afterwards, for example
+`after sync: 1.3 MB of 1.4 MB used`. The editor asks the board for the size of its file
+system, rounds every file up to the file-system block (a 100-byte file still takes a block,
+usually 4 KB) and follows the sync: new files add, changed files are written beside the old
+copy and then replace it, board files you delete are freed at the end. The figure follows the
+checkboxes: untick a file and it changes. When the board does not report a block size the
+estimate says `about`; a board that reports no size at all shows no figure.
+
+When the files do not fit, the plan says `(does not fit)` and **Sync** asks for a
+confirmation before it uploads anything. *Upload Files Here…* with a folder checks the space the
+same way and asks before it writes. Free some space (delete files on the board, leave
+out big data files with `micropython.sync_exclude`) or confirm if you know better.
+
 **MicroPython: Upload Current File** (`Ctrl+Shift+F7`) writes just the active tab (saved or
 not) to its place on the board (`esp32/lib/x.py` → `/lib/x.py`); a file outside the sync
 root asks for the board path.
+
+### Compiling to .mpy
+
+With `micropython.mpy_compile: true` (in the project's `.untitled/project.json` or the user
+settings) the sync compiles your `.py` files to `.mpy` with **mpy-cross** and uploads those:
+smaller files, faster imports and less RAM while importing.
+
+```jsonc
+{
+  "micropython": {
+    "mpy_compile": true,
+    "mpy_exclude": ["main.py", "boot.py", "config.py"],  // globs relative to the sync root
+    "mpy_opt_level": 3                                    // optional, mpy-cross -O3
+  }
+}
+```
+
+- The root `main.py` and `boot.py` always stay `.py`: the board starts them as source, whatever
+  `mpy_exclude` says. Files matching `mpy_exclude` are uploaded as they are.
+- The sync's own exclude rules (`sync_exclude`, `.gitignore`) apply to the compiled file too:
+  when `x.mpy` would be excluded, `x.py` is left as a source and nothing is compiled.
+- The plan shows `lib/x.py → lib/x.mpy` and deletes the stale `x.py` of that module on the
+  board (shown in the plan like any delete): the interpreter would import the `.py` first.
+  That delete belongs to its `.mpy`: untick the upload and the delete goes too, and if the
+  upload fails the old `x.py` stays on the board.
+- mpy-cross has to match the board: the editor uses the newest `mpy-cross` of the board's
+  firmware line (1.24.x firmware -> `mpy-cross` 1.24.*). It needs the board connected (it reads
+  the firmware version) and downloads the tool **once**, after you confirm, into its own
+  private environment in the editor's cache (nothing is installed system-wide, your project's
+  Python is untouched); only a ready-made binary build is installed, never one compiled on your
+  computer. When there is none the sync says so: "no mpy-cross build for this platform", or "no
+  mpy-cross exists for MicroPython X.Y yet" for a preview of an unreleased version. Turn
+  `mpy_compile` off to sync `.py` files then. Before anything is uploaded the editor checks the tool and the
+  `.mpy` format it writes against the format the board loads; a mismatch stops the sync with
+  a message naming both versions.
+- While compiling is on, a board that does not report its `.mpy` format (very old firmware), a
+  tool that cannot run, or a missing connection stops the sync before anything is uploaded;
+  nothing is silently uploaded as `.py` instead.
+- Compiled files are cached (by source, tool version and optimisation level) in the editor's
+  cache folder, never in the project; unchanged files are not compiled again.
+- A syntax error in a source file is shown as an error on that line (squiggle and Problems
+  pane, source `mpy-cross`), the file is listed as a conflict and is not uploaded; the rest
+  of the sync goes on.
+- Tracebacks: file names and line numbers stay (the editor gives mpy-cross the board path as
+  the source name, e.g. `/lib/x.py`, which maps back to your file), and the board never prints source lines, so tracebacks read the same as with
+  `.py` files. With `-O3` assertions are dropped, so an `assert` no longer fails.
+
+## Board Info
+
+**MicroPython: Board Info** shows what the board says about itself: firmware version and
+build, machine, free RAM, flash total / free / used, CPU frequency and the `.mpy` format
+version with the native architecture the firmware loads. It reads the board only when you ask.
+When a program is running on the board (Run Current File, a `main.py` that keeps going) the
+editor says first that reading stops it and waits for your confirmation.
 
 ## Files on the board
 
@@ -139,6 +208,10 @@ first, with sizes; folders are listed when you expand them.
   **New Folder…**, **Rename…** (F2), **Delete…** (Delete key; asks; folders with their
   contents), **Download to…**, **Refresh**.
 - **MicroPython: Download File…** picks any board file from a list and saves a copy.
+- Each action of the pane is also a command (palette, keybindings): *MicroPython: Open
+  Selected Device File*, *Download Selected Device File…*, *Upload Files to the Board…*,
+  *New Folder on the Board…*, *Rename Selected Device File…*, *Delete Selected Device File…*
+  and *Refresh Device Files*.
 
 ## Resets
 
@@ -193,12 +266,16 @@ Pin checks and hints need to know the board a file is for. The editor decides in
    follows it on the line (`# Board: this is the demo` is just a remark);
 2. the setting `micropython.board` (project file over your user settings; empty = not set);
 3. the connected board (read from its `machine` string: `ESP32S3 module … with ESP32S3` is
-   `esp32s3`, `Raspberry Pi Pico W with RP2040` is `rp2040w`, an ESP32 with `spiram` is
+   `esp32s3`, `Raspberry Pi Pico W with RP2040` is `rp2040w`, `Raspberry Pi Pico2 W with RP2350`
+   is `rp2350w`, `ESP module with ESP8266` is `esp8266`, an ESP32 with `spiram` is
    `esp32-wrover`);
 4. nothing known: `esp32`, shown as `board: ESP32 ?` (the `?` marks this fallback).
 
-Known boards: `esp32`, `esp32-wrover`, `esp32s2`, `esp32s3`, `esp32c3`, `rp2040` (Pico),
-`rp2040w` (Pico W); aliases such as `s3`, `pico`, `pico_w` work too. A name the editor does
+Known boards: `esp32`, `esp32-wrover`, `esp32s2`, `esp32s3`, `esp32c3`, `esp32c6`, `esp32c5`,
+`esp8266`, `rp2040` (Pico), `rp2040w` (Pico W), `rp2350` (Pico 2), `rp2350w` (Pico 2 W); aliases
+such as `s3`, `c6`, `pico`, `pico_w`, `pico2`, `pico2_w`, `nodemcu` work too. Pin notes of the
+ESP32-C5 / C6 and the ESP8266 follow the chips' datasheets (ESP8266: GPIO6-11 are the flash,
+GPIO16 has no interrupts / PWM, `ADC(0)` is the one analog input A0). A name the editor does
 not know is never ignored silently: the field shows `⚠` and its tooltip says
 `unknown board 'xyz'`; the next source then decides.
 
@@ -235,6 +312,43 @@ pause), the picker, a connected board. When the active tab is not a Python file 
 shows the board from the setting or the connected board, without uses. The pane costs
 nothing while it is hidden. It needs the web view runtime like the other web panes.
 
+## Live chart
+
+**MicroPython: Toggle Live Chart** (also in the *MicroPython* menu) shows a dockable pane
+at the bottom that draws the numbers your program prints, as it runs: temperatures, ADC
+readings, a PID loop. It reads the same output as the REPL pane (run a file with **Run
+Current File on the Board**, or let `main.py` run); the REPL itself is not changed.
+
+**What counts as data.** One line at a time:
+
+- Only numbers separated by spaces, tabs, commas or `;`: `512 87 3.3`, `1,2,3`, `0.5;0.7`. Each
+  position is a series: `1`, `2`, `3` ...
+- `name:value` or `name=value` pairs, any number per line: `temp:21.5 hum=40`
+  (`temp: 21.5` also works). Each name is a series.
+
+Everything else is ignored: text, tracebacks, REPL prompts (a `>>> ` in front of a line is
+skipped), a line that is half arrived, terminal control sequences. `inf` and `nan` are not
+numbers here: `nan`, `inf` or a value beyond 1e300 in a line leaves a gap in that series (a line with nothing finite is ignored). **A comma always separates**, so `1,5` is two columns - there is no decimal
+comma. `print(a, b)` and `print("a:", a, "b:", b)` both work.
+A series that is missing from a line leaves a gap; up to 32 series are kept.
+
+**The pane**: *Pause* freezes the drawing (data keeps arriving and is kept; changing the window while paused still shows what was on screen), *Window* shows
+everything buffered or the last 10 s / 30 s / 1 min / 5 min / 100 / 1000 / 10000 samples,
+*Clear* empties the buffer, and the legend turns series on and off (click or Space; the
+number is the value under the mouse, else the latest). Many samples are drawn as a min /
+max bar per pixel, so spikes are never lost. Colours follow the editor theme. Zoom and pan
+with the mouse are not there yet.
+
+**Export CSV...** (the button, or **MicroPython: Export Live Chart as CSV...**) saves
+everything in the buffer, not only the visible window: `time_s` (seconds since the first
+sample) and one column per series, empty = gap.
+
+**Cost**: the buffer keeps the newest `micropython.chart_max_points` samples (default 20000);
+older ones are dropped. A board that prints thousands of lines a second is fine: the
+window draws at most about 8 times a second and a flood of text is cut. **While the pane is
+hidden nothing is parsed, kept or drawn**, and showing it again starts an empty chart.
+It needs the web view runtime like the other web panes.
+
 ## Flashing firmware
 
 **MicroPython: Flash Firmware…** writes MicroPython to a board. Download the firmware for your
@@ -248,6 +362,17 @@ the link). Choose:
   checked right away (extension, size, UF2 structure and chip family): a file for another chip
   is rejected, and the Flash button stays off until the file is fine. The folder you browsed is
   remembered.
+- **Download…** (optional; choosing a file stays the default) - fetches the firmware from the
+  official page of the board, `https://micropython.org/download/<BOARD>/` (a fixed address, not
+  a setting). Nothing is read from the internet until you open this window, and nothing is
+  downloaded until you click **Download**. Pick a version (previews only when you tick the box)
+  and, when the page offers them, a variant (for example RISC-V for the Pico 2, 1 MiB flash for
+  the ESP8266). The file is kept in the editor's cache and then checked like any chosen file.
+  micropython.org publishes **no checksums**, so the window says what protects the file: https
+  to micropython.org only, a size limit (32 MB), the image checks, and a sha256 that is pinned in
+  the cache at the first download and shown to you (a cached copy that no longer matches it is
+  fetched again). If the page does not look as the editor expects (its layout changed), the
+  window says so and offers **Open the download page** instead of guessing addresses.
 
 You are asked once before anything is written. The status bar shows the progress ("Flashing
 ESP32-S3: writing 43 %"; click it, or run **MicroPython: Cancel Firmware Flashing**, to stop).
@@ -268,18 +393,117 @@ private environment it creates on first use (this needs internet once), in its c
 under `mpy-tools/esptool`; nothing is installed system-wide and your project's environment is
 not touched.
 
-**Raspberry Pi Pico** - hold **BOOTSEL** while plugging the board in (or press RESET while
-holding it); a drive named `RPI-RP2` appears. Choose it in the dialog (Refresh if it is not
+**ESP32-C6, ESP32-C5, ESP8266** - flashed with esptool like the other ESP boards. The offset
+is chosen for you: `0x0` for the C6 and the ESP8266 (which also gets `--flash-size detect`),
+`0x2000` for the C5. The editor checks the chip id inside an ESP32-family image, so a file for
+another chip is rejected before anything is written.
+
+**Raspberry Pi Pico / Pico 2** - hold **BOOTSEL** while plugging the board in (or press RESET
+while holding it); a drive named `RPI-RP2` (Pico) or `RP2350` (Pico 2) appears. Choose it in the dialog (Refresh if it is not
 listed yet); the `.uf2` file is copied to it and the board restarts by itself. A file for
-another chip is rejected.
+another chip is rejected, also a Pico file for a Pico 2 and the other way round. The real Pico 2
+files (ARM or RISC-V) are accepted: they hold one "absolute" block followed by the image.
+
+## Packages (mip)
+
+MicroPython libraries from [micropython-lib](https://github.com/micropython/micropython-lib)
+(`aioble`, `umqtt.simple`, `unittest` ...) are installed **on this computer**, like
+`mpremote mip install`, but into the `lib/` folder under the sync root. The board needs no
+network: **MicroPython: Sync Project to the Board** uploads them like the rest of your files.
+
+- **MicroPython: Install Package (mip)...** - a picker over the package index (type to search
+  by name or description); **Other source...** asks for a spec: `name`, `name@version`,
+  `github:org/repo[/path][@ref]` (also `gitlab:` and `codeberg:`), or an `https://` link to a
+  `package.json`, a `.py` or a `.mpy` file (a folder link gets `/package.json`). Dependencies
+  are installed with it.
+- **MicroPython: Remove Package...** - deletes the package's files that are unchanged; a file
+  you edited stays (you are told which) and the package leaves the list. The board keeps its
+  copy until a sync that deletes board files (`micropython.sync_delete_remote`).
+- **MicroPython: Restore Packages...** - installs the project's recorded packages again
+  (files that are missing) and checks each file against the checksum recorded at install time.
+  Useful after a fresh clone: the list is in `.untitled/project.json`.
+- **MicroPython: List Packages** - the recorded packages and which of their files are missing
+  or changed. Downloads nothing.
+
+With `micropython.device_root` other than `/` (for example `/app`), `lib/` is synced to
+`/app/lib`, which MicroPython does not search by default (it looks in `/lib`): add it in
+`boot.py` (`import sys; sys.path.append("/app/lib")`). The import check counts `lib/` as present
+either way.
+
+**`.mpy` or `.py`?** With a board connected, packages are installed as compiled `.mpy` files
+for that board's bytecode version (smaller, faster to load); with no board connected, or a
+board that reports no bytecode version (old firmware, ESP8266), you get the `.py` source and
+the editor says so. Connect first if you want `.mpy`. Entries of the list this version cannot
+read are left untouched when it updates the file.
+
+**What is checked.** Only `https://` is used (also after redirects). Files from the index must
+match the checksum the index publishes; files from `github:` / URL sources have none, so the
+editor records the SHA-256 of what it installed and **refuses to restore a file that changed
+upstream**, or a restore whose package now has files or dependencies that were not recorded.
+`lib/` must lie inside the project folder: a `micropython.sync_root` that points elsewhere
+(an absolute path, `../`, a link out) makes every package command refuse. A package can only
+write below `lib/`; a file in the way that is not an unchanged
+file of the same package stops the install before anything is written. Size limits apply per
+file (1 MiB), per package (4 MiB) and per install (16 MiB).
+
+**The list in `.untitled/project.json`:**
+
+```jsonc
+"micropython": {
+  "packages": [
+    { "name": "aioble", "version": "0.6.3", "source": "index:https://micropython.org/pi/v2",
+      "mpy": "6", "files": { "aioble/core.mpy": "<sha256>", "...": "..." } }
+  ]
+}
+```
+
+`source` is `index:<index URL>` for the package index and the spec you typed otherwise.
+**A project from a folder you have not trusted never downloads anything by itself.** Restore
+is a command you start, and in such a folder it first lists every address it would download
+from and asks. The package index address (`micropython.mip_index`, default
+`https://micropython.org/pi/v2`, https only) is a machine setting: a project file can set it
+only when the folder is trusted.
+
+## Import check
+
+A Python file under the sync root is checked for imports nothing can satisfy: not in the
+board's firmware, not under `lib/` or in the sync root (what the sync copies to the board).
+They get a squiggle, a Problems row (source `micropython`) and F8 like the pin checks. Which
+files count: when `micropython.sync_root` is set, every file under it; when it is empty (the
+project folder is the sync root) only files that import `machine` or have a `# board:`
+comment, so host scripts, tests and ordinary Python projects are left alone. Files the sync
+leaves out (`micropython.sync_exclude`, the project's `exclude`, `.gitignore`: `.venv/`,
+`typings/` ...) and `.pyi` stubs are never checked.
+
+- **Which list?** The board's own module list (`help('modules')`) when it is known: it is read
+  from the copy stored for that board and firmware each time you connect, and
+  *MicroPython: Read Board Modules* asks the board once (it never stops a running program; it
+  says so when the board is busy). It serves files of the board's own port (or with no board of
+  their own); a file with `# board: rp2040` next to an ESP32 list gets the RP2 built-in list.
+  Imports it lacks are **warnings** and the message names the
+  board and firmware. Without a known list the check uses a built-in list of the file's port
+  (RP2 / ESP32 / ESP8266, frozen modules like `ntptime` included) and shows only **hints**, marked "approximate".
+- **Not flagged:** imports inside a `try` that catches `ImportError` / `Exception` (the
+  fallback idiom), under `if TYPE_CHECKING:` / `if False:`, in an `if` / `elif` / `else` whose
+  test reads `sys.platform` or `sys.implementation` (code for several boards), relative imports, `micropython`,
+  `builtins`, `sys`, and `u`-prefixed aliases (`utime` for `time`) of a known module.
+- **Quick fix:** put the caret on the import and run *LSP: Code Actions...* (also in a file with
+  no language server): *Install <package> with mip* when the package index, already fetched
+  in this session, has the name; otherwise *Search the package index for ...* opens the
+  *Install Package* picker. After an install the open files are checked again. Nothing is
+  downloaded to decide a diagnostic.
+- `micropython.check_imports` (project file or user setting) = false turns it off.
+- A module that sits next to the project or the file but not under the sync root is flagged:
+  it never reaches the board.
 
 ## Settings
 
 All under `"micropython"` (reference: [settings](reference/settings.md)); a project can
 override the connection / run / sync keys in `.untitled/project.json`:
 `port`, `baudrate`, `interrupt_on_connect`, `reconnect_timeout_s`, `run_timeout_s`,
-`soft_reset_before_run`, `board`, `pin_checks`, `sync_root`, `device_root`, `sync_exclude`, `sync_delete_remote`;
-editor UI: `repl_max_lines`, `open_repl_on_connect`, `reconnect_auto_s`.
+`soft_reset_before_run`, `board`, `pin_checks`, `check_imports`, `sync_root`, `device_root`, `sync_exclude`, `sync_delete_remote`;
+editor UI: `repl_max_lines`, `open_repl_on_connect`, `reconnect_auto_s`, `chart_max_points`;
+packages: `mip_index` (machine scope).
 
 ## Pin checks
 

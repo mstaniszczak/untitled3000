@@ -4,7 +4,8 @@ Pin tables based on ESP Pin Doctor by Piotr Stankiewicz (pstankiewicz), used wit
 
 Sources: the Espressif datasheets and technical reference manuals (ESP32, ESP32-S2, ESP32-S3,
 ESP32-C3: "Pin Overview", "Strapping Pins", "ADC", "Touch Sensor", "DAC", "RTC GPIO") and the
-RP2040 / Raspberry Pi Pico (W) datasheets. Board-level facts (the on-board LED, PSRAM on a
+RP2040 / RP2350 and Raspberry Pi Pico (W) / Pico 2 (W) datasheets, and the ESP32-C6 /
+ESP32-C5 / ESP8266 datasheets. Board-level facts (the on-board LED, PSRAM on a
 module) are marked as such in the notes.
 
 Severities: ``error`` - using the pin this way does not work or crashes the board;
@@ -52,6 +53,7 @@ ESP32: dict[str, Any] = {
     "adc2_needs_wifi_off": True,
     "esptool_chip": "esp32",
     "firmware_offset": 0x1000,
+    "firmware_board": "ESP32_GENERIC",
     "notes": [
         _n("6-11", "error", "flash", _FLASH_MODULE),
         _n("0", "info", "strap",
@@ -101,6 +103,7 @@ ESP32_S2: dict[str, Any] = {
     "adc2_needs_wifi_off": True,
     "esptool_chip": "esp32s2",
     "firmware_offset": 0x1000,
+    "firmware_board": "ESP32_GENERIC_S2",
     "notes": [
         _n("26-32", "error", "flash", _FLASH_PSRAM),
         _n("0", "info", "strap", _S_LOW_BOOT),
@@ -126,6 +129,7 @@ ESP32_S3: dict[str, Any] = {
     "adc2_needs_wifi_off": True,
     "esptool_chip": "esp32s3",
     "firmware_offset": 0x0,
+    "firmware_board": "ESP32_GENERIC_S3",
     "notes": [
         _n("26-32", "error", "flash", _FLASH_PSRAM),
         _n(
@@ -157,6 +161,7 @@ ESP32_C3: dict[str, Any] = {
     "adc2_needs_wifi_off": True,
     "esptool_chip": "esp32c3",
     "firmware_offset": 0x0,
+    "firmware_board": "ESP32_GENERIC_C3",
     "notes": [
         _n("12-17", "error", "flash", "Connected to the SPI flash: using it crashes the board."),
         _n("2", "info", "strap", "Strapping pin: must be high at reset to boot."),
@@ -192,14 +197,118 @@ ESP32_C3: dict[str, Any] = {
 }
 
 
-def _rp2040(wireless: bool) -> dict[str, Any]:
+ESP32_C6: dict[str, Any] = {
+    "id": "esp32c6",
+    "name": "ESP32-C6 (DevKitC-1, DevKitM-1)",
+    "chip": "ESP32-C6",
+    "aliases": ("esp32c6", "esp32-c6", "c6"),
+    "gpios": "0-30",
+    "adc": {g: f"ADC1_CH{g}" for g in range(0, 7)},
+    "rtc": "0-7",  # the LP GPIOs
+    "esptool_chip": "esp32c6",
+    "firmware_offset": 0x0,
+    "firmware_board": "ESP32_GENERIC_C6",
+    "notes": [
+        _n("24-30", "error", "flash", "Connected to the SPI flash: using it crashes the board."),
+        _n("4-5", "info", "strap", "Strapping pin (MTMS / MTDI): sampled at reset."),
+        _n(
+            "8",
+            "info",
+            "strap",
+            "Strapping pin (boot log); the RGB LED (WS2812) of the DevKitC-1.",
+        ),
+        _n(
+            "9",
+            "info",
+            "strap",
+            "Strapping pin: low at reset enters the bootloader (the BOOT button).",
+        ),
+        _n("15", "info", "strap", "Strapping pin (JTAG source)."),
+        _n(
+            "12-13",
+            "warning",
+            "usb",
+            "USB Serial/JTAG (D- / D+): the REPL of boards without a USB-UART chip.",
+        ),
+        _n("16", "warning", "uart0", _UART_TX),
+        _n("17", "warning", "uart0", _UART_RX),
+        _n("4-7", "info", "jtag", "JTAG (MTMS, MTDI, MTCK, MTDO)."),
+    ],
+}
+
+ESP32_C5: dict[str, Any] = {
+    "id": "esp32c5",
+    "name": "ESP32-C5 (DevKitC-1)",
+    "chip": "ESP32-C5",
+    "aliases": ("esp32c5", "esp32-c5", "c5"),
+    "gpios": "0-28",
+    "adc": {g: f"ADC1_CH{g - 1}" for g in range(1, 7)},
+    "rtc": "0-6",  # the LP GPIOs
+    "esptool_chip": "esp32c5",
+    "firmware_offset": 0x2000,  # not 0: the C5's firmware image starts at 0x2000
+    "firmware_board": "ESP32_GENERIC_C5",
+    "notes": [
+        _n("16-22", "error", "flash", "Connected to the SPI flash: using it crashes the board."),
+        _n("2", "info", "strap", "Strapping pin (MTMS): sampled at reset."),
+        _n("7", "info", "strap", "Strapping pin (MTDO): sampled at reset."),
+        _n("25-28", "info", "strap", "Strapping pin (boot mode / SPI boot): sampled at reset."),
+        _n(
+            "13-14",
+            "warning",
+            "usb",
+            "USB Serial/JTAG (D- / D+): the REPL of boards without a USB-UART chip.",
+        ),
+        _n("11", "warning", "uart0", _UART_TX),
+        _n("12", "warning", "uart0", _UART_RX),
+    ],
+}
+
+ESP8266: dict[str, Any] = {
+    "id": "esp8266",
+    "name": "ESP8266 (NodeMCU, Wemos D1 mini)",
+    "chip": "ESP8266",
+    "aliases": ("esp8266", "esp-8266", "nodemcu", "8266"),
+    "gpios": "0-16",
+    # ADC(0) is the one analog input A0 (not a GPIO): the checker skips it
+    "adc_internal": {0: "the analog input A0"},
+    "esptool_chip": "esp8266",
+    "firmware_offset": 0x0,
+    "write_flash_args": ("--flash-size", "detect"),
+    "firmware_board": "ESP8266_GENERIC",
+    "notes": [
+        _n("6-11", "error", "flash", _FLASH_MODULE),
+        _n("0", "info", "strap", "Strapping pin: low at reset enters the bootloader (FLASH)."),
+        _n(
+            "2",
+            "info",
+            "strap",
+            "Strapping pin: must be high at reset. The on-board LED of most modules (active low).",
+        ),
+        _n("15", "info", "strap", "Strapping pin: must be low at reset."),
+        _n("1", "warning", "uart0", _UART_TX),
+        _n("3", "warning", "uart0", _UART_RX),
+        _n(
+            "16",
+            "info",
+            "gpio16",
+            "GPIO16 has no interrupts and no PWM, and only a pull-down; it wakes the chip "
+            "from deep sleep (wire it to RST).",
+        ),
+        _n("12-15", "info", "spi", "Hardware SPI(1): MISO 12, MOSI 13, SCK 14 (CS 15)."),
+    ],
+}
+
+
+def _rp2(chip: str, wireless: bool) -> dict[str, Any]:
+    two = chip == "RP2350"
+    pico = "Pico 2" if two else "Pico"
     if wireless:
         notes = [
             _n(
                 "23-25",
                 "error",
                 "wifi",
-                "Used by the CYW43 wireless chip on the Pico W (not on the header); "
+                f"Used by the CYW43 wireless chip on the {pico} W (not on the header); "
                 'the LED is Pin("LED").',
             ),
             _n(
@@ -215,39 +324,54 @@ def _rp2040(wireless: bool) -> dict[str, Any]:
                 "23",
                 "warning",
                 "power",
-                "Pico: the regulator's power-save mode (not on the header).",
+                f"{pico}: the regulator's power-save mode (not on the header).",
             ),
-            _n("24", "warning", "power", "Pico: VBUS sense (not on the header)."),
-            _n("25", "info", "led", 'Pico: the on-board LED (also Pin("LED")).'),
+            _n("24", "warning", "power", f"{pico}: VBUS sense (not on the header)."),
+            _n("25", "info", "led", f'{pico}: the on-board LED (also Pin("LED")).'),
             _n(
                 "29",
                 "info",
                 "power",
-                "Pico: VSYS / 3 through a divider, for ADC(3) (not on the header).",
+                f"{pico}: VSYS / 3 through a divider, for ADC(3) (not on the header).",
             ),
         ]
     named: dict[str, int | None] = {f"GP{g}": g for g in range(29)}
     named["LED"] = None if wireless else 25
-    if wireless:  # GPIOs of the radio chip, not of the RP2040
+    if wireless:  # GPIOs of the radio chip, not of the RP2040 / RP2350
         named.update({"WL_GPIO0": None, "WL_GPIO1": None, "WL_GPIO2": None})
+    if two:
+        ident = "rp2350w" if wireless else "rp2350"
+        aliases = (
+            ("rp2350w", "pico2w", "pico2_w", "pico-2-w", "pico2wh")
+            if wireless
+            else ("rp2350", "pico2", "pico-2")
+        )
+        firmware_board = "RPI_PICO2_W" if wireless else "RPI_PICO2"
+    else:
+        ident = "rp2040w" if wireless else "rp2040"
+        aliases = (
+            ("rp2040w", "picow", "pico_w", "pico-w") if wireless else ("rp2040", "rp2", "pico")
+        )
+        firmware_board = "RPI_PICO_W" if wireless else "RPI_PICO"
     return {
-        "id": "rp2040w" if wireless else "rp2040",
-        "name": "Raspberry Pi Pico W (RP2040)" if wireless else "Raspberry Pi Pico (RP2040)",
-        "chip": "RP2040",
-        "aliases": ("rp2040w", "picow", "pico_w", "pico-w")
-        if wireless
-        else ("rp2040", "rp2", "pico"),
+        "id": ident,
+        "name": f"Raspberry Pi {pico}{' W' if wireless else ''} ({chip})",
+        "chip": chip,
+        "aliases": aliases,
         "gpios": "0-29",
         "adc": {26: "ADC0", 27: "ADC1", 28: "ADC2", 29: "ADC3"},
         "named": named,
         "adc_channels": {0: 26, 1: 27, 2: 28, 3: 29},
         "adc_internal": {4: "the internal temperature sensor"},
+        "firmware_board": firmware_board,
         "notes": notes,
     }
 
 
-RP2040 = _rp2040(False)
-RP2040_W = _rp2040(True)
+RP2040 = _rp2("RP2040", False)
+RP2040_W = _rp2("RP2040", True)
+RP2350 = _rp2("RP2350", False)
+RP2350_W = _rp2("RP2350", True)
 
 SPECS: tuple[dict[str, Any], ...] = (
     ESP32,
@@ -255,6 +379,11 @@ SPECS: tuple[dict[str, Any], ...] = (
     ESP32_S2,
     ESP32_S3,
     ESP32_C3,
+    ESP32_C6,
+    ESP32_C5,
+    ESP8266,
     RP2040,
     RP2040_W,
+    RP2350,
+    RP2350_W,
 )

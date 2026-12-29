@@ -117,13 +117,13 @@ def test_move_to_another_tab_area(u3k: Any) -> None:
 
 
 def test_a_plugin_handle_follows_the_moved_tab(u3k: Any) -> None:
-    from untitled3000.ui.plugins.wx_api import WxView
+    from untitled3000.ui.plugins.wx_api import WxView, widget_of
 
     old = u3k.new_file()
     handle = WxView(old, None)  # type: ignore[arg-type]
     new = move_view(old, u3k.notebook)
     assert pump(lambda: not old)
-    assert handle.is_alive and handle.editor is new
+    assert handle.is_alive and widget_of(handle) is new
 
 
 def test_closing_the_moved_tab_closes_the_document(u3k: Any) -> None:

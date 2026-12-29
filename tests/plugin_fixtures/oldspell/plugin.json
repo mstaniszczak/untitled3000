@@ -1,0 +1,10 @@
+{
+  // a plugin that still uses a retired Plugin API spelling (tests/ui/test_plugin_api_warnings_ui.py)
+  "name": "oldspell",
+  "display_name": "Old Spelling",
+  "version": "1.0.0",
+  "description": "Test fixture: registers a save participant with the retired languages= keyword.",
+  "entry": "main:activate",
+  "min_editor_version": "0.3.0.dev0",
+  "activation": ["on_startup"]
+}

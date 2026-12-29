@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from untitled3000.api._deprecation import OLDEST_API_MAJOR, STRICT_API_MAJOR
 from untitled3000.core import jsonc, semver
 from untitled3000.core import language_packs as packs
 from untitled3000.core import webview as web_rules
@@ -50,6 +51,7 @@ _TOP_KEYS = {
     "author",
     "entry",
     "min_editor_version",
+    "api",
     "activation",
     "contributes",
     "requires",
@@ -197,6 +199,7 @@ class Manifest:
     description: str = ""
     author: str = ""
     min_editor_version: str = "0.0.0"
+    api_major: int = 1  # the Plugin API major it is written for ("api"; 2 = strict, 1.11.0)
     activation: tuple[ActivationEvent, ...] = ()
     commands: tuple[CommandContribution, ...] = ()
     keymap: tuple[KeyContribution, ...] = ()
@@ -350,6 +353,14 @@ def parse_manifest(obj: Any, *, source: str = MANIFEST_FILE, builtin: bool = Fal
     if not isinstance(min_ver, str) or not semver.is_valid(min_ver):
         problems.append(f'"min_editor_version": {_q(min_ver)} is not a semantic version')
         min_ver = "0.0.0"
+    api_major = obj.get("api", OLDEST_API_MAJOR)
+    if isinstance(api_major, bool) or not isinstance(api_major, int) or api_major < 1:
+        # a foreign manifest may use the key for something else: gentle, not an error
+        warnings.append(
+            f'"api": {_q(api_major)} ignored: it must be a whole number, the Plugin API major '
+            "the plugin is written for (1, or 2 once it is migrated)"
+        )
+        api_major = OLDEST_API_MAJOR
 
     activation: list[ActivationEvent] = []
     act = obj.get("activation", [])
@@ -457,6 +468,7 @@ def parse_manifest(obj: Any, *, source: str = MANIFEST_FILE, builtin: bool = Fal
         description=_str(obj, "description", warnings) or "",
         author=_str(obj, "author", warnings) or "",
         min_editor_version=min_ver,
+        api_major=api_major,
         activation=tuple(activation),
         commands=tuple(commands),
         keymap=tuple(keymap),
@@ -1050,7 +1062,8 @@ def entry_file(plugin_dir: Path, manifest: Manifest) -> Path | None:
 
 
 def check_compatible(manifest: Manifest, editor_version: str) -> str | None:
-    """Why this editor cannot run the plugin (``min_editor_version``), else None. Both
+    """Why this editor cannot run the plugin (``min_editor_version``, or a newer Plugin API
+    major in ``"api"``), else None. Both
     versions are shown as written (``0.2.0.dev0``, ``v1.0.0``), not normalised.
 
     A **development build** counts as the release it leads to (``0.3.0.dev0`` runs plugins
@@ -1063,6 +1076,11 @@ def check_compatible(manifest: Manifest, editor_version: str) -> str | None:
     if have < need:
         return (
             f"needs Untitled 3000 {manifest.min_editor_version} or newer (this is {editor_version})"
+        )
+    if manifest.api_major > STRICT_API_MAJOR:
+        return (
+            f'needs a newer Untitled 3000: plugin.json says "api": {manifest.api_major}, this '
+            f'editor understands "api" up to {STRICT_API_MAJOR} (this is {editor_version})'
         )
     return None
 

@@ -109,6 +109,12 @@ from typing import Any, Literal
 
 # -- API 1.2: backends
 from untitled3000.api.backend import (
+    BACKEND_CRASHED,
+    BACKEND_STOPPED,
+    HANDLER_ERROR,
+    METHOD_NOT_FOUND,
+    REQUEST_CANCELLED,
+    START_FAILED,
     Backend,
     BackendCrashed,
     BackendEnv,
@@ -139,6 +145,10 @@ from untitled3000.api.packs import (
 from untitled3000.api.project_files import ProjectFiles
 from untitled3000.api.providers import DefinitionProvider, Hover, HoverProvider, Location
 from untitled3000.core.disposable import Disposable
+
+# -- API 1.11: retiring names before 2.0.0
+from . import _deprecation
+from ._deprecation import PluginApiDeprecationWarning
 
 # -- API 1.3: completion
 from .completion import COMPLETION_KINDS, CompletionItem, CompletionKind, CompletionProvider
@@ -221,8 +231,11 @@ from .web import (
 )
 
 __all__ = [
+    "BACKEND_CRASHED",
+    "BACKEND_STOPPED",
     "COMPLETION_KINDS",
     "EVENTS",
+    "HANDLER_ERROR",
     "MARGIN_ICONS",
     "MAX_BLOB_BYTES",
     "MAX_CLIPBOARD_BYTES",
@@ -230,8 +243,11 @@ __all__ = [
     "MAX_STATE_BYTES",
     "MAX_STORAGE_BYTES",
     "MAX_WATCHES",
+    "METHOD_NOT_FOUND",
     "OUTLINE_KINDS",
     "OUTLINE_VISIBILITIES",
+    "REQUEST_CANCELLED",
+    "START_FAILED",
     "TREE_ICONS",
     "VERSION",
     "AdapterLaunch",
@@ -289,6 +305,7 @@ __all__ = [
     "OutlineSource",
     "PanePlacement",
     "Pending",
+    "PluginApiDeprecationWarning",
     "PluginContext",
     "PositionEncoding",
     "PreviewCondition",
@@ -353,7 +370,7 @@ __all__ = [
     "command",
 ]
 
-VERSION = "1.10.0"
+VERSION = "1.11.0"
 """API version (semver): a new major number = a breaking change for plugins."""
 
 type CommandKind = Literal["application", "window", "text"]
@@ -588,6 +605,10 @@ class Logger(abc.ABC):
 class View(abc.ABC):
     """An editor tab's text. Methods that change the text are undoable; a ``kind="text"``
     command is one undo step as a whole, elsewhere group edits with :meth:`edit`."""
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        _deprecation.adapt_subclass(cls, "View")  # retired spellings report (API 1.11.0)
 
     @property
     @abc.abstractmethod
@@ -896,6 +917,10 @@ class View(abc.ABC):
 class Window(abc.ABC):
     """An editor window."""
 
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        _deprecation.adapt_subclass(cls, "Window")  # retired spellings report (API 1.11.0)
+
     @property
     @abc.abstractmethod
     def project_root(self) -> Path | None:
@@ -916,10 +941,19 @@ class Window(abc.ABC):
         line: int | None = None,
         column: int = 0,
         then: Callable[[View], None] | None = None,
-    ) -> None:
-        """Open ``path`` (or show it if already open); the file is read in the background,
-        ``then(view)`` runs once it is there. ``line`` / ``column`` (0-based, characters)
-        put the caret there."""
+    ) -> Pending[View]:
+        """Open ``path`` (or show it if already open); the file is read in the background.
+        ``line`` / ``column`` (0-based, characters) put the caret there.
+
+        Returns a :class:`Pending` (API 1.11.0): ``window.open_file(p).then(fn, on_error)``
+        runs ``fn(view)`` once the tab is there, or ``on_error(exc)`` when it cannot be
+        opened: ``FileNotFoundError``, ``PermissionError`` or another ``OSError``,
+        ``ValueError`` (a binary file), ``IsADirectoryError`` (a folder: it opens as the
+        project, as before) or ``RuntimeError`` (the window was closed). Without ``on_error``
+        a failure is only what the user sees in the status bar. Ignoring the result is fine.
+
+        ``then=`` is deprecated since API 1.11.0 (removed in 2.0.0): it runs on success only,
+        a failure never reaches the plugin. Use the returned :class:`Pending`."""
 
     @abc.abstractmethod
     def new_file(
@@ -1245,6 +1279,10 @@ class Subscriptions:
 class PluginContext(abc.ABC):
     """What ``activate(ctx)`` gets."""
 
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        _deprecation.adapt_subclass(cls, "PluginContext")  # retired spellings report (API 1.11.0)
+
     subscriptions: Subscriptions
 
     @property
@@ -1335,6 +1373,7 @@ class PluginContext(abc.ABC):
         participant: SaveParticipant,
         *,
         order: int = 100,
+        syntaxes: Sequence[str] | None = None,
         languages: Sequence[str] | None = None,
         timeout: float | None = None,
     ) -> Disposable:
@@ -1350,7 +1389,9 @@ class PluginContext(abc.ABC):
         * The participants that apply run **one after another**, each getting the previous
           one's text: plugins named in the setting ``plugins.save_order`` first (in that
           order), then by ascending ``order`` (ties: plugin name, then registration).
-          ``languages``: syntax ids to run for (``["python"]``; None = every file).
+          ``syntaxes``: syntax ids to run for (``["python"]``; None = every file). Added in
+          API 1.11.0 as the name every other selector uses; ``languages=`` is the same thing,
+          deprecated since 1.11.0 (removed in 2.0.0). Giving both is a ``TypeError``.
         * ``timeout`` (seconds; None = the setting ``plugins.save_participant_timeout_ms``,
           default 5 s) and the save's overall budget (``plugins.save_budget_ms``; closing
           ``plugins.save_close_budget_ms``): a participant that takes longer is cancelled

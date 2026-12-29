@@ -42,9 +42,9 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from untitled3000.core import mpy_paths, mpy_sync
+from untitled3000.core import mpy_budget, mpy_paths, mpy_sync
 from untitled3000.core.mpy_paths import DevicePathMapper
 from untitled3000.core.mpy_sync import RemoteFile, SyncPlan
 from untitled3000.core.mpy_traceback import map_traceback, parse_traceback
@@ -78,6 +78,9 @@ from untitled3000.services.micropython.models import (
     SyncResult,
 )
 from untitled3000.services.micropython.rawrepl import POLL, Link, RawRepl
+
+if TYPE_CHECKING:
+    from untitled3000.services.micropython.mpycross import SyncCompiler
 
 log = logging.getLogger(__name__)
 
@@ -159,6 +162,7 @@ class DeviceSession:
         self._repl: RawRepl | None = None
         self._current: _Op | None = None
         self._run_active = False
+        self._raw_entered = False
         self._stop_run = threading.Event()
         self._repl_decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self._repl_dirty = True
@@ -179,6 +183,12 @@ class DeviceSession:
     def busy(self) -> bool:
         """An operation holds the board (the REPL is paused)."""
         return self._current is not None
+
+    @property
+    def raw_entered(self) -> bool:
+        """The raw REPL was entered since the port was opened (so whatever ran on the board
+        was interrupted at least once). False after a silent attach."""
+        return self._raw_entered
 
     @property
     def resolved_port(self) -> str:
@@ -253,6 +263,7 @@ class DeviceSession:
             self._set_state("disconnected", message=str(e))
             raise
         self._link = link
+        self._raw_entered = False
         self._repl = RawRepl(link)
         self._repl_decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self._input.clear()
@@ -446,6 +457,7 @@ class DeviceSession:
         if repl.buf:
             self._repl_out(repl.take())
         skipped = repl.enter(soft_reset=soft_reset)
+        self._raw_entered = True
         text = _clean_skipped(self._repl_decoder.decode(skipped))
         if text:
             self._repl_dirty = True
@@ -531,13 +543,52 @@ class DeviceSession:
 
         return await self._submit("probe", op)
 
-    async def exec(self, code: str | bytes, *, timeout: float = 10.0) -> ExecResult:
-        """Execute code in the raw REPL and return its raw output (no streaming)."""
+    async def exec(
+        self,
+        code: str | bytes,
+        *,
+        timeout: float = 10.0,
+        max_output: int | None = None,
+        total_timeout: float | None = None,
+    ) -> ExecResult:
+        """Execute code in the raw REPL and return its raw output (no streaming).
+
+        ``timeout``: seconds without any byte from the board. ``max_output`` / ``total_timeout``
+        bound a board that keeps printing: beyond ``max_output`` bytes of stdout (kept: the
+        first ``max_output``) or ``total_timeout`` s the program is stopped with Ctrl+C and
+        the result says ``interrupted``."""
         data = code.encode("utf-8") if isinstance(code, str) else code
 
         def op() -> ExecResult:
             self._enter_raw()
-            return self._r().exec_raw(data, idle_timeout=timeout)
+            repl = self._r()
+            if max_output is None and total_timeout is None:
+                return repl.exec_raw(data, idle_timeout=timeout)
+            head = bytearray()
+            over = False
+
+            def on_stdout(chunk: bytes) -> None:
+                nonlocal over
+                if max_output is None:
+                    return
+                room = max_output - len(head)
+                if room > 0:
+                    head.extend(chunk[:room])
+                if len(chunk) > room:
+                    over = True
+
+            deadline = None if total_timeout is None else time.monotonic() + total_timeout
+            r = repl.exec_raw(
+                data,
+                on_stdout=on_stdout,
+                idle_timeout=timeout,
+                deadline=deadline,
+                stop=lambda: over,
+                keep_stdout=max_output or None,
+            )
+            if max_output is None:
+                return r
+            return ExecResult(bytes(head), r.stderr, r.interrupted, r.timed_out)
 
         return await self._submit("exec", op)
 
@@ -769,15 +820,25 @@ class DeviceSession:
         delete_remote: bool = False,
         force: bool = False,
         use_ignore_files: bool = True,
+        compiler: SyncCompiler | None = None,
     ) -> SyncPlan:
         """Compare ``local_root`` with ``device_root`` on the board (dry run: nothing is
-        changed). ``excludes``: project ``exclude`` + ``micropython.sync_exclude``."""
+        changed). ``excludes``: project ``exclude`` + ``micropython.sync_exclude``.
+        ``compiler``: compile the ``.py`` files first (``.mpy`` files take their place in the
+        plan; a source with an error is listed as a conflict, see ``plan.problems``)."""
         root = Path(local_root)
         dev_root = mpy_paths.normpath(device_root)
+        rules = mpy_sync.make_rules(root, excludes, use_ignore_files=use_ignore_files)
+        local = await asyncio.to_thread(mpy_sync.scan_local, root, rules)
+        built = (
+            await compiler.build(local, dev_root, lambda rel: rules.is_ignored(rel, False))
+            if compiler is not None
+            else None
+        )
+        if built is not None:
+            local = built.local
 
         def op() -> SyncPlan:
-            rules = mpy_sync.make_rules(root, excludes, use_ignore_files=use_ignore_files)
-            local = mpy_sync.scan_local(root, rules)
             self._cancel_check()()
             self._enter_raw()
             repl = self._r()
@@ -813,6 +874,8 @@ class DeviceSession:
                     rel = mpy_paths.relative_to(dev, dev_root)
                     if rel:
                         remote_hashes[rel] = digest
+            self._cancel_check()()
+            budget = mpy_budget.flash_facts(ops.board_facts(repl))
             return mpy_sync.make_plan(
                 local,
                 remote,
@@ -824,6 +887,10 @@ class DeviceSession:
                 is_excluded=lambda rel: rules.is_ignored(rel, False),
                 force=force,
                 root_exists=root_exists,
+                budget=budget,
+                superseded=built.superseded if built else None,
+                blocked=built.blocked if built else None,
+                problems=built.problems if built else (),
             )
 
         return await self._submit("sync plan", op)
@@ -889,7 +956,11 @@ class DeviceSession:
                 uploaded.append(item.rel)
                 sent += len(data)
             if not cancelled:
+                present = set(uploaded) | {i.rel for i in plan.unchanged}
                 for item in plan.deletes:
+                    if item.replaced_by is not None and item.replaced_by not in present:
+                        skipped.append(item.rel)  # its compiled replacement is not there
+                        continue
                     try:
                         ops.remove(repl, item.device_path)
                         deleted.append(item.rel)

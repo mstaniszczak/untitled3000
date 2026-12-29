@@ -47,6 +47,7 @@ from untitled3000.core.previews import (
 )
 from untitled3000.core.providers import SLOW_SYNC_MS, Selector, make_selector
 from untitled3000.ui.editor.preview_registry import PreviewContent, PreviewProvider
+from untitled3000.ui.plugins.facade import expose
 from untitled3000.ui.plugins.web import _Base, check_entry, theme_payload
 
 if TYPE_CHECKING:
@@ -396,7 +397,7 @@ class PluginPreviewContent(PreviewContent):
             f"{self.provider.key} preview factory",
             self.provider.factory,
             rt.view(self.view),
-            self.surface,
+            expose(self.surface),
         )
 
     def _call(self, name: str, *extra: Any) -> None:

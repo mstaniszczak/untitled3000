@@ -8,6 +8,110 @@ minor versions may still change settings, commands and the plugin API.
 
 ## [Unreleased]
 
+### Added
+- **Plugin API 1.11.0**: the start of the move to Plugin API 2.0.0 (editor 0.12.0). Nothing
+  breaks: a spelling that goes in 2.0.0 still works and is reported once per call site in the
+  Plugins log (and the editor log). Ordinary users see nothing; plugin authors get the new
+  command *Plugins: Show API Warnings* (`plugins.show_api_warnings`, Plugins menu: each
+  plugin's retired names, call sites — double-click to open — replacements and guide links,
+  updating while open) and a note on the plugin in *Manage Installed Plugins*. Reloading or
+  removing a plugin forgets its warnings. When a plugin is activated or
+  reloaded the editor also reads its code (heuristic; may miss aliased uses) and lists retired
+  spellings in code that may never run in a separate section of that tab
+  (`python -m untitled3000.core.plugin_api_lint <plugin folder>` does the same for a plugin
+  repository's tests). `U3K_PLUGIN_API_DEPRECATIONS=error` turns every use
+  into an error, and so does the new manifest key `"api": 2` for that plugin (`"api"`: the API
+  major the plugin is written for; missing = 1; a malformed value is a manifest warning and
+  reads as 1; a major newer than 2 is refused). New: `api.PluginApiDeprecationWarning`;
+  `Window.open_file` returns a `Pending[View]` that fails when the file cannot be opened
+  (`FileNotFoundError` / `OSError`, `ValueError` for a binary file, `IsADirectoryError` for a
+  folder — it still opens as the project — `RuntimeError` for a closed window, which used to
+  raise from `open_file` itself); `WebDialog` is a `Pending` (`then(fn, on_error=None)`;
+  unchanged: `fn` runs soon after the call, never inside it); `on_will_save(syntaxes=)`; the
+  backend error codes (`api.BACKEND_CRASHED`, `api.METHOD_NOT_FOUND` …) are exported by
+  `untitled3000.api`. Reported from now on: `open_file(then=)`, `on_will_save(languages=)`,
+  changing `TabGroup.views` / `StoppedEvent.frames` in place, and any name of the editor's own
+  objects that is not in `untitled3000.api` (`ctx.host`, `tree_view.rt`, `pending.set_result`,
+  `view.editor`, `window.frame`, underscore names …): `activate(ctx)` gets a facade of the
+  context, and so do the debug sessions, diagnostic collections, `Pending` results, web
+  surfaces and dialogs, preview provider handles, tree views, tab toolbars, tasks and status
+  fields (`isinstance(x, api.<Type>)`, `is`, `==`, weak references and setting your own
+  attributes keep working). Each plugin now gets its own `StoppedEvent`, so one plugin's change
+  no longer reaches the others; a toolbar button's / toggle's `args` dict is copied when the
+  toolbar is set; `window == window` compares the frames. Fixed: removing a running plugin now
+  stops it first. Old plugins keep running in 0.12.0 in a compatibility mode until 0.13.0.
+  Migration guide: `docs/dev/plugin-api-2.md`.
+- **MicroPython import check.** An import that neither the board's firmware nor the sync root
+  (with its `lib/`) provides gets a squiggle and a Problems row (source `micropython`), in files
+  under the sync root of a MicroPython project. Judged by the board's own module list when known
+  (warnings; read at connect from the stored copy, or by the new command *MicroPython: Read Board
+  Modules*, `micropython.read_board_modules`), else by a built-in list per port (hints, marked
+  approximate). `try: import x / except ImportError`, `TYPE_CHECKING`, relative imports and `u`
+  aliases are not flagged. *LSP: Code Actions...* offers *Install <package> with mip* (or a search
+  of the index), also in files without a language server. New setting
+  `micropython.check_imports` (default true).
+- **Live chart** (MicroPython): *MicroPython: Toggle Live Chart* shows a pane that draws the
+  numbers your program prints (`1 2 3`, `1,2,3`, `temp:21.5 hum=40` per line) as it runs, with
+  pause, a time window, series on/off, clear and *Export CSV...* (all of the buffer). Nothing
+  is parsed or kept while the pane is hidden. New setting `micropython.chart_max_points`
+  (default 20000) and commands `micropython.toggle_live_chart`, `micropython.export_chart_csv`,
+  `micropython.clear_live_chart`. A comma always separates values (no decimal comma).
+- **MicroPython: new boards.** Pin analysis, the pinout, hovers and *Flash Firmware...* know
+  the **Raspberry Pi Pico 2 / Pico 2 W** (RP2350, ids `rp2350` / `rp2350w`), the **ESP32-C6**
+  (`esp32c6`), the **ESP32-C5** (`esp32c5`, firmware offset `0x2000`) and the **ESP8266**
+  (`esp8266`: GPIO6-11 flash, GPIO16 limits, `ADC(0)` = A0; flashed with `--flash-size
+  detect`). A connected board is recognised from its `machine` string. A Pico 2 `.uf2` (one
+  absolute block + the ARM or RISC-V image) is accepted for an RP2350 board only; Pico and
+  Pico 2 files are no longer mixed up, and an ESP image for another chip is refused before
+  flashing. The `micropython.board` setting takes the new ids.
+- **MicroPython: Flash Firmware... has a Download... button.** It lists the versions (and
+  variants such as RISC-V) of the board's official micropython.org page and fetches the chosen
+  file into the cache, only when you click Download. The site publishes no checksums, so the
+  dialog shows what was checked (https to micropython.org, size limit, image checks) and the
+  sha256 pinned at the first download. If the page layout changed, it offers to open the page
+  in the browser. Choosing a file stays the default.
+- **MicroPython packages (mip)**: *MicroPython: Install Package (mip)...* installs a
+  micropython-lib package (picker over the index, or `name@version`, `github:` / `gitlab:` /
+  `codeberg:` / https links) into `lib/` of the sync root on your computer; the normal sync
+  uploads it, the board needs no network. Dependencies come along; files are `.mpy` for a
+  connected board, else `.py`. Index files are checked against their published hash. The list
+  is kept in `.untitled/project.json` (`micropython.packages`); *Remove Package...*, *Restore
+  Packages...* (checks every file's recorded SHA-256; asks first in a folder you have not
+  trusted) and *List Packages* work from it. New setting `micropython.mip_index` (machine
+  scope).
+- Features that were reachable only from a button, a context menu or a key handler are now
+  named commands (palette, keybindings; the buttons and menus run them, behaviour unchanged).
+  New command ids: `terminal.copy`, `terminal.paste`, `terminal.select_all`, `terminal.next`,
+  `terminal.previous`; `debug.edit_watch`, `debug.remove_watch`, `debug.remove_all_watches`,
+  `debug.set_variable_value`, `debug.set_exception_filter`, `debug.set_exception_condition`;
+  `micropython.open_device_file`, `micropython.download_device_file`,
+  `micropython.upload_files`, `micropython.upload_selected_in_files`,
+  `micropython.new_device_folder`, `micropython.rename_device_file`,
+  `micropython.delete_device_file`, `micropython.refresh_device_files`; `sidebar.open`,
+  `sidebar.copy_path`, `sidebar.reveal`; `file.reload_from_disk`, `file.keep_my_version`,
+  `file.show_disk_diff` (the buttons of the "changed on disk" bar).
+- **Compile to `.mpy` at sync** (settings `micropython.mpy_compile`, `mpy_exclude` (default
+  `main.py`, `boot.py`), `mpy_opt_level`; off by default): the sync compiles `.py` files with
+  mpy-cross, matching the board's firmware, from a private environment downloaded once after you
+  confirm. The plan shows `x.py → x.mpy` and removes the stale `x.py` on the board; the tool's
+  `.mpy` format is checked against the board before anything is uploaded; a source error is
+  shown on its line and that file is not uploaded.
+- **MicroPython sync plan shows the flash use**: `after sync: 1.3 MB of 1.4 MB used`
+  (every file rounded up to the file-system block, replaced and deleted files counted); it
+  follows the checkboxes, and a plan that does not fit asks for a confirmation before
+  anything is uploaded.
+- New command **`micropython.board_info`** (*MicroPython: Board Info*): firmware, machine, free
+  RAM, flash, CPU frequency and `.mpy` format of the connected board. A running program is
+  only interrupted after you confirm.
+
+### Fixed
+- A number with thousands of digits in `settings.jsonc`, a saved undo history, an update
+  check or plugin tag answer, a Claude Code lock file or message, or the output of
+  `docker version` no longer escapes as an unexpected error: the file or answer is treated
+  as invalid like any other bad input.
+- Errors while reading a project's settings in the background or while checking for tabs of
+  deleted files are logged instead of dropped silently.
+
 ## [0.10.2] - 2026-12-23
 
 ### Added

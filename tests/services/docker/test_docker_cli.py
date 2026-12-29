@@ -290,3 +290,10 @@ def test_command_label_names_the_compose_command() -> None:
     assert command_label(["compose", "-f"]) == "docker compose"
     assert command_label(["exec", "ctr", "cat"]) == "docker exec ctr"
     assert command_label([]) == "docker"
+
+
+@pytest.mark.parametrize("stdout", ["[]", '{"Client": "28", "Server": 3}', "[" * 200_000])
+def test_detect_survives_any_json_shape(tmp_path: Path, stdout: str) -> None:
+    cli = fake(tmp_path, {"version --format json": {"stdout": stdout}})
+    info = run(cli.detect())
+    assert not info.ok

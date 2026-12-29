@@ -86,6 +86,106 @@ def toggle_device_files(ctx: CommandContext) -> None:
     w.after_layout_change()
 
 
+def _files(ctx: CommandContext) -> Any:  # ui.micropython.files.DeviceFilesPane
+    pane = ctx.window.device_files_pane
+    pane.ensure_built()
+    return pane
+
+
+def _file_selected(ctx: CommandContext) -> bool:
+    """Connected, and a board entry is selected (a menu or button names its row itself)."""
+    if not _connected(ctx):
+        return False
+    return ctx.source in ("menu", "button") or bool(ctx.window.device_files_pane.has_selection())
+
+
+@commands.command(
+    "micropython.open_device_file",
+    title="MicroPython: Open Selected Device File",
+    is_enabled=_file_selected,
+)
+def open_device_file(ctx: CommandContext, path: str | None = None) -> None:
+    """Open a file of the Device Files pane for editing on the board (saving writes it back
+    to the board): `path`, else the selected one."""
+    _files(ctx).open_selected(path)
+
+
+@commands.command(
+    "micropython.download_device_file",
+    title="MicroPython: Download Selected Device File…",
+    is_enabled=_file_selected,
+)
+def download_device_file(ctx: CommandContext, path: str | None = None) -> None:
+    """Save a copy of a board file (`path`, else the one selected in the Device Files pane)
+    on this computer."""
+    _files(ctx).download_selected(path)
+
+
+@commands.command(
+    "micropython.upload_files",
+    title="MicroPython: Upload Files to the Board…",
+    is_enabled=_connected,
+)
+def upload_files(ctx: CommandContext, folder: str | None = None) -> None:
+    """Pick local files and copy them into a board folder: `folder`, else the folder
+    selected in the Device Files pane (the board's root when none is selected)."""
+    _files(ctx).upload_dialog(folder)
+
+
+@commands.command(
+    "micropython.upload_selected_in_files",
+    title="MicroPython: Upload Selected File or Folder from the Files Pane",
+    is_enabled=_connected,
+)
+def upload_selected_in_files(ctx: CommandContext, folder: str | None = None) -> None:
+    """Copy the file or folder selected in the project's Files pane into a board folder:
+    `folder`, else the folder selected in the Device Files pane."""
+    _files(ctx).upload_sidebar_selection(folder)
+
+
+@commands.command(
+    "micropython.new_device_folder",
+    title="MicroPython: New Folder on the Board…",
+    is_enabled=_connected,
+)
+def new_device_folder(ctx: CommandContext, folder: str | None = None) -> None:
+    """Create a folder (asks for the name) in `folder`, else in the folder selected in the
+    Device Files pane."""
+    _files(ctx).new_folder(folder)
+
+
+@commands.command(
+    "micropython.rename_device_file",
+    title="MicroPython: Rename Selected Device File…",
+    is_enabled=_file_selected,
+)
+def rename_device_file(ctx: CommandContext, path: str | None = None) -> None:
+    """Rename a file or folder on the board (asks for the new name): `path`, else the one
+    selected in the Device Files pane."""
+    _files(ctx).rename_selected(path)
+
+
+@commands.command(
+    "micropython.delete_device_file",
+    title="MicroPython: Delete Selected Device File…",
+    is_enabled=_file_selected,
+)
+def delete_device_file(ctx: CommandContext, path: str | None = None) -> None:
+    """Delete a file or folder from the board (asks first; a folder goes with everything in
+    it): `path`, else the one selected in the Device Files pane."""
+    _files(ctx).delete_selected(path)
+
+
+@commands.command(
+    "micropython.refresh_device_files",
+    title="MicroPython: Refresh Device Files",
+)
+def refresh_device_files(ctx: CommandContext) -> None:
+    """Read the board's folder listing again (the Device Files pane); without a connection
+    the pane is emptied and says so."""
+    _files(ctx).refresh()
+
+
 @commands.command(
     "micropython.toggle_pinout",
     title="MicroPython: Toggle Pinout Pane",
@@ -100,6 +200,46 @@ def toggle_pinout(ctx: CommandContext) -> None:
     w = ctx.window
     w.panes.toggle("pinout")
     w.after_layout_change()
+
+
+def _chart_shown(ctx: CommandContext) -> bool:
+    return bool(ctx.window.panes.is_shown("mpy_chart"))
+
+
+@commands.command(
+    "micropython.toggle_live_chart",
+    title="MicroPython: Toggle Live Chart",
+    is_checked=_chart_shown,
+)
+def toggle_live_chart(ctx: CommandContext) -> None:
+    """Show/hide the Live chart pane: a chart of the numbers the program on the board
+    prints (`1 2 3`, `1,2,3` or `temp:21.5 hum=40` per line; anything else is ignored),
+    drawn as they arrive. Pause, time window, series on/off, clear, Export CSV. While the
+    pane is hidden nothing is parsed or kept."""
+    w = ctx.window
+    w.panes.toggle("mpy_chart")
+    w.after_layout_change()
+
+
+@commands.command(
+    "micropython.export_chart_csv",
+    title="MicroPython: Export Live Chart as CSV…",
+    is_enabled=_chart_shown,
+)
+def export_chart_csv(ctx: CommandContext) -> None:
+    """Save the samples in the Live chart's buffer (not only the visible window) as a CSV
+    file: `time_s` and one column per series, an empty field is a gap."""
+    ctx.window.panes.pane("mpy_chart").window.export_csv()
+
+
+@commands.command(
+    "micropython.clear_live_chart",
+    title="MicroPython: Clear Live Chart",
+    is_enabled=_chart_shown,
+)
+def clear_live_chart(ctx: CommandContext) -> None:
+    """Empty the Live chart's buffer and start the series list and the time axis over."""
+    ctx.window.panes.pane("mpy_chart").window.clear()
 
 
 # -- run -------------------------------------------------------------------------------------
@@ -130,11 +270,33 @@ def soft_reset(ctx: CommandContext) -> None:
     _mpy(ctx).soft_reset()
 
 
+@commands.command(
+    "micropython.read_board_modules",
+    title="MicroPython: Read Board Modules",
+    is_enabled=_connected,
+)
+def read_board_modules(ctx: CommandContext) -> None:
+    """Ask the connected board which modules its firmware has (`help('modules')`, one quick
+    round trip, stored per board and firmware). The import check then judges the imports of
+    your files against that exact list instead of the built-in list of the port. It is also
+    read from the stored copy at every connect. Never stops a running program: when the board
+    is busy or may be running one, it says so and does nothing."""
+    _mpy(ctx).read_board_modules()
+
+
 @commands.command("micropython.hard_reset", title="MicroPython: Hard Reset", is_enabled=_connected)
 def hard_reset(ctx: CommandContext) -> None:
     """Reboot the board (`machine.reset()`), wait up to `micropython.reconnect_timeout_s`
     for it to come back and reconnect."""
     _mpy(ctx).hard_reset()
+
+
+@commands.command("micropython.board_info", title="MicroPython: Board Info")
+def board_info(ctx: CommandContext) -> None:
+    """Show what the board says about itself: firmware version and build, machine, free RAM,
+    flash total / free, CPU frequency and the `.mpy` format it loads. Read only when you ask;
+    when a program is running on the board you are asked first, because reading stops it."""
+    _mpy(ctx).board_info()
 
 
 # -- files -----------------------------------------------------------------------------------
@@ -211,6 +373,62 @@ def cancel_flash(ctx: CommandContext) -> None:
     """Stop the firmware flash that is running (asks first: a board stopped in the middle of
     the write may be left without working firmware until it is flashed again)."""
     _mpy(ctx).flash_controller().request_cancel()
+
+
+# -- packages --------------------------------------------------------------------------------
+def _has_project(ctx: CommandContext) -> bool:
+    return ctx.window.project_root is not None
+
+
+@commands.command(
+    "micropython.install_package",
+    title="MicroPython: Install Package (mip)…",
+    is_enabled=_has_project,
+)
+def install_package(ctx: CommandContext, spec: str | None = None) -> None:
+    """Install a micropython-lib package into `lib/` of the sync root (the board needs no
+    network: the next sync uploads it). Pick from the package index (`micropython.mip_index`)
+    or choose "Other source…" for `name@version`, `github:org/repo[/path][@ref]`,
+    `gitlab:…`, `codeberg:…` or an https link to a package.json / .py / .mpy. Dependencies
+    are installed too; files are `.mpy` for a connected board (its bytecode version), else
+    `.py`. Files are checked against their published hash; what was installed is recorded
+    in `.untitled/project.json` (`micropython.packages`). Pass `spec` to skip the picker."""
+    _mpy(ctx).packages().install(spec)
+
+
+@commands.command(
+    "micropython.remove_package",
+    title="MicroPython: Remove Package…",
+    is_enabled=_has_project,
+)
+def remove_package(ctx: CommandContext) -> None:
+    """Pick an installed package and delete its files from `lib/` (a file you changed is
+    kept and reported); the package leaves the project's list. The board keeps its copy
+    until a sync that deletes board files (`micropython.sync_delete_remote`)."""
+    _mpy(ctx).packages().remove()
+
+
+@commands.command(
+    "micropython.restore_packages",
+    title="MicroPython: Restore Packages…",
+    is_enabled=_has_project,
+)
+def restore_packages(ctx: CommandContext) -> None:
+    """Install the project's recorded packages again (missing files only) and check every
+    file against the sha256 recorded when it was installed. A folder that is not trusted
+    asks first, naming the places the packages would be downloaded from."""
+    _mpy(ctx).packages().restore()
+
+
+@commands.command(
+    "micropython.list_packages",
+    title="MicroPython: List Packages",
+    is_enabled=_has_project,
+)
+def list_packages(ctx: CommandContext) -> None:
+    """Show the packages recorded in the project (version, source, files) and which of their
+    files are missing or changed in `lib/`. Downloads nothing."""
+    _mpy(ctx).packages().show_list()
 
 
 # -- help ------------------------------------------------------------------------------------

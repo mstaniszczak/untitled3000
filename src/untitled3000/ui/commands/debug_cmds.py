@@ -156,6 +156,37 @@ def toggle_breakpoint_enabled(ctx: CommandContext) -> None:
     _dbg(ctx).toggle_enabled_at(ctx.view)
 
 
+# By row: the breakpoints pane's context menu (and plugins) name the breakpoint by id. Hidden
+# from the palette (they need an argument); the caret-based commands above stay the palette's.
+@commands.command("debug.edit_breakpoint_by_id")
+def edit_breakpoint_by_id(
+    ctx: CommandContext, breakpoint_id: int, field: str = "condition"
+) -> None:
+    """Set the condition, hit count or log message of the breakpoint `breakpoint_id` (a row
+    of the Breakpoints pane). `field`: which box gets the cursor (`condition`,
+    `hit_condition`, `log_message`)."""
+    focus = field if field in ("condition", "hit_condition", "log_message") else "condition"
+    _dbg(ctx).edit_breakpoint_by_id(breakpoint_id, focus=focus)
+
+
+@commands.command("debug.set_breakpoint_enabled")
+def set_breakpoint_enabled(ctx: CommandContext, breakpoint_id: int, enabled: bool) -> None:
+    """Enable or disable the breakpoint `breakpoint_id` (a row of the Breakpoints pane)."""
+    _dbg(ctx).set_enabled(breakpoint_id, enabled)
+
+
+@commands.command("debug.remove_breakpoint")
+def remove_breakpoint(ctx: CommandContext, breakpoint_id: int) -> None:
+    """Remove the breakpoint `breakpoint_id` (a row of the Breakpoints pane)."""
+    _dbg(ctx).remove_breakpoint(breakpoint_id)
+
+
+@commands.command("debug.go_to_breakpoint")
+def go_to_breakpoint(ctx: CommandContext, breakpoint_id: int) -> None:
+    """Open the file of the breakpoint `breakpoint_id` at its line."""
+    _dbg(ctx).go_to_breakpoint(breakpoint_id)
+
+
 @commands.command("debug.enable_all_breakpoints", title="Debug: Enable All Breakpoints")
 def enable_all_breakpoints(ctx: CommandContext) -> None:
     """Enable every breakpoint of the project."""

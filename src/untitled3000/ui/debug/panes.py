@@ -823,14 +823,10 @@ class BreakpointsPane(_Pane):
         post_alive(self.bridge.app.dispatcher, self, self.bridge.set_enabled, self.rows[index], on)
 
     def open_row(self, index: int) -> None:
-        if not 0 <= index < len(self.rows):
-            return
-        bp = self.bridge.store.get(self.rows[index])
-        if bp is None:
-            return
-        from untitled3000.core.textpos import Pos
-
-        self.bridge.frame.open_at(bp.path, Pos(bp.display_line, 0))
+        if 0 <= index < len(self.rows):
+            self.bridge.frame.run_command(
+                "debug.go_to_breakpoint", {"breakpoint_id": self.rows[index]}, "menu"
+            )
 
     def _selected(self) -> int | None:
         i = self.list.GetFirstSelected()
@@ -854,14 +850,25 @@ class BreakpointsPane(_Pane):
             return
         menu = wx.Menu()
         b = self.bridge
-        for label, fn in (
-            ("Edit Breakpoint…", lambda: b.edit_breakpoint_by_id(bp_id)),
-            ("Disable" if bp.enabled else "Enable", lambda: b.set_enabled(bp_id, not bp.enabled)),
-            ("Remove", lambda: b.remove_breakpoint(bp_id)),
-            ("Go to Line", lambda: self.open_row(index)),
+        row = {"breakpoint_id": bp_id}
+        for label, command, args in (
+            ("Edit Breakpoint…", "debug.edit_breakpoint_by_id", row),
+            (
+                "Disable" if bp.enabled else "Enable",
+                "debug.set_breakpoint_enabled",
+                {**row, "enabled": not bp.enabled},
+            ),
+            ("Remove", "debug.remove_breakpoint", row),
+            ("Go to Line", "debug.go_to_breakpoint", row),
         ):
             item = menu.Append(wx.ID_ANY, label)
-            menu.Bind(wx.EVT_MENU, lambda e, f=fn: post_alive(b.app.dispatcher, self, f), item)
+            menu.Bind(
+                wx.EVT_MENU,
+                lambda e, c=command, a=args: post_alive(
+                    b.app.dispatcher, self, lambda: b.frame.run_command(c, a, "menu")
+                ),
+                item,
+            )
         self.list.PopupMenu(menu)
         menu.Destroy()
 

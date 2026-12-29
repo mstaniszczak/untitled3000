@@ -8,6 +8,11 @@ minor versions may still change settings, commands and the plugin API.
 
 ## [Unreleased]
 
+### Added
+- Commands for a breakpoint by id, used by the Breakpoints pane's row menu (no change for the
+  user): `debug.edit_breakpoint_by_id`, `debug.set_breakpoint_enabled`,
+  `debug.remove_breakpoint`, `debug.go_to_breakpoint`.
+
 ### Fixed
 - The *Plugins Log* tab is no longer kept in the session (it came back as an empty "Untitled"
   tab after a restart) and *Save All* / the unsaved-changes list no longer offer to save it.

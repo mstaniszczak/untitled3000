@@ -684,3 +684,63 @@ def test_uncaught_exception_stops_and_stop_ends_the_process(u3k, tmp_path: Path)
     assert _process_alive(pid2)
     assert u3k.Close()
     assert pump(lambda: not _process_alive(pid2), timeout=10)
+
+
+def test_breakpoint_row_menu_runs_named_commands(u3k, tmp_path: Path, monkeypatch) -> None:
+    """The Breakpoints pane's row menu: every item is a command taking the breakpoint id."""
+    root = _project(u3k, tmp_path, {"a.py": "x = 1\ny = 2\nz = 3\n", "b.py": "q = 1\n"})
+    view = _open(u3k, root / "a.py")
+    _margin_click(view, 1)
+    other = _open(u3k, root / "b.py")
+    _margin_click(other, 0)
+    u3k.focus_view(view)
+    pane = u3k.debug.panes.breakpoints
+    u3k.run_command("view.toggle_debug_breakpoints")
+    assert pane.built and pane.list.GetItemCount() == 2
+    ran: list[tuple[str, dict[str, Any]]] = []
+    real = u3k.run_command
+
+    def spy(cid: str, args: Any = None, source: str = "api", **kw: Any) -> bool:
+        ran.append((cid, dict(args or {})))
+        return real(cid, args, source, **kw)
+
+    monkeypatch.setattr(u3k, "run_command", spy)
+    edits: list[Any] = []
+    monkeypatch.setattr(
+        u3k.debug, "edit_breakpoint_by_id", lambda bp_id, **kw: edits.append((bp_id, kw))
+    )
+
+    def click(index: int, label: str) -> None:
+        shown: list[wx.Menu] = []
+
+        def popup(self: Any, menu: wx.Menu, *a: Any) -> bool:
+            shown.append(menu)
+            labels = [i.GetItemLabelText() for i in menu.GetMenuItems()]
+            assert label in labels
+            item = menu.GetMenuItems()[labels.index(label)]
+            menu.ProcessEvent(wx.CommandEvent(wx.wxEVT_MENU, item.GetId()))
+            return True
+
+        monkeypatch.setattr(type(pane.list), "PopupMenu", popup)
+        evt = wx.ListEvent(wx.wxEVT_LIST_ITEM_RIGHT_CLICK, pane.list.GetId())
+        evt.SetIndex(index)
+        pane._on_menu(evt)
+        assert shown
+        pump(lambda: False, timeout=0.2)
+
+    first, second = (b.id for b in u3k.debug.store.all())
+    assert pane.list.GetItemText(1) == "b.py:1"
+    click(0, "Disable")
+    assert ran[-1] == ("debug.set_breakpoint_enabled", {"breakpoint_id": first, "enabled": False})
+    assert not u3k.debug.store.get(first).enabled
+    click(0, "Enable")
+    assert u3k.debug.store.get(first).enabled
+    click(1, "Edit Breakpoint…")
+    assert ran[-1][0] == "debug.edit_breakpoint_by_id" and edits[-1][0] == second
+    u3k.focus_view(view)
+    click(1, "Go to Line")
+    assert ran[-1] == ("debug.go_to_breakpoint", {"breakpoint_id": second})
+    assert pump(lambda: u3k.active_view() is other)
+    click(0, "Remove")
+    assert ran[-1] == ("debug.remove_breakpoint", {"breakpoint_id": first})
+    assert [b.id for b in u3k.debug.store.all()] == [second]

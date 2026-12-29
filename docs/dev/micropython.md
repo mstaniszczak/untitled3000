@@ -897,11 +897,11 @@ Its actions run `micropython.install_package` (with `spec`, or the picker).
 Tests: `tests/core/test_mpy_imports.py`, `tests/services/micropython/test_mpy_imports_service.py`,
 `tests/ui/test_micropython_imports_ui.py` (GUI scenarios incl. the fake mip site and fake board).
 
-## Tests on the unix port (`core/mpy_unix.py`, `core/mpy_unittest.py`, `services/micropython/unix_tests.py`, `ui/micropython/unit_tests.py`, `data/micropython/unix_runner.py`)
+## Tests on the unix port (`core/mpy_unix.py`, `core/mpy_unittest.py`, `services/micropython/unix_tests.py`, `ui/micropython/unit_tests.py`, `data/micropython/unix_runner.py.txt`)
 
 **Why a runner script.** The unix port has no `unittest` and `unittest.main()` always exits 0
-(and prints no stable format). `unix_runner.py` (MicroPython code, excluded from ruff and
-basedpyright) imports each test file, runs its `TestCase` subclasses itself (`setUpClass`,
+(and prints no stable format). `unix_runner.py` (MicroPython code, shipped as `.py.txt` so no
+CPython tool reads it) imports each test file, runs its `TestCase` subclasses itself (`setUpClass`,
 `setUp`, `tearDown`, `SkipTest`, `@expectedFailure`) and prints one line per test:
 `U3K-RESULT {json}`, at the end `U3K-SUMMARY {json}`; `U3K-FATAL <text>` when `unittest` / `json`
 are missing. Exit code 1 when a test failed or errored. Arguments: `--path <folder>` (repeatable,

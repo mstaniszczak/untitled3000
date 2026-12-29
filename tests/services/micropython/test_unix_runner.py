@@ -16,7 +16,7 @@ import pytest
 from untitled3000.core import mpy_unittest as ut
 from untitled3000.core.paths import package_data_dir
 
-RUNNER = package_data_dir() / "micropython" / "unix_runner.py"
+RUNNER = package_data_dir() / "micropython" / "unix_runner.py.txt"
 
 SHIM = """
 import runpy, sys, traceback

@@ -114,7 +114,7 @@ def discover(project: Path, glob: str) -> list[Path]:
 
 # -- tools -----------------------------------------------------------------------------------
 def runner_source() -> bytes:
-    return (package_data_dir() / "micropython" / unix.RUNNER_FILE).read_bytes()
+    return (package_data_dir() / "micropython" / (unix.RUNNER_FILE + ".txt")).read_bytes()
 
 
 async def prepare_tools(

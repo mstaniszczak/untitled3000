@@ -1,7 +1,7 @@
 """Results of MicroPython tests run on the unix port (pure; no I/O except in
 :func:`write_junit`'s callers).
 
-The runner script (``data/micropython/unix_runner.py``) runs the ``unittest.TestCase`` classes
+The runner script (``data/micropython/unix_runner.py.txt``) runs the ``unittest.TestCase`` classes
 of the test files itself and prints, one line each::
 
     U3K-RESULT {"id": "test_math.MathTests.test_add", "file": "/proj/tests/test_math.py",

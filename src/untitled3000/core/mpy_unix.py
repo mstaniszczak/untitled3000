@@ -8,8 +8,8 @@ Two ways to get a ``micropython`` that runs on this computer; **Docker leads**:
 * ``command`` — a ``micropython`` binary on ``PATH`` (Linux / macOS), or inside WSL:
   ``wsl -e micropython`` (a drive path ``C:\\x`` is passed as ``/mnt/c/x``).
 
-Either way the interpreter runs ``unix_runner.py`` (``data/micropython/``, copied into the
-**tools folder** ``<user cache>/mpy-unix/`` together with ``lib/unittest`` that the unix port
+Either way the interpreter runs ``unix_runner.py`` (shipped as
+``data/micropython/unix_runner.py.txt``, copied into the **tools folder** ``<user cache>/mpy-unix/`` together with ``lib/unittest`` that the unix port
 does not ship) with ``--path <folder>`` entries (the sync root, its ``lib/``, the tools
 ``lib/``) and the test files. See :mod:`untitled3000.core.mpy_unittest` for the output.
 """

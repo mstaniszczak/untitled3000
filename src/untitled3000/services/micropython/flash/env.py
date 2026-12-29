@@ -13,21 +13,14 @@ environment.
 
 from __future__ import annotations
 
-import asyncio
 import logging
-import weakref
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from untitled3000.core.paths import cache_dir, path_key
+from untitled3000.core.paths import cache_dir
 from untitled3000.core.plugin_env import EnvSpec
-from untitled3000.services.plugin_env import (
-    EnvError,
-    EnvInfo,
-    PluginEnvs,
-    UvLocator,
-    find_uv,
-)
+from untitled3000.services.micropython.tool_env import ManagedToolEnv
+from untitled3000.services.plugin_env import UvLocator
 
 log = logging.getLogger(__name__)
 
@@ -39,29 +32,20 @@ TOOLS_DIR = "mpy-tools"  # under the user cache folder
 ENV_NAME = "esptool"
 
 
-#: One lock per (event loop, normalised root): two :class:`EsptoolEnv` s over the same folder
-#: must not build into, or delete, each other's environment.
-_locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Lock]] = (
-    weakref.WeakKeyDictionary()
-)
-
-
-def _root_lock(root: Path) -> asyncio.Lock:
-    per_loop = _locks.setdefault(asyncio.get_running_loop(), {})
-    return per_loop.setdefault(path_key(root), asyncio.Lock())
-
-
 class FlashEnvError(Exception):
     """The esptool environment could not be prepared; ``str()`` is a readable reason
     (offline, uv missing …). Calling :meth:`EsptoolEnv.ensure` again retries."""
 
 
-class EsptoolEnv:
+class EsptoolEnv(ManagedToolEnv):
     """The esptool environment under ``root`` (default ``<cache>/mpy-tools``).
 
     ``uv`` finds uv (default: :func:`~untitled3000.services.plugin_env.find_uv`); ``python``
     / ``env`` / ``version`` are passed to :class:`PluginEnvs` (tests: a fake uv);
     ``esptool_version`` overrides the pin (tests)."""
+
+    env_name = ENV_NAME
+    module = "esptool"
 
     def __init__(
         self,
@@ -72,27 +56,14 @@ class EsptoolEnv:
         env: Mapping[str, str] | None = None,
         esptool_version: str = ESPTOOL_VERSION,
     ) -> None:
-        self.root = root if root is not None else cache_dir() / TOOLS_DIR
-        self.esptool_version = esptool_version
-        self._envs = PluginEnvs(
-            self.root,
-            uv=uv if uv is not None else (lambda: find_uv()),
-            python=python,
-            env=env,
+        super().__init__(
+            root if root is not None else cache_dir() / TOOLS_DIR, uv=uv, python=python, env=env
         )
+        self.esptool_version = esptool_version
 
     @property
     def spec(self) -> EnvSpec:
         return EnvSpec((f"esptool=={self.esptool_version}",))
-
-    def info(self) -> EnvInfo:
-        """The environment as it is on disk now (cheap, blocking); ``ready`` False when it
-        has to be (re)built — first use, another pin, an interrupted build."""
-        return self._envs.info(ENV_NAME, self.spec)
-
-    @property
-    def ready(self) -> bool:
-        return self.info().ready
 
     async def ensure(self, progress: Callable[[str], None] | None = None) -> list[str]:
         """Make the environment ready (build it when needed) and return the argv prefix that
@@ -100,25 +71,16 @@ class EsptoolEnv:
         Raises :class:`FlashEnvError`; cancelling the task kills uv and removes the
         half-built folder. Concurrent calls (also from other instances over the same root)
         build once."""
-        async with _root_lock(self.root):
-            info = await asyncio.to_thread(self.info)
-            if not info.ready:
-                if progress is not None:
-                    progress(f"Preparing esptool {self.esptool_version} (first use)…")
-                self.root.mkdir(parents=True, exist_ok=True)
-                try:
-                    info = await self._envs.ensure(ENV_NAME, self.root, self.spec, progress)
-                except EnvError as e:
-                    log.warning("esptool environment: %s", e)
-                    raise FlashEnvError(
-                        f"Could not prepare esptool {self.esptool_version}: {e}. "
-                        "Check the connection and try again."
-                    ) from None
-            if info.python is None:
-                raise FlashEnvError("The esptool environment has no interpreter.")
-            return [str(info.python), "-m", "esptool"]
 
-    async def remove(self) -> None:
-        """Delete the environment (it is rebuilt on the next flash)."""
-        async with _root_lock(self.root):
-            await self._envs.remove(ENV_NAME)
+        def fail(reason: str) -> FlashEnvError:
+            return FlashEnvError(
+                f"Could not prepare esptool {self.esptool_version}: {reason}. "
+                "Check the connection and try again."
+            )
+
+        return await self._build(
+            progress,
+            preparing=f"Preparing esptool {self.esptool_version} (first use)…",
+            fail=fail,
+            no_python=FlashEnvError("The esptool environment has no interpreter."),
+        )

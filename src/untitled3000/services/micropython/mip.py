@@ -55,6 +55,7 @@ from untitled3000.core.mpy_packages import (
     Plan,
 )
 from untitled3000.services.micropython.errors import MpyError
+from untitled3000.services.net import https_context
 
 log = logging.getLogger(__name__)
 
@@ -102,12 +103,10 @@ class UrllibHttp:
 
     def _build(self) -> urllib.request.OpenerDirector:
         if self._opener is None:
-            from untitled3000.services.update_check import _ssl_context  # CA bundle fallbacks
-
             opener = urllib.request.OpenerDirector()
             for h in (
                 urllib.request.ProxyHandler(),  # system / environment proxies
-                urllib.request.HTTPSHandler(context=_ssl_context()),
+                urllib.request.HTTPSHandler(context=https_context()),
                 _HttpsOnlyRedirects(),
                 urllib.request.HTTPDefaultErrorHandler(),
                 urllib.request.HTTPErrorProcessor(),

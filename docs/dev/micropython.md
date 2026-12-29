@@ -297,6 +297,12 @@ board could not answer, or was not asked):
   returns `BuildResult`: the listing with `graft`ed `.mpy` entries (`LocalFile.source` = the
   `.py`), `superseded` (`x.py` -> `x.mpy`) and `blocked` / `problems` for sources mpy-cross
   refused.
+- **Cache eviction** (`prune_build_cache`, run in a thread at the start of every `build`, before
+  its own files are touched): files whose last use (mtime; a cache hit refreshes it with
+  `os.utime`) is older than `CACHE_MAX_AGE_S` (30 days) go, then the least recently used ones
+  until the folder is within `CACHE_MAX_BYTES` (256 MB). Nothing younger than
+  `CACHE_MIN_AGE_S` (1 hour) is ever deleted, so a compile running now (`.tmp`, a fresh result)
+  is safe. Constants, no setting; a deleted entry is just recompiled.
 - **`DeviceSession.plan_sync(compiler=)`** scans locally first (off the device thread), builds,
   then `make_plan(superseded=, blocked=, problems=)`: stale `x.py` on the board -> a `delete`
   item (not for protected / excluded board files), a blocked file -> a `conflict` item.

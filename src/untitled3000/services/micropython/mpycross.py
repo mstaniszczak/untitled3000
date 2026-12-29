@@ -20,7 +20,6 @@ import contextlib
 import logging
 import os
 import re
-import weakref
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -30,11 +29,12 @@ from untitled3000.core import mpy_compile, mpy_paths
 from untitled3000.core.mpy_compile import MpyCompileOptions
 from untitled3000.core.mpy_probe import decode_mpy
 from untitled3000.core.mpy_sync import CompileProblem, LocalFile
-from untitled3000.core.paths import cache_dir, path_key
+from untitled3000.core.paths import cache_dir
 from untitled3000.core.plugin_env import EnvSpec
 from untitled3000.services import process
 from untitled3000.services.micropython.models import DeviceInfo
-from untitled3000.services.plugin_env import EnvError, EnvInfo, PluginEnvs, UvLocator, find_uv
+from untitled3000.services.micropython.tool_env import ManagedToolEnv
+from untitled3000.services.plugin_env import UvLocator
 
 log = logging.getLogger(__name__)
 
@@ -43,12 +43,11 @@ TOOLS_DIR = "mpy-tools"
 BUILD_DIR = "mpy-build"
 ENV_NAME = "mpy-cross"
 COMPILE_TIMEOUT = 60.0  # s per file
+CACHE_MAX_AGE_S = 30 * 24 * 3600.0  # a compiled file not used for 30 days is dropped
+CACHE_MAX_BYTES = 256 * 2**20  # the folder is trimmed (least recently used first) to this
+CACHE_MIN_AGE_S = 3600.0  # never touch anything younger: it may belong to a running compile
 _DROP_ENV = ("VIRTUAL_ENV", "PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP", "UV_PROJECT_ENVIRONMENT")
 _PROBE_SOURCE = b"x = 1\n"
-
-_locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Lock]] = (
-    weakref.WeakKeyDictionary()
-)
 
 
 class MpyCrossError(Exception):
@@ -67,6 +66,52 @@ def build_root() -> Path:
     return cache_dir() / BUILD_DIR
 
 
+def prune_build_cache(
+    root: Path,
+    *,
+    now: float | None = None,
+    max_age: float = CACHE_MAX_AGE_S,
+    max_bytes: int = CACHE_MAX_BYTES,
+    min_age: float = CACHE_MIN_AGE_S,
+) -> int:
+    """Bound the compiled-file cache (blocking; run it in a thread): delete files whose last
+    use (mtime; a cache hit refreshes it) is older than ``max_age``, then the least recently
+    used ones until the total is within ``max_bytes``. Files younger than ``min_age`` are never
+    deleted, so a compile running now (its ``.tmp``, a fresh result) is safe. Returns the
+    number of files deleted; unreadable entries are skipped."""
+    import time
+
+    now = time.time() if now is None else now
+    entries: list[tuple[float, int, Path]] = []
+    try:
+        with os.scandir(root) as it:
+            for e in it:
+                if not e.is_file(follow_symlinks=False):
+                    continue
+                try:
+                    st = e.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                entries.append((st.st_mtime, st.st_size, Path(e.path)))
+    except OSError:
+        return 0
+    entries.sort(key=lambda t: t[0])  # oldest first
+    total = sum(size for _, size, _ in entries)
+    deleted = 0
+    for mtime, size, path in entries:
+        if now - mtime < min_age:
+            break  # sorted: everything after is younger
+        if now - mtime <= max_age and total <= max_bytes:
+            break
+        try:
+            path.unlink()
+        except OSError:
+            continue
+        total -= size
+        deleted += 1
+    return deleted
+
+
 class ToolEnv(Protocol):
     """What :func:`make_compiler` needs of an environment (tests: a stub)."""
 
@@ -78,10 +123,13 @@ class ToolEnv(Protocol):
     async def ensure(self, progress: Callable[[str], None] | None = None) -> list[str]: ...
 
 
-class MpyCrossEnv:
+class MpyCrossEnv(ManagedToolEnv):
     """The environment of one firmware line under ``root`` (default
     ``<cache>/mpy-tools/mpy-cross/<X.Y>``). ``uv`` / ``python`` / ``env`` as for
     :class:`~untitled3000.services.plugin_env.PluginEnvs` (tests: a fake uv)."""
+
+    env_name = ENV_NAME
+    module = "mpy_cross"
 
     def __init__(
         self,
@@ -95,13 +143,12 @@ class MpyCrossEnv:
         major, minor = (*version, 0, 0)[:2]
         self.line = f"{major}.{minor}"
         self.requirement = requirement_for(version)
-        self.root = (
-            root if root is not None else cache_dir() / TOOLS_DIR / "mpy-cross" / f"{major}.{minor}"
-        )
         # binary wheels only: never build mpy-cross from source on the user's machine
-        self._envs = PluginEnvs(
-            self.root,
-            uv=uv if uv is not None else (lambda: find_uv()),
+        super().__init__(
+            root
+            if root is not None
+            else cache_dir() / TOOLS_DIR / "mpy-cross" / f"{major}.{minor}",
+            uv=uv,
             python=python,
             env={**(env or {}), "UV_NO_BUILD": "1"},
         )
@@ -110,33 +157,19 @@ class MpyCrossEnv:
     def spec(self) -> EnvSpec:
         return EnvSpec((self.requirement,))
 
-    def info(self) -> EnvInfo:
-        return self._envs.info(ENV_NAME, self.spec)
-
-    @property
-    def ready(self) -> bool:
-        return self.info().ready
-
     async def ensure(self, progress: Callable[[str], None] | None = None) -> list[str]:
         """Build the environment when needed; the argv prefix ``[<python>, "-m", "mpy_cross"]``.
         Raises :class:`MpyCrossError`; cancelling kills uv and removes the half-built folder."""
-        per_loop = _locks.setdefault(asyncio.get_running_loop(), {})
-        async with per_loop.setdefault(path_key(self.root), asyncio.Lock()):
-            info = await asyncio.to_thread(self.info)
-            if not info.ready:
-                if progress is not None:
-                    progress(f"Preparing {self.requirement} (first use)…")
-                self.root.mkdir(parents=True, exist_ok=True)
-                try:
-                    info = await self._envs.ensure(ENV_NAME, self.root, self.spec, progress)
-                except EnvError as e:
-                    log.warning("mpy-cross environment: %s", e)
-                    raise MpyCrossError(
-                        explain_env_failure(str(e), self.line, self.requirement)
-                    ) from None
-            if info.python is None:
-                raise MpyCrossError("The mpy-cross environment has no interpreter.")
-            return [str(info.python), "-m", "mpy_cross"]
+
+        def fail(reason: str) -> MpyCrossError:
+            return MpyCrossError(explain_env_failure(reason, self.line, self.requirement))
+
+        return await self._build(
+            progress,
+            preparing=f"Preparing {self.requirement} (first use)…",
+            fail=fail,
+            no_python=MpyCrossError("The mpy-cross environment has no interpreter."),
+        )
 
 
 def explain_env_failure(text: str, line: str, requirement: str) -> str:
@@ -248,6 +281,7 @@ class SyncCompiler:
         :func:`~untitled3000.core.mpy_compile.graft`); a source with an error stays in the
         listing as it is and is ``blocked``."""
         await asyncio.to_thread(self.cache.mkdir, parents=True, exist_ok=True)
+        await asyncio.to_thread(prune_build_cache, self.cache)  # before this build's own files
         result = BuildResult(dict(local))
         built: dict[str, Path] = {}
         for rel in mpy_compile.select_sources(local, self.options, is_excluded):
@@ -267,9 +301,18 @@ class SyncCompiler:
                     mpy_compile.check_header(head, self.board_mpy_version, self.board_mpy_sub)
                     is None
                 ):
-                    built[rel] = out
-                    result.cached += 1
-                    continue
+                    try:
+                        await asyncio.to_thread(os.utime, out)  # used now: keeps it cached
+                    except FileNotFoundError:
+                        pass  # pruned by another instance just now: a miss, compile it
+                    except OSError:
+                        built[rel] = out
+                        result.cached += 1
+                        continue
+                    else:
+                        built[rel] = out
+                        result.cached += 1
+                        continue
             failure = await self.compile_one(rel, lf.path, out, name)
             if failure is not None:
                 result.problems.append(failure)

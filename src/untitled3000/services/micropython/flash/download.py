@@ -39,6 +39,7 @@ from untitled3000.core.mpy_firmware_index import FirmwareFile
 from untitled3000.core.mpy_flash import MAX_FIRMWARE_BYTES
 from untitled3000.core.paths import cache_dir
 from untitled3000.services.micropython.flash.models import FlashCancel
+from untitled3000.services.net import https_context
 
 log = logging.getLogger(__name__)
 
@@ -94,7 +95,9 @@ class UrllibHttp:
     """The real :class:`Http` (stdlib urllib, TLS with the system's certificates)."""
 
     def _opener(self) -> urllib.request.OpenerDirector:  # a seam for tests
-        return urllib.request.build_opener(_SameHostHttpsRedirects)
+        return urllib.request.build_opener(
+            _SameHostHttpsRedirects, urllib.request.HTTPSHandler(context=https_context())
+        )
 
     def get(
         self,

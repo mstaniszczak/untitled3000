@@ -8,6 +8,10 @@ minor versions may still change settings, commands and the plugin API.
 
 ## [Unreleased]
 
+### Fixed
+- The compiled `.mpy` cache no longer grows forever: entries unused for 30 days are removed, and
+  the folder is kept under 256 MB (least recently used first) when a sync compiles.
+
 ## [0.11.0] - 2026-12-29
 
 ### Added

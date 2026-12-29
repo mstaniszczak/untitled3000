@@ -736,17 +736,27 @@ def test_speed_typical_readme() -> None:
 # the macOS CI runners are about half as fast for this (5.3-5.5 s seen there)
 _SLOW_RUNNER = sys.platform == "darwin" and bool(os.environ.get("GITHUB_ACTIONS"))
 _MB_BUDGET = 10.0 if _SLOW_RUNNER else 5.0
-_DOCS_BUDGET = 4.0 if _SLOW_RUNNER else 2.0  # 2.2 s seen there
+# the docs folder grows every release, so its budget is per megabyte of Markdown: ~0.6-0.9 s/MB
+# on a developer machine, 1.1 s/MB seen on a windows-latest runner (2.02 s for 1.8 MB, once)
+_DOCS_S_PER_MB = 4.0 if _SLOW_RUNNER else 2.0
 
 
 def test_speed_one_megabyte_and_docs_folder() -> None:
     took = _timed(_readme_like(1024 * 1024))
     assert took < _MB_BUDGET, f"1 MB render took {took:.2f} s (budget {_MB_BUDGET} s)"
+    docs = sorted((REPO / "docs").rglob("*.md"))
+    texts = [(p, p.read_text(encoding="utf-8")) for p in docs]  # reading is not rendering
+    megabytes = sum(len(t.encode("utf-8")) for _p, t in texts) / (1024 * 1024)
+    render("# warm-up\n\n```python\nx = 1\n```\n\n| a |\n|---|\n| b |\n")  # lexers, tables
     t0 = time.perf_counter()
-    for p in (REPO / "docs").rglob("*.md"):
-        render(p.read_text(encoding="utf-8"), base_dir=p.parent)
+    for p, text in texts:
+        render(text, base_dir=p.parent)
     took = time.perf_counter() - t0
-    assert took < _DOCS_BUDGET, f"the docs took {took:.2f} s (budget {_DOCS_BUDGET} s)"
+    budget = _DOCS_S_PER_MB * megabytes
+    assert took < budget, (
+        f"the docs ({megabytes:.2f} MB) took {took:.2f} s (budget {budget:.2f} s = "
+        f"{_DOCS_S_PER_MB} s/MB)"
+    )
 
 
 def _timed(text: str) -> float:

@@ -621,20 +621,30 @@ writes the whole file for every final release from `packaging/homebrew/untitled3
 (`tools/homebrew_cask.py render --version X.Y.Z --sha256 <64 hex>`; stdlib only, refuses a
 pre-release version or a malformed checksum). Facts in the template come from the package:
 the app `Untitled 3000.app`, bundle id `com.mstaniszczak.untitled3000` (the `zap` paths:
-`Preferences/<bundle id>.plist` and `Saved Application State/<bundle id>.savedState` are
-written by macOS / Cocoa for any app; the others are the platformdirs folders of
-`core/paths.py`), arm64 only, `depends_on :macos` (no minimum: the bundle's `LSMinimumSystemVersion`
+`Preferences/<bundle id>.plist` and `Saved Application State/<bundle id>.savedState` exist only
+when Cocoa writes them for the app, harmless in `zap` otherwise; the others are the
+platformdirs folders of `core/paths.py`; `~/.local/bin/u3k` from *Install 'u3k' Command* is left
+alone on purpose: it is a file the user asked for, outside the app's folders), arm64 only, `depends_on :macos` (no minimum: the bundle's `LSMinimumSystemVersion`
 11.0 is below the oldest macOS Homebrew itself runs on), the asset `untitled3000-<version>-macos-arm64.dmg` of the release, and `livecheck`
 with `strategy :github_latest`.
 
-The job's order: the dmg is downloaded from the *published* release and its checksum must
-equal the line of `SHA256SUMS.txt` (so a cask never points at a file that differs from the
-attested one), then style + audit, only then the push, so a cask that fails them never reaches
+The job's order: the dmg is downloaded from the *published* release; its checksum must
+equal the line of `SHA256SUMS.txt` and `gh attestation verify` must accept it (`--repo` and
+`--signer-workflow` of this workflow: the `release` job attests every file of
+`SHA256SUMS.txt`), so a cask never points at a file that differs from the attested one; then
+style + audit, only then the push, so a cask that fails them never reaches
 users. A pre-release (`X.Y.Z-rc1`) and a dry run never touch the tap (a dry run would cost a
 macOS runner for nothing; the renderer and the job's wiring are covered by
 `tests/test_homebrew_cask.py` and `tests/test_workflows.py`). Commits are
 `untitled3000 <version>` by the maintainer's noreply identity, no trailer. A re-run for the
-same version and checksum changes nothing and commits nothing.
+same version and checksum changes nothing and commits nothing, and a run for a version older
+than the tap's current one (an old run re-run later) only prints a notice: no downgrade.
+
+**Checking the template before a tag**: `gh workflow run release.yml --ref <branch> -f homebrew_check=true`
+(together with the usual dry run) adds the job `homebrew-check`: the template with a placeholder
+checksum in a throw-away local tap, `brew style` and `brew audit --cask --strict` without
+`--online` (the placeholder file does not exist). No tap repository, no secret, no environment.
+Without the input the job is skipped and no macOS runner is used.
 
 **One-time setup** (the maintainer; the token is never shown to anybody else):
 
@@ -647,6 +657,8 @@ same version and checksum changes nothing and commits nothing.
    (restrict deployment to the `v*` tags, like `code-signing`), and add the token as the
    environment secret **`HOMEBREW_TAP_TOKEN`**. It is a separate environment so the signing
    secrets are not visible to this job and the token is not visible to the builds.
+4. Leave the tap's default branch without a ruleset that requires pull requests (or status
+   checks): the job pushes straight to it, and such a rule makes the push fail.
 
 If the secret is missing the job fails at once with an `::error::` that names the
 environment and the secret. **Renewal**: the token expires on the date chosen above; before

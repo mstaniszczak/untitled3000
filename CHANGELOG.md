@@ -10,13 +10,13 @@ minor versions may still change settings, commands and the plugin API.
 
 ### Added
 - Commands for a breakpoint by id, used by the Breakpoints pane's row menu (no change for the
-  user): `debug.edit_breakpoint_by_id`, `debug.set_breakpoint_enabled`,
-  `debug.remove_breakpoint`, `debug.go_to_breakpoint`.
+  user): `debug.edit_breakpoint_by_id`, `debug.set_breakpoint_enabled_by_id`,
+  `debug.remove_breakpoint_by_id`, `debug.go_to_breakpoint_by_id`.
 - *Terminal: Switch View…* (`terminal.switch_view`): switch the bottom tabs of a Claude Code
   terminal (*Console* / *Agent changes*) from the palette or a key binding, not only by click.
 
 ### Fixed
-- The *Plugins Log* tab is no longer kept in the session (it came back as an empty "Untitled"
+- The *Plugins Log* tab is no longer kept in the session (it came back as an "Untitled"
   tab after a restart) and *Save All* / the unsaved-changes list no longer offer to save it.
 - A diff tab whose page loaded after the review annotations were ready showed none of them
   (no risk badges, no folded cosmetic hunks) until the next refresh.

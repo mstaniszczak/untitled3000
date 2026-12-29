@@ -731,7 +731,10 @@ def test_breakpoint_row_menu_runs_named_commands(u3k, tmp_path: Path, monkeypatc
     first, second = (b.id for b in u3k.debug.store.all())
     assert pane.list.GetItemText(1) == "b.py:1"
     click(0, "Disable")
-    assert ran[-1] == ("debug.set_breakpoint_enabled", {"breakpoint_id": first, "enabled": False})
+    assert ran[-1] == (
+        "debug.set_breakpoint_enabled_by_id",
+        {"breakpoint_id": first, "enabled": False},
+    )
     assert not u3k.debug.store.get(first).enabled
     click(0, "Enable")
     assert u3k.debug.store.get(first).enabled
@@ -739,8 +742,8 @@ def test_breakpoint_row_menu_runs_named_commands(u3k, tmp_path: Path, monkeypatc
     assert ran[-1][0] == "debug.edit_breakpoint_by_id" and edits[-1][0] == second
     u3k.focus_view(view)
     click(1, "Go to Line")
-    assert ran[-1] == ("debug.go_to_breakpoint", {"breakpoint_id": second})
+    assert ran[-1] == ("debug.go_to_breakpoint_by_id", {"breakpoint_id": second})
     assert pump(lambda: u3k.active_view() is other)
     click(0, "Remove")
-    assert ran[-1] == ("debug.remove_breakpoint", {"breakpoint_id": first})
+    assert ran[-1] == ("debug.remove_breakpoint_by_id", {"breakpoint_id": first})
     assert [b.id for b in u3k.debug.store.all()] == [second]

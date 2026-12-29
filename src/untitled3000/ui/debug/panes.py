@@ -825,7 +825,7 @@ class BreakpointsPane(_Pane):
     def open_row(self, index: int) -> None:
         if 0 <= index < len(self.rows):
             self.bridge.frame.run_command(
-                "debug.go_to_breakpoint", {"breakpoint_id": self.rows[index]}, "menu"
+                "debug.go_to_breakpoint_by_id", {"breakpoint_id": self.rows[index]}, "pane"
             )
 
     def _selected(self) -> int | None:
@@ -855,17 +855,17 @@ class BreakpointsPane(_Pane):
             ("Edit Breakpoint…", "debug.edit_breakpoint_by_id", row),
             (
                 "Disable" if bp.enabled else "Enable",
-                "debug.set_breakpoint_enabled",
+                "debug.set_breakpoint_enabled_by_id",
                 {**row, "enabled": not bp.enabled},
             ),
-            ("Remove", "debug.remove_breakpoint", row),
-            ("Go to Line", "debug.go_to_breakpoint", row),
+            ("Remove", "debug.remove_breakpoint_by_id", row),
+            ("Go to Line", "debug.go_to_breakpoint_by_id", row),
         ):
             item = menu.Append(wx.ID_ANY, label)
             menu.Bind(
                 wx.EVT_MENU,
                 lambda e, c=command, a=args: post_alive(
-                    b.app.dispatcher, self, lambda: b.frame.run_command(c, a, "menu")
+                    b.app.dispatcher, self, lambda: b.frame.run_command(c, a, "context_menu")
                 ),
                 item,
             )

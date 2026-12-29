@@ -75,19 +75,19 @@ Every feature is a named command. Run it from the command palette (**Ctrl+Shift+
 | `debug.enable_all_breakpoints` | Debug: Enable All Breakpoints |  |  | window | Enable every breakpoint of the project. |
 | `debug.evaluate_selection` | Debug: Evaluate in Debug Console |  |  | window | Evaluate the selection (or the name at the caret) in the paused frame; the result is printed in the Debug Console. |
 | `debug.focus_console` | Debug: Focus Debug Console | `Ctrl+Shift+Y` |  | window | Show the Debug Console and put the cursor in its input line. |
-| `debug.go_to_breakpoint` | *(hidden from palette)* |  | `breakpoint_id`: int | window | Open the file of the breakpoint `breakpoint_id` at its line. |
+| `debug.go_to_breakpoint_by_id` | *(hidden from palette)* |  | `breakpoint_id`: int | window | Open the file of the breakpoint `breakpoint_id` at its line. |
 | `debug.open_launch_json` | Debug: Open launch.json |  |  | window | Open the project's launch configurations, `.untitled/launch.json`; creates it first (with the built-in configurations, commented) when it does not exist. |
 | `debug.pause` | Debug: Pause | `F6` |  | window | Pause the running program where it is. |
 | `debug.pause_unavailable` | *(hidden from palette)* | `F6` |  | window | F6 for a debugger that cannot pause the program (a pack's ``can_pause: false``): show the reason in the status bar. |
 | `debug.remove_all_breakpoints` | Debug: Remove All Breakpoints | `Ctrl+Shift+F9` |  | window | Remove every breakpoint of the project. |
 | `debug.remove_all_watches` | Debug: Remove All Watches |  |  | window | Remove every watch expression of the project. |
-| `debug.remove_breakpoint` | *(hidden from palette)* |  | `breakpoint_id`: int | window | Remove the breakpoint `breakpoint_id` (a row of the Breakpoints pane). |
+| `debug.remove_breakpoint_by_id` | *(hidden from palette)* |  | `breakpoint_id`: int | window | Remove the breakpoint `breakpoint_id` (a row of the Breakpoints pane). |
 | `debug.remove_watch` | Debug: Remove Watch |  | `watch_id`: int | None = `None` | window | Remove the watch selected in the Watch pane (or `watch_id`). |
 | `debug.restart` | Debug: Restart | `Ctrl+Shift+F5` |  | window | Stop the program and start the same configuration again (same inputs). |
 | `debug.run_to_cursor` | Debug: Run to Cursor | `Ctrl+F10` |  | window | Continue until the program reaches the caret's line (a temporary breakpoint). |
 | `debug.run_without_debugging` | Debug: Run Without Debugging | `Ctrl+F5` |  | window | Run the last used launch configuration without the debugger (breakpoints are ignored); the output goes to the Debug Console. |
 | `debug.select_config` | Debug: Select and Start Configuration… |  |  | window | Pick a launch configuration (the one used last is on top) and start it; the choice is remembered per project for F5. |
-| `debug.set_breakpoint_enabled` | *(hidden from palette)* |  | `breakpoint_id`: int<br>`enabled`: bool | window | Enable or disable the breakpoint `breakpoint_id` (a row of the Breakpoints pane). |
+| `debug.set_breakpoint_enabled_by_id` | *(hidden from palette)* |  | `breakpoint_id`: int<br>`enabled`: bool | window | Enable or disable the breakpoint `breakpoint_id` (a row of the Breakpoints pane). |
 | `debug.set_exception_condition` | Debug: Set Exception Breakpoint Condition… |  | `filter`: str | None = `None`<br>`condition`: str | None = `None` | window | Break on an exception only when a condition holds (an expression of the debugged language; empty: always). `filter` picks the kind of exception (a list when omitted), `condition` skips the question. |
 | `debug.set_exception_filter` | Debug: Toggle Exception Breakpoint… |  | `filter`: str | None = `None`<br>`enabled`: bool | None = `None` | window | Break (or stop breaking) when the program raises an exception of a kind the debugger offers (Raised, Uncaught, ...). Without `filter` pick the kind from a list; without `enabled` the setting flips. |
 | `debug.set_variable_value` | Debug: Set Variable Value… |  | `parent_ref`: int | None = `None`<br>`name`: str | None = `None`<br>`value`: str | None = `None` | window | Change the value of a variable while the program is paused; asks for the new value (an expression of the debugged language). Only for debuggers that support it. The pane menus pass the clicked row (`parent_ref`: the container's reference, `name`, its current `value`); without them it takes the variable selected in the pane that has the focus (Variables, else the children of a watch). |

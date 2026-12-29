@@ -1,0 +1,30 @@
+# Homebrew cask for Untitled 3000, written into the tap mstaniszczak/homebrew-untitled3000
+# (Casks/untitled3000.rb) by the release workflow: tools/homebrew_cask.py fills in the two
+# @...@ values. Never edited by hand in the tap (docs/dev/packaging.md, "Homebrew tap").
+cask "untitled3000" do
+  version "@VERSION@"
+  sha256 "@SHA256@"
+
+  url "https://github.com/mstaniszczak/untitled3000/releases/download/v#{version}/untitled3000-#{version}-macos-arm64.dmg"
+  name "Untitled 3000"
+  desc "Fast, keyboard-driven code editor and IDE"
+  homepage "https://github.com/mstaniszczak/untitled3000"
+
+  livecheck do
+    url :url
+    strategy :github_latest
+  end
+
+  depends_on arch: :arm64
+  depends_on :macos
+
+  app "Untitled 3000.app"
+
+  zap trash: [
+    "~/Library/Application Support/Untitled3000",
+    "~/Library/Caches/Untitled3000",
+    "~/Library/Logs/Untitled3000",
+    "~/Library/Preferences/com.mstaniszczak.untitled3000.plist",
+    "~/Library/Saved Application State/com.mstaniszczak.untitled3000.savedState",
+  ]
+end

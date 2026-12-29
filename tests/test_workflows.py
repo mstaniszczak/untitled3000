@@ -120,10 +120,16 @@ def test_signing_secrets_only_in_the_signing_job() -> None:
     text = _text(RELEASE)
     windows = _job(text, "package-windows")
     macos = _job(text, "build-macos")
-    assert set(re.findall(r"secrets\.(\w+)", text)) == WINDOWS_SECRETS | MACOS_SECRETS
+    homebrew = _job(text, "homebrew")
+    assert set(re.findall(r"secrets\.(\w+)", text)) == (
+        WINDOWS_SECRETS | MACOS_SECRETS | {"HOMEBREW_TAP_TOKEN"}
+    )
     assert set(re.findall(r"secrets\.(\w+)", windows)) == WINDOWS_SECRETS
     assert set(re.findall(r"secrets\.(\w+)", macos)) == MACOS_SECRETS
-    assert text.count("secrets.") == windows.count("secrets.") + macos.count("secrets.")
+    assert set(re.findall(r"secrets\.(\w+)", homebrew)) == {"HOMEBREW_TAP_TOKEN"}
+    assert text.count("secrets.") == (
+        windows.count("secrets.") + macos.count("secrets.") + homebrew.count("secrets.")
+    )
     for job in (windows, macos):
         env = re.search(r"^    environment: (.*)$", job, re.MULTILINE)
         assert env is not None
@@ -243,3 +249,89 @@ def test_the_notarisation_key_ids_are_checked_for_their_format() -> None:
     check = next(s for s in steps if "Check the macOS signing secrets" in s.split("\n", 1)[0])
     assert "APPLE_API_ISSUER_ID is not a UUID" in check
     assert "APPLE_API_KEY_ID is not a 10-character key id" in check
+
+
+def _run_body(step: str) -> str:
+    m = re.search(r"^        run: \|\n((?:          .*\n?|\n)+)", step + "\n", re.MULTILINE)
+    return m.group(1) if m else ""
+
+
+def test_the_homebrew_job_runs_for_a_published_final_release_only() -> None:
+    text = _text(RELEASE)
+    job = _job(text, "homebrew")
+    assert "needs: [check, release]" in job  # after the GitHub Release is published
+    cond = re.search(r"^    if: (.*)$", job, re.MULTILINE)
+    assert cond is not None
+    assert "github.event_name == 'push'" in cond.group(1)  # never a dry run or a pull request
+    assert "refs/tags/v" in cond.group(1)
+    # no pre-release and no build metadata: the renderer accepts X.Y.Z only
+    assert "!contains(needs.check.outputs.version, '-')" in cond.group(1)
+    assert "!contains(needs.check.outputs.version, '+')" in cond.group(1)
+    # its own environment, not the signing one, and no signing secret in it
+    assert re.search(r"^    environment: homebrew-tap$", job, re.MULTILINE)
+    assert "code-signing" not in job
+    # the commit is Marcin's, with no trailer; a repeat for the same version commits nothing
+    assert "2741347+mstaniszczak@users.noreply.github.com" in job
+    assert "Co-Authored-By" not in job and "Claude" not in job
+    assert 'commit -m "untitled3000 $VERSION"' in job
+    assert "git diff --cached --quiet" in job
+    # a new workflow file is not allowed: the job lives here
+    assert "homebrew" not in {p.stem for p in WORKFLOWS.iterdir()}
+
+
+def test_the_homebrew_token_is_read_in_two_places_and_never_in_a_script() -> None:
+    job = _job(_text(RELEASE), "homebrew")
+    steps = _steps(job)
+    names = [s.split("\n", 1)[0] for s in steps]
+
+    def index(part: str) -> int:
+        return next(i for i, n in enumerate(names) if part in n)
+
+    check, verify = index("Check the tap token"), index("The published dmg")
+    audit, render = index("Style and audit"), index("Render the cask")
+    commit = index("Commit and push")
+    # the token: the check step's env and the tap checkout's `token:` only
+    holders = [i for i, s in enumerate(steps) if "secrets.HOMEBREW_TAP_TOKEN" in s]
+    checkout = [i for i in holders if i != check]
+    assert check in holders and len(checkout) == 1
+    assert "repository: ${{ env.TAP_REPOSITORY }}" in steps[checkout[0]]
+    assert re.search(
+        r"^          token: \$\{\{ secrets\.HOMEBREW_TAP_TOKEN \}\}$", steps[checkout[0]], re.M
+    )
+    assert re.search(
+        r"^        env:\n          HOMEBREW_TAP_TOKEN: \$\{\{ secrets\.HOMEBREW_TAP_TOKEN \}\}$",
+        steps[check],
+        re.M,
+    )
+    # no expression inside any script: the values reach it as environment variables
+    for step in steps:
+        assert "${{" not in _run_body(step), step.split("\n", 1)[0]
+    # order: the missing token is named first; verify, render, audit, then the tap, then the push
+    assert check == 1 and "::error::" in steps[check]
+    assert "HOMEBREW_TAP_TOKEN" in steps[check] and "homebrew-tap" in steps[check]
+    assert check < verify < render < audit < checkout[0] < commit
+    # the tap checkout is followed by the commit step and nothing else
+    assert checkout[0] + 1 == commit and commit == len(steps) - 1
+    # style and audit run on the file that is pushed
+    assert "brew style" in steps[audit] and "brew audit --cask --strict" in steps[audit]
+    # the checksum is compared with the release's list and the file is verified (provenance)
+    assert "SHA256SUMS.txt" in steps[verify] and "shasum -a 256" in steps[verify]
+    assert "gh attestation verify" in steps[verify] and '--repo "$GH_REPO"' in steps[verify]
+    # an older run re-run later does not take the tap back
+    assert "not going back" in steps[commit] and "::notice::" in steps[commit]
+
+
+def test_the_opt_in_cask_check_is_a_dry_run_without_secrets() -> None:
+    text = _text(RELEASE)
+    inputs = text[text.index("  workflow_dispatch:") : text.index("\npermissions:")]
+    m = re.search(r"      homebrew_check:\n((?:        .*\n)+)", inputs)
+    assert m is not None and "default: false" in m.group(1) and "type: boolean" in m.group(1)
+    job = _job(text, "homebrew-check")
+    assert "if: github.event_name == 'workflow_dispatch' && inputs.homebrew_check" in job
+    assert "secrets." not in job and "environment:" not in job and "needs:" not in job
+    assert (
+        "brew style" in job
+        and "brew audit --cask --strict" in job
+        and "--online" not in job.replace("no --online", "")
+    )
+    assert "repository:" not in job  # no tap checkout

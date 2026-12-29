@@ -302,7 +302,9 @@ Requirements:
 - macOS 11 or newer.
 - Apple silicon (arm64) only; Intel Macs are not supported.
 
-Download the `…-macos-arm64.dmg` package, then:
+With Homebrew: `brew install --cask mstaniszczak/untitled3000/untitled3000` (the full name, see [Installing and updating](docs/user/install.md#installing-with-homebrew)); update with `brew upgrade --cask untitled3000`.
+
+Or download the `…-macos-arm64.dmg` package, then:
 
 Open the dmg and drag **Untitled 3000** to **Applications**. The application is signed with a Developer ID and notarised by Apple, so it opens like any other app.
 

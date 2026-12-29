@@ -141,10 +141,11 @@ def active_target(targets: tuple[Target, ...], name: str | None = None) -> Targe
 def target_from(
     get: Callable[[str, Any], Any],
     project: Mapping[str, Any] | None = None,
-    name: str | None = None,
+    active_name: str | None = None,
 ) -> Target:
-    """:func:`active_target` of :func:`targets_from` (what every reader asks for)."""
-    return active_target(targets_from(get, project), name)
+    """:func:`active_target` of :func:`targets_from`: the one place every reader builds its
+    target (``active_name`` ``None`` = the implicit / first target)."""
+    return active_target(targets_from(get, project), active_name)
 
 
 def _check(name: str, v: Any, default: Any) -> Any:

@@ -386,7 +386,7 @@ class ImportChecks:
                 return section.get(k.split(".", 1)[1], default)
 
             s = settings_from(get, cfg.micropython)
-            t = target_from(get, cfg.micropython)
+            t = target_from(get, cfg.micropython, self.bridge.active_target_name())
             return _Project(
                 t.local_root(root),
                 s.check_imports,

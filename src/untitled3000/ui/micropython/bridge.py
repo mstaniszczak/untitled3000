@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import contextlib
+import copy
 import logging
 import time
 from collections.abc import Callable, Coroutine
@@ -135,6 +136,7 @@ class DeviceBridge:
         self._board_listeners: list[Callable[[EditorView | None, Resolution], None]] = []
         self._project_section: dict[str, Any] | None = None  # project.json "micropython" object
         self._project_board_key: str | None = None  # the project it was read for
+        self._board_target_cache: tuple[Any, Target] | None = None
         self._board_seen: tuple[int | None, Resolution | None] = (None, None)
         self._board_stamp: tuple[int, int] | None = None  # (view id, change counter) last read
         self._board_timer: Cancellable | None = None
@@ -255,7 +257,11 @@ class DeviceBridge:
             return snap.get(key.split(".", 1)[1], default)
 
         return Resolved(
-            settings_from(get, project), target_from(get, project), remembered, root, exclude
+            settings_from(get, project),
+            target_from(get, project, self.active_target_name()),
+            remembered,
+            root,
+            exclude,
         )
 
     # ------------------------------------------------------------------ async plumbing
@@ -489,13 +495,35 @@ class DeviceBridge:
 
         return Disposable(remove)
 
+    def active_target_name(self) -> str | None:
+        """The name of the active target (``None`` = the implicit one); the one place the
+        readers ask, so choosing among several targets changes only this."""
+        return None
+
     def board_setting(self) -> str:
         """``micropython.board`` as the project's ``project.json`` ``"micropython"`` object
         (read in the background; ``""`` there = detect again) over the user settings;
         ``""`` = not set."""
+        return self._board_target().board.strip()
+
+    def _board_target(self) -> Target:
+        """The active target for the board setting, rebuilt only when the user's section or
+        the project's object changed (so a bad value is logged once, not on every refresh)."""
         from untitled3000.services.micropython import target_from
 
-        return target_from(self.app.settings.get, self._project_section).board.strip()
+        user = self.app.settings.get("micropython", None)
+        key = (user, self._project_section)
+        if self._board_target_cache is None or self._board_target_cache[0] != key:
+            snap = dict(user) if isinstance(user, dict) else {}
+
+            def get(k: str, default: Any) -> Any:
+                return snap.get(k.split(".", 1)[1], default)
+
+            self._board_target_cache = (
+                (copy.deepcopy(user), copy.deepcopy(self._project_section)),
+                target_from(get, self._project_section, self.active_target_name()),
+            )
+        return self._board_target_cache[1]
 
     def _head_text(self, view: EditorView) -> str:
         """The first lines of the view (cheap: no copy of a big document)."""
@@ -631,8 +659,11 @@ class DeviceBridge:
             return dict(cfg.micropython)
 
         def done(section: dict[str, Any]) -> None:
-            if self._project_board_key == key and section != self._project_section:
-                self._project_section = section
+            if self._project_board_key != key:
+                return
+            before = self.board_setting()
+            self._project_section = section
+            if self.board_setting() != before:
                 self.refresh_board()
 
         self._submit(read(), "MicroPython: read the project board", done, lambda e: None)

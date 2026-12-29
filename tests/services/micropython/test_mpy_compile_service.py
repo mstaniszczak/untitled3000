@@ -386,3 +386,25 @@ def test_build_prunes_old_cache_entries_and_a_hit_refreshes_its_file(
     again = build(c, root)
     assert again.cached == 1 and not stale.exists()
     assert compiled.exists() and time.time() - compiled.stat().st_mtime < 3600
+
+
+def test_a_cache_file_pruned_before_the_hit_is_touched_is_recompiled(
+    tmp_path: Path, log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    root = tmp_path / "p"
+    project(root)
+    c = compiler(tmp_path)
+    compiled = build(c, root).local["lib/util.mpy"].path
+    real_utime = os.utime
+
+    def vanishing(path: Any, *a: Any, **kw: Any) -> None:
+        if Path(path) == compiled:
+            compiled.unlink()  # another instance pruned it between is_file and utime
+        real_utime(path, *a, **kw)
+
+    monkeypatch.setattr(os, "utime", vanishing)
+    res = build(c, root)
+    assert res.compiled == 1 and res.cached == 0
+    assert res.local["lib/util.mpy"].path.is_file()

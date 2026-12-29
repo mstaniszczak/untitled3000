@@ -304,11 +304,18 @@ class SyncCompiler:
                     mpy_compile.check_header(head, self.board_mpy_version, self.board_mpy_sub)
                     is None
                 ):
-                    built[rel] = out
-                    result.cached += 1
-                    with contextlib.suppress(OSError):
+                    try:
                         await asyncio.to_thread(os.utime, out)  # used now: keeps it cached
-                    continue
+                    except FileNotFoundError:
+                        pass  # pruned by another instance just now: a miss, compile it
+                    except OSError:
+                        built[rel] = out
+                        result.cached += 1
+                        continue
+                    else:
+                        built[rel] = out
+                        result.cached += 1
+                        continue
             failure = await self.compile_one(rel, lf.path, out, name)
             if failure is not None:
                 result.problems.append(failure)

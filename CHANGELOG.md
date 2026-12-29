@@ -8,6 +8,10 @@ minor versions may still change settings, commands and the plugin API.
 
 ## [Unreleased]
 
+### Fixed
+- The *Plugins Log* tab is no longer kept in the session (it came back as an empty "Untitled"
+  tab after a restart) and *Save All* / the unsaved-changes list no longer offer to save it.
+
 ## [0.11.0] - 2026-12-29
 
 ### Added

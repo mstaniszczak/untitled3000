@@ -13,6 +13,12 @@ from typing import Any
 
 from untitled3000.core.mpy_compile import MAX_OPT_LEVEL, MpyCompileOptions
 from untitled3000.core.mpy_paths import DevicePathMapper, normpath
+from untitled3000.core.mpy_unix import (
+    DEFAULT_COMMAND,
+    DEFAULT_IMAGE,
+    DEFAULT_RUNNER,
+    DEFAULT_TEST_GLOB,
+)
 
 log = logging.getLogger(__name__)
 
@@ -35,6 +41,10 @@ class MicroPythonSettings:
     mpy_exclude: tuple[str, ...] = ("main.py", "boot.py")  # globs (sync root) never compiled
     mpy_opt_level: int = -1  # mpy-cross -O<n> (0-3); -1 = its default
     check_imports: bool = True  # flag imports the board / lib/ / the project cannot satisfy
+    unix_runner: str = DEFAULT_RUNNER  # tests without a board: "docker" or "command"
+    unix_image: str = DEFAULT_IMAGE  # the micropython/unix image of the docker runner
+    unix_command: str = DEFAULT_COMMAND  # the micropython binary of the command runner
+    test_glob: str = DEFAULT_TEST_GLOB  # test files, relative to the project
 
     def local_root(self, project_root: str | os.PathLike[str]) -> Path:
         """The local folder mirrored to the board (``sync_root`` relative to the project)."""
@@ -63,6 +73,10 @@ class MicroPythonSettings:
         return float(self.run_timeout_s) if self.run_timeout_s > 0 else None
 
 
+#: Keys the project.json ``micropython`` object cannot set: they name a program or an image
+#: (machine scope, ``core/settings_scope.py``); a trusted folder sets them in its ``settings``.
+_NOT_FROM_PROJECT_OBJECT = frozenset({"unix_runner", "unix_image", "unix_command"})
+
 _DEFAULT_EXCLUDES: tuple[str, ...] = (
     ".untitled/",
     ".venv/",
@@ -85,7 +99,7 @@ def settings_from(
     for f in fields(MicroPythonSettings):
         default = getattr(defaults, f.name)
         v = _check(f.name, get(f"micropython.{f.name}", default), default)
-        if project is not None and f.name in project:
+        if project is not None and f.name in project and f.name not in _NOT_FROM_PROJECT_OBJECT:
             v = _check(f.name, project[f.name], v)  # invalid project value → keep v
         values[f.name] = v
     return MicroPythonSettings(**values)

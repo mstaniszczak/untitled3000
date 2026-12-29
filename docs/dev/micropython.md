@@ -901,12 +901,31 @@ Tests: `tests/core/test_mpy_imports.py`, `tests/services/micropython/test_mpy_im
 
 **Why a runner script.** The unix port has no `unittest` and `unittest.main()` always exits 0
 (and prints no stable format). `unix_runner.py` (MicroPython code, shipped as `.py.txt` so no
-CPython tool reads it) imports each test file, runs its `TestCase` subclasses itself (`setUpClass`,
-`setUp`, `tearDown`, `SkipTest`, `@expectedFailure`) and prints one line per test:
-`U3K-RESULT {json}`, at the end `U3K-SUMMARY {json}`; `U3K-FATAL <text>` when `unittest` / `json`
-are missing. Exit code 1 when a test failed or errored. Arguments: `--path <folder>` (repeatable,
-put in front of `sys.path` in the order given: the sync root, its `lib/`, the tools `lib/`),
-then the files. A file that cannot be imported is one `error` result named after the module.
+CPython tool reads it) drives **micropython-lib's own machinery** per `TestCase` class
+(`TestSuite.addTest(cls)`, `suite.run(TestResult())`), so `subTest`, `expectedFailure`,
+cleanups, hooks and skips behave as upstream, and converts the `TestResult` lists (`failures`,
+`errors`: `(current_test, ex_str)`; `skipped`: `(current_test, reason)`; `current_test` =
+`(name, class)` + subTest details) into `U3K-RESULT <token> {json}` lines; tests that are in no
+list are `passed`. unittest times nothing: `duration` is the class's time averaged over its
+tests. `U3K-SUMMARY <token> {json}` ends the run, `U3K-FATAL <token> <text>` when `unittest` /
+`json` are missing. Every marker starts a line (the runner writes `\n` first) and carries the
+per-run random token (`--token`, `Request.token` fixes it in tests); the parser takes only
+such lines, so output that merely looks like a marker is plain text (empty plain lines are
+dropped for that reason). Exit code 1 when a test failed or errored. Arguments: `--token`,
+`--path <folder>` (repeatable, put in front of `sys.path` in the order given: the sync root, its
+`lib/`, the tools `lib/`), then the files. A file that cannot be imported is one `error` result
+named after the module. The upstream API surface was taken from the micropython-lib source
+(manifest 0.11.0) as described to us; the CPython test uses a stand-in with those shapes
+(`tests/fixtures/mpy_unix/fake_mp_unittest/`).
+
+**Limits.** `Request.timeout` (`micropython.test_timeout_s`) stops the run and sets
+`RunReport.fatal`; output is read by `_merged` with a line cap (64 KB, rest of the line
+dropped), a bounded queue and a total cap (16 MB, `OutputLimit`); `RunParser` keeps the last
+2000 plain lines (`RunReport.dropped` counts the rest); the pane's pending text is capped like
+the coverage run's. The JUnit write is best effort (a warning in the pane). `docker run` has
+`--pull never`; an image name that starts with `-` or has blanks is refused. The sync root and
+test files must be inside the project. The command route needs POSIX paths (Linux / macOS /
+`wsl -e`); the unittest cache has a `.complete` marker so a partial download is repaired.
 
 **Record contract** (what `MpyTestResult.to_json()` and the JUnit file carry; do not rename):
 `id` (`module.Class.test`), `file` (local path; the container path when unmapped), `line`

@@ -48,14 +48,32 @@ def test_unmapped_file_keeps_the_container_path() -> None:
     assert r.results[1].file == "/proj/tests/test_math.py"
 
 
-def test_markers_inside_a_line_and_garbage() -> None:
-    line = 'text without newline U3K-RESULT {"id": "a.b.c", "outcome": "passed"}'
-    p = ut.parse_line(line)
+def test_markers_need_the_line_start_and_the_token() -> None:
+    ok = 'U3K-RESULT tk {"id": "a.b.c", "outcome": "passed"}'
+    p = ut.parse_line(ok, token="tk")
     assert p.kind == "result" and p.result is not None and p.result.id == "a.b.c"
-    assert ut.parse_line("U3K-RESULT {not json").kind == "text"
-    assert ut.parse_line("U3K-RESULT [1]").kind == "text"
+    assert ut.parse_line("text " + ok, token="tk").kind == "text"  # not at the line start
+    assert ut.parse_line(ok, token="other").kind == "text"  # another token
+    assert ut.parse_line(ok.replace("tk ", ""), token="tk").kind == "text"  # none
+    assert ut.parse_line("U3K-RESULT tk {not json", token="tk").kind == "text"
+    assert ut.parse_line("U3K-RESULT tk [1]", token="tk").kind == "text"
     odd = ut.parse_line('U3K-RESULT {"id": "x", "outcome": "weird"}').result
     assert odd is not None and odd.outcome == ut.ERROR
+
+
+def test_plain_output_is_bounded_and_blank_lines_are_dropped() -> None:
+    parser = ut.RunParser()
+    for i in range(ut.MAX_PLAIN_LINES + 5):
+        parser.feed(f"line {i}")
+        parser.feed("")
+    report = parser.finish(0)
+    assert len(report.output) == ut.MAX_PLAIN_LINES and report.dropped == 5
+    assert report.output[-1] == f"line {ut.MAX_PLAIN_LINES + 4}"
+
+
+def test_exit_code_without_failures_is_said() -> None:
+    r = ut.parse_output('U3K-SUMMARY {"ran": 1, "files": 1}\n', (), 7)
+    assert "exit code 7" in ut.format_summary(r) and not r.ok
 
 
 def test_fatal_and_crash_text() -> None:

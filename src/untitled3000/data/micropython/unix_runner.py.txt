@@ -1,30 +1,29 @@
 # Runs test modules with MicroPython's unittest on the unix port (Untitled 3000:
 # "MicroPython: Run Tests"). It is MicroPython code, not CPython: it is copied to the
-# cache folder and run as `micropython unix_runner.py [--path <folder>]... <test file>...`.
+# cache folder as unix_runner.py and run as
+#   micropython unix_runner.py [--token <t>] [--path <folder>]... <test file>...
 #
-# unittest.main() always exits 0 and prints no stable format, so this script runs the
-# TestCase classes itself and prints one machine-readable line per test:
+# unittest.main() always exits 0 and prints no stable format. This script lets micropython-lib's
+# own machinery run each TestCase class (TestSuite / TestResult: setUp / tearDown, cleanups,
+# subTest, expectedFailure and skips behave exactly as upstream) and converts its TestResult
+# into one machine-readable line per test:
 #
-#   U3K-RESULT {"id": ..., "file": ..., "outcome": "passed|failed|error|skipped",
-#               "message": ..., "traceback": ..., "duration": <seconds>}
-#   U3K-SUMMARY {"ran": n, "failed": n, "errors": n, "skipped": n, "files": n}
+#   U3K-RESULT <token> {"id": ..., "file": ..., "outcome": "passed|failed|error|skipped",
+#                       "message": ..., "traceback": ..., "duration": <seconds>}
+#   U3K-SUMMARY <token> {"ran": n, "failed": n, "errors": n, "skipped": n, "files": n}
+#   U3K-FATAL <token> <text>
 #
+# A marker always starts a line (a "\n" is written first) and carries the per-run token, so a
+# test that prints something that looks like a marker cannot forge a result.
 # Exit code: 0 = all passed, 1 = a test failed or errored (or a file could not be loaded).
 import io
 import sys
 import time
 
-try:
-    import json
-except ImportError:  # a build without json cannot report; say so
-    print("U3K-FATAL the json module is missing in this MicroPython build")
-    sys.exit(3)
-
-try:
-    import unittest
-except ImportError as _e:
-    print("U3K-FATAL unittest is not available: %s" % (_e,))
-    sys.exit(3)
+TOKEN = ""
+for _i in range(len(sys.argv) - 1):  # known before anything can be reported
+    if sys.argv[_i] == "--token":
+        TOKEN = sys.argv[_i + 1]
 
 
 def _ticks():
@@ -41,8 +40,25 @@ def _elapsed(start):
         return (_ticks() - start) / 1000
 
 
+def marker(kind, payload):
+    sys.stdout.write("\nU3K-%s %s %s\n" % (kind, TOKEN, payload))
+
+
+try:
+    import json
+except ImportError:  # a build without json cannot report; say so
+    marker("FATAL", "the json module is missing in this MicroPython build")
+    sys.exit(3)
+
+try:
+    import unittest
+except ImportError as _e:
+    marker("FATAL", "unittest is not available: %s" % (_e,))
+    sys.exit(3)
+
+
 def emit(rec):
-    sys.stdout.write("U3K-RESULT " + json.dumps(rec) + "\n")
+    marker("RESULT", json.dumps(rec))
 
 
 def traceback_text(exc):
@@ -55,6 +71,11 @@ def describe(exc):
     name = type(exc).__name__
     text = str(exc)
     return "%s: %s" % (name, text) if text else name
+
+
+def last_line(text):
+    lines = [x for x in text.split("\n") if x.strip()]
+    return lines[-1] if lines else ""
 
 
 class Counts:
@@ -86,66 +107,62 @@ def record(counts, test_id, path, outcome, message="", tb="", duration=0.0):
     )
 
 
-def run_test(counts, cls, name, test_id, path):
-    start = _ticks()
-    inst = cls()
-    expect_fail = False
-    try:
-        method = getattr(inst, name)
-        expect_fail = bool(getattr(method, "__unittest_expecting_failure__", False))
-        set_up = getattr(inst, "setUp", None)
-        if set_up is not None:
-            set_up()
-        try:
-            method()
-        finally:
-            tear_down = getattr(inst, "tearDown", None)
-            if tear_down is not None:
-                tear_down()
-    except unittest.SkipTest as e:
-        reason = e.args[0] if e.args else ""
-        record(counts, test_id, path, "skipped", str(reason), "", _elapsed(start))
-        return
-    except Exception as e:
-        if expect_fail:
-            record(counts, test_id, path, "skipped", "expected failure", "", _elapsed(start))
-            return
-        outcome = "failed" if isinstance(e, AssertionError) else "error"
-        record(counts, test_id, path, outcome, describe(e), traceback_text(e), _elapsed(start))
-        return
-    if expect_fail:
-        record(counts, test_id, path, "failed", "unexpected success", "", _elapsed(start))
+def test_names(cls):
+    """The names unittest itself runs: callables whose name starts with "test", else runTest."""
+    names = []
+    for n in sorted(dir(cls)):
+        if n.startswith("test") and callable(getattr(cls, n)):
+            names.append(n)
+    if not names and callable(getattr(cls, "runTest", None)):
+        names.append("runTest")
+    return names
+
+
+def entry_id(prefix, entry):
+    """(current_test, ...) of a TestResult list -> id. current_test is (name, class) plus
+    optional subTest details."""
+    test = entry[0]
+    if isinstance(test, tuple):
+        name = test[0]
+        detail = "".join([str(x) for x in test[2:]])
     else:
-        record(counts, test_id, path, "passed", "", "", _elapsed(start))
+        name, detail = str(test), ""
+    return "%s.%s%s" % (prefix, name, detail), name
 
 
 def run_class(counts, cls, modname, path):
-    names = sorted(n for n in dir(cls) if n.startswith("test"))
-    names = [n for n in names if callable(getattr(cls, n))]
+    prefix = "%s.%s" % (modname, cls.__name__)
+    names = test_names(cls)
     if not names:
         return
-    set_up_class = getattr(cls, "setUpClass", None)
+    result = unittest.TestResult()
+    suite = unittest.TestSuite()
+    suite.addTest(cls)
+    start = _ticks()
     try:
-        if set_up_class is not None:
-            set_up_class()
-    except unittest.SkipTest as e:
-        for n in names:
-            test_id = "%s.%s.%s" % (modname, cls.__name__, n)
-            record(counts, test_id, path, "skipped", str(e.args[0] if e.args else ""))
+        suite.run(result)
+    except Exception as e:  # something upstream does not catch (a broken setUpClass ...)
+        record(counts, prefix, path, "error", describe(e), traceback_text(e), _elapsed(start))
         return
-    except Exception as e:
-        test_id = "%s.%s.setUpClass" % (modname, cls.__name__)
-        record(counts, test_id, path, "error", describe(e), traceback_text(e))
-        return
+    seconds = _elapsed(start) / max(len(names), 1)  # unittest times nothing: an average
+    bad = {}
+    for outcome, entries in (
+        ("failed", getattr(result, "failures", [])),
+        ("error", getattr(result, "errors", [])),
+    ):
+        for entry in entries:
+            test_id, name = entry_id(prefix, entry)
+            text = entry[1] if len(entry) > 1 and isinstance(entry[1], str) else str(entry[1:])
+            record(counts, test_id, path, outcome, last_line(text), text, seconds)
+            bad[name] = True
+    for entry in getattr(result, "skipped", []):
+        test_id, name = entry_id(prefix, entry)
+        reason = entry[1] if len(entry) > 1 else ""
+        record(counts, test_id, path, "skipped", str(reason), "", seconds)
+        bad[name] = True
     for n in names:
-        run_test(counts, cls, n, "%s.%s.%s" % (modname, cls.__name__, n), path)
-    tear_down_class = getattr(cls, "tearDownClass", None)
-    try:
-        if tear_down_class is not None:
-            tear_down_class()
-    except Exception as e:
-        test_id = "%s.%s.tearDownClass" % (modname, cls.__name__)
-        record(counts, test_id, path, "error", describe(e), traceback_text(e))
+        if n not in bad:
+            record(counts, "%s.%s" % (prefix, n), path, "passed", "", "", seconds)
 
 
 def run_file(counts, path):
@@ -187,12 +204,18 @@ def run_file(counts, path):
 
 
 def main(args):
-    # --path <folder> (repeatable): folders put in front of sys.path, in the order given
+    global TOKEN
+    # --token <t>, --path <folder> (repeatable: folders put in front of sys.path in order)
     paths = []
+    front = 0
     n = 0
     while n < len(args):
-        if args[n] == "--path" and n + 1 < len(args):
-            sys.path.insert(n // 2, args[n + 1])
+        if args[n] == "--token" and n + 1 < len(args):
+            TOKEN = args[n + 1]
+            n += 2
+        elif args[n] == "--path" and n + 1 < len(args):
+            sys.path.insert(front, args[n + 1])
+            front += 1
             n += 2
         else:
             paths.append(args[n])
@@ -207,7 +230,7 @@ def main(args):
         "skipped": counts.skipped,
         "files": counts.files,
     }
-    sys.stdout.write("U3K-SUMMARY " + json.dumps(summary) + "\n")
+    marker("SUMMARY", json.dumps(summary))
     sys.exit(1 if counts.failed or counts.errors else 0)
 
 

@@ -45,6 +45,7 @@ class MicroPythonSettings:
     unix_image: str = DEFAULT_IMAGE  # the micropython/unix image of the docker runner
     unix_command: str = DEFAULT_COMMAND  # the micropython binary of the command runner
     test_glob: str = DEFAULT_TEST_GLOB  # test files, relative to the project
+    test_timeout_s: int = 120  # stop a test run after this long (0 = no limit)
 
     def local_root(self, project_root: str | os.PathLike[str]) -> Path:
         """The local folder mirrored to the board (``sync_root`` relative to the project)."""

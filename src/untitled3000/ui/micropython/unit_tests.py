@@ -39,6 +39,7 @@ log = logging.getLogger(__name__)
 
 STATUS_PREFIX = "MicroPython tests"
 CONSOLE_TITLE = "MicroPython tests"
+PENDING_LIMIT = 2_000_000  # characters of output waiting for the GUI thread (older: dropped)
 
 
 @dataclass(eq=False)
@@ -49,6 +50,8 @@ class _Run:
     pending: list[tuple[str, str]] = field(default_factory=list)  # (console category, text)
     future: concurrent.futures.Future[Any] | None = None
     over: bool = False
+    size: int = 0  # characters waiting in ``pending``
+    dropped: bool = False
 
 
 class UnitTestsController:
@@ -58,6 +61,7 @@ class UnitTestsController:
         self.docker: Sequence[str] | None = None  # tests inject a fake docker command
         self.tools: Path | None = None  # tests: the tools folder (None: the user cache)
         self.emulated: bool | None = None  # tests: force / forbid --platform
+        self.token = ""  # tests: a fixed marker token ("": random per run)
         self._run: _Run | None = None
 
     # ------------------------------------------------------------------ helpers
@@ -78,16 +82,25 @@ class UnitTestsController:
 
     def _post(self, run: _Run, category: str, text: str) -> None:
         """Queue console output from the loop thread; one flush per burst."""
+        if run.over:
+            return
         with run.lock:
             run.pending.append((category, text))
+            run.size += len(text)
+            while run.size > PENDING_LIMIT and len(run.pending) > 1:
+                run.size -= len(run.pending.pop(0)[1])
+                run.dropped = True
         self.bridge.app.dispatcher.post_latest(("mpy-tests", id(run)), lambda: self._flush(run))
 
     def _flush(self, run: _Run) -> None:
         with run.lock:
-            items, run.pending = run.pending, []
-        if self.bridge.closed or not self._frame:
-            return
+            items, run.pending, run.size = run.pending, [], 0
+            dropped, run.dropped = run.dropped, False
+        if run.over or self.bridge.closed or not self._frame:
+            return  # nothing is written after "Cancelled."
         console = self._console()
+        if dropped:
+            console.output("console", "[... output skipped ...]\n")
         for category, text in items:
             console.output(category, text)
 
@@ -214,6 +227,8 @@ class UnitTestsController:
             cli=cli,
             tools=self.tools,
             emulated=self.emulated,
+            token=self.token,
+            timeout=float(st.test_timeout_s) if st.test_timeout_s > 0 else None,
         )
         where = "Docker" if runner == "docker" else st.unix_command
         self._post(
@@ -233,7 +248,11 @@ class UnitTestsController:
         except svc.ImageMissing as e:
             return None, e.image, {}
         problems = await asyncio.to_thread(svc.problems_for, report.results)
-        await asyncio.to_thread(svc.write_junit, run.root, report.results)
+        try:  # the XML is a by-product: a folder that cannot be written does not fail the run
+            await asyncio.to_thread(svc.write_junit, run.root, report.results)
+        except svc.UnixTestError as e:
+            log.warning("mpy-tests.xml not written: %s", e)
+            self._post(run, "stderr", f"Warning: the JUnit file was not written: {e}\n")
         return report, req.image, problems
 
     # ------------------------------------------------------------------ end
@@ -276,6 +295,7 @@ class UnitTestsController:
         self._say(text, 8.0)
 
     def _failed(self, run: _Run, exc: BaseException) -> None:
+        self._flush(run)
         if not self._end(run):
             return
         from untitled3000.services.micropython import MpyError
@@ -283,7 +303,6 @@ class UnitTestsController:
         text = str(exc) if isinstance(exc, (MpyError, OSError)) else f"{type(exc).__name__}: {exc}"
         if not isinstance(exc, (MpyError, OSError)):
             log.error("running the MicroPython tests failed", exc_info=exc)
-        self._flush(run)
         self._console().error(text + "\n")
         self._frame.show_error(f"{STATUS_PREFIX}: {text.splitlines()[0] if text else 'failed'}")
 
@@ -300,7 +319,7 @@ class UnitTestsController:
             "from Docker Hub by Docker. The tests themselves run without network access.",
             action="Download",
         )
-        if self.bridge.closed or not self._frame:
+        if run.over or self.bridge.closed or not self._frame:
             return
         if not ok:
             self._end(run)
@@ -325,7 +344,12 @@ class UnitTestsController:
                 docker_path=docker_setting if isinstance(docker_setting, str) else "",
                 docker=docker_cmd,
             )
-            await svc.pull_image(cli, image, lambda t: self._post(run, "console", t + "\n"))
+            await svc.pull_image(
+                cli,
+                image,
+                lambda t: self._post(run, "console", t + "\n"),
+                emulated=self.emulated,
+            )
 
         def done(_r: Any) -> None:
             if run.over:
@@ -366,8 +390,8 @@ class UnitTestsController:
             return False
         if run.future is not None:
             run.future.cancel()
+        self._flush(run)  # what was already printed, then nothing more
         self._end(run)
-        self._flush(run)
         self._console().info("Cancelled.\n")
         self._say("cancelled")
         return True

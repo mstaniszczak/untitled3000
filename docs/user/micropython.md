@@ -509,15 +509,21 @@ leaves out (`micropython.sync_exclude`, the project's `exclude`, `.gitignore`: `
   is slower. For a project inside WSL Docker is the only way.
 - **A `micropython` program is the alternative**: set `micropython.unix_runner` to `command`
   and `micropython.unix_command` to the program - `micropython` on Linux / macOS (Debian and
-  Ubuntu have a `micropython` package; it may be old), or `wsl -e micropython` on Windows (the
-  drive paths are passed to WSL as `/mnt/c/...`).
+  Ubuntu have a `micropython` package; it may be old), or `wsl -e micropython` on Windows (`-e`
+  is required; the drive paths are passed to WSL as `/mnt/c/...`). A native Windows
+  `micropython.exe` is **not** supported (use Docker or WSL). **This route runs your project's
+  code directly, with your rights and your network access** - Docker is the sandboxed one.
 - The unix port has no `unittest`. The first run downloads it from micropython-lib (host side,
   https, checked) into the editor's cache (`.../mpy-unix/lib`) and says so in the output; later
   runs need no network at all.
 - Test files are the ones matching `micropython.test_glob` (default `tests/test_*.py`, relative
   to the project); modules are found in the sync root, its `lib/` and the test file's own
   folder. **MicroPython: Run Current Test File (No Board)** runs only the active (saved) file.
-  **MicroPython: Cancel Tests** stops a run (the container is killed too).
+  **MicroPython: Cancel Tests** stops a run (the container is killed too). A run that takes
+  longer than `micropython.test_timeout_s` (default 120 s, 0 = no limit) or prints more than
+  16 MB is stopped and reported as not finished. The sync root must lie inside the project.
+- The tests run with micropython-lib's own `unittest`, so `subTest`, `expectedFailure`,
+  `addCleanup` and skips behave as on a board.
 - The run shows in the **Debug Console** (one line per test, then a summary); each failing or
   erroring test is a row in **Problems** on the line it failed at (cleared when the next run
   starts); `.untitled/local/mpy-tests.xml` has the results as JUnit XML. A test file that cannot
@@ -537,7 +543,7 @@ override the connection / run / sync keys in `.untitled/project.json`:
 `soft_reset_before_run`, `board`, `pin_checks`, `check_imports`, `sync_root`, `device_root`, `sync_exclude`, `sync_delete_remote`;
 editor UI: `repl_max_lines`, `open_repl_on_connect`, `reconnect_auto_s`, `chart_max_points`;
 packages: `mip_index` (machine scope);
-tests without a board: `test_glob`, and the machine settings `unix_runner`, `unix_image`, `unix_command`.
+tests without a board: `test_glob`, `test_timeout_s`, and the machine settings `unix_runner`, `unix_image`, `unix_command`.
 
 ## Pin checks
 

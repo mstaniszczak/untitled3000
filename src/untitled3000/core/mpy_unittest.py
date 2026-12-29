@@ -4,14 +4,16 @@
 The runner script (``data/micropython/unix_runner.py.txt``) runs the ``unittest.TestCase`` classes
 of the test files itself and prints, one line each::
 
-    U3K-RESULT {"id": "test_math.MathTests.test_add", "file": "/proj/tests/test_math.py",
+    U3K-RESULT <token> {"id": "test_math.MathTests.test_add", "file": "/proj/tests/test_math.py",
                 "outcome": "failed", "message": "AssertionError: 3 != 4",
                 "traceback": "Traceback (most recent call last):\\n  File ...", "duration": 0.01}
-    U3K-SUMMARY {"ran": 4, "failed": 1, "errors": 0, "skipped": 1, "files": 2}
-    U3K-FATAL <text>          # the interpreter cannot run tests at all (no unittest / json)
+    U3K-SUMMARY <token> {"ran": 4, "failed": 1, "errors": 0, "skipped": 1, "files": 2}
+    U3K-FATAL <token> <text>          # the interpreter cannot run tests at all (no unittest / json)
 
-Anything else the tests print is plain output. A test that prints without a final newline may
-glue its text in front of a marker, so a marker is searched in the whole line.
+``<token>`` is a random per-run string the host passes to the runner (``--token``); a marker
+must start its line and carry it, so a test that prints something that looks like a marker
+cannot forge a result (the runner writes a newline before every marker; empty plain lines are
+dropped for that reason). Anything else the tests print is plain output.
 
 This module turns the lines into :class:`MpyTestResult` values: the file is mapped from the
 container path (``/proj/...``) back to the local file and the **line** is the innermost frame
@@ -25,6 +27,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import deque
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -44,6 +47,7 @@ ERROR = "error"
 SKIPPED = "skipped"
 OUTCOMES = (PASSED, FAILED, ERROR, SKIPPED)
 
+MAX_PLAIN_LINES = 2000  # plain output lines kept per run (the last ones)
 MAX_MESSAGE = 2000  # characters of a message / traceback kept per result
 _BAD_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
 
@@ -106,7 +110,8 @@ class RunReport:
     summary: Summary | None = None
     fatal: str = ""
     exit_code: int | None = None
-    output: tuple[str, ...] = ()  # the plain lines (what the tests printed)
+    output: tuple[str, ...] = ()  # the last plain lines (what the tests printed)
+    dropped: int = 0  # plain lines before those that were not kept
 
     @property
     def failures(self) -> tuple[MpyTestResult, ...]:
@@ -128,11 +133,10 @@ def clip(text: str, limit: int = MAX_MESSAGE) -> str:
 
 
 def _decode(line: str, mark: str) -> Any | None:
-    i = line.find(mark)
-    if i < 0:
+    if not line.startswith(mark):
         return None
     try:
-        return json.loads(line[i + len(mark) :])
+        return json.loads(line[len(mark) :])
     except ValueError, RecursionError:
         return None
 
@@ -145,14 +149,18 @@ def _str(v: Any) -> str:
     return v if isinstance(v, str) else ""
 
 
-def parse_line(line: str, mappers: Sequence[DevicePathMapper] = ()) -> ParsedLine:
+def parse_line(line: str, mappers: Sequence[DevicePathMapper] = (), token: str = "") -> ParsedLine:
     """Classify one output line (without its line end). ``mappers``: container ↔ local
-    folders (``/proj`` → the project folder, ...)."""
+    folders (``/proj`` → the project folder, ...); ``token``: the run's token."""
     line = line.rstrip("\r\n")
-    data = _decode(line, RESULT_MARK)
+    tok = f"{token} " if token else ""
+    result_mark, summary_mark, fatal_mark = (
+        m + tok for m in (RESULT_MARK, SUMMARY_MARK, FATAL_MARK)
+    )
+    data = _decode(line, result_mark)
     if isinstance(data, dict):
         return ParsedLine("result", result=resolve_result(data, mappers))
-    data = _decode(line, SUMMARY_MARK)
+    data = _decode(line, summary_mark)
     if isinstance(data, dict):
         return ParsedLine(
             "summary",
@@ -164,9 +172,8 @@ def parse_line(line: str, mappers: Sequence[DevicePathMapper] = ()) -> ParsedLin
                 _int(data.get("files")),
             ),
         )
-    i = line.find(FATAL_MARK)
-    if i >= 0:
-        return ParsedLine("fatal", text=line[i + len(FATAL_MARK) :].strip())
+    if line.startswith(fatal_mark):
+        return ParsedLine("fatal", text=line[len(fatal_mark) :].strip())
     return ParsedLine("text", text=line)
 
 
@@ -214,34 +221,46 @@ class RunParser:
     """Collects the lines of one run (``feed`` each line, then ``finish``)."""
 
     mappers: Sequence[DevicePathMapper] = ()
+    token: str = ""
     results: list[MpyTestResult] = field(default_factory=list)
     summary: Summary | None = None
     fatal: str = ""
-    output: list[str] = field(default_factory=list)
+    output: deque[str] = field(default_factory=lambda: deque(maxlen=MAX_PLAIN_LINES))
+    dropped: int = 0
 
     def feed(self, line: str) -> ParsedLine:
-        p = parse_line(line, self.mappers)
+        p = parse_line(line, self.mappers, self.token)
         if p.kind == "result" and p.result is not None:
             self.results.append(p.result)
         elif p.kind == "summary":
             self.summary = p.summary
         elif p.kind == "fatal":
             self.fatal = p.text
-        else:
+        elif p.text.strip():  # the runner's newline before a marker leaves empty lines
+            if len(self.output) == MAX_PLAIN_LINES:
+                self.dropped += 1
             self.output.append(p.text)
         return p
 
     def finish(self, exit_code: int | None) -> RunReport:
         return RunReport(
-            tuple(self.results), self.summary, self.fatal, exit_code, tuple(self.output)
+            tuple(self.results),
+            self.summary,
+            self.fatal,
+            exit_code,
+            tuple(self.output),
+            self.dropped,
         )
 
 
 def parse_output(
-    text: str, mappers: Sequence[DevicePathMapper] = (), exit_code: int | None = None
+    text: str,
+    mappers: Sequence[DevicePathMapper] = (),
+    exit_code: int | None = None,
+    token: str = "",
 ) -> RunReport:
     """All of a run's output at once (tests, recorded output)."""
-    parser = RunParser(mappers)
+    parser = RunParser(mappers, token)
     for line in text.splitlines():
         parser.feed(line)
     return parser.finish(exit_code)
@@ -272,6 +291,8 @@ def format_summary(report: RunReport) -> str:
         return "The tests did not finish."
     bad = s.failed + s.errors
     state = "FAILED" if bad else "OK"
+    if not bad and report.exit_code not in (0, None):
+        state = f"exit code {report.exit_code} (the tests reported no failure)"
     tests = f"{s.ran} test{'s' if s.ran != 1 else ''}"
     files = f"{s.files} file{'s' if s.files != 1 else ''}"
     text = f"Ran {tests} in {files}: {state}"

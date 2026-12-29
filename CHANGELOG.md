@@ -16,7 +16,8 @@ minor versions may still change settings, commands and the plugin API.
   project read-only; the image is downloaded only after you confirm); a `micropython` program
   (also `wsl -e micropython`) is the alternative. Output in the Debug Console, failures as
   Problems rows, results as JUnit XML in `.untitled/local/mpy-tests.xml`. New settings
-  `micropython.unix_runner`, `unix_image`, `unix_command` (machine scope) and `test_glob`.
+  `micropython.unix_runner`, `unix_image`, `unix_command` (machine scope), `test_glob` and
+  `test_timeout_s` (default 120 s).
 
 ## [0.11.0] - 2026-12-29
 

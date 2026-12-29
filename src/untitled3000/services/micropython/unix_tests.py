@@ -23,6 +23,7 @@ import contextlib
 import logging
 import os
 import platform
+import secrets
 import uuid
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
@@ -45,6 +46,9 @@ log = logging.getLogger(__name__)
 TOOLS_NAME = "mpy-unix"
 JUNIT_PATH = (".untitled", "local", "mpy-tests.xml")
 IMAGE_SIZE_TEXT = "about 330 MB"
+MAX_LINE_BYTES = 64 * 1024  # a longer output line is cut (the rest of it is dropped)
+MAX_OUTPUT_BYTES = 16 * 1024 * 1024  # more output than this ends the run
+COMPLETE_MARKER = ".complete"  # in lib/: unittest was fetched completely
 
 
 class UnixTestError(MpyError):
@@ -70,6 +74,8 @@ class Request:
     cli: DockerCli | None = None  # the docker route
     tools: Path | None = None  # None: the user cache
     emulated: bool | None = None  # None: from this computer's architecture
+    timeout: float | None = None  # seconds for the whole run; None: no limit
+    token: str = ""  # the run's marker token ("": a random one; tests fix it)
 
 
 def tools_dir() -> Path:
@@ -137,7 +143,8 @@ async def prepare_tools(
 
     await asyncio.to_thread(write_runner)
     lib = folder / "lib"
-    if await asyncio.to_thread((lib / unix.UNITTEST_PACKAGE / "__init__.py").is_file):
+    marker = lib / unix.UNITTEST_PACKAGE / COMPLETE_MARKER
+    if await asyncio.to_thread(marker.is_file):
         return False
     tell(
         f"Downloading unittest (micropython-lib) once into {lib} - the tests themselves run "
@@ -147,6 +154,14 @@ async def prepare_tools(
         await mip.fetch_to(unix.UNITTEST_PACKAGE, lib, progress=tell)
     except MpyError as e:
         raise UnixTestError(f"unittest could not be downloaded: {e}") from None
+
+    def done() -> None:  # only a complete package gets the marker: a partial one is repaired
+        try:
+            atomic_write_bytes(marker, b"", fsync=False)
+        except OSError as e:
+            raise UnixTestError(f"cannot write {marker}: {e.strerror or e}") from None
+
+    await asyncio.to_thread(done)
     return True
 
 
@@ -167,37 +182,75 @@ async def image_present(cli: DockerCli, image: str) -> bool:
     raise UnixTestError(first[:300] or f"docker exited with code {out.returncode}")
 
 
-async def pull_image(cli: DockerCli, image: str, emit: Callable[[str], None]) -> None:
-    """``docker pull`` (the user confirmed); progress lines to ``emit``."""
+async def pull_image(
+    cli: DockerCli, image: str, emit: Callable[[str], None], *, emulated: bool | None = None
+) -> None:
+    """``docker pull`` (the user confirmed); progress lines to ``emit``. ``emulated`` (None:
+    this computer's architecture): the image is amd64 only, so an ARM host asks for it."""
     try:
-        async for batch in cli.stream(["pull", image], merge_stderr=True, check=True):
+        image = unix.check_image(image)
+    except unix.UnixError as e:
+        raise UnixTestError(str(e)) from None
+    arm = is_arm_host() if emulated is None else emulated
+    args = ["pull", *(["--platform", unix.PLATFORM] if arm else []), image]
+    try:
+        async for batch in cli.stream(args, merge_stderr=True, check=True):
             for line in batch:
                 emit(line)
     except DockerError as e:
         raise UnixTestError(str(e)) from None
 
 
+class OutputLimit(Exception):
+    """The run printed more than :data:`MAX_OUTPUT_BYTES`."""
+
+
 async def _merged(*streams: asyncio.StreamReader) -> AsyncIterator[str]:
-    """Decoded lines of several streams in arrival order, until all ended."""
-    queue: asyncio.Queue[list[bytes] | None] = asyncio.Queue()
+    """Decoded lines of several streams in arrival order, until all ended. A line longer than
+    :data:`MAX_LINE_BYTES` is cut (the rest up to its newline is dropped, so a stream without
+    newlines cannot grow memory); the queue is bounded, so a slow consumer slows the process
+    down instead of filling memory. More than :data:`MAX_OUTPUT_BYTES` raises
+    :class:`OutputLimit`."""
+    queue: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=256)
 
     async def pump(stream: asyncio.StreamReader) -> None:
+        buf = b""
+        skipping = False  # inside a line that was cut: drop it up to its newline
         try:
-            async for batch in process.iter_lines(stream):
-                queue.put_nowait(batch)
+            while True:
+                chunk = await stream.read(1 << 16)
+                if not chunk:
+                    break
+                if skipping:
+                    _, nl, chunk = chunk.partition(b"\n")
+                    if not nl:
+                        continue
+                    skipping = False
+                parts = (buf + chunk).split(b"\n")
+                buf = parts.pop()
+                for part in parts:
+                    await queue.put(part[:MAX_LINE_BYTES].rstrip(b"\r"))
+                if len(buf) > MAX_LINE_BYTES:
+                    await queue.put(buf[:MAX_LINE_BYTES])
+                    buf, skipping = b"", True
+            if buf and not skipping:
+                await queue.put(buf.rstrip(b"\r"))
         finally:
-            queue.put_nowait(None)
+            await queue.put(None)
 
     tasks = [asyncio.create_task(pump(s)) for s in streams]
+    total = 0
     try:
         open_streams = len(tasks)
         while open_streams:
-            batch = await queue.get()
-            if batch is None:
+            line = await queue.get()
+            if line is None:
                 open_streams -= 1
-            else:
-                for b in batch:
-                    yield b.decode("utf-8", "replace")
+                continue
+            total += len(line) + 1
+            if total > MAX_OUTPUT_BYTES:
+                raise OutputLimit
+            yield line.decode("utf-8", "replace")
     finally:
         for t in tasks:
             t.cancel()
@@ -214,6 +267,7 @@ async def run_tests(req: Request, emit: Callable[[ut.ParsedLine], None]) -> ut.R
     results, the summary and the exit code. Raises :class:`ImageMissing` /
     :class:`UnixTestError` before anything runs."""
     tools = req.tools or tools_dir()
+    token = req.token or secrets.token_hex(8)  # markers without it are plain output
     name = ""
     cli = req.cli
     try:
@@ -231,7 +285,7 @@ async def run_tests(req: Request, emit: Callable[[ut.ParsedLine], None]) -> ut.R
             )
             name = container_name()
             emulated = is_arm_host() if req.emulated is None else req.emulated
-            args = unix.docker_run_args(layout, req.image, name, emulated=emulated)
+            args = unix.docker_run_args(layout, req.image, name, emulated=emulated, token=token)
             argv, cwd = cli.argv(args)
             env = cli.process_env()
         else:
@@ -242,16 +296,27 @@ async def run_tests(req: Request, emit: Callable[[ut.ParsedLine], None]) -> ut.R
                     "micropython.unix_command, or use the docker runner"
                 )
             layout = unix.command_layout(req.project, req.sync_root, req.files, tools, words=words)
-            argv, cwd, env = unix.command_argv(words, layout), str(req.sync_root), None
+            argv = unix.command_argv(words, layout, token=token)
+            cwd, env = str(req.sync_root), None
     except (unix.UnixError, ValueError) as e:  # cli_path: a path docker cannot see
         raise UnixTestError(str(e)) from None
-    parser = ut.RunParser(layout.mappers)
+    parser = ut.RunParser(layout.mappers, token)
+    rc: int | None = None
     try:
         async with process.running(argv, cwd=cwd, env=env) as proc:
             assert proc.stdout is not None and proc.stderr is not None
-            async for line in _merged(proc.stdout, proc.stderr):
-                emit(parser.feed(line))
-            rc = await proc.wait()
+            try:
+                async with asyncio.timeout(req.timeout or None):
+                    async for line in _merged(proc.stdout, proc.stderr):
+                        emit(parser.feed(line))
+                    rc = await proc.wait()
+            except TimeoutError:
+                parser.fatal = (
+                    f"the tests did not finish within {req.timeout:g} s and were stopped "
+                    "(micropython.test_timeout_s)"
+                )
+            except OutputLimit:
+                parser.fatal = "output limit reached: the tests were stopped"
     except OSError as e:
         raise UnixTestError(f"{argv[0]} could not start: {e}") from None
     finally:

@@ -21,6 +21,7 @@ pytestmark = pytest.mark.gui
 FAKE = Path(__file__).resolve().parents[1] / "fake_docker.py"
 INSPECT = f"image inspect --format {{{{.Id}}}} {DEFAULT_IMAGE}"
 FILE = "/proj/tests/test_math.py"
+TOKEN = "t0k3n"
 
 
 def result(outcome: str, message: str = "", tb: str = "") -> str:
@@ -32,11 +33,11 @@ def result(outcome: str, message: str = "", tb: str = "") -> str:
         "traceback": tb,
         "duration": 0.01,
     }
-    return "U3K-RESULT " + json.dumps(rec)
+    return f"U3K-RESULT {TOKEN} " + json.dumps(rec)
 
 
 def summary(failed: int) -> str:
-    return "U3K-SUMMARY " + json.dumps(
+    return f"U3K-SUMMARY {TOKEN} " + json.dumps(
         {"ran": 1, "failed": failed, "errors": 0, "skipped": 0, "files": 1}
     )
 
@@ -73,6 +74,7 @@ class Env:
         ctl.http = site
         ctl.tools = tmp_path / "tools"
         ctl.emulated = False
+        ctl.token = TOKEN
         ctl.docker = [sys.executable, str(FAKE), str(self.state)]
         self.ctl = ctl
 
@@ -197,3 +199,11 @@ def test_untrusted_folder_is_refused(u3k: Any, env: Env) -> None:
     u3k.run_command("micropython.run_tests")
     assert not env.ctl.running
     assert svc.junit_path(env.root).exists() is False
+
+
+def test_a_junit_file_that_cannot_be_written_does_not_fail_the_run(u3k: Any, env: Env) -> None:
+    (env.root / ".untitled" / "local").write_text("in the way", encoding="utf-8")
+    u3k.run_command("micropython.run_tests")
+    assert pump(env.done, timeout=30)
+    assert "FAILED" in env.status(), env.status()  # the summary, not an error
+    assert pump(lambda: len(env.rows()) == 1, timeout=5)  # Problems kept

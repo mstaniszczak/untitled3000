@@ -42,10 +42,22 @@ def test_arm_hosts_ask_for_amd64() -> None:
     assert args[args.index("--platform") + 1] == "linux/amd64"
 
 
-def test_sync_root_outside_the_project_gets_its_own_mount() -> None:
-    lay = layout(sync=OTHER / "fw")
-    assert (str(OTHER / "fw"), "/sync") in lay.mounts and lay.sync == "/sync"
-    assert lay.paths[0] == "/sync"
+def test_sync_root_outside_the_project_is_refused() -> None:
+    with pytest.raises(unix.UnixError, match="not inside the project"):
+        layout(sync=OTHER / "fw")
+    with pytest.raises(unix.UnixError, match="not inside the project"):
+        unix.command_layout(
+            P, OTHER, (P / "tests" / "test_a.py",), TOOLS, words=["wsl", "-e", "micropython"]
+        )
+
+
+def test_image_and_pull_policy() -> None:
+    args = unix.docker_run_args(layout(), "img", "n", token="tk")
+    assert args[args.index("--pull") + 1] == "never"
+    assert args[args.index("img") + 2 : args.index("img") + 4] == ["--token", "tk"]
+    for bad in ("-v", "--privileged", "a b", ""):
+        with pytest.raises(unix.UnixError):
+            unix.docker_run_args(layout(), bad, "n")
 
 
 def test_file_outside_the_project_is_refused() -> None:
@@ -72,11 +84,24 @@ def test_wsl_command_maps_drive_paths() -> None:
         unix.wsl_mnt_path("\\\\wsl.localhost\\Ubuntu\\home\\me")
 
 
+def test_command_runner_needs_posix_paths_and_wsl_dash_e() -> None:
+    files = (P / "tests" / "test_a.py",)
+    if not str(P).startswith("/"):  # Windows: a native micropython.exe is not supported
+        with pytest.raises(unix.UnixError, match="native Windows"):
+            unix.command_layout(P, P, files, TOOLS, words=["micropython"])
+    with pytest.raises(unix.UnixError, match="-e"):
+        unix.command_layout(P, P, files, TOOLS, words=["wsl", "micropython"])
+
+
 def test_binary_command_line() -> None:
-    lay = unix.command_layout(P, P, (P / "tests" / "test_a.py",), TOOLS, words=["micropython"])
-    argv = unix.command_argv(["micropython"], lay)
-    assert argv[:2] == ["micropython", str(TOOLS / "unix_runner.py")]
-    assert argv.count("--path") == 3 and argv[-1] == str(P / "tests" / "test_a.py")
+    lay = unix.Layout(
+        "/s", "/t/unix_runner.py", ("/s/tests/test_a.py",), ("/s", "/s/lib", "/t/lib")
+    )
+    argv = unix.command_argv(["micropython"], lay, token="tk")
+    assert argv == [
+        "micropython", "/t/unix_runner.py", "--token", "tk",
+        "--path", "/s", "--path", "/s/lib", "--path", "/t/lib", "/s/tests/test_a.py",
+    ]  # fmt: skip
 
 
 def test_quoted_program_path() -> None:

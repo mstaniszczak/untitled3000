@@ -36,6 +36,16 @@ def project(tmp_path: Path) -> Path:
     return root
 
 
+TOKEN = "t0k3n"
+
+
+def tokened(text: str) -> str:
+    """The recorded runner output as a run with token ``TOKEN`` would print it."""
+    for kind in ("RESULT", "SUMMARY", "FATAL"):
+        text = text.replace(f"U3K-{kind} ", f"U3K-{kind} {TOKEN} ")
+    return text
+
+
 def fake_docker(
     tmp_path: Path, responses: dict[str, Any], matches: list[Any]
 ) -> tuple[DockerCli, Path]:
@@ -98,13 +108,14 @@ def test_download_failure_is_a_readable_error(tmp_path: Path) -> None:
 
 def request(project: Path, cli: DockerCli, tools: Path, **kw: Any) -> svc.Request:
     files = tuple(svc.discover(project, "tests/test_*.py"))
+    kw.setdefault("token", TOKEN)
     return svc.Request(
         project, project, files, "docker", DEFAULT_IMAGE, "micropython", cli, tools, **kw
     )
 
 
 def test_docker_run_streams_results_and_never_pulls(project: Path, tmp_path: Path) -> None:
-    lines = RECORDED.splitlines()
+    lines = tokened(RECORDED).splitlines()
     cli, calls = fake_docker(
         tmp_path,
         {f"image inspect --format {{{{.Id}}}} {DEFAULT_IMAGE}": {"stdout": "sha256:1\n"}},
@@ -242,3 +253,66 @@ def test_machine_settings_do_not_come_from_the_project_object() -> None:
     )
     assert st.unix_command == "micropython" and st.unix_runner == "docker"
     assert st.unix_image == DEFAULT_IMAGE and st.test_glob == "t/*.py"
+
+
+def test_partial_unittest_download_is_repaired(tmp_path: Path) -> None:
+    tools = tmp_path / "tools"
+    half = tools / "lib" / "unittest"
+    half.mkdir(parents=True)
+    (half / "__init__.py").write_text("# cut off", encoding="utf-8")  # no .complete marker
+    fake = site()
+    assert asyncio.run(svc.prepare_tools(Mip(http=fake), tools)) is True
+    assert (half / "__init__.py").read_bytes() == b"# unittest\n"
+    assert (half / svc.COMPLETE_MARKER).is_file()
+    assert asyncio.run(svc.prepare_tools(Mip(http=fake), tools)) is False
+
+
+def docker_for_output(tmp_path: Path, **resp: Any) -> DockerCli:
+    cli, _ = fake_docker(
+        tmp_path,
+        {f"image inspect --format {{{{.Id}}}} {DEFAULT_IMAGE}": {"stdout": "x\n"}},
+        [{"contains": "--entrypoint micropython", **resp}],
+    )
+    return cli
+
+
+def test_timeout_stops_the_run_and_says_so(project: Path, tmp_path: Path) -> None:
+    cli = docker_for_output(tmp_path, lines=["tick"], forever=True, delay=0.02)
+    req = request(project, cli, tmp_path / "t", timeout=1.0)
+    report = asyncio.run(svc.run_tests(req, lambda _l: None))
+    assert "did not finish within 1 s" in report.fatal and report.summary is None
+    assert not report.ok and "test_timeout_s" in ut.crash_text(report)
+
+
+def test_output_limit_stops_the_run(project: Path, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(svc, "MAX_OUTPUT_BYTES", 2000)
+    cli = docker_for_output(tmp_path, lines=["x" * 100], forever=True, delay=0.001)
+    report = asyncio.run(svc.run_tests(request(project, cli, tmp_path / "t"), lambda _l: None))
+    assert report.fatal == "output limit reached: the tests were stopped"
+    assert len(report.output) <= ut.MAX_PLAIN_LINES
+
+
+def test_a_stream_without_newlines_does_not_grow(monkeypatch) -> None:
+    monkeypatch.setattr(svc, "MAX_LINE_BYTES", 100)
+
+    async def go() -> list[str]:
+        reader = asyncio.StreamReader()
+        reader.feed_data(b"a" * 1000)
+        reader.feed_data(b"b" * 1000)
+        reader.feed_data(b"\nnext\n")
+        reader.feed_eof()
+        empty = asyncio.StreamReader()
+        empty.feed_eof()
+        return [line async for line in svc._merged(reader, empty)]
+
+    assert asyncio.run(go()) == ["a" * 100, "next"]
+
+
+def test_pull_asks_for_amd64_on_an_emulated_host(tmp_path: Path) -> None:
+    cli, calls = fake_docker(tmp_path, {"pull --platform linux/amd64 img": {"lines": ["ok"]}}, [])
+    asyncio.run(svc.pull_image(cli, "img", lambda _t: None, emulated=True))
+    assert [json.loads(x)["args"] for x in read_lines(calls)] == [
+        ["pull", "--platform", "linux/amd64", "img"]
+    ]
+    with pytest.raises(svc.UnixTestError):
+        asyncio.run(svc.pull_image(cli, "--all-tags", lambda _t: None))

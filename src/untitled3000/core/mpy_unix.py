@@ -39,7 +39,6 @@ DEFAULT_RUNNER = "docker"
 PLATFORM = "linux/amd64"  # the only architecture the image is published for
 
 PROJECT_DIR = "/proj"  # in the container: the project folder (read-only)
-SYNC_DIR = "/sync"  # in the container: a sync root that lies outside the project folder
 TOOLS_DIR = "/u3k"  # in the container: the tools folder (read-only)
 RUNNER_FILE = "unix_runner.py"
 UNITTEST_PACKAGE = "unittest"
@@ -92,17 +91,14 @@ def container_layout(
 ) -> Layout:
     """The folders as the container sees them. ``cli_path`` turns a local folder into the
     spelling the docker CLI mounts (``core.docker.cli_path``: the identity on the host, the
-    Linux path for a project inside WSL). A sync root outside the project folder is mounted
-    on its own (``/sync``); a test file outside the project is refused."""
+    Linux path for a project inside WSL). A sync root or a test file outside the project folder
+    is refused."""
     sync_rel = rel_under(str(sync), str(project))
+    if sync_rel is None:
+        raise UnixError(f"micropython.sync_root {sync} is not inside the project folder")
     mounts = [(cli_path(str(project)), PROJECT_DIR), (cli_path(str(tools)), TOOLS_DIR)]
     mappers = [DevicePathMapper(project, PROJECT_DIR)]
-    if sync_rel is None:
-        mounts.append((cli_path(str(sync)), SYNC_DIR))
-        mappers.append(DevicePathMapper(sync, SYNC_DIR))
-        sync_c = SYNC_DIR
-    else:
-        sync_c = posixpath.join(PROJECT_DIR, sync_rel) if sync_rel else PROJECT_DIR
+    sync_c = posixpath.join(PROJECT_DIR, sync_rel) if sync_rel else PROJECT_DIR
     out_files: list[str] = []
     for f in files:
         rel = rel_under(str(f), str(project))
@@ -129,12 +125,27 @@ def _mount_arg(source: str, target: str) -> str:
     return f"type=bind,source={source},target={target},readonly"
 
 
-def docker_run_args(layout: Layout, image: str, name: str, *, emulated: bool = False) -> list[str]:
+def check_image(image: str) -> str:
+    """The image reference; one that could be read as an option (``-v``) or has blanks is
+    refused."""
+    img = image.strip()
+    if not img or img.startswith("-") or any(c.isspace() for c in img):
+        raise UnixError(f"micropython.unix_image {image!r} is not an image name")
+    return img
+
+
+def docker_run_args(
+    layout: Layout, image: str, name: str, *, emulated: bool = False, token: str = ""
+) -> list[str]:
     """``docker run`` arguments (without the leading ``docker``). ``emulated``: the host is
-    not amd64, the image runs under emulation (``--platform linux/amd64``)."""
+    not amd64, the image runs under emulation (``--platform linux/amd64``). The image is never
+    pulled by ``run`` (``--pull never``): downloading is a question the user answers."""
+    image = check_image(image)
     args = [
         "run",
         "--rm",
+        "--pull",
+        "never",
         "--name",
         name,
         "--network",
@@ -152,6 +163,8 @@ def docker_run_args(layout: Layout, image: str, name: str, *, emulated: bool = F
     for source, target in layout.mounts:
         args += ["--mount", _mount_arg(source, target)]
     args += ["-w", layout.sync, "--entrypoint", "micropython", image, layout.runner]
+    if token:
+        args += ["--token", token]
     for p in layout.paths:
         args += ["--path", p]
     args += list(layout.files)
@@ -201,32 +214,40 @@ def command_layout(
     def spell(p: Path) -> str:
         return wsl_mnt_path(str(p)) if wsl else str(p)
 
+    if wsl and not {"-e", "--exec"} & set(words[1:]):
+        raise UnixError(
+            "micropython.unix_command: use `wsl -e micropython` (without -e the shell "
+            "of the distribution would run the arguments)"
+        )
     if wsl and wsl_parts(project) is not None:
         raise UnixError("a project inside WSL needs the docker runner (or a Linux editor)")
     for f in files:
         if rel_under(str(f), str(project)) is None:
             raise UnixError(f"{f} is outside the project folder")
+    if rel_under(str(sync), str(project)) is None:
+        raise UnixError(f"micropython.sync_root {sync} is not inside the project folder")
     sync_s = spell(sync)
-    posix = sync_s.startswith("/")
-    join = posixpath.join if posix else ntpath.join
-    # the interpreter prints the paths as it was given them; only POSIX spellings can be
-    # mapped back (a Windows binary prints C:\… paths: tracebacks then have no line link)
-    mappers = (
-        (DevicePathMapper(project, spell(project)), DevicePathMapper(sync, sync_s)) if posix else ()
-    )
+    if not sync_s.startswith("/"):
+        raise UnixError(
+            "a native Windows micropython.exe is not supported: use the docker runner or "
+            "`wsl -e micropython` (the runner and its tracebacks use POSIX paths)"
+        )
+    mappers = (DevicePathMapper(project, spell(project)),)
     return Layout(
         sync_s,
         spell(tools / RUNNER_FILE),
         tuple(spell(f) for f in files),
-        (sync_s, join(sync_s, "lib"), spell(tools / "lib")),
+        (sync_s, posixpath.join(sync_s, "lib"), spell(tools / "lib")),
         (),
         mappers,
     )
 
 
-def command_argv(words: Sequence[str], layout: Layout) -> list[str]:
+def command_argv(words: Sequence[str], layout: Layout, *, token: str = "") -> list[str]:
     """The program and its arguments for the binary route."""
     argv = [*words, layout.runner]
+    if token:
+        argv += ["--token", token]
     for p in layout.paths:
         argv += ["--path", p]
     return [*argv, *layout.files]

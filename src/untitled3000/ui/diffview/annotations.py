@@ -15,7 +15,9 @@ The page gets the merged annotations
   ``controller.STYLE_WAIT``;
 * otherwise, and whenever a provider's answer changes later, in an ``annotations``
   message ``{"op": "annotations", "version", "hunks"}`` with the whole merged list of that
-  document version (the page drops one for another version).
+  document version (the page drops one for another version, or one that comes before its
+  init: when the page loads after the providers answered, the init it gets on ``ready`` is
+  made again with the annotations as they are then — :meth:`AnnotationChannel.resend`).
 
 A run ends (its jobs cancelled) when the tab closes, when a newer document replaces it,
 or when ``review.enabled`` is off (no run at all). ``registry.changed(pid)`` runs that
@@ -184,6 +186,15 @@ class AnnotationChannel:
         run.version = version
         run.sent = wire(run.merged)
         self._notify_counts(run)
+        return run.sent
+
+    def resend(self) -> list[dict[str, Any]]:
+        """The annotations of the shown document as they are now, for an init sent again
+        (the page reloaded); what the page gets counts as sent."""
+        run = self.current
+        if run is None:
+            return []
+        run.sent = wire(run.merged)
         return run.sent
 
     def _notify_counts_cleared(self) -> None:

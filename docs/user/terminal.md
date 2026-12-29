@@ -23,7 +23,10 @@ ended with exit code 0).
 
 Everything in the right-click menu is also a command (palette, keybindings): *Terminal: Copy*,
 *Paste*, *Select All*, *Clear*, *Kill Terminal*, *Next Terminal* and *Previous Terminal*
-(none has a default key: in the terminal the keys belong to the program).
+(none has a default key: in the terminal the keys belong to the program). *Terminal: Switch
+View…* (`terminal.switch_view`, argument `view`) does what a click on the bottom tabs of a Claude
+Code terminal does (*Console*, *Agent changes*): it lists the views of the tab, or shows the
+one you name.
 
 ## Keys inside the terminal
 

@@ -77,7 +77,11 @@ class TextSource:
 
 class Harness:
     def __init__(
-        self, runtime: AsyncRuntime, *providers: AnnotationProvider, **settings: Any
+        self,
+        runtime: AsyncRuntime,
+        *providers: AnnotationProvider,
+        page_ready: bool = True,
+        **settings: Any,
     ) -> None:
         self.host = FakeHost(runtime)
         self.host.settings.update(settings)
@@ -101,7 +105,8 @@ class Harness:
             submit,
             enabled=lambda: bool(self.host.settings.get("review.enabled", True)),
         )
-        self.ctl.page_ready()
+        if page_ready:
+            self.ctl.page_ready()
 
     def _send(self, msg: dict[str, Any]) -> bool:
         self.sent.append(msg)
@@ -189,6 +194,26 @@ def test_slow_providers_come_after_the_init(runtime: AsyncRuntime) -> None:
     # both providers, in registry order; the first one's key and reviewed state win
     assert [b["text"] for b in first["badges"]] == ["logic", "logic"]
     assert [a["provider"] for a in first["actions"]] == ["quick", "slow"]
+
+
+def test_annotations_that_came_before_the_page_are_in_its_init(runtime: AsyncRuntime) -> None:
+    """The web view loads slower than the providers answer: a message sent before the page
+    is ready is dropped there (no init to belong to), so the init sent when the page says
+    "ready" carries what the providers said meanwhile."""
+    gate = threading.Event()
+    quick, slow = FakeProvider("quick"), FakeProvider("slow", gate=gate)
+    h = Harness(runtime, quick, slow, page_ready=False)
+    h.ctl.refresh(keep=False)
+    h.pump(lambda: bool(slow.calls) and bool(quick.calls))
+    h.host.dispatcher.advance(STYLE_WAIT)
+    h.settle()
+    assert h.ops("init") == []  # nothing is sent to a page that is not ready
+    gate.set()
+    h.pump(lambda: bool(h.ops("annotations")))  # sent into the void: the page is not there
+    h.ctl.page_ready()
+    init = h.init()
+    assert init["annotations"] == h.last_annotations()["hunks"]
+    assert [a["provider"] for a in by_hunk(init["annotations"])[0]["actions"]] == ["quick", "slow"]
 
 
 def test_a_failing_provider_does_not_hold_the_others(runtime: AsyncRuntime) -> None:

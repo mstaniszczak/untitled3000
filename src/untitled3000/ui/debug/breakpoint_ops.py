@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 import wx
 
+from untitled3000.core.textpos import Pos
 from untitled3000.ui.debug import dialogs
 
 if TYPE_CHECKING:
@@ -124,6 +125,11 @@ class BreakpointsMixin(BridgeHost):
             self.frame.set_status_message("No breakpoint on this line")
             return
         self.set_enabled(bp.id, not bp.enabled)
+
+    def go_to_breakpoint(self, bp_id: int) -> None:
+        bp = self.store.get(bp_id)
+        if bp is not None:
+            self.frame.open_at(bp.path, Pos(bp.display_line, 0))
 
     def remove_breakpoint(self, bp_id: int) -> None:
         bp = self.store.remove(bp_id)

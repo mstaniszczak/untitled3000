@@ -33,6 +33,11 @@ def _has_terminal(ctx: CommandContext) -> bool:
     return ctx.window.ext.has("terminal") and _term(ctx).current() is not None
 
 
+def _has_views(ctx: CommandContext) -> bool:
+    """The current terminal's tab has views besides its console (a Claude Code terminal)."""
+    return _has_terminal(ctx) and bool(_term(ctx).views_of(_term(ctx).current()))
+
+
 def _terminal_shown(ctx: CommandContext) -> bool:
     """The Terminal pane is shown and has a terminal (clipboard commands never act on a
     hidden terminal)."""
@@ -275,3 +280,33 @@ def next_terminal(ctx: CommandContext) -> None:
 def previous_terminal(ctx: CommandContext) -> None:
     """Switch to the previous terminal tab of the project (the last before the first)."""
     _term(ctx).cycle(-1)
+
+
+@COMMANDS.command("terminal.switch_view", title="Terminal: Switch View…", is_enabled=_has_views)
+def switch_view(ctx: CommandContext, view: str | None = None) -> None:
+    """Show another view in the current terminal's tab — the bottom tabs of a Claude Code
+    terminal (*Console*, *Agent changes*), without the mouse. `view`: `console` or the key
+    of a view (`agent_changes`); without it a picker lists the views of the tab."""
+    from untitled3000.core.terminal_views import CONSOLE, CONSOLE_TITLE
+
+    m = _term(ctx)
+    cur = m.current()
+    if cur is None:
+        return
+    options = [(CONSOLE, CONSOLE_TITLE), *((v.key, v.title()) for v in m.views_of(cur))]
+    if view is not None:
+        if view in dict(options):
+            m.strip_action("view", view)
+        else:
+            ctx.window.set_status_message(f"This terminal has no view '{view}'")
+        return
+    from untitled3000.ui.palette import QuickItem
+
+    w = ctx.window
+    shown = m.view_key(cur)
+    items = [QuickItem(t, "shown" if k == shown else "", k) for k, t in options]
+    w.quick_panel().show(
+        items,
+        lambda it: w.run_command("terminal.switch_view", {"view": it.payload}),
+        placeholder="Show view…",
+    )

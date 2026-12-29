@@ -133,3 +133,37 @@ def test_the_pane_of_its_own_hides_while_the_tab_is_on_screen(claude: Any) -> No
     u3k.after_layout_change()
     assert not pump(lambda: not u3k.panes.is_shown("agent_changes"), 1)
     assert rv.is_shown()
+
+
+def test_switch_view_command_does_what_a_tab_click_does(claude: Any) -> None:
+    u3k, term, rv, t, _proj = claude
+    assert u3k.run_command("terminal.switch_view", {"view": TAB_VIEW})
+    assert term.pane.shown_view == TAB_VIEW and rv.tab.IsShown() and not term.view.IsShown()
+    assert term.pane.view_tabs.selected == TAB_VIEW
+    assert u3k.run_command("terminal.switch_view", {"view": CONSOLE})
+    assert term.pane.shown_view == CONSOLE and term.view.IsShown() and not rv.tab.IsShown()
+    # an unknown view changes nothing; a shell tab has no views, so the command is off
+    assert u3k.run_command("terminal.switch_view", {"view": "nope"})
+    assert term.pane.shown_view == CONSOLE
+    shell = term.new_terminal("py", focus=False)
+    assert pump(lambda: shell.state == "running", timeout=10)
+    term.select(shell.id, focus=False)
+    assert not u3k.run_command("terminal.switch_view", {"view": TAB_VIEW})
+    term.select(t.id, focus=False)
+    term.kill(shell)
+
+
+def test_switch_view_without_a_view_asks_which(claude: Any, monkeypatch: Any) -> None:
+    u3k, term, _rv, _t, _proj = claude
+    shown: list[Any] = []
+
+    class Panel:
+        def show(self, items: Any, on_pick: Any, **kw: Any) -> None:
+            shown.append(([(i.text, i.payload) for i in items], on_pick, items))
+
+    monkeypatch.setattr(u3k, "quick_panel", lambda: Panel())
+    assert u3k.run_command("terminal.switch_view")
+    options, on_pick, items = shown[0]
+    assert [k for _t, k in options] == [CONSOLE, TAB_VIEW]
+    on_pick(items[1])
+    assert term.pane.shown_view == TAB_VIEW

@@ -12,6 +12,8 @@ minor versions may still change settings, commands and the plugin API.
 - Commands for a breakpoint by id, used by the Breakpoints pane's row menu (no change for the
   user): `debug.edit_breakpoint_by_id`, `debug.set_breakpoint_enabled`,
   `debug.remove_breakpoint`, `debug.go_to_breakpoint`.
+- *Terminal: Switch View…* (`terminal.switch_view`): switch the bottom tabs of a Claude Code
+  terminal (*Console* / *Agent changes*) from the palette or a key binding, not only by click.
 
 ### Fixed
 - The *Plugins Log* tab is no longer kept in the session (it came back as an empty "Untitled"

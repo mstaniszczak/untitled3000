@@ -9,13 +9,14 @@ from untitled3000.core.paths import package_data_dir
 from untitled3000.core.settings import Settings, parse_settings_object
 from untitled3000.services.micropython import (
     DeviceInfo,
-    MicroPythonSettings,
     PortError,
     PortInfo,
+    Target,
     open_link,
     resolve_port,
     settings_from,
     stub_advice,
+    target_from,
 )
 from untitled3000.services.micropython.ports import guess_board
 from untitled3000.services.micropython.stubs import board_name
@@ -69,10 +70,11 @@ def test_settings_defaults_match_the_shipped_file() -> None:
     s.set_layer("default", data)
     shipped = settings_from(s.get)
     assert shipped == settings_from(lambda k, d: d)
-    assert shipped.port == "auto" and shipped.baudrate == 115200
-    assert "typings/" in shipped.sync_exclude
-    assert shipped.run_timeout is None
-    assert shipped.board == ""
+    assert shipped.baudrate == 115200 and shipped.run_timeout is None
+    target = target_from(s.get)
+    assert target == target_from(lambda k, d: d)
+    assert target.name == "default" and target.port == "auto" and target.board == ""
+    assert "typings/" in target.sync_exclude
 
 
 def test_settings_project_overrides_and_validation(tmp_path: Path) -> None:
@@ -81,30 +83,29 @@ def test_settings_project_overrides_and_validation(tmp_path: Path) -> None:
         "micropython.baudrate": "fast",
         "micropython.run_timeout_s": 30,
     }
-    s = settings_from(
-        lambda k, d: values.get(k, d),
-        {"sync_root": "firmware", "device_root": "/app", "sync_exclude": "*.md", "port": 7},
-    )
-    assert s.port == "COM5"  # project value of the wrong type → the user value stays
+    project = {"sync_root": "firmware", "device_root": "/app", "sync_exclude": "*.md", "port": 7}
+    s = settings_from(lambda k, d: values.get(k, d), project)
+    t = target_from(lambda k, d: values.get(k, d), project)
+    assert t.port == "COM5"  # project value of the wrong type → the user value stays
     assert s.baudrate == 115200
     assert s.run_timeout == 30.0
-    assert s.sync_exclude == ("*.md",)
-    assert s.local_root(tmp_path) == tmp_path / "firmware"
-    m = s.mapper(tmp_path, stdin_path=tmp_path / "x.py")
+    assert t.sync_exclude == ("*.md",)
+    assert t.local_root(tmp_path) == tmp_path / "firmware"
+    m = t.mapper(tmp_path, stdin_path=tmp_path / "x.py")
     assert m.to_local("/app/lib/a.py") == tmp_path / "firmware" / "lib" / "a.py"
     assert m.to_local("<stdin>") == tmp_path / "x.py"
-    assert MicroPythonSettings().local_root(tmp_path) == tmp_path
+    assert Target().local_root(tmp_path) == tmp_path
 
 
 def test_board_setting_user_and_project_override() -> None:
-    assert settings_from(lambda k, d: d).board == ""
-    assert settings_from(lambda k, d: "esp32s3" if k == "micropython.board" else d).board == (
+    assert target_from(lambda k, d: d).board == ""
+    assert target_from(lambda k, d: "esp32s3" if k == "micropython.board" else d).board == (
         "esp32s3"
     )
     user = lambda k, d: "esp32s3" if k == "micropython.board" else d  # noqa: E731
-    assert settings_from(user, {"board": "pico"}).board == "pico"  # the project wins
-    assert settings_from(user, {"board": 3}).board == "esp32s3"  # wrong type: user value stays
-    assert settings_from(user, {"board": ""}).board == ""  # "" in the project = detect again
+    assert target_from(user, {"board": "pico"}).board == "pico"  # the project wins
+    assert target_from(user, {"board": 3}).board == "esp32s3"  # wrong type: user value stays
+    assert target_from(user, {"board": ""}).board == ""  # "" in the project = detect again
 
 
 def test_board_written_where_the_project_reads_it(tmp_path: Path) -> None:
@@ -121,9 +122,9 @@ def test_board_written_where_the_project_reads_it(tmp_path: Path) -> None:
     assert "// mine" in text and '"port": "COM7"' in text
     cfg, err = load_project_config(f)
     assert err is None and cfg.micropython == {"port": "COM7", "board": "esp32s3"}
-    assert settings_from(lambda k, d: d, cfg.micropython).board == "esp32s3"
+    assert target_from(lambda k, d: d, cfg.micropython).board == "esp32s3"
     assert write_setting(f, ["micropython", "board"], "", scope="user")  # "" = detect again
-    assert settings_from(lambda k, d: "pico", load_project_config(f)[0].micropython).board == ""
+    assert target_from(lambda k, d: "pico", load_project_config(f)[0].micropython).board == ""
     new = tmp_path / "other.json"  # a missing file / section is created
     assert write_setting(new, ["micropython", "board"], "s3", scope="user")
     assert load_project_config(new)[0].micropython == {"board": "s3"}
@@ -167,3 +168,24 @@ def test_port_pattern_matches_the_name_literally() -> None:
     for name in ("COM3", r"\\.\COM10", "/dev/ttyUSB0", "a+b(1)"):
         assert re.search(port_pattern(name), name, re.I), name
     assert not re.search(port_pattern("COM1"), "COM10", re.I)
+
+
+def test_targets_today_one_implicit_target(caplog: pytest.LogCaptureFixture) -> None:
+    from untitled3000.services.micropython import active_target, targets_from
+
+    targets = targets_from(lambda k, d: d)
+    assert len(targets) == 1 and targets[0].name == "default"
+    assert targets[0].sync_exclude and targets[0].device_root == "/"
+    assert not targets[0].mpy_compile and targets[0].mpy_exclude == ("main.py", "boot.py")
+    assert active_target(targets) is targets[0]
+    assert active_target(targets, "elsewhere") is targets[0]  # unknown name: the first one
+    # a "targets" key is not read yet; a stray one changes nothing
+    assert targets_from(lambda k, d: d, {"targets": [{"name": "x"}]}) == targets
+    with caplog.at_level("WARNING"):
+        t = target_from(
+            lambda k, d: d,
+            {"sync_root": 5, "device_root": None, "mpy_opt_level": 9, "mpy_compile": "yes"},
+        )
+    assert t == targets[0]  # every invalid value keeps today's fallback
+    assert caplog.text.count("invalid value") == 4
+    assert target_from(lambda k, d: d, {"mpy_opt_level": 2}).compile_options.opt_level == 2

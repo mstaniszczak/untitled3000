@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import contextlib
+import copy
 import logging
 import time
 from collections.abc import Callable, Coroutine
@@ -59,6 +60,7 @@ if TYPE_CHECKING:
         RemoteEntry,
         RunResult,
         SyncResult,
+        Target,
     )
     from untitled3000.services.micropython.mpycross import ToolNeeded
     from untitled3000.ui.editor.view import EditorView
@@ -86,6 +88,7 @@ class Resolved:
     """Settings for one operation (resolved off the GUI thread)."""
 
     settings: MicroPythonSettings
+    target: Target  # the active target (the per-board keys)
     remembered_port: str | None
     project_root: Path | None
     project_exclude: list[str]
@@ -131,8 +134,9 @@ class DeviceBridge:
         self._status_text = ""
         # the board of the active file (see "board resolution" below)
         self._board_listeners: list[Callable[[EditorView | None, Resolution], None]] = []
-        self._project_board: str | None = None  # "micropython.board" of the project.json
+        self._project_section: dict[str, Any] | None = None  # project.json "micropython" object
         self._project_board_key: str | None = None  # the project it was read for
+        self._board_target_cache: tuple[Any, Target] | None = None
         self._board_seen: tuple[int | None, Resolution | None] = (None, None)
         self._board_stamp: tuple[int, int] | None = None  # (view id, change counter) last read
         self._board_timer: Cancellable | None = None
@@ -237,7 +241,7 @@ class DeviceBridge:
 
     async def _resolve(self, snap: dict[str, Any], root: Path | None) -> Resolved:
         from untitled3000.core.project import load_project_config
-        from untitled3000.services.micropython import settings_from
+        from untitled3000.services.micropython import settings_from, target_from
 
         project: dict[str, Any] = {}
         exclude: list[str] = []
@@ -252,7 +256,13 @@ class DeviceBridge:
         def get(key: str, default: Any) -> Any:
             return snap.get(key.split(".", 1)[1], default)
 
-        return Resolved(settings_from(get, project), remembered, root, exclude)
+        return Resolved(
+            settings_from(get, project),
+            target_from(get, project, self.active_target_name()),
+            remembered,
+            root,
+            exclude,
+        )
 
     # ------------------------------------------------------------------ async plumbing
 
@@ -304,7 +314,7 @@ class DeviceBridge:
         s = self.session
         if s is not None and s.connected and (port is None or port in (s.port, s.resolved_port)):
             return r, s
-        want = port or r.remembered_port or st.port
+        want = port or r.remembered_port or r.target.port
         intr = st.interrupt_on_connect if interrupt is None else interrupt
         if s is None:
             from untitled3000.services.micropython import DeviceSession
@@ -485,14 +495,35 @@ class DeviceBridge:
 
         return Disposable(remove)
 
+    def active_target_name(self) -> str | None:
+        """The name of the active target (``None`` = the implicit one); the one place the
+        readers ask, so choosing among several targets changes only this."""
+        return None
+
     def board_setting(self) -> str:
         """``micropython.board`` as the project's ``project.json`` ``"micropython"`` object
         (read in the background; ``""`` there = detect again) over the user settings;
         ``""`` = not set."""
-        if self._project_board is not None:
-            return self._project_board
-        v = self.app.settings.get("micropython.board", "")
-        return v.strip() if isinstance(v, str) else ""
+        return self._board_target().board.strip()
+
+    def _board_target(self) -> Target:
+        """The active target for the board setting, rebuilt only when the user's section or
+        the project's object changed (so a bad value is logged once, not on every refresh)."""
+        from untitled3000.services.micropython import target_from
+
+        user = self.app.settings.get("micropython", None)
+        key = (user, self._project_section)
+        if self._board_target_cache is None or self._board_target_cache[0] != key:
+            snap = dict(user) if isinstance(user, dict) else {}
+
+            def get(k: str, default: Any) -> Any:
+                return snap.get(k.split(".", 1)[1], default)
+
+            self._board_target_cache = (
+                (copy.deepcopy(user), copy.deepcopy(self._project_section)),
+                target_from(get, self._project_section, self.active_target_name()),
+            )
+        return self._board_target_cache[1]
 
     def _head_text(self, view: EditorView) -> str:
         """The first lines of the view (cheap: no copy of a big document)."""
@@ -617,20 +648,22 @@ class DeviceBridge:
     def _load_project_board(self, root: Path) -> None:
         key = path_key(root)
         self._project_board_key = key
-        self._project_board = None
+        self._project_section = None
 
-        async def read() -> str | None:
+        async def read() -> dict[str, Any]:
             from untitled3000.core.project import load_project_config
 
             cfg, _err = await asyncio.to_thread(
                 load_project_config, root / ".untitled" / "project.json"
             )
-            v = cfg.micropython.get("board")
-            return v.strip() if isinstance(v, str) else None
+            return dict(cfg.micropython)
 
-        def done(board: str | None) -> None:
-            if self._project_board_key == key and board != self._project_board:
-                self._project_board = board
+        def done(section: dict[str, Any]) -> None:
+            if self._project_board_key != key:
+                return
+            before = self.board_setting()
+            self._project_section = section
+            if self.board_setting() != before:
                 self.refresh_board()
 
         self._submit(read(), "MicroPython: read the project board", done, lambda e: None)
@@ -648,7 +681,7 @@ class DeviceBridge:
             self._load_project_board(root)
         elif root is None and self._project_board_key is not None:
             self._project_board_key = None
-            self._project_board = None
+            self._project_section = None
         view = self.frame.active_view()
         if view is None or view.buffer.syntax != "python":
             self._board_shown(view, None, "", "")
@@ -1015,8 +1048,9 @@ class DeviceBridge:
 
             r, s = await self._connect_coro(snap, root)
             st = r.settings
+            tg = r.target
             base = root if root is not None else (path.parent if path is not None else None)
-            mapper = st.mapper(base) if base is not None else DevicePathMapper()
+            mapper = tg.mapper(base) if base is not None else DevicePathMapper()
             return await s.run(
                 source,
                 local_path=path,
@@ -1134,7 +1168,7 @@ class DeviceBridge:
             )
 
             r, s = await self._connect_coro(snap, root)
-            st = r.settings
+            st = r.target
             local = st.local_root(root)
             if not await asyncio.to_thread(local.is_dir):
                 raise UiError(f"the sync root {local} does not exist (micropython.sync_root)")
@@ -1270,7 +1304,7 @@ class DeviceBridge:
             r = await self._resolve(snap, root)
             if root is None:
                 return None
-            return r.settings.mapper(root).to_device(path)
+            return r.target.mapper(root).to_device(path)
 
         def chosen(dev: str | None) -> None:
             if dev is None:
@@ -1345,7 +1379,7 @@ class DeviceBridge:
             for p in locals_:
                 if await asyncio.to_thread(p.is_dir):
                     plan = await s.plan_sync(
-                        p, device_root=join(device_dir, p.name), excludes=r.settings.sync_exclude
+                        p, device_root=join(device_dir, p.name), excludes=r.target.sync_exclude
                     )
                     est = plan.flash_estimate()
                     if est is not None and not est.fits:
@@ -1467,7 +1501,7 @@ class DeviceBridge:
             r = await self._resolve(snap, root)
             base = root if root is not None else (stdin_path.parent if stdin_path else None)
             mapper = (
-                r.settings.mapper(base, stdin_path)
+                r.target.mapper(base, stdin_path)
                 if base is not None
                 else DevicePathMapper(None, "/", stdin_path)
             )

@@ -86,7 +86,7 @@ class PackagesController:
 
         async def go() -> Any:
             resolved = await bridge._resolve(snap, root)
-            return await make(mip, resolved.settings.local_root(root))
+            return await make(mip, resolved.target.local_root(root))
 
         def finished(result: Any) -> None:
             self.busy = False
@@ -107,7 +107,7 @@ class PackagesController:
 
         async def go() -> Any:
             resolved = await bridge._resolve(snap, root)
-            sync_root = resolved.settings.local_root(root)
+            sync_root = resolved.target.local_root(root)
             return await mip.check_installed(root=root, sync_root=sync_root), sync_root / "lib"
 
         bridge._submit(go(), "list packages", lambda out: on_done(*out))

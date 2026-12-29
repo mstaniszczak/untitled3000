@@ -327,6 +327,24 @@ board could not answer, or was not asked):
   `FAKE_MPY_FORMAT`, `FAKE_MPY_LOG`); the managed environment with `tests/fake_uv.py`; no
   real tool is ever downloaded.
 
+## Targets (`services/micropython/config.py`)
+
+The `"micropython"` settings are two values. `MicroPythonSettings` holds what is the same
+for every board of a project (`baudrate`, `interrupt_on_connect`, `run_timeout_s`,
+`soft_reset_before_run`, `reconnect_timeout_s`, `pin_checks`, `check_imports`). `Target`
+holds what differs per board: `name`, `port`, `board`, `sync_root`, `device_root`,
+`sync_exclude`, `sync_delete_remote` and the three `mpy_*` keys, plus `local_root()`,
+`mapper()` and `compile_options` (the only place that reads the mpy keys).
+
+Today there is one implicit target, named `"default"`, built from the flat keys (user
+settings, then the project's `micropython` object); it is never written anywhere.
+`targets_from(get, project)` returns the project's targets (never empty),
+`active_target(targets, name)` picks one, `target_from(...)` is the two together. Every
+reader (`bridge.Resolved.target`, the import check, packages, flashing, the board
+setting) asks for the target; nothing reads `sync_root`, `device_root`, `board` or `port`
+from the flat settings. Several targets per project only need `targets_from` to read a list
+and a way to name the active one.
+
 ## Fake board
 
 `FakeBoard(files={...}, platform="rp2", machine="…", version=(1, 24, 0), has_hashlib=True,

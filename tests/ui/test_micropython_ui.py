@@ -547,6 +547,56 @@ def test_select_board_writes_the_project_file(u3k, tmp_path: Path) -> None:
     assert pump(lambda: _board_field(u3k) == "board: Pico", timeout=5)
 
 
+def _project_with(tmp_path: Path, name: str, micropython: Any) -> Path:
+    import json
+
+    root = tmp_path / name
+    (root / ".untitled").mkdir(parents=True)
+    body: dict[str, Any] = {} if micropython is None else {"micropython": micropython}
+    (root / ".untitled" / "project.json").write_text(json.dumps(body), encoding="utf-8")
+    return root
+
+
+def test_board_setting_user_project_and_switching(u3k, tmp_path: Path, caplog) -> None:
+    from untitled3000.core.settings import parse_settings_object
+
+    br = u3k.micropython
+    assert br.board_setting() == ""  # no project, nothing set
+    u3k.app.settings.set_layer("user", parse_settings_object({"micropython": {"board": "pico"}}))
+    assert br.board_setting() == "pico"  # no project: the user value
+
+    plain = _project_with(tmp_path, "plain", None)  # no micropython section
+    u3k.open_folder(plain)
+    wait_project(u3k)
+    br.refresh_board()  # reads the project's object in the background
+    assert pump(lambda: br._project_board_key is not None and br._project_section == {})
+    assert br.board_setting() == "pico"
+
+    empty = _project_with(tmp_path, "empty", {"board": ""})  # "" = detect again
+    u3k.open_folder(empty)
+    wait_project(u3k)
+    br.refresh_board()  # reads the project's object in the background
+    assert pump(lambda: br._project_section == {"board": ""})
+    assert br.board_setting() == ""
+
+    bad = _project_with(tmp_path, "bad", {"board": 3, "sync_root": 5})  # wrong types
+    u3k.open_folder(bad)
+    wait_project(u3k)
+    br.refresh_board()  # reads the project's object in the background
+    assert pump(lambda: br._project_section == {"board": 3, "sync_root": 5})
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        for _ in range(5):
+            assert br.board_setting() == "pico"  # falls back to the user value
+    assert caplog.text.count("invalid value") == 0  # logged when built, not on every call
+
+    other = _project_with(tmp_path, "other", {"board": "esp32s3", "sync_root": "fw"})
+    u3k.open_folder(other)
+    wait_project(u3k)
+    br.refresh_board()  # reads the project's object in the background
+    assert pump(lambda: br.board_setting() == "esp32s3")
+
+
 # ----------------------------------------------------------------- Board Info, flash budget
 
 

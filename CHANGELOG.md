@@ -18,6 +18,11 @@ minor versions may still change settings, commands and the plugin API.
 - *Terminal: Switch View…* (`terminal.switch_view`): switch the bottom tabs of a Claude Code
   terminal (*Console* / *Agent changes*) from the palette or a key binding, not only by click.
 
+### Changed
+- Plugin API 2.0.0 moves from editor 0.12.0 to **0.13.0**, and the compatibility mode for
+  plugins not yet on `"api": 2` from 0.12.0–0.13.0 to **0.13.0–0.14.0**: editor 0.12.0 brings
+  the Git Log view and keeps Plugin API 1.x.
+
 ### Fixed
 - Plugin API: wrapping a method of an editor object (`real = view.method; view.method =
   wrapper`) recursed forever since Plugin API 1.11.0 (editor 0.11.0).

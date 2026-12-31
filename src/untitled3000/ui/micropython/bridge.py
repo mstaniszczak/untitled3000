@@ -51,7 +51,7 @@ from untitled3000.ui.micropython import dialogs, model
 
 if TYPE_CHECKING:
     from untitled3000.core.mpy_imports import BoardModules
-    from untitled3000.core.mpy_sync import SyncPlan
+    from untitled3000.core.mpy_sync import GeneratedFile, SyncPlan
     from untitled3000.services.micropython import (
         DeviceInfo,
         DeviceSession,
@@ -63,6 +63,7 @@ if TYPE_CHECKING:
         Target,
     )
     from untitled3000.services.micropython.mpycross import ToolNeeded
+    from untitled3000.services.micropython.secrets import BoardSecrets
     from untitled3000.ui.editor.view import EditorView
     from untitled3000.ui.main_frame import MainFrame
     from untitled3000.ui.micropython.files import DeviceFilesPane
@@ -73,6 +74,8 @@ if TYPE_CHECKING:
     from untitled3000.ui.micropython.repl import ReplPane
 
 log = logging.getLogger(__name__)
+
+SECRETS_SERVER = "micropython-secrets"  # the server key of the password warnings
 
 RECONNECT_DELAYS = (0.5, 1.0, 2.0, 3.0, 5.0)  # s between automatic reconnect attempts
 BOARD_FIELD = "board"  # the status field (ui/micropython/subsystem.py)
@@ -124,6 +127,7 @@ class DeviceBridge:
         # the REPL is fed independently of them
         self.output_taps: list[Callable[[str, str], None]] = []
         self._compile_uris: set[str] = set()  # files with an mpy-cross diagnostic
+        self._secret_uris: set[str] = set()  # files with a "looks like a password" warning
         self.pins: PinChecks | None = None  # pin diagnostics + hover (ui/micropython/pins.py)
         self.imports: ImportChecks | None = None  # unknown imports (ui/micropython/imports.py)
         self.ports = model.PortMemory(self.app.paths.data_dir / "micropython.json")
@@ -1188,17 +1192,89 @@ class DeviceBridge:
                 if isinstance(tool, ToolNeeded):
                     return tool
                 compiler = tool
-            return await s.plan_sync(
+            generated, protect = await self._board_secrets_file(r, root)
+            plan = await s.plan_sync(
                 local,
                 device_root=st.device_root,
                 excludes=[*r.project_exclude, *st.sync_exclude],
                 delete_remote=st.sync_delete_remote,
                 compiler=compiler,
+                generated=generated,
+                protect=protect,
+                scan_secrets=True,
             )
+            return plan
 
         self._clear_compile_problems()  # a plan that fails (or compiles nothing) leaves none
         self.frame.set_status_message("MicroPython: comparing files with the board…", timeout=0)
         self._submit(plan(), "MicroPython: sync", self._review_plan)
+
+    def board_secrets(self, r: Resolved, root: Path) -> BoardSecrets:
+        """The secrets of the project and the resolved target (blocking calls on it)."""
+        from untitled3000.services.micropython.secrets import BoardSecrets
+
+        return BoardSecrets(self.app.plugins.secrets, root, r.target.name)
+
+    async def _board_secrets_file(
+        self, r: Resolved, root: Path
+    ) -> tuple[GeneratedFile | None, str | None]:
+        """``(the file to write, the board path to leave alone)`` for this sync: both None
+        when the setting is not a valid relative path; the second only when no secret is
+        defined (an old file on the board stays)."""
+        from untitled3000.core.mpy_secrets import valid_device_file
+
+        rel = r.target.secrets_file.strip().replace("\\", "/")
+        if not valid_device_file(rel):
+            return None, None
+        generated = await asyncio.to_thread(self.board_secrets(r, root).generated_file, rel)
+        return generated, (rel if generated is None else None)
+
+    def edit_secrets(self) -> None:
+        """Open the secrets dialog (names + masked values) for the project and target."""
+        snap, root = self._snapshot()
+        if root is None:
+            self.frame.show_error(
+                "MicroPython: open the project folder first (secrets are per project)"
+            )
+            return
+
+        async def load() -> tuple[Resolved, str | None, dict[str, str]]:
+            r = await self._resolve(snap, root)
+            bs = self.board_secrets(r, root)
+            reason = await asyncio.to_thread(bs.unavailable)
+            values = {} if reason else await asyncio.to_thread(bs.values)
+            return r, reason, values
+
+        def loaded(res: tuple[Resolved, str | None, dict[str, str]]) -> None:
+            r, reason, values = res
+            if reason is not None:
+                dialogs.show_info(
+                    self.frame,
+                    "Board secrets",
+                    f"There is no system credential store to keep the secrets in ({reason}).\n"
+                    "Nothing was changed.",
+                )
+                return
+            changes = dialogs.edit_secrets(self.frame, values, r.target.name)
+            if changes is None:
+                return
+            bs = self.board_secrets(r, root)
+
+            async def save() -> int:
+                await asyncio.to_thread(bs.apply, changes)
+                return len(changes)
+
+            self._submit(
+                save(),
+                "MicroPython: secrets",
+                lambda n: self.frame.set_status_message(
+                    f"MicroPython: {n} secret(s) saved; they reach the board with the next sync"
+                    if n
+                    else "MicroPython: secrets unchanged"
+                ),
+            )
+
+        self._submit(load(), "MicroPython: secrets", loaded)
 
     def _review_plan(self, plan: SyncPlan | ToolNeeded) -> None:
         self.frame.set_status_message("")
@@ -1217,6 +1293,7 @@ class DeviceBridge:
                 self.frame.set_status_message("MicroPython: sync cancelled")
             return
         self._publish_compile_problems(plan)
+        self._publish_secret_warnings(plan)
         if plan.problems:
             first = plan.problems[0]
             self.frame.set_status_message(
@@ -1269,6 +1346,35 @@ class DeviceBridge:
         for uri, diag in now.items():
             store.set(uri, SERVER, [diag])
         self._compile_uris = set(now)
+
+    def _publish_secret_warnings(self, plan: SyncPlan) -> None:
+        """Warnings (source ``micropython``) on the lines that look like a password; files
+        that are clean now lose their old ones."""
+        pins = self.pins
+        if pins is None:
+            return
+        from untitled3000.core.diagnostics import Diagnostic, Severity
+        from untitled3000.core.textpos import Pos, Span
+        from untitled3000.core.uris import path_to_uri
+
+        store = pins.store
+        now: dict[str, list[Diagnostic]] = {}
+        for f in plan.secret_files:
+            now[path_to_uri(f.path)] = [
+                Diagnostic(
+                    Span(Pos(h.line - 1, h.col), Pos(h.line - 1, h.end_col)),
+                    h.message,
+                    Severity.WARNING,
+                    source="micropython",
+                    server=SECRETS_SERVER,
+                )
+                for h in f.hits
+            ]
+        for uri in self._secret_uris - set(now):
+            store.set(uri, SECRETS_SERVER, [])
+        for uri, diags in now.items():
+            store.set(uri, SECRETS_SERVER, diags)
+        self._secret_uris = set(now)
 
     def apply_plan(
         self, plan: SyncPlan, on_done: Callable[[SyncResult], None] | None = None
@@ -1412,7 +1518,36 @@ class DeviceBridge:
             await asyncio.to_thread(local.parent.mkdir, parents=True, exist_ok=True)
             return await s.download(device_path, local)
 
-        self._with_session(f"MicroPython: download {device_path}", down, done)
+        def go() -> None:
+            self._with_session(f"MicroPython: download {device_path}", down, done)
+
+        snap, root = self._snapshot()
+        if root is None or not _is_inside(local, root):
+            go()
+            return
+
+        async def holds_secrets() -> bool:
+            from untitled3000.core import mpy_paths
+            from untitled3000.core.mpy_secrets import valid_device_file
+
+            t = (await self._resolve(snap, root)).target
+            rel = t.secrets_file.strip().replace("\\", "/")
+            if not valid_device_file(rel):
+                return False
+            secrets = mpy_paths.join(mpy_paths.normpath(t.device_root or "/"), rel)
+            return mpy_paths.normpath(device_path) == secrets
+
+        def checked(secret: bool) -> None:
+            if secret and not dialogs.confirm(
+                self.frame,
+                f"{device_path} holds your secrets (passwords, keys).\n\nSave it into the project?",
+                action="Save it",
+            ):
+                self.frame.set_status_message("MicroPython: download cancelled")
+                return
+            go()
+
+        self._submit(holds_secrets(), f"MicroPython: download {device_path}", checked)
 
     def mkdir(self, path: str) -> None:
         self._with_session(
@@ -1532,3 +1667,12 @@ class DeviceBridge:
         from untitled3000.services.micropython import stub_advice
 
         return stub_advice(self.info).text
+
+
+def _is_inside(path: Path, root: Path) -> bool:
+    """``path`` lies under ``root`` (no file access)."""
+    try:
+        normalize_path(path).relative_to(normalize_path(root))
+    except ValueError:
+        return False
+    return True

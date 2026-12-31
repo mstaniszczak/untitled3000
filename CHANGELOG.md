@@ -9,6 +9,12 @@ minor versions may still change settings, commands and the plugin API.
 ## [Unreleased]
 
 ### Added
+- **MicroPython secrets** (`micropython.edit_secrets`, *MicroPython: Edit Secrets…*): Wi-Fi
+  passwords and API keys per project and target in the system credential store, shown masked;
+  sync writes them to the board only, as `NAME = 'value'` lines in `micropython.secrets_file`
+  (new setting, default `secrets.py`), never as a file in the project. Sync also warns about
+  string literals that look like passwords in the sources (`# mpy: allow-secret` accepts a
+  line), and saving the secrets file from the board into the project asks first.
 - **Homebrew**: on macOS, `brew install --cask mstaniszczak/untitled3000/untitled3000` installs
   the signed package from the project's own tap and `brew upgrade --cask untitled3000` updates it;
   the release pipeline keeps the tap in step with every final release.

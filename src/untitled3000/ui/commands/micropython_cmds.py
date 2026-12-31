@@ -309,6 +309,17 @@ def sync(ctx: CommandContext) -> None:
     _mpy(ctx).sync()
 
 
+@commands.command("micropython.edit_secrets", title="MicroPython: Edit Secrets…")
+def edit_secrets(ctx: CommandContext) -> None:
+    """Add, replace or delete the secrets of this project and target (Wi-Fi password, API
+    keys): names and values, shown masked. They are kept in the system's credential store
+    (not in the project, the settings or the logs); sync writes them to the board as
+    `NAME = 'value'` lines in `micropython.secrets_file` (default `secrets.py`), which is never
+    a file in your project. Without a credential store (no keychain) it says so and changes
+    nothing."""
+    _mpy(ctx).edit_secrets()
+
+
 @commands.command(
     "micropython.upload_current_file",
     title="MicroPython: Upload Current File",

@@ -114,8 +114,8 @@ the board only once it arrived completely: a cancelled or broken transfer leaves
 Not copied: files ignored by the project (`exclude`, `.gitignore`) and
 `micropython.sync_exclude` (by default `.venv/`, `.vscode/`, `typings/`, `*.pyc` …). Board
 files that are missing locally are deleted only with `micropython.sync_delete_remote: true`,
-and excluded board files never. Files with secrets (e.g. `config.py` with Wi-Fi passwords)
-are copied to the board like any other file — and nowhere else.
+and excluded board files never. Other files are copied to the board as they are; keep
+passwords out of them, see [Secrets](#secrets-wi-fi-passwords-) below.
 
 ### Flash space
 
@@ -212,6 +212,43 @@ first, with sizes; folders are listed when you expand them.
   Selected Device File*, *Download Selected Device File…*, *Upload Files to the Board…*,
   *New Folder on the Board…*, *Rename Selected Device File…*, *Delete Selected Device File…*
   and *Refresh Device Files*.
+
+## Secrets (Wi-Fi passwords …)
+
+A Wi-Fi password in `config.py` ends up in git. **MicroPython: Edit Secrets…**
+(`micropython.edit_secrets`) keeps such values out of the project:
+
+- The dialog lists the **names** (Python names such as `WIFI_PASSWORD`) of the open project
+  and the active target; values are shown masked (`••••`, and the last two characters when
+  the value is long). **Add…**, **Replace…** and **Delete**, then OK. Values are asked in a
+  hidden field.
+- The values live **only in the system credential store** (Windows Credential Manager, the
+  macOS Keychain, the Secret Service on Linux), per project folder and target. They are not in
+  `project.json`, in the settings, in the logs or in the command log; the editor's user data
+  folder keeps only a list of names (and a hash that stands for the project), never a value.
+  Moving or renaming the project folder starts a new, empty set. Without a credential store
+  (for example no keychain on Linux) the command says so and changes nothing.
+- **Sync** builds `micropython.secrets_file` (default `secrets.py`, relative to the board's
+  device root) in memory from `NAME = 'value'` lines and writes it **to the board only**. The
+  plan lists it as "secrets.py (generated, 2 values)"; it never exists as a file in the
+  project, in the local history or in the plan's local side. Use it on the board with
+  `import secrets` (or `from secrets import WIFI_PASSWORD`). A local file with the same name
+  in the sync root is **not** uploaded: the generated one wins, and the plan says so.
+- With no secrets defined nothing is written, and a `secrets.py` already on the board is left
+  alone, even with `sync_delete_remote`.
+- The board stores the file as **plain text** (MicroPython has no protected storage): anyone
+  with the board can read it (`mpremote cat`, the REPL). Use this for Wi-Fi and API keys you
+  accept to keep on the device, not for anything stronger.
+- **Scan**: when you sync, `.py` files under the sync root are checked for a string literal
+  assigned to (or passed as a keyword argument named) something with `password`, `passwd`,
+  `secret`, `token`, `psk` or `api_key` in its name, such as `password = 'abc'`. Those lines
+  get a warning (source `micropython`, in Problems), and the plan notes the file. Variables,
+  f-strings, concatenations and empty strings are not flagged; `ssid` is not a secret. Put
+  `# mpy: allow-secret` at the end of a line to accept it. Nothing outside the sync root is
+  scanned.
+- **Download**: saving the secrets file from the board into the project (Device Files →
+  *Download to…*, *MicroPython: Download File…*) asks first. A copy outside the project, and
+  *edit on the board*, do not ask.
 
 ## Resets
 
@@ -501,7 +538,7 @@ leaves out (`micropython.sync_exclude`, the project's `exclude`, `.gitignore`: `
 All under `"micropython"` (reference: [settings](reference/settings.md)); a project can
 override the connection / run / sync keys in `.untitled/project.json`:
 `port`, `baudrate`, `interrupt_on_connect`, `reconnect_timeout_s`, `run_timeout_s`,
-`soft_reset_before_run`, `board`, `pin_checks`, `check_imports`, `sync_root`, `device_root`, `sync_exclude`, `sync_delete_remote`;
+`soft_reset_before_run`, `board`, `pin_checks`, `check_imports`, `sync_root`, `device_root`, `sync_exclude`, `sync_delete_remote`, `secrets_file`;
 editor UI: `repl_max_lines`, `open_repl_on_connect`, `reconnect_auto_s`, `chart_max_points`;
 packages: `mip_index` (machine scope).
 

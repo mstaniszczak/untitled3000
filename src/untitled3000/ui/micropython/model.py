@@ -243,15 +243,17 @@ def cache_device_path(root: Path, local: str | os.PathLike[str]) -> tuple[str, s
 
 
 class PortMemory:
-    """The port chosen in the port picker, per project, on this machine
-    (``<user data>/micropython.json``; not in ``.untitled/project.json``, which may be
-    committed — COM numbers differ between computers). Blocking file I/O: call
-    :meth:`load` / :meth:`remember` off the GUI thread."""
+    """Local state of a project on this machine (``<user data>/micropython.json``; not in
+    ``.untitled/project.json``, which may be committed — COM numbers and the board in front of
+    you differ between computers): the port chosen in the port picker, per project and per
+    target, and the active target of the project. Blocking file I/O: call :meth:`get` /
+    :meth:`remember` / :meth:`active` / :meth:`set_active` off the GUI thread."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
         self._lock = threading.Lock()
         self._ports: dict[str, str] | None = None
+        self._active: dict[str, str] = {}
 
     def _data(self) -> dict[str, str]:
         if self._ports is None:
@@ -262,21 +264,41 @@ class PortMemory:
                 if isinstance(ports, dict)
                 else {}
             )
+            act = raw.get("active_target") if isinstance(raw, dict) else None
+            self._active = (
+                {k: v for k, v in act.items() if isinstance(k, str) and isinstance(v, str)}
+                if isinstance(act, dict)
+                else {}
+            )
         return self._ports
 
     @staticmethod
-    def _key(project_root: Path | None) -> str:
-        return path_key(project_root) if project_root is not None else "<no project>"
+    def _key(project_root: Path | None, target: str | None = None) -> str:
+        """The project's key; a named target other than the implicit one has its own (the
+        implicit target keeps the project key: nothing to migrate)."""
+        key = path_key(project_root) if project_root is not None else "<no project>"
+        if target is None or target == "default":
+            return key
+        return f"{key}\n{target.casefold()}"
 
-    def get(self, project_root: Path | None) -> str | None:
+    def _save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        data: dict[str, Any] = {"ports": self._data()}
+        if self._active:
+            data["active_target"] = self._active
+        atomic_write_json(self.path, data)
+
+    def get(self, project_root: Path | None, target: str | None = None) -> str | None:
         with self._lock:
-            return self._data().get(self._key(project_root))
+            return self._data().get(self._key(project_root, target))
 
-    def remember(self, project_root: Path | None, port: str | None) -> None:
+    def remember(
+        self, project_root: Path | None, port: str | None, target: str | None = None
+    ) -> None:
         """Store ``port`` (None / ``"auto"``: forget → the settings decide again)."""
         with self._lock:
             data = self._data()
-            key = self._key(project_root)
+            key = self._key(project_root, target)
             if port in (None, "", "auto"):
                 if data.pop(key, None) is None:
                     return
@@ -284,8 +306,26 @@ class PortMemory:
                 if data.get(key) == port:
                     return
                 data[key] = str(port)
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write_json(self.path, {"ports": data})
+            self._save()
+
+    def active(self, project_root: Path | None) -> str | None:
+        """The name of the target chosen for the project (``None``: never chosen)."""
+        with self._lock:
+            self._data()
+            return self._active.get(self._key(project_root))
+
+    def set_active(self, project_root: Path | None, name: str | None) -> None:
+        with self._lock:
+            self._data()
+            key = self._key(project_root)
+            if name is None:
+                if self._active.pop(key, None) is None:
+                    return
+            else:
+                if self._active.get(key) == name:
+                    return
+                self._active[key] = name
+            self._save()
 
 
 # ------------------------------------------------------------------------- sync plans

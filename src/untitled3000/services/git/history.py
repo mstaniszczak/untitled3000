@@ -115,7 +115,9 @@ class LogParser:
             oid = oid_b.strip().decode("ascii", "replace")
             oid = pending.pop(oid, oid)
             author_time = _int(at)
-            parents = tuple(pending.setdefault(p, p) for p in par_b.decode("ascii").split())
+            parents = tuple(
+                pending.setdefault(p, p) for p in par_b.decode("ascii", "replace").split()
+            )
             out.append(
                 LogRow(
                     oid,
@@ -145,6 +147,32 @@ def _int(b: bytes) -> int:
 _HEX_RE = re.compile(r"[0-9a-fA-F]{4,40}")
 
 
+_UNITS = r"(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?)"
+_DATE_RES = tuple(
+    re.compile(pattern, re.IGNORECASE)
+    for pattern in (
+        r"\d{4}-\d{1,2}-\d{1,2}(?:[T ]\d{1,2}:\d{2}(?::\d{2})?(?: ?(?:Z|[+-]\d{2}:?\d{2}))?)?",
+        r"\d{1,2}/\d{1,2}/\d{4}",
+        r"@?\d{9,}",  # a unix time
+        rf"(?:\d+[ .]+{_UNITS}[ .]+)+ago",
+        r"(?:now|today|yesterday|midnight|noon|tomorrow)",
+        rf"last[ .]+(?:{_UNITS}|monday|tuesday|wednesday|thursday|friday|saturday|sunday)",
+    )
+)
+
+
+def check_date(text: str) -> None:
+    """Raise ``ValueError`` unless ``text`` is a date we know git reads as meant: ``2026-01-31``
+    (optionally with a time), ``31/01/2026``, a unix time, ``2 weeks ago``, ``yesterday`` and the
+    like. git itself guesses at anything else (``--since=banana`` silently means "now" and the
+    list would be empty), so such text is refused before git runs."""
+    t = text.strip().lower()
+    if t and not any(r.fullmatch(t) for r in _DATE_RES):
+        raise ValueError(
+            f"Cannot read the date {text!r}: use 2026-01-31, '2 weeks ago' or 'yesterday'"
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class LogFilters:
     """What the history list is narrowed to (the Git Log filter row and ref selection)."""
@@ -158,6 +186,10 @@ class LogFilters:
     refs: tuple[str, ...] = ()  # full or short names of the selected refs; none = ``--all``
     paths: tuple[str, ...] = ()  # pathspecs, repository-relative
     follow: bool = False  # a single file: follow it across renames
+
+    def __post_init__(self) -> None:
+        check_date(self.since)  # ValueError: the UI shows it next to the field
+        check_date(self.until)
 
 
 @dataclass(frozen=True, slots=True)

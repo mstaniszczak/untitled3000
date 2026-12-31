@@ -338,3 +338,75 @@ def test_fingerprint_sees_tags_and_remote_updates(repo: GitRepo) -> None:
     before = repo.fingerprint()
     sh(root, "pack-refs", "--all")
     assert repo.fingerprint() != before
+
+
+def test_a_slow_consumer_loses_nothing(make_repo) -> None:  # type: ignore[no-untyped-def]
+    root = make_repo("slow")
+    many_commits(root, 600)  # ~150 KB: more than the pipe and the reader buffer hold
+    runner = GitRunner()
+    repo = open_repo(root, runner)
+
+    async def go() -> int:
+        n = 0
+        async with contextlib.aclosing(repo.log_stream(portion=50)) as it:
+            first = await anext(it)
+            n += len(first)
+            await asyncio.sleep(1.3)  # git is blocked on the full pipe meanwhile
+            async for p in it:
+                n += len(p)
+        return n
+
+    assert run(go()) == 600
+    assert runner.log.entries()[-1].state == "ok"
+
+
+def test_an_exception_thrown_into_the_stream_fails_the_record(make_repo) -> None:  # type: ignore[no-untyped-def]
+    from untitled3000.services.cli import CliRunner, Launch
+    from untitled3000.services.git.commandlog import CommandLog
+
+    root = make_repo("thrown")
+    many_commits(root, 600)
+    log = CommandLog()
+    launch = Launch((GitRunner().executable(), "log", "--format=%H"), str(root), None, str(root))
+
+    async def go() -> None:
+        it = CliRunner(log).stream(launch)
+        await anext(it)
+        with pytest.raises(RuntimeError):
+            await it.athrow(RuntimeError("boom"))
+
+    run(go())
+    rec = log.entries()[-1]
+    assert rec.state == "failed" and "boom" in rec.stderr_tail
+
+
+def test_invalid_dates_are_refused() -> None:
+    for ok in ("2026-01-31", "2026-01-31 10:30", "2026-01-31T10:30:00+01:00", "2 weeks ago",
+               "1 year 2 months ago", "yesterday", "1700000000", "last week", ""):  # fmt: skip
+        LogFilters(since=ok, until=ok)
+    for bad in ("banana", "2026-13", "weeks ago", "--since=x"):
+        with pytest.raises(ValueError, match="Cannot read the date"):
+            LogFilters(since=bad)
+        with pytest.raises(ValueError, match="Cannot read the date"):
+            LogFilters(until=bad)
+
+
+def test_fingerprint_sees_the_reftable_backend(tmp_path: Path) -> None:
+    root = tmp_path / "rt"
+    root.mkdir()
+    try:
+        sh(root, "init", "-q", "--ref-format=reftable", "-b", "main")
+    except AssertionError:
+        pytest.skip("this git has no reftable backend")
+    sh(root, "config", "user.name", "T")
+    sh(root, "config", "user.email", "t@example.com")
+    write(root / "a.txt", "1\n")
+    commit_all(root, "one")
+    repo = open_repo(root)
+    fp = repo.fingerprint()
+    sh(root, "tag", "v1")
+    assert repo.fingerprint() != fp
+    fp = repo.fingerprint()
+    write(root / "a.txt", "2\n")
+    commit_all(root, "two")
+    assert repo.fingerprint() != fp

@@ -165,8 +165,8 @@ def test_log_args_never_reads_user_text_as_an_option() -> None:
         LogFilters(
             text=nasty,
             author="-x",
-            since="-1",
-            until="--until",
+            since="2026-01-01",
+            until="yesterday",  # dates are validated: no option-like text gets through
             refs=(nasty, "-h"),
             paths=("-rf", nasty),
         )

@@ -199,7 +199,8 @@ class GitRepo:
         changes arrive as tree events (``ui/git/hub.py``). Blocking: one ``stat`` per path."""
         w = self.watch()
         out: list[tuple[int, int] | None] = []
-        for p in (*w.files, *w.dirs, *self._ref_dirs()):
+        reftable = self.common_dir / "reftable"  # the reftable ref backend (git 2.45+)
+        for p in (*w.files, *w.dirs, *self._ref_dirs(), reftable, reftable / "tables.list"):
             try:
                 st = os.stat(p)
             except OSError:
@@ -725,7 +726,8 @@ class GitRepo:
             "-z",
             "-M",
             "--format=",
-            "--diff-merges=first-parent",
+            "-m",
+            "--first-parent",
             EOO,
             oid,
         )

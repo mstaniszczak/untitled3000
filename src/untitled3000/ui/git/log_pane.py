@@ -134,6 +134,7 @@ class GitLogPane(wx.Panel):
         self.list.on_load_more = self.controller.load_more
         self.list_panel.on_widths_changed = self.controller.save_widths
         self.controller.load_widths_async(lambda saved: self.list_panel.set_widths(*saved))
+        self.Layout()
         self.Thaw()
         if self._theme is not None:
             self.apply_theme(self._theme)

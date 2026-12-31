@@ -3,7 +3,8 @@
 Why own paint (G0 spike, ``findings.md``): a stock ``wx.VListBox`` draws every row through
 its own DC callbacks and already needs 26 ms per page with rows that draw nothing; this
 ``wx.ScrolledWindow`` (one scroll unit per row; the spike's ``VScrolledWindow`` asks a Python
-callback for every row's height whenever the row count changes, 40 ms at 40 000 rows) paints a page in ~6 ms (p95 12 ms on git/git, 87k rows) because
+callback for every row's height whenever the row count changes, 40 ms at 40 000 rows) paints
+a page in ~6 ms (p95 12 ms on git/git, 87k rows) because
 
 * only the rows in the update region are drawn, into one ``AutoBufferedPaintDC``;
 * the graph column of **all** those rows goes through **one** ``GraphicsContext`` per paint

@@ -38,6 +38,7 @@ def make_board_service(store: SecretStore, index_path: Path) -> SecretService:
         index_path,
         name_factory=mpy_secrets.board_secret_name,
         memory_fallback=False,
+        strict_index=True,
     )
 
 
@@ -49,6 +50,7 @@ class SecretRead:
     values: dict[str, str] = field(default_factory=dict, repr=False)
     unreadable: tuple[str, ...] = ()
     unavailable: str | None = None
+    index_error: str | None = None
 
     @property
     def total(self) -> int:
@@ -56,7 +58,7 @@ class SecretRead:
 
     @property
     def complete(self) -> bool:
-        return not self.unreadable and self.unavailable is None
+        return not self.unreadable and self.unavailable is None and self.index_error is None
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,6 +68,7 @@ class Generated:
 
     file: GeneratedFile | None = None
     note: str | None = None
+    withhold: bool = False  # also do not upload a local file of that name (the note stays true)
 
 
 class BoardSecrets:
@@ -92,6 +95,9 @@ class BoardSecrets:
         """Every value. No name in the index: the store is not touched. A name whose value
         cannot be read (store error, cancelled unlock, missing entry) is reported in
         ``unreadable``; an unusable store with names reports ``unavailable``."""
+        broken = self.service.index_error()
+        if broken is not None:
+            return SecretRead(index_error=broken)
         names = self.names()
         if not names:
             return SecretRead()
@@ -152,6 +158,8 @@ class BoardSecrets:
         when no secrets are defined, or — with a ``note`` — when any value cannot be read:
         a partial secrets file would break the board's program."""
         found = self.read()
+        if found.index_error is not None:
+            return Generated(note=f"{found.index_error}; {rel} was not updated", withhold=True)
         if found.total == 0:
             return Generated()
         if not found.complete:
@@ -160,7 +168,8 @@ class BoardSecrets:
                 note=(
                     f"{len(found.unreadable)} of {found.total} secrets could not be read{why}; "
                     f"{rel} was not updated"
-                )
+                ),
+                withhold=True,
             )
         count = len(found.values)
         label = f"generated, {count} value" + ("" if count == 1 else "s")

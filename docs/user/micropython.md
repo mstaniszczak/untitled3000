@@ -245,6 +245,13 @@ A Wi-Fi password in `config.py` ends up in git. **MicroPython: Edit Secrets…**
   unlock prompt, a missing entry, or the store being unavailable while names exist), the file
   is not written at all, the file already on the board stays, and the plan says "N of M
   secrets could not be read; secrets.py was not updated".
+- If the editor's list of secret names (`board-secrets.json`) cannot be read or written, the
+  same happens: the plan says "the list of secret names could not be read", nothing is
+  written, a local file of that name is not uploaded either, and Edit Secrets reports the
+  damaged list instead of replacing it.
+- With several targets the secrets belong to the target the sync started on (the active one
+  when you press Sync) and Edit Secrets edits the active target's set (its title names the
+  target); the board file of each target is `secrets_file` under that target's `device_root`.
 - A `micropython.secrets_file` that is not a relative `.py` path (`/secrets.py`, `./x.py`,
   `a//b.py`, `C:/x.py`) writes nothing and the plan names the setting; the board file its
   normalised form points to (`secrets.py`) is still protected from deletion.

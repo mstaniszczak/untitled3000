@@ -37,7 +37,7 @@ def board() -> Iterator[FakeBoard]:
 @pytest.fixture
 def store(u3k: Any, tmp_path: Path) -> FakeStore:
     st = FakeStore()
-    u3k.app._board_secret_service = make_board_service(st, tmp_path / "idx" / BOARD_INDEX_FILE)
+    u3k.app.board_secret_service = make_board_service(st, tmp_path / "idx" / BOARD_INDEX_FILE)
     return st
 
 
@@ -125,7 +125,7 @@ def test_no_credential_store_says_so_and_changes_nothing(
 ) -> None:
     from untitled3000.ui.micropython import dialogs
 
-    u3k.app._board_secret_service = make_board_service(
+    u3k.app.board_secret_service = make_board_service(
         FakeStore(unavailable="no keychain on this box"), tmp_path / BOARD_INDEX_FILE
     )
     project(u3k, tmp_path)
@@ -422,3 +422,40 @@ def test_two_targets_each_sync_writes_its_own_secrets(
         assert f"WIFI_PASSWORD = {'pw-' + name!r}".encode() in (board.fs.get(path) or b"")
     other = board.fs.get("/app/secrets.py") or b""
     assert b"pw-esp" not in other and b"pw-pico" in other
+
+
+def test_no_project_still_refuses_to_edit_the_secrets_file(u3k: Any, board: FakeBoard) -> None:
+    board.fs.put("/secrets.py", "A = 'x'\n")
+    connect(u3k, board)
+    assert u3k.project_root is None
+    u3k.run_command("micropython.toggle_device_files")
+    pane = u3k.device_files_pane
+    assert pump(lambda: "/" in pane.loaded, timeout=5)
+    errors: list[str] = []
+    u3k.show_error = errors.append
+    assert pump(lambda: pane.select("/secrets.py"), timeout=5)
+    pane.open_selected()
+    assert pump(lambda: bool(errors), timeout=5)
+    assert "Edit Secrets" in errors[0]
+
+
+def test_a_damaged_names_list_is_said_in_the_plan_and_blocks_edits(
+    u3k: Any, board: FakeBoard, tmp_path: Path, monkeypatch
+) -> None:
+    from untitled3000.ui.micropython import dialogs
+
+    project(u3k, tmp_path)
+    index = tmp_path / "idx" / BOARD_INDEX_FILE
+    index.parent.mkdir()
+    index.write_text("{oops", encoding="utf-8")
+    u3k.app.board_secret_service = make_board_service(FakeStore(), index)
+    connect(u3k, board)
+    plans = sync_plans(u3k, monkeypatch)
+    u3k.run_command("micropython.sync")
+    assert pump(lambda: bool(plans), timeout=10)
+    assert any("list of secret names could not be read" in n for n in plans[0].notes)
+    infos: list[str] = []
+    monkeypatch.setattr(dialogs, "show_info", lambda parent, title, text: infos.append(text))
+    u3k.run_command("micropython.edit_secrets")
+    assert pump(lambda: bool(infos), timeout=5)
+    assert "Nothing was changed" in infos[0]

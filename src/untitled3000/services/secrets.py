@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import threading
 from collections.abc import Callable
@@ -26,6 +27,7 @@ from pathlib import Path
 
 from untitled3000.core import jsonstore
 from untitled3000.core.secrets_naming import (
+    INDEX_VERSION,
     Index,
     SecretName,
     dump_index,
@@ -53,10 +55,16 @@ class SecretService:
         on_unavailable: Callable[[str, str], None] | None = None,
         name_factory: Callable[[str, str], SecretName] = secret_name,
         memory_fallback: bool = True,
+        strict_index: bool = False,
     ) -> None:
         """``name_factory``: how ``(plugin, key)`` maps to the store's names (the board
         secrets use their own namespace, ``core/mpy_secrets.py``). ``memory_fallback``
-        False: a value the store refused is not kept in memory either."""
+        False: a value the store refused is not kept in memory either, and
+        ``remember=False`` is an error. ``strict_index``: a failed index write raises
+        :class:`SecretStoreError`, and an index file that exists but cannot be read is
+        reported by :meth:`index_error` (it is left alone, never replaced)."""
+        self._strict_index = strict_index
+        self._index_error: str | None = None
         self._name = name_factory
         self._memory_fallback = memory_fallback
         self.store = store
@@ -126,7 +134,11 @@ class SecretService:
         or in memory for the session (False; a stored value is then deleted)."""
         name = self._name(plugin, key)
         value_bytes(value)  # ValueError before anything changes
+        if not remember and not self._memory_fallback:
+            raise ValueError("this service never keeps a value in memory only")
         with self._lock:
+            if self._strict_index and self.index_error() is not None:
+                raise SecretStoreError(self._index_error or "the names list is unusable")
             usable = self._usable(plugin)
             if not usable and not self._memory_fallback:
                 raise SecretStoreError(self.probe() or "the credential store is unavailable")
@@ -138,7 +150,13 @@ class SecretService:
                         self._memory[name] = value  # still usable this session
                     raise
                 self._memory.pop(name, None)
-                self._update_index(index_add, name)
+                try:
+                    self._update_index(index_add, name)
+                except SecretStoreError:
+                    if self._strict_index:  # a value nobody lists could never be forgotten
+                        with contextlib.suppress(Exception):
+                            self.store.delete(name)
+                    raise
                 return True
             self._memory[name] = value
             if usable:  # "don't remember": an older stored value must not come back
@@ -208,9 +226,24 @@ class SecretService:
                 f"{self.store.display_name} could not {what} {name.account!r} ({type(e).__name__})"
             ) from None
 
+    def index_error(self) -> str | None:
+        """Strict index only: why the names list cannot be used (the file exists but does not
+        parse), else None."""
+        with self._lock:
+            self._load_index()
+            return self._index_error
+
     def _load_index(self) -> Index:
         if self._index is None:
-            self._index = parse_index(jsonstore.load_json(self.index_path))
+            if self._strict_index:
+                bad: list[str] = []
+                data = jsonstore.load_json(self.index_path, on_bad=lambda _p, why: bad.append(why))
+                shape_ok = isinstance(data, dict) and data.get("version") == INDEX_VERSION
+                if bad or (not shape_ok and self.index_path.exists()):
+                    self._index_error = "the list of secret names could not be read"
+            else:
+                data = jsonstore.load_json(self.index_path)
+            self._index = parse_index(data)
         return self._index
 
     def _update_index(self, op: Callable[[Index, SecretName], Index], name: SecretName) -> None:
@@ -220,8 +253,14 @@ class SecretService:
             self._save_index(after)
 
     def _save_index(self, index: Index) -> None:
+        if self._index_error is not None:  # strict: never overwrite a list we could not read
+            raise SecretStoreError(self._index_error)
         self._index = index
         try:
             jsonstore.atomic_write_json(self.index_path, dump_index(index))
         except OSError as e:
             log.warning("secrets: cannot write %s: %s", self.index_path, e)
+            if self._strict_index:
+                raise SecretStoreError(
+                    f"the list of secret names could not be saved ({type(e).__name__})"
+                ) from None

@@ -302,3 +302,56 @@ def test_generated_file_conflicts_like_a_normal_file(board: FakeBoard, tmp_path:
         await s.disconnect()
 
     run(main())
+
+
+# -- the index is part of the guarantee -------------------------------------------------------
+def test_a_failed_index_write_raises_and_leaves_no_orphan(tmp_path: Path) -> None:
+    store = FakeStore()
+    index = tmp_path / "idx" / "board-secrets.json"
+    bs = BoardSecrets(make_board_service(store, index), tmp_path / "project", "default")
+    index.parent.mkdir(parents=True)
+    index.mkdir()  # a directory where the file goes: the atomic write fails
+    with pytest.raises(SecretStoreError):
+        bs.set("A", "1")
+    assert store.items == {}  # the stored value was rolled back, nothing nobody lists
+
+
+def test_a_corrupt_index_is_reported_and_never_overwritten(tmp_path: Path) -> None:
+    store = FakeStore()
+    index = tmp_path / "idx" / "board-secrets.json"
+    index.parent.mkdir(parents=True)
+    index.write_text("{not json", encoding="utf-8")
+    bs = BoardSecrets(make_board_service(store, index), tmp_path / "project", "default")
+    res = bs.generated_file("secrets.py")
+    assert res.file is None and res.withhold
+    assert res.note == "the list of secret names could not be read; secrets.py was not updated"
+    with pytest.raises(SecretStoreError):
+        bs.set("A", "1")
+    assert index.read_text(encoding="utf-8") == "{not json"  # not quarantined, not replaced
+    assert not list(index.parent.glob("*.bak"))
+
+
+def test_remember_false_is_an_error_for_board_secrets(tmp_path: Path) -> None:
+    bs = make(tmp_path)
+    with pytest.raises(ValueError):
+        bs.service.set(mpy_secrets.PLUGIN, mpy_secrets.key(bs.scope, "A"), "1", remember=False)
+
+
+def test_a_local_secrets_file_is_withheld_when_the_board_file_is_not_updated(
+    board: FakeBoard, tmp_path: Path
+) -> None:
+    root = tmp_path / "project"
+    _project(root)
+    (root / "secrets.py").write_bytes(b"WIFI_PASSWORD = 'local'\n")
+
+    async def main() -> None:
+        s = make_session(board)
+        await s.connect()
+        plan = await s.plan_sync(
+            root, protect="secrets.py", withhold="secrets.py", notes=["could not be read"]
+        )
+        assert "secrets.py" not in [i.rel for i in plan.items]
+        assert any("local file is not uploaded" in n for n in plan.notes)
+        await s.disconnect()
+
+    run(main())

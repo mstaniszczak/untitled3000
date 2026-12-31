@@ -970,8 +970,11 @@ pseudo-plugin `board`: **its own store namespace** (`BoardSecretName`: Windows
 *Forget Saved Secrets* and the uninstall offer never see them, and no plugin-style "kept in
 memory" warning exists (`on_unavailable` is None). Limits and `SecretStoreError` hygiene are
 those of `core/secrets_naming.py`; `names()` filters the index by scope, so nothing is kept
-in the project. The one service of the app is created by `DeviceBridge._board_service()` under a
-lock (`app._board_secret_service`), on the GUI thread. Blocking: call from a worker. Never "memory only": `set` / `delete`
+in the project. The one service of the app is created by `DeviceBridge._board_service()` on the
+GUI thread (`app.board_secret_service`). It is built with `strict_index=True`: a failed index
+write raises (a value stored just before is rolled back), an index file that exists but does
+not parse is reported by `index_error()` and never quarantined or overwritten, and
+`remember=False` is a `ValueError`. Blocking: call from a worker. Never "memory only": `set` / `delete`
 raise `SecretStoreError` when `probe()` says the store is unusable (`edit_secrets` shows the
 reason). `read()` -> `SecretRead(values, unreadable, unavailable)` does not touch the store when the
 index has no name for the scope (a project without secrets never prompts the keychain); a

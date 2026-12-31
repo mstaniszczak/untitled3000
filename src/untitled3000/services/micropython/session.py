@@ -826,6 +826,7 @@ class DeviceSession:
         protect: str | None = None,
         scan_secrets: bool = False,
         notes: Sequence[str] = (),
+        withhold: str | None = None,
     ) -> SyncPlan:
         """Compare ``local_root`` with ``device_root`` on the board (dry run: nothing is
         changed). ``excludes``: project ``exclude`` + ``micropython.sync_exclude``.
@@ -835,7 +836,9 @@ class DeviceSession:
         a local file of the same name (the plan says so); ``protect``: a board path (relative
         to the device root) that is never deleted when it is not local (the secrets file when
         no secrets are defined); ``scan_secrets``: look for passwords in the local ``.py``
-        files (``plan.secret_files``); ``notes``: lines the plan shows as they are."""
+        files (``plan.secret_files``); ``notes``: lines the plan shows as they are;
+        ``withhold``: a local file of that name is not uploaded (the secrets
+        could not be read, so the board's copy stays)."""
         root = Path(local_root)
         dev_root = mpy_paths.normpath(device_root)
         rules = mpy_sync.make_rules(root, excludes, use_ignore_files=use_ignore_files)
@@ -854,6 +857,8 @@ class DeviceSession:
             plan_notes.extend(
                 f"{rel} was not checked for passwords ({why})" for rel, why in report.unchecked
             )
+        if withhold is not None and local.pop(withhold, None) is not None:
+            plan_notes.append(f"{withhold}: the local file is not uploaded either (see above)")
         if generated is not None and local.pop(generated.rel, None) is not None:
             plan_notes.append(
                 f"{generated.rel}: the generated secrets file replaces the local file of that name"

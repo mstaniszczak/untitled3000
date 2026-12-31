@@ -27,7 +27,6 @@ import collections
 import contextlib
 import copy
 import logging
-import threading
 import time
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
@@ -76,7 +75,6 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-_SERVICE_LOCK = threading.Lock()
 SECRETS_SERVER = "micropython-secrets"  # the server key of the password warnings
 
 RECONNECT_DELAYS = (0.5, 1.0, 2.0, 3.0, 5.0)  # s between automatic reconnect attempts
@@ -1492,6 +1490,7 @@ class DeviceBridge:
                 "MicroPython: open the project folder first (Sync copies its sync_root)"
             )
             return
+        scope = (path_key(root), started)  # what the password warnings of this sync belong to
         svc = self._board_service()
 
         async def plan() -> SyncPlan | ToolNeeded:
@@ -1522,7 +1521,9 @@ class DeviceBridge:
                 if isinstance(tool, ToolNeeded):
                     return tool
                 compiler = tool
-            generated, protect, secret_notes = await self._board_secrets_file(svc, r, root)
+            generated, protect, secret_notes, withhold = await self._board_secrets_file(
+                svc, r, root
+            )
             plan = await s.plan_sync(
                 local,
                 device_root=st.device_root,
@@ -1533,32 +1534,33 @@ class DeviceBridge:
                 protect=protect,
                 scan_secrets=True,
                 notes=secret_notes,
+                withhold=withhold,
             )
             return plan
 
         self._clear_compile_problems()  # a plan that fails (or compiles nothing) leaves none
         self._clear_secret_warnings()
         self.frame.set_status_message("MicroPython: comparing files with the board…", timeout=0)
-        self._submit(plan(), "MicroPython: sync", lambda p: self._review_plan(p, started))
+        self._submit(plan(), "MicroPython: sync", lambda p: self._review_plan(p, started, scope))
 
     def _board_service(self) -> SecretService:
         """The app's one board-secrets service (the OS store + ``board-secrets.json``),
-        created once under a lock so two windows never write the index side by side. Call it
-        on the GUI thread; the returned object is thread-safe."""
+        created once on the GUI thread (``app.board_secret_service``) so two windows never
+        write the index side by side. The returned object is thread-safe."""
         from untitled3000.platform.secrets import native_store
         from untitled3000.services.micropython.secrets import BOARD_INDEX_FILE, make_board_service
 
-        with _SERVICE_LOCK:
-            svc = getattr(self.app, "_board_secret_service", None)
-            if svc is None:
-                svc = make_board_service(native_store(), self.app.paths.data_dir / BOARD_INDEX_FILE)
-                self.app._board_secret_service = svc  # type: ignore[attr-defined]
-            return svc
+        svc = self.app.board_secret_service
+        if svc is None:
+            svc = make_board_service(native_store(), self.app.paths.data_dir / BOARD_INDEX_FILE)
+            self.app.board_secret_service = svc
+        return svc
 
     async def _board_secrets_file(
         self, svc: SecretService, r: Resolved, root: Path
-    ) -> tuple[GeneratedFile | None, str | None, list[str]]:
-        """``(the file to write, the board path to leave alone, plan notes)`` for this sync.
+    ) -> tuple[GeneratedFile | None, str | None, list[str], str | None]:
+        """``(the file to write, the board path to leave alone, plan notes, a local file of that
+        name to withhold)`` for this sync.
         A ``secrets_file`` that is not a relative ``.py`` path writes nothing (a note names
         the setting) and protects its normalised best guess; secrets that cannot all be read
         write nothing and protect the file (a partial file would break the program)."""
@@ -1576,12 +1578,15 @@ class DeviceBridge:
                 if names
                 else None
             )
-            return None, guess, [note] if note else []
+            return None, guess, [note] if note else [], None
         result = await asyncio.to_thread(bs.generated_file, raw)
         notes = [result.note] if result.note else []
-        return result.file, (raw if result.file is None else None), notes
+        withhold = raw if result.withhold else None
+        return result.file, (raw if result.file is None else None), notes, withhold
 
-    async def _is_secrets_path(self, snap: dict[str, Any], root: Path, device_path: str) -> bool:
+    async def _is_secrets_path(
+        self, snap: dict[str, Any], root: Path | None, device_path: str
+    ) -> bool:
         """``device_path`` is the active target's secrets file on the board."""
         from untitled3000.core import mpy_paths
         from untitled3000.core.mpy_secrets import normalize_device_file
@@ -1614,6 +1619,14 @@ class DeviceBridge:
 
         def loaded(res: tuple[BoardSecrets, str, SecretRead]) -> None:
             bs, target, found = res
+            if found.index_error is not None:
+                dialogs.show_info(
+                    self.frame,
+                    "Board secrets",
+                    f"{found.index_error} (board-secrets.json in the editor's user data folder "
+                    "is damaged).\nNothing was changed.",
+                )
+                return
             if found.unavailable is not None and not found.unreadable:
                 dialogs.show_info(
                     self.frame,
@@ -1664,7 +1677,12 @@ class DeviceBridge:
 
         self._submit(load(), "MicroPython: secrets", loaded)
 
-    def _review_plan(self, plan: SyncPlan | ToolNeeded, started: str | None = None) -> None:
+    def _review_plan(
+        self,
+        plan: SyncPlan | ToolNeeded,
+        started: str | None = None,
+        scope: tuple[str, str | None] | None = None,
+    ) -> None:
         label = self._label_of(started)
         self.frame.set_status_message("")
         from untitled3000.services.micropython.mpycross import ToolNeeded
@@ -1682,7 +1700,7 @@ class DeviceBridge:
                 self.frame.set_status_message("MicroPython: sync cancelled")
             return
         self._publish_compile_problems(plan)
-        self._publish_secret_warnings(plan)
+        self._publish_secret_warnings(plan, scope)
         if plan.problems:
             first = plan.problems[0]
             self.frame.set_status_message(
@@ -1752,7 +1770,9 @@ class DeviceBridge:
                 pins.store.set(uri, SECRETS_SERVER, [])
         self._secret_uris = set()
 
-    def _publish_secret_warnings(self, plan: SyncPlan) -> None:
+    def _publish_secret_warnings(
+        self, plan: SyncPlan, scope: tuple[str, str | None] | None = None
+    ) -> None:
         """Warnings (source ``micropython``) on the lines that look like a password; files
         that are clean now lose their old ones."""
         pins = self.pins
@@ -1763,7 +1783,7 @@ class DeviceBridge:
         from untitled3000.core.uris import path_to_uri
 
         store = pins.store
-        self._secret_scope = self._scope_key()
+        self._secret_scope = scope if scope is not None else self._scope_key()
         now: dict[str, list[Diagnostic]] = {}
         for f in plan.secret_files:
             now[path_to_uri(f.path)] = [
@@ -1995,9 +2015,6 @@ class DeviceBridge:
             self.frame.open_file(p)
 
         snap, root = self._snapshot()
-        if root is None:
-            self.download(device_path, local, opened)
-            return
 
         def checked(secret: bool) -> None:
             if secret:  # plaintext secrets never go into the edit cache, an editor tab or undo

@@ -72,6 +72,10 @@ class RepoState:
         # check of it running
         self.fingerprint: tuple[Any, ...] | None = None
         self._checking = False
+        # grows whenever a refresh found other git files (index, HEAD, refs …) than before;
+        # ``fp_seen`` is what the history listeners heard of
+        self.fp_version = 0
+        self.fp_seen = 0
         self._timer: Cancellable | None = None
         self.reload = ReloadGate()  # the status refresh: one at a time, one more if asked
         self.closed = False
@@ -141,6 +145,9 @@ class RepoHub:
         self._missed: dict[str, float] = {}  # path_key(folder) → monotonic time of a None
         self._pending: dict[str, list[Callable[[RepoState | None], None]]] = {}
         self.listeners: list[Listener] = []
+        #: called after a refresh that saw the git files change (a commit, a branch, a tag,
+        #: a fetch — also when the status did not): the Git Log view reloads then
+        self.history_listeners: list[Listener] = []
         self._runner: GitRunner | None = None
         self.missing = False  # git executable not found: everything off
         self._fetch_timer: Cancellable | None = None
@@ -355,6 +362,8 @@ class RepoHub:
             # before the status: a change made while it runs shows in the next fingerprint
             fingerprint = await asyncio.to_thread(repo.fingerprint)
             status = await repo.status(ignored=True)
+            if state.fingerprint != fingerprint:
+                state.fp_version += 1
             state.fingerprint = fingerprint
             state.last_status = time.monotonic()
             merge = await repo.merge_state()
@@ -378,6 +387,13 @@ class RepoHub:
                 state.status, state.merge = status, merge
                 state.version += 1
                 self._notify(state)
+            if state.fp_version != state.fp_seen:
+                state.fp_seen = state.fp_version
+                for cb in list(self.history_listeners):
+                    try:
+                        cb(state)
+                    except Exception:
+                        log.exception("git history listener failed")
             if state.reload.take_again():
                 self.refresh(state)
 

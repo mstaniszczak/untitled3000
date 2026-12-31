@@ -38,6 +38,11 @@ on:
         required: false
         default: false
         type: boolean
+      homebrew_check:
+        description: "Also check the Homebrew cask template: renders it with a placeholder checksum into a local tap and runs brew style + audit (a macOS job; no tap, no secret). A dry run never publishes."
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -578,3 +583,120 @@ jobs:
               "${assets[@]}"
           fi
           gh release view "$TAG"
+
+  # The Homebrew tap (docs/dev/packaging.md, "Homebrew tap"): after the GitHub Release is
+  # published, the cask of the new version is written into the public tap repository. Final
+  # releases of a tag push only (a pre-release has a "-" in its version; a dry run never
+  # gets here: a macOS runner for nothing). The only job that reads HOMEBREW_TAP_TOKEN, in
+  # its own environment, so the signing secrets are out of its reach and the token's.
+  homebrew:
+    name: Homebrew tap
+    needs: [check, release]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !contains(needs.check.outputs.version, '-') && !contains(needs.check.outputs.version, '+')
+    runs-on: macos-latest
+    timeout-minutes: 20
+    environment: homebrew-tap
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAP_REPOSITORY: mstaniszczak/homebrew-untitled3000
+    steps:
+      - name: Check the tap token
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [ -z "$HOMEBREW_TAP_TOKEN" ]; then
+            echo "::error::the Homebrew bump needs the secret HOMEBREW_TAP_TOKEN in the environment 'homebrew-tap' (a fine-grained token for $TAP_REPOSITORY only, Contents: read and write; docs/dev/packaging.md, 'Homebrew tap'). Add it, then re-run this job."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The published dmg and its checksum
+        run: |
+          set -euo pipefail
+          dmg="untitled3000-$VERSION-macos-arm64.dmg"
+          mkdir "$RUNNER_TEMP/release"
+          gh release download "$TAG" --dir "$RUNNER_TEMP/release" --pattern "$dmg" --pattern SHA256SUMS.txt
+          sha256="$(shasum -a 256 "$RUNNER_TEMP/release/$dmg" | cut -d' ' -f1)"
+          listed="$(awk -v f="$dmg" '$2 == f || $2 == "*" f { print $1 }' "$RUNNER_TEMP/release/SHA256SUMS.txt")"
+          if [ "$sha256" != "$listed" ]; then
+            echo "::error::$dmg has the checksum $sha256, SHA256SUMS.txt of the release lists '${listed:-nothing}': not touching the tap"
+            exit 1
+          fi
+          # the file is the one the release job attested (Sigstore, this workflow's identity)
+          gh attestation verify "$RUNNER_TEMP/release/$dmg" --repo "$GH_REPO" \
+            --signer-workflow "$GH_REPO/.github/workflows/release.yml"
+          echo "$dmg $sha256"
+          echo "SHA256=$sha256" >> "$GITHUB_ENV"
+      - name: Render the cask
+        run: python3 tools/homebrew_cask.py render --version "$VERSION" --sha256 "$SHA256" --output "$RUNNER_TEMP/untitled3000.rb"
+      # A throw-away local tap holds the file, so style and audit judge exactly what is pushed.
+      - name: Style and audit the cask
+        run: |
+          set -euo pipefail
+          brew tap-new --no-git local/audit
+          tap_dir="$(brew --repo local/audit)"
+          mkdir -p "$tap_dir/Casks"
+          cp "$RUNNER_TEMP/untitled3000.rb" "$tap_dir/Casks/untitled3000.rb"
+          brew trust local/audit  # Homebrew 6 loads code from a tap only when it is trusted
+          brew style --cask local/audit/untitled3000
+          brew audit --cask --strict --online local/audit/untitled3000
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.TAP_REPOSITORY }}
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap
+      - name: Commit and push the cask
+        working-directory: tap
+        run: |
+          set -euo pipefail
+          # an old run re-run later must not take the tap back to an older version
+          if [ -f Casks/untitled3000.rb ]; then
+            current="$(sed -nE 's/^[[:space:]]*version "([0-9.]+)".*/\1/p' Casks/untitled3000.rb | head -n 1)"
+            if [ -n "$current" ] && python3 -c 'import sys; v = lambda s: tuple(map(int, s.split("."))); sys.exit(0 if v(sys.argv[1]) > v(sys.argv[2]) else 1)' "$current" "$VERSION"; then
+              echo "::notice::the tap already has $current, newer than $VERSION: not going back"
+              exit 0
+            fi
+          fi
+          mkdir -p Casks
+          cp "$RUNNER_TEMP/untitled3000.rb" Casks/untitled3000.rb
+          git add Casks/untitled3000.rb
+          if git diff --cached --quiet; then
+            echo "the tap already has the cask of $VERSION with this checksum: nothing to commit"
+            exit 0
+          fi
+          git -c user.name="Marcin Staniszczak" -c user.email="2741347+mstaniszczak@users.noreply.github.com" \
+            commit -m "untitled3000 $VERSION"
+          git push origin HEAD
+
+  # Opt-in check of the cask template (`-f homebrew_check=true`, a dry run): the template
+  # with a placeholder checksum in a throw-away local tap, brew style and an offline audit.
+  # No tap repository, no secret, no environment; without the input the job does not exist
+  # for the run (no macOS runner is used).
+  homebrew-check:
+    name: Homebrew cask check
+    if: github.event_name == 'workflow_dispatch' && inputs.homebrew_check
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
+      - name: Render, style and audit
+        run: |
+          set -euo pipefail
+          python3 tools/homebrew_cask.py render --version 0.0.1 \
+            --sha256 0000000000000000000000000000000000000000000000000000000000000000 \
+            --output "$RUNNER_TEMP/untitled3000.rb"
+          brew tap-new --no-git local/audit
+          tap_dir="$(brew --repo local/audit)"
+          mkdir -p "$tap_dir/Casks"
+          cp "$RUNNER_TEMP/untitled3000.rb" "$tap_dir/Casks/untitled3000.rb"
+          brew trust local/audit  # Homebrew 6 loads code from a tap only when it is trusted
+          brew style --cask local/audit/untitled3000
+          # offline: the placeholder URL and checksum do not exist, so no --online
+          brew audit --cask --strict local/audit/untitled3000

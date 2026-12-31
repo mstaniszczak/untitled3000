@@ -52,6 +52,21 @@ def select_board(ctx: CommandContext) -> None:
     _mpy(ctx).select_board()
 
 
+@commands.command(
+    "micropython.select_target",
+    title="MicroPython: Select Target…",
+    is_enabled=lambda c: len(_mpy(c).target_names) > 1,
+)
+def select_target(ctx: CommandContext, name: str | None = None) -> None:
+    """Pick which of the project's MicroPython targets (`micropython.targets` in
+    `.untitled/project.json`: one entry per board, each with its own sync root, board, port
+    and device root) the sync, run, checks, device files, packages and board info act on.
+    Pass `name` to skip the picker. The choice is remembered for this project on this
+    computer (never written to the project file). Switching to a target on another port
+    while connected asks to disconnect first."""
+    _mpy(ctx).select_target(name)
+
+
 # -- panes -----------------------------------------------------------------------------------
 @commands.command(
     "micropython.toggle_repl",
@@ -307,6 +322,17 @@ def sync(ctx: CommandContext) -> None:
     computed on the board), shows the plan (uploads / deletes to confirm, unchanged files),
     then uploads with progress."""
     _mpy(ctx).sync()
+
+
+@commands.command("micropython.edit_secrets", title="MicroPython: Edit Secrets…")
+def edit_secrets(ctx: CommandContext) -> None:
+    """Add, replace or delete the secrets of this project and target (Wi-Fi password, API
+    keys): names and values, shown masked. They are kept in the system's credential store
+    (not in the project, the settings or the logs); sync writes them to the board as
+    `NAME = 'value'` lines in `micropython.secrets_file` (default `secrets.py`), which is never
+    a file in your project. Without a credential store (no keychain) it says so and changes
+    nothing."""
+    _mpy(ctx).edit_secrets()
 
 
 @commands.command(

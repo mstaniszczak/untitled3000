@@ -17,7 +17,45 @@ minor versions may still change settings, commands and the plugin API.
   (also `wsl -e micropython`) is the alternative. Output in the Debug Console, failures as
   Problems rows, results as JUnit XML in `.untitled/local/mpy-tests.xml`. New settings
   `micropython.unix_runner`, `unix_image`, `unix_command` (machine scope), `test_glob` and
-  `test_timeout_s` (default 120 s).
+  `test_timeout_s` (default 120 s). With several targets the run uses the active target's sync
+  root (the one it started on) and the output names it.
+- **MicroPython secrets** (`micropython.edit_secrets`, *MicroPython: Edit Secrets…*): Wi-Fi
+  passwords and API keys per project and target in the system credential store, shown masked;
+  sync writes them to the board only, as `NAME = 'value'` lines in `micropython.secrets_file`
+  (new setting, default `secrets.py`), never as a file in the project. Sync also warns about
+  string literals that look like passwords in the sources (`# mpy: allow-secret` accepts a
+  line), and saving the secrets file from the board into the project asks first.
+- **Homebrew**: on macOS, `brew install --cask mstaniszczak/untitled3000/untitled3000` installs
+  the signed package from the project's own tap and `brew upgrade --cask untitled3000` updates it;
+  the release pipeline keeps the tap in step with every final release.
+- Commands for a breakpoint by id, used by the Breakpoints pane's row menu (no change for the
+  user): `debug.edit_breakpoint_by_id`, `debug.set_breakpoint_enabled_by_id`,
+  `debug.remove_breakpoint_by_id`, `debug.go_to_breakpoint_by_id`.
+- **Several MicroPython targets in one project**: `"micropython": {"targets": [...]}` in
+  `.untitled/project.json` lists the boards (each with its own `sync_root`, `device_root`,
+  `board`, `port`, mpy options and optionally `packages`; missing keys fall back to the flat
+  keys, which alone still work as before). With two or more targets the status bar shows
+  `MicroPython: <name>`; *MicroPython: Select Target…* (`micropython.select_target`) picks
+  the active one, remembered per project on this computer. Sync, run, Device Files, packages,
+  Board Info, the pin checks and the import check act on it; switching to a target on another
+  port while connected asks first.
+- *Terminal: Switch View…* (`terminal.switch_view`): switch the bottom tabs of a Claude Code
+  terminal (*Console* / *Agent changes*) from the palette or a key binding, not only by click.
+
+### Changed
+- Plugin API 2.0.0 moves from editor 0.12.0 to **0.13.0**, and the compatibility mode for
+  plugins not yet on `"api": 2` from 0.12.0–0.13.0 to **0.13.0–0.14.0**: editor 0.12.0 brings
+  the Git Log view and keeps Plugin API 1.x.
+
+### Fixed
+- Plugin API: wrapping a method of an editor object (`real = view.method; view.method =
+  wrapper`) recursed forever since Plugin API 1.11.0 (editor 0.11.0).
+- The compiled `.mpy` cache no longer grows forever: entries unused for 30 days are removed, and
+  the folder is kept under 256 MB (least recently used first) when a sync compiles.
+- The *Plugins Log* tab is no longer kept in the session (it came back as an "Untitled"
+  tab after a restart) and *Save All* / the unsaved-changes list no longer offer to save it.
+- A diff tab whose page loaded after the review annotations were ready showed none of them
+  (no risk badges, no folded cosmetic hunks) until the next refresh.
 
 ## [0.11.0] - 2026-12-29
 

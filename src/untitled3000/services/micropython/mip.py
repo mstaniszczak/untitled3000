@@ -55,6 +55,7 @@ from untitled3000.core.mpy_packages import (
     Plan,
 )
 from untitled3000.services.micropython.errors import MpyError
+from untitled3000.services.net import https_context
 
 log = logging.getLogger(__name__)
 
@@ -102,12 +103,10 @@ class UrllibHttp:
 
     def _build(self) -> urllib.request.OpenerDirector:
         if self._opener is None:
-            from untitled3000.services.update_check import _ssl_context  # CA bundle fallbacks
-
             opener = urllib.request.OpenerDirector()
             for h in (
                 urllib.request.ProxyHandler(),  # system / environment proxies
-                urllib.request.HTTPSHandler(context=_ssl_context()),
+                urllib.request.HTTPSHandler(context=https_context()),
                 _HttpsOnlyRedirects(),
                 urllib.request.HTTPDefaultErrorHandler(),
                 urllib.request.HTTPErrorProcessor(),
@@ -285,10 +284,12 @@ class Mip:
         mpy: int | None = None,
         no_mpy: bool = False,
         progress: Callable[[str], None] | None = None,
+        target: str | None = None,
     ) -> InstallResult:
         """Install ``spec`` and its dependencies into ``lib/`` of ``sync_root`` (default:
         the project ``root``) and record them in the project's ``project.json``. ``mpy`` is
-        the board's bytecode version (``None``: unknown → ``.py`` files)."""
+        the board's bytecode version (``None``: unknown → ``.py`` files). ``target``: the
+        name of the project target whose package list is used (see :func:`_read_project`)."""
         try:
             parsed = mp.parse_spec(spec) if isinstance(spec, str) else spec
         except PackageError as e:
@@ -298,7 +299,7 @@ class Mip:
         return await self._run(
             root,
             lambda cancel: self._install_blocking(
-                parsed, root, sync_root or root, mpy, no_mpy, None, progress, cancel
+                parsed, root, sync_root or root, mpy, no_mpy, None, progress, cancel, target
             ),
         )
 
@@ -360,29 +361,39 @@ class Mip:
         root: Path,
         sync_root: Path | None = None,
         progress: Callable[[str], None] | None = None,
+        target: str | None = None,
     ) -> InstallResult:
         """Install every recorded package again (missing files only) and verify each file
         against its recorded sha256. Nothing is written when one file differs."""
         return await self._run(
             root,
-            lambda cancel: self._restore_blocking(root, sync_root or root, progress, cancel),
+            lambda cancel: self._restore_blocking(
+                root, sync_root or root, progress, cancel, target
+            ),
         )
 
     async def remove(
-        self, names: list[str], *, root: Path, sync_root: Path | None = None
+        self,
+        names: list[str],
+        *,
+        root: Path,
+        sync_root: Path | None = None,
+        target: str | None = None,
     ) -> RemoveResult:
         """Delete the files of the recorded packages ``names`` that are unchanged, drop the
         records; a changed file stays (and is reported)."""
         return await self._run(
-            root, lambda _c: self._remove_blocking(names, root, sync_root or root)
+            root, lambda _c: self._remove_blocking(names, root, sync_root or root, target)
         )
 
-    async def list_packages(self, *, root: Path) -> tuple[list[PackageRecord], list[str]]:
+    async def list_packages(
+        self, *, root: Path, target: str | None = None
+    ) -> tuple[list[PackageRecord], list[str]]:
         """The recorded packages and the problems found in the list (entries skipped)."""
-        return await asyncio.to_thread(_read_records, root)
+        return await asyncio.to_thread(_read_records, root, target)
 
     async def check_installed(
-        self, *, root: Path, sync_root: Path | None = None
+        self, *, root: Path, sync_root: Path | None = None, target: str | None = None
     ) -> list[PackageStatus]:
         """Every recorded package with its changed / missing files (blocking reads in a
         worker thread; nothing is downloaded)."""
@@ -390,7 +401,7 @@ class Mip:
         def work() -> list[PackageStatus]:
             lib = _checked_lib(root, sync_root or root)
             out: list[PackageStatus] = []
-            for rec in _read_records(root)[0]:
+            for rec in _read_records(root, target)[0]:
                 st = PackageStatus(rec)
                 for path, digest in rec.files.items():
                     cur = _file_sha(lib, path)
@@ -442,9 +453,10 @@ class Mip:
         pinned: dict[str, PackageRecord] | None,
         progress: Callable[[str], None] | None,
         cancel: threading.Event,
+        target: str | None = None,
     ) -> InstallResult:
         _checked_lib(root, sync_root)  # before anything is fetched
-        records, _problems = _read_records(root)  # also: a broken project.json fails here
+        records, _problems = _read_records(root, target)  # also: a broken project.json fails here
         say = progress or (lambda _t: None)
         say(f"Resolving {spec.display_name}…")
         pins = {n: r.version for n, r in (pinned or {}).items() if r.source.startswith("index:")}
@@ -459,7 +471,7 @@ class Mip:
         blobs = self._download(plan, pinned, say, cancel)
         if cancel.is_set():
             raise MipError("cancelled")
-        return self._apply(plan, blobs, records, root, sync_root)
+        return self._apply(plan, blobs, records, root, sync_root, target)
 
     def _restore_blocking(
         self,
@@ -467,9 +479,10 @@ class Mip:
         sync_root: Path,
         progress: Callable[[str], None] | None,
         cancel: threading.Event,
+        target: str | None = None,
     ) -> InstallResult:
         lib = _checked_lib(root, sync_root)
-        records, problems = _read_records(root)
+        records, problems = _read_records(root, target)
         if problems:
             raise MipError("; ".join(problems))
         pinned = {r.name: r for r in records}
@@ -487,6 +500,7 @@ class Mip:
                 pinned,
                 progress,
                 cancel,
+                target,
             )
             for a, b in (
                 (total.written, res.written),
@@ -495,7 +509,7 @@ class Mip:
                 (total.kept, res.kept),
             ):
                 a.extend(b)
-        total.records, _ = _read_records(root)
+        total.records, _ = _read_records(root, target)
         return total
 
     def _download(
@@ -553,6 +567,7 @@ class Mip:
         records: list[PackageRecord],
         root: Path,
         sync_root: Path,
+        target_name: str | None = None,
     ) -> InstallResult:
         lib = _checked_lib(root, sync_root)
         lib_real = Path(os.path.realpath(lib))
@@ -614,12 +629,14 @@ class Mip:
                         result.removed.append(p)
             updates[pkg.name] = rec
             result.records.append(rec)
-        _write_records(root, updates)
+        _write_records(root, updates, target_name)
         return result
 
-    def _remove_blocking(self, names: list[str], root: Path, sync_root: Path) -> RemoveResult:
+    def _remove_blocking(
+        self, names: list[str], root: Path, sync_root: Path, target: str | None = None
+    ) -> RemoveResult:
         lib = _checked_lib(root, sync_root)
-        records, _problems = _read_records(root)
+        records, _problems = _read_records(root, target)
         by_name = {r.name: r for r in records}
         res = RemoveResult()
         left = list(records)
@@ -642,7 +659,7 @@ class Mip:
                     _delete_file(lib, path)
                     res.removed.append(path)
         if updates and len(left) != len(records):
-            _write_records(root, updates)
+            _write_records(root, updates, target)
         return res
 
 
@@ -745,37 +762,70 @@ def _project_lock(root: Path, cancel: threading.Event) -> Iterator[None]:
         lock.release()
 
 
-def _read_project(root: Path) -> Any:
+def _read_section(root: Path) -> dict[str, Any]:
     from untitled3000.core.project import load_project_config
 
     cfg, err = load_project_config(project_file(root))
     if err:
         raise MipError(f".untitled/project.json: {err}")
-    return cfg.micropython.get("packages")
+    return cfg.micropython
 
 
-def _read_records(root: Path) -> tuple[list[PackageRecord], list[str]]:
-    return mp.parse_records(_read_project(root))
+def _read_project(root: Path, target: str | None = None) -> Any:
+    """The recorded ``packages`` of ``target`` (a project target with its own ``packages``
+    list; every other target and the flat project use ``micropython.packages``)."""
+    from untitled3000.services.micropython.config import packages_value
+
+    return packages_value(_read_section(root), target)
 
 
-def _write_records(root: Path, updates: dict[str, PackageRecord | None]) -> None:
-    """Apply ``updates`` to the ``micropython.packages`` list of project.json: only those
-    records change; entries this version cannot read and unknown keys stay as they are, and
-    so do the file's comments and layout."""
+def _read_records(root: Path, target: str | None = None) -> tuple[list[PackageRecord], list[str]]:
+    return mp.parse_records(_read_project(root, target))
+
+
+def _write_records(
+    root: Path, updates: dict[str, PackageRecord | None], target: str | None = None
+) -> None:
+    """Apply ``updates`` to the package list of project.json: only those records change;
+    entries this version cannot read and unknown keys stay as they are, and so do the file's
+    comments and layout. With several targets the list of the active target is written to
+    its own entry (``targets[i].packages``; a target without one starts from the flat list);
+    that rewrites the ``targets`` array, so comments inside it are not kept."""
+    from untitled3000.services.micropython.config import packages_value, with_target_value
     from untitled3000.services.settings_writer import write_setting
 
-    raw = _read_project(root)
+    section = _read_section(root)
+    raw = packages_value(section, target)
     if raw is not None and not isinstance(raw, list):
         raise MipError("micropython.packages in .untitled/project.json is not a list")
+    merged = mp.update_raw_records(raw or [], updates)
+    targets = with_target_value(section, target, "packages", merged)
+    path = ["micropython", "packages"] if targets is None else ["micropython", "targets"]
     try:
         write_setting(
-            project_file(root),
-            ["micropython", "packages"],
-            mp.update_raw_records(raw or [], updates),
-            scope="user",
+            project_file(root), path, merged if targets is None else targets, scope="user"
         )
     except (OSError, ValueError) as e:
         raise MipError(f"cannot update .untitled/project.json: {e}") from e
+
+
+def write_target_key(root: Path, key: str, value: Any, target: str | None) -> bool:
+    """Set ``micropython.<key>`` of ``.untitled/project.json`` (blocking; call in a worker): in
+    the entry of ``target`` when the file lists a target of that name, else the flat key.
+    Read-modify-write against the file as it is now, under the lock of the package writer —
+    so an edit made meanwhile (by hand, by another window) is kept. False: nothing changed."""
+    from untitled3000.services.micropython.config import with_target_value
+    from untitled3000.services.settings_writer import write_setting
+
+    with _project_lock(root, threading.Event()):
+        targets = with_target_value(_read_section(root), target, key, value)
+        path = ["micropython", key] if targets is None else ["micropython", "targets"]
+        try:
+            return write_setting(
+                project_file(root), path, value if targets is None else targets, scope="user"
+            )
+        except (OSError, ValueError) as e:
+            raise MipError(f"cannot update .untitled/project.json: {e}") from e
 
 
 # == module-level lookup (the import check calls this) ========================================

@@ -1,7 +1,7 @@
 # Plugin API 2.0: migration guide
 
 Editor 0.11.0 (Plugin API **1.11.0**) adds the new spellings and reports the old ones; nothing
-breaks. Editor 0.12.0 (API **2.0.0**) removes them for plugins that say they are ready. The
+breaks. Editor 0.13.0 (API **2.0.0**) removes them for plugins that say they are ready. The
 table of retired names is `src/untitled3000/api/_deprecation.py` (one row per name; each row's
 `guide` is an anchor on this page).
 
@@ -10,8 +10,9 @@ table of retired names is `src/untitled3000/api/_deprecation.py` (one row per na
 | Editor | Plugin API | A plugin without `"api"` (or `"api": 1`) | A plugin with `"api": 2` |
 |---|---|---|---|
 | 0.11.0 | 1.11.0 | runs; a retired spelling works and is reported in the Plugins log | runs; a retired spelling raises `api.PluginApiDeprecationWarning` at the call site |
-| 0.12.0 | 2.0.0 | **compatibility mode**: runs, retired spellings still work and are reported | the retired spellings are gone (`AttributeError` / `TypeError`) |
-| 0.13.0 | 2.x | compatibility mode is removed: the plugin must be migrated | as in 0.12.0 |
+| 0.12.0 | 1.x | as in 0.11.0 | as in 0.11.0 |
+| 0.13.0 | 2.0.0 | **compatibility mode**: runs, retired spellings still work and are reported | the retired spellings are gone (`AttributeError` / `TypeError`) |
+| 0.14.0 | 2.x | compatibility mode is removed: the plugin must be migrated | as in 0.13.0 |
 
 `"api"` is a whole number in `plugin.json`: the API major the plugin is written for. Missing
 means 1. A value the editor does not understand (`"2.0"`, `true`) is a manifest warning and

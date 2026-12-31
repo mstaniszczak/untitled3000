@@ -34,6 +34,7 @@ from typing import Any, Literal
 
 from untitled3000.core import semver
 from untitled3000.core.semver import Version
+from untitled3000.services.net import https_context
 
 log = logging.getLogger(__name__)
 
@@ -257,34 +258,6 @@ class HttpAnswer:
     payload: Any = None  # parsed JSON of a 200
 
 
-def _ssl_context() -> Any:
-    """The default TLS context; when it holds no CA certificates (a frozen build whose
-    OpenSSL looks in the build machine's folders), the usual system bundles are tried."""
-    import ssl
-
-    ctx = ssl.create_default_context()
-    try:
-        if ctx.cert_store_stats().get("x509_ca", 0):
-            return ctx
-    except Exception:
-        return ctx
-    from pathlib import Path
-
-    for bundle in (
-        "/etc/ssl/certs/ca-certificates.crt",  # Debian, Ubuntu, Arch
-        "/etc/pki/tls/certs/ca-bundle.crt",  # Fedora, RHEL
-        "/etc/ssl/ca-bundle.pem",  # openSUSE
-        "/etc/ssl/cert.pem",  # macOS, Alpine
-    ):
-        if Path(bundle).is_file():
-            try:
-                ctx.load_verify_locations(cafile=bundle)
-                break
-            except OSError, ssl.SSLError:
-                continue
-    return ctx
-
-
 def http_get(url: str, *, etag: str | None, user_agent: str, timeout: float) -> HttpAnswer:
     """Blocking GET of a GitHub API URL (run it in an executor). 200 / 304 / 404 are
     answers; anything else raises :class:`UpdateCheckError`."""
@@ -299,7 +272,7 @@ def http_get(url: str, *, etag: str | None, user_agent: str, timeout: float) -> 
     if etag:
         headers["If-None-Match"] = etag
     req = urllib.request.Request(url, headers=headers, method="GET")
-    context = _ssl_context() if url.startswith("https:") else None
+    context = https_context() if url.startswith("https:") else None
     try:
         with urllib.request.urlopen(req, timeout=timeout, context=context) as resp:
             raw = resp.read(MAX_BODY_BYTES + 1)

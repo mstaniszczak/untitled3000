@@ -167,7 +167,7 @@ class FlashController:
 
             r = await self.bridge._resolve(snap, root)  # pyright: ignore[reportPrivateUsage]
             ports = sorted(await list_ports_async(), key=lambda p: not p.likely_micropython)
-            preferred = connected or r.remembered_port or r.settings.port
+            preferred = connected or r.remembered_port or r.target.port
             return ports, "" if preferred == "auto" else preferred
 
         return go()

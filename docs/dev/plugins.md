@@ -154,7 +154,7 @@ command of yours (visible only after activation).
 The module docstrings are the reference; the overview. **1.11.0** (editor 0.11.0) starts the
 move to API 2.0.0: names that go in 2.0.0 keep working and **warn** —
 [Retiring names](#retiring-names-before-api-20-api-1110); the manifest takes `"api"`. What to
-change, and when old plugins stop running (compatibility mode in 0.12.0, gone in 0.13.0): the
+change, and when old plugins stop running (compatibility mode in 0.13.0, gone in 0.14.0): the
 [migration guide](plugin-api-2.md).
 **1.10.0** (editor 0.10.2) added the
 `can_pause` key of a pack debugger ([`contributes.debuggers`](language-packs.md#contributesdebuggers)).
@@ -406,7 +406,8 @@ the status bar. The hooks for the UI:
   reported like any other (2.0.0 refuses it); dunders are never forwarded. A facade can be
   weakly referenced, a name set on it lands on the implementation (reported unless it is an API
   name), `vars(f)` is the implementation's, `copy.copy(f)` is a facade over the same object,
-  and `callable(f)` is false unless the ABC defines `__call__`. One facade per implementation object (cached on it), so `is`, `==` and
+  and `callable(f)` is false unless the ABC defines `__call__`. A facade method binds when it is read, like a plain bound method
+  (`real = f.m; f.m = wrapper` keeps `real` calling the original), and equal reads compare equal. One facade per implementation object (cached on it), so `is`, `==` and
   `hash` hold. The editor's own code hands objects out with `facade.expose(obj)` where a plugin
   gets one without calling a facade (a callback, a result of a view or window method); a result
   of a facade method is exposed automatically. Views and windows are **not** wrapped (the

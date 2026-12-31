@@ -44,6 +44,7 @@ if TYPE_CHECKING:
     from untitled3000.services.review.guides import GuideStore
     from untitled3000.services.review.state_store import ReviewService
     from untitled3000.services.review.thread_store import ThreadStore
+    from untitled3000.services.secrets import SecretService
     from untitled3000.ui.main_frame import MainFrame
 
 log = logging.getLogger(__name__)
@@ -228,6 +229,8 @@ class Application:
 
         # plugins: contributions registered by start() (after the built-in commands)
         self.plugins = PluginHost(self)
+        #: the board secrets' service (ui/micropython/bridge.py creates it on first use)
+        self.board_secret_service: SecretService | None = None
         from untitled3000.ui.editor.preview_registry import PreviewRegistry
 
         # preview providers (Markdown built in, plugins') and tab toolbars (plugins')

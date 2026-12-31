@@ -765,6 +765,7 @@ class PluginManagerUI:
         view = frame.new_file()
         view.is_plugins_log = True  # type: ignore[attr-defined]
         view.buffer.title = LOG_TITLE
+        view.buffer.transient = True  # generated text: never in the session or Save All
         _set_log_text(view, self.host.log.text())
         frame._update_tab(view)
         listeners = self.host.log.batch_listeners

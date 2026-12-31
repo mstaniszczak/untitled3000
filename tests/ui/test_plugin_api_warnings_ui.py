@@ -17,7 +17,7 @@ from tests.plugin_helpers import GIT, PluginRepo, isolated_git_env
 from tests.ui.conftest import pump
 from untitled3000.core.plugin_api_warnings import ApiWarningSite
 from untitled3000.ui.commands.plugin_cmds import _describe
-from untitled3000.ui.plugins.manager import API_WARNINGS_TITLE
+from untitled3000.ui.plugins.manager import API_WARNINGS_TITLE, LOG_TITLE
 from untitled3000.ui.workspace import capture
 
 
@@ -283,3 +283,18 @@ def test_a_plugin_that_fails_at_import_is_still_linted(
     assert pump(lambda: bool(host.api_warnings.static_entries("oldspell")), timeout=10)
     site = host.api_warnings.static_entries("oldspell")[0].sites[0]
     assert (site.where, site.line) == ("oldspell/main.py", 3)
+
+
+def test_the_plugins_log_tab_is_transient_too(u3k: Any, host: Any, monkeypatch: Any) -> None:
+    frame = u3k
+    frame.run_command("plugins.show_log")
+    view = next(v for v in frame.views() if getattr(v, "is_plugins_log", False))
+    assert view.buffer.transient and view.buffer.is_untitled
+    session, buffers, _h = capture(frame)
+    assert LOG_TITLE not in [v.display_name for v in session.views()]
+    assert not any(LOG_TITLE in t for t, _fmt in buffers.values())
+    saved: list[Any] = []
+    monkeypatch.setattr(frame.docs, "save_view", lambda v: saved.append(v) or True)
+    frame.save_all()
+    assert view not in saved
+    assert not view.dirty

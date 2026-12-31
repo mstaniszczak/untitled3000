@@ -5,11 +5,13 @@ otherwise."""
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from untitled3000.core.commands import CommandContext, CommandSet, has_view
 from untitled3000.ui.debug import PANES
 
+log = logging.getLogger(__name__)
 commands = CommandSet(owner="builtin")
 
 
@@ -154,6 +156,53 @@ def add_logpoint(ctx: CommandContext) -> None:
 def toggle_breakpoint_enabled(ctx: CommandContext) -> None:
     """Disable the breakpoint on the caret's line (it stays, grey) or enable it again."""
     _dbg(ctx).toggle_enabled_at(ctx.view)
+
+
+def _row_id(command: str, breakpoint_id: object) -> int | None:
+    """``breakpoint_id`` when it is a real int id (not a bool, not a string), else None and
+    a log line: a wrong type from a key binding or a plugin is refused, never guessed."""
+    if isinstance(breakpoint_id, int) and not isinstance(breakpoint_id, bool):
+        return breakpoint_id
+    log.warning("%s: breakpoint_id must be an int, got %r", command, breakpoint_id)
+    return None
+
+
+# By row: the breakpoints pane's context menu (and plugins) name the breakpoint by id. Hidden
+# from the palette (they need an argument); the caret-based commands above stay the palette's.
+@commands.command("debug.edit_breakpoint_by_id")
+def edit_breakpoint_by_id(
+    ctx: CommandContext, breakpoint_id: int, field: str = "condition"
+) -> None:
+    """Set the condition, hit count or log message of the breakpoint `breakpoint_id` (a row
+    of the Breakpoints pane). `field`: which box gets the cursor (`condition`,
+    `hit_condition`, `log_message`)."""
+    focus = field if field in ("condition", "hit_condition", "log_message") else "condition"
+    if (bp_id := _row_id("debug.edit_breakpoint_by_id", breakpoint_id)) is not None:
+        _dbg(ctx).edit_breakpoint_by_id(bp_id, focus=focus)
+
+
+@commands.command("debug.set_breakpoint_enabled_by_id")
+def set_breakpoint_enabled_by_id(ctx: CommandContext, breakpoint_id: int, enabled: bool) -> None:
+    """Enable or disable the breakpoint `breakpoint_id` (a row of the Breakpoints pane)."""
+    if not isinstance(enabled, bool):
+        log.warning("debug.set_breakpoint_enabled_by_id: enabled must be a bool, got %r", enabled)
+        return
+    if (bp_id := _row_id("debug.set_breakpoint_enabled_by_id", breakpoint_id)) is not None:
+        _dbg(ctx).set_enabled(bp_id, enabled)
+
+
+@commands.command("debug.remove_breakpoint_by_id")
+def remove_breakpoint_by_id(ctx: CommandContext, breakpoint_id: int) -> None:
+    """Remove the breakpoint `breakpoint_id` (a row of the Breakpoints pane)."""
+    if (bp_id := _row_id("debug.remove_breakpoint_by_id", breakpoint_id)) is not None:
+        _dbg(ctx).remove_breakpoint(bp_id)
+
+
+@commands.command("debug.go_to_breakpoint_by_id")
+def go_to_breakpoint_by_id(ctx: CommandContext, breakpoint_id: int) -> None:
+    """Open the file of the breakpoint `breakpoint_id` at its line."""
+    if (bp_id := _row_id("debug.go_to_breakpoint_by_id", breakpoint_id)) is not None:
+        _dbg(ctx).go_to_breakpoint(bp_id)
 
 
 @commands.command("debug.enable_all_breakpoints", title="Debug: Enable All Breakpoints")

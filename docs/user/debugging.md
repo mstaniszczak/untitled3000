@@ -292,7 +292,11 @@ the service under debugpy and attaches — see
 The check boxes and the condition buttons of the Breakpoints pane are the commands *Debug:
 Toggle Exception Breakpoint…* and *Debug: Set Exception Breakpoint Condition…*; the Watch pane's
 edit / remove buttons and *Set Value…* are *Debug: Edit Watch Expression…*, *Remove Watch*,
-*Remove All Watches* and *Set Variable Value…* (palette and keybindings work too).
+*Remove All Watches* and *Set Variable Value…* (palette and keybindings work too). The
+right-click menu of a Breakpoints row (Edit, Enable / Disable, Remove, Go to Line) runs the
+commands `debug.edit_breakpoint_by_id`, `debug.set_breakpoint_enabled_by_id`,
+`debug.remove_breakpoint_by_id` and `debug.go_to_breakpoint_by_id`, which take the breakpoint's id
+(`breakpoint_id`); they are for keybindings and plugins, not the palette.
 
 The Breakpoints pane lists the ones debugpy offers (they appear once a session has started,
 then stay; the choices are kept per project):

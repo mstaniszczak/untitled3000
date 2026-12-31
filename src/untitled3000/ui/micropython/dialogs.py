@@ -3,12 +3,15 @@ monkeypatching these functions)."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import wx
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
     from untitled3000.core.mpy_sync import SyncPlan
     from untitled3000.ui.micropython.flash import FlashController, FlashRequest
 
@@ -170,10 +173,10 @@ def show_flash_failure(
         dlg.Destroy()
 
 
-def review_sync(parent: wx.Window | None, plan: SyncPlan) -> set[str] | None:
+def review_sync(parent: wx.Window | None, plan: SyncPlan, target: str = "") -> set[str] | None:
     """The sync plan with a checkbox per upload / delete. Returns the ``rel`` paths to
-    apply (None = cancelled)."""
-    dlg = SyncDialog(parent, plan)
+    apply (None = cancelled). ``target``: the name of the project target (several targets)."""
+    dlg = SyncDialog(parent, plan, target)
     try:
         if dlg.ShowModal() != wx.ID_OK:
             return None
@@ -186,10 +189,11 @@ class SyncDialog(wx.Dialog):
     """Uploads (new / changed) and deletes are checked; unchanged files, files only on
     the board and conflicts are listed for information."""
 
-    def __init__(self, parent: wx.Window | None, plan: SyncPlan) -> None:
+    def __init__(self, parent: wx.Window | None, plan: SyncPlan, target: str = "") -> None:
+        self.target = target
         super().__init__(
             parent,
-            title="Sync to the board",
+            title=f"Sync to the board ({target})" if target else "Sync to the board",
             size=(720, 520),
             style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
         )
@@ -202,6 +206,8 @@ class SyncDialog(wx.Dialog):
         for i in self.actions:
             verb = "upload" if i.action == "upload" else "DELETE"
             name = f"{i.source} → {i.rel}" if i.source else i.rel
+            if i.generated:
+                name += f" ({i.generated})"
             labels.append(f"{verb}  {name}  ({human_size(i.size)}, {i.reason})")
         self.list = wx.CheckListBox(self, choices=labels)
         for n in range(len(labels)):
@@ -211,7 +217,8 @@ class SyncDialog(wx.Dialog):
         info_lines = []
         for i in plan.items:
             if i.action == "unchanged":
-                info_lines.append(f"unchanged  {i.rel}  ({i.reason})")
+                label = f" ({i.generated})" if i.generated else ""
+                info_lines.append(f"unchanged  {i.rel}{label}  ({i.reason})")
             elif i.action == "keep":
                 info_lines.append(f"only on the board  {i.rel}")
             elif i.action == "conflict":
@@ -237,9 +244,13 @@ class SyncDialog(wx.Dialog):
 
     def _head_text(self, plan: SyncPlan) -> str:
         text = f"{plan.local_root}  →  board {plan.device_root}\n{plan.summary()}"
+        if self.target:
+            text = f"Target {self.target}: {text}"
         est = plan.flash_estimate()
         if est is not None:
             text += f"\n{est.line()}" + ("" if est.fits else "  (does not fit)")
+        for note in plan.notes:
+            text += f"\n{note}"
         return text
 
     def _chosen_plan(self) -> SyncPlan:
@@ -261,3 +272,179 @@ class SyncDialog(wx.Dialog):
 
     def selected(self) -> set[str]:
         return {self.actions[n].rel for n in range(len(self.actions)) if self.list.IsChecked(n)}
+
+
+def ask_secret(parent: wx.Window | None, prompt: str) -> str | None:
+    """One hidden line (the value of a secret); None = cancelled, an empty value is kept."""
+    dlg = wx.PasswordEntryDialog(parent, prompt, TITLE)
+    try:
+        return dlg.GetValue() if dlg.ShowModal() == wx.ID_OK else None
+    finally:
+        dlg.Destroy()
+
+
+@dataclass(frozen=True, slots=True)
+class SecretsEdit:
+    """What the secrets dialog asks for: ``changes`` (``name -> new value``, ``None`` =
+    delete; values never in repr) or, with ``forget_all``, deleting every secret."""
+
+    changes: dict[str, str | None] = field(repr=False)
+    forget_all: bool = False
+
+
+def edit_secrets(
+    parent: wx.Window | None,
+    values: Mapping[str, str],
+    target: str,
+    unreadable: Sequence[str] = (),
+    show_target: bool = False,
+) -> SecretsEdit | None:
+    """The secrets dialog: names with masked values; add / replace / delete / forget all.
+    ``unreadable``: names listed in the index whose value could not be read;
+    ``show_target``: the project has 2+ targets, so the title names this one. None = cancelled."""
+    dlg = SecretsDialog(parent, values, target, unreadable, show_target)
+    try:
+        if dlg.ShowModal() != wx.ID_OK:
+            return None
+        return SecretsEdit(dlg.changes(), dlg.forgot)
+    finally:
+        dlg.Destroy()
+
+
+class SecretsDialog(wx.Dialog):
+    """Name + masked value per row (``••••`` and at most the last two characters). Values
+    are never written anywhere by the dialog itself."""
+
+    UNREADABLE = "(cannot be read)"
+
+    def __init__(
+        self,
+        parent: wx.Window | None,
+        values: Mapping[str, str],
+        target: str,
+        unreadable: Sequence[str] = (),
+        show_target: bool = False,
+    ) -> None:
+        super().__init__(
+            parent,
+            title=f"Board secrets [{target}]" if show_target else "Board secrets",
+            size=(520, 380),
+            style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
+        )
+        self._start = dict(values)
+        self._now = dict(values)
+        self._lost = set(unreadable)  # names with no readable value (until replaced / deleted)
+        self._start_lost = set(unreadable)
+        self.forgot = False
+        note = wx.StaticText(
+            self,
+            label=(
+                f"Secrets for this project (target: {target}), kept in the system credential "
+                "store.\nSync writes them to the board as NAME = 'value' lines; they never "
+                "become a file in the project."
+            ),
+        )
+        self.list = wx.ListCtrl(self, style=wx.LC_REPORT | wx.LC_SINGLE_SEL)
+        self.list.AppendColumn("Name", width=220)
+        self.list.AppendColumn("Value", width=200)
+        self.add_btn = wx.Button(self, label="Add…")
+        self.set_btn = wx.Button(self, label="Replace…")
+        self.del_btn = wx.Button(self, label="Delete")
+        self.forget_btn = wx.Button(self, label="Forget all…")
+        self.add_btn.Bind(wx.EVT_BUTTON, lambda _e: self.add())
+        self.set_btn.Bind(wx.EVT_BUTTON, lambda _e: self.replace())
+        self.del_btn.Bind(wx.EVT_BUTTON, lambda _e: self.delete())
+        self.forget_btn.Bind(wx.EVT_BUTTON, lambda _e: self.forget_all())
+        row = wx.BoxSizer(wx.HORIZONTAL)
+        for b in (self.add_btn, self.set_btn, self.del_btn, self.forget_btn):
+            row.Add(b, 0, wx.RIGHT, 6)
+        s = wx.BoxSizer(wx.VERTICAL)
+        s.Add(note, 0, wx.EXPAND | wx.ALL, 8)
+        s.Add(self.list, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
+        s.Add(row, 0, wx.ALL, 8)
+        s.Add(self.CreateButtonSizer(wx.OK | wx.CANCEL), 0, wx.EXPAND | wx.ALL, 8)
+        self.SetSizer(s)
+        self._fill()
+
+    def _fill(self) -> None:
+        from untitled3000.core.mpy_secrets import mask
+
+        self.list.DeleteAllItems()
+        for name in sorted(set(self._now) | self._lost):
+            shown = self.UNREADABLE if name in self._lost else mask(self._now[name])
+            self.list.Append((name, shown))
+
+    def selected_name(self) -> str | None:
+        i = self.list.GetFirstSelected()
+        return self.list.GetItemText(i) if i >= 0 else None
+
+    def set_value(self, name: str, value: str) -> str | None:
+        """Add or replace ``name``; the problem (a bad name or a value the store cannot
+        hold) or None."""
+        from untitled3000.core.mpy_secrets import check_name
+        from untitled3000.core.secrets_naming import SecretNameError, value_bytes
+
+        problem = check_name(name)
+        if problem is not None:
+            return problem
+        try:
+            value_bytes(value)
+        except SecretNameError as e:
+            return str(e)
+        self._now[name] = value
+        self._lost.discard(name)
+        self.forgot = False
+        self._fill()
+        return None
+
+    def remove(self, name: str) -> None:
+        self._now.pop(name, None)
+        self._lost.discard(name)
+        self._fill()
+
+    def add(self) -> None:
+        name = ask_text(self, "Name of the secret (a Python name, e.g. WIFI_PASSWORD):")
+        if name is None:
+            return
+        value = ask_secret(self, f"Value of {name}:")
+        if value is None:
+            return
+        problem = self.set_value(name, value)
+        if problem is not None:
+            show_info(self, "Board secrets", problem)
+
+    def replace(self) -> None:
+        name = self.selected_name()
+        if name is None:
+            return
+        value = ask_secret(self, f"New value of {name}:")
+        if value is None:
+            return
+        problem = self.set_value(name, value)
+        if problem is not None:
+            show_info(self, "Board secrets", problem)
+
+    def delete(self) -> None:
+        name = self.selected_name()
+        if name is not None:
+            self.remove(name)
+
+    def forget_all(self, ask: bool = True) -> None:
+        """Empty the list and delete every stored secret of this target on OK."""
+        if ask and not confirm(
+            self,
+            "Delete every secret of this project and target from the credential store "
+            "(when you press OK)?",
+            action="Forget all",
+        ):
+            return
+        self._now.clear()
+        self._lost.clear()
+        self.forgot = True
+        self._fill()
+
+    def changes(self) -> dict[str, str | None]:
+        out: dict[str, str | None] = {n: v for n, v in self._now.items() if self._start.get(n) != v}
+        gone = {n for n in self._start if n not in self._now} | (self._start_lost - self._lost)
+        out.update({n: None for n in gone if n not in self._now})
+        return out

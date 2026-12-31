@@ -297,6 +297,12 @@ board could not answer, or was not asked):
   returns `BuildResult`: the listing with `graft`ed `.mpy` entries (`LocalFile.source` = the
   `.py`), `superseded` (`x.py` -> `x.mpy`) and `blocked` / `problems` for sources mpy-cross
   refused.
+- **Cache eviction** (`prune_build_cache`, run in a thread at the start of every `build`, before
+  its own files are touched): files whose last use (mtime; a cache hit refreshes it with
+  `os.utime`) is older than `CACHE_MAX_AGE_S` (30 days) go, then the least recently used ones
+  until the folder is within `CACHE_MAX_BYTES` (256 MB). Nothing younger than
+  `CACHE_MIN_AGE_S` (1 hour) is ever deleted, so a compile running now (`.tmp`, a fresh result)
+  is safe. Constants, no setting; a deleted entry is just recompiled.
 - **`DeviceSession.plan_sync(compiler=)`** scans locally first (off the device thread), builds,
   then `make_plan(superseded=, blocked=, problems=)`: stale `x.py` on the board -> a `delete`
   item (not for protected / excluded board files), a blocked file -> a `conflict` item.
@@ -320,6 +326,51 @@ board could not answer, or was not asked):
 - **Tests**: `tests/fake_mpy_cross.py` (CPython `compile` for the syntax check, header with
   `FAKE_MPY_FORMAT`, `FAKE_MPY_LOG`); the managed environment with `tests/fake_uv.py`; no
   real tool is ever downloaded.
+
+## Targets (`services/micropython/config.py`)
+
+The `"micropython"` settings are two values. `MicroPythonSettings` holds what is the same
+for every board of a project (`baudrate`, `interrupt_on_connect`, `run_timeout_s`,
+`soft_reset_before_run`, `reconnect_timeout_s`, `pin_checks`, `check_imports`). `Target`
+holds what differs per board: `name`, `port`, `board`, `sync_root`, `device_root`,
+`sync_exclude`, `sync_delete_remote` and the three `mpy_*` keys, plus `local_root()`,
+`mapper()` and `compile_options` (the only place that reads the mpy keys).
+
+Without `targets` there is one implicit target, named `"default"`, built from the flat keys
+(user settings, then the project's `micropython` object); it is never written anywhere.
+
+**Format (a contract).** `"micropython": {"targets": [{"name": "esp", "sync_root": ..., ...}]}`
+in `.untitled/project.json`. `parse_targets(project)` returns the valid entries
+(`RawTarget(index, name, entry)`) and one problem line per skipped one (not an object, no /
+empty name, a duplicate name compared with `casefold`); `targets_from(get, project, problems)`
+builds one `Target` per entry, every key falling back to the flat project key, the user
+setting, the default. No valid entry: the implicit target. `active_target(targets, name)`
+picks by name (case-insensitive), else the first; `target_from(...)` is the two together;
+`resolve_active_name(project, stored)` names the active target (`None` = no explicit
+targets); `with_target_value(project, name, key, value)` returns the `targets` list to write
+back with one key changed (the JSONC editor addresses object keys only, so the whole array is
+written); `packages_value(project, name)` is the per-target packages list with the flat list
+as the default (`mip.py` reads and writes through it; a write into a target with no list of
+its own starts from the flat one).
+
+**Active target.** Local state, never project.json: `PortMemory` (`ui/micropython/model.py`,
+`<user data>/micropython.json`) keeps `active_target` per project and the remembered port per
+project and target (the implicit target keeps the plain project key). `DeviceBridge` reads it
+together with the project's object (`_load_project_board`), exposes `active_target_name()`,
+`target_names`, `active_target()`, `in_active_target(path)` and `on_target_changed(cb)`
+(pin / import checks look again), and every reader builds its target with the active name
+(`_resolve`, `_board_target`, the import check). `select_target` asks before leaving a
+connection for a target on another port; two targets on one port share the session. The
+status field (`target`, shown with 2+ targets), the pane captions and the "[name]" tags of the
+sync / run messages come from `target_label()`. An operation takes
+the active name into its settings snapshot (`ACTIVE_KEY`, `_snapshot()`), so a worker never
+reads bridge state and a sync / run keeps its target (and its label) even if the user selects
+another one; a switch is refused while anything is running (`_operation_in_progress`) and
+stops a pending reconnect. The board and the packages are written by read-modify-write against
+the file as it is (`mip.write_target_key`, `mip._write_records`, one lock per project). Invalid
+values inside an entry are not logged by `targets_from`; its `problems` list is said once by the
+bridge. Skipped entries and a vanished remembered name
+are said once (`_target_notes`).
 
 ## Fake board
 
@@ -899,6 +950,15 @@ Tests: `tests/core/test_mpy_imports.py`, `tests/services/micropython/test_mpy_im
 
 ## Tests on the unix port (`core/mpy_unix.py`, `core/mpy_unittest.py`, `services/micropython/unix_tests.py`, `ui/micropython/unit_tests.py`, `data/micropython/unix_runner.py.txt`)
 
+**Settings and targets.** `unix_runner`, `unix_image`, `unix_command`, `test_glob` and
+`test_timeout_s` are the same for every board: they live on `MicroPythonSettings`, not on
+`Target` (the first four are machine scope; a project's `micropython` object cannot set
+them, `_NOT_FROM_PROJECT_OBJECT` in `config.py`). The one per-board read is the sync root: the
+controller reads it from `Resolved.target.local_root(project)` of the target captured when the
+run starts (`_Run.snap` / `_Run.label`; also kept across the image download), so picking
+another target while a run works does not change it. With 2+ targets the console title, the
+first output line and the status say which target runs.
+
 **Why a runner script.** The unix port has no `unittest` and `unittest.main()` always exits 0
 (and prints no stable format). `unix_runner.py` (MicroPython code, shipped as `.py.txt` so no
 CPython tool reads it) drives **micropython-lib's own machinery** per `TestCase` class
@@ -982,3 +1042,66 @@ MicroPython or the network. **Not verified against a real interpreter / image**:
 `unittest` API surface of micropython-lib versions (the runner uses only `TestCase`, `SkipTest`,
 `setUp` / `tearDown` / `setUpClass` / `tearDownClass` and the `__unittest_expecting_failure__`
 attribute) and the image's entrypoint (`--entrypoint micropython` is passed explicitly).
+
+## Board secrets (`core/mpy_secrets.py`, `core/mpy_secret_scan.py`, `services/micropython/secrets.py`)
+
+**Pure.** `core/mpy_secrets.py`: `check_name` (Python identifier, ASCII, not a keyword),
+`scope(project_root, target)` (12 hex of SHA-256 over the normalised folder + `\0` + target
+name: the store shows no path, every project / target has its own set), `key(scope, name)` =
+`<scope>:<NAME>`, `generate(values)` (`NAME = repr(value)` lines, sorted, LF, UTF-8),
+`mask`, `valid_device_file`. `core/mpy_secret_scan.py`: `scan_text(text)` -> `SecretHit`s from
+the `ast`: `Assign` / `AnnAssign` targets (Name, Attribute, a string subscript) and keyword
+arguments whose name contains one of `WORDS` and whose value is a non-empty `str` constant;
+per-line `# mpy: allow-secret` (any line of the statement); columns converted from UTF-8 byte
+offsets to characters; a file that does not parse gives no hits.
+
+**Store.** `BoardSecrets(SecretService, project_root, target_name)` reuses the plugin secrets
+service (`services/secrets.py`, constructed by `make_board_service` with
+`name_factory=core.mpy_secrets.board_secret_name` and `memory_fallback=False`) under the one
+pseudo-plugin `board`: **its own store namespace** (`BoardSecretName`: Windows
+`untitled3000/board/<key>`, macOS service `untitled3000.board`, libsecret `plugin=@board`) and
+**its own index file** `board-secrets.json` - not the plugins' `plugin-secrets.json`, so
+*Forget Saved Secrets* and the uninstall offer never see them, and no plugin-style "kept in
+memory" warning exists (`on_unavailable` is None). Limits and `SecretStoreError` hygiene are
+those of `core/secrets_naming.py`; `names()` filters the index by scope, so nothing is kept
+in the project. The one service of the app is created by `DeviceBridge._board_service()` on the
+GUI thread (`app.board_secret_service`). It is built with `strict_index=True`: a failed index
+write raises (a value stored just before is rolled back), an index file that exists but does
+not parse is reported by `index_error()` and never quarantined or overwritten, and
+`remember=False` is a `ValueError`. Blocking: call from a worker. Never "memory only": `set` / `delete`
+raise `SecretStoreError` when `probe()` says the store is unusable (`edit_secrets` shows the
+reason). `read()` -> `SecretRead(values, unreadable, unavailable)` does not touch the store when the
+index has no name for the scope (a project without secrets never prompts the keychain); a
+failed / missing read is listed in `unreadable`. `generated_file(rel)` -> `Generated(file,
+note)`: `file` is a `GeneratedFile` (`core/mpy_sync.py`; `data` has `repr=False`) or None with
+no secrets, and None with a `note` ("N of M secrets could not be read ...") when anything is
+unreadable - never a partial file; the bridge then also sets `protect`. An invalid
+`secrets_file` (`valid_device_file`: relative, `/`, `.py`, no `..` / `:`) writes nothing, adds a
+note and protects `normalize_device_file(raw)`. `apply()` tries every change and returns the
+failures per name.
+
+**Sync.** `DeviceSession.plan_sync(generated=, protect=, scan_secrets=)`: a local file of the
+same name is dropped from the listing before compiling (note in `SyncPlan.notes`), then a
+`LocalFile(data=..., generated=label)` is added (hash precomputed, so the plan compares by
+content like any file); `make_plan` turns it into a `SyncItem` with `local_path=None`, `data`
+and `generated` (label shown by `SyncDialog`); `apply_sync` writes `item.data`. `protect` =
+the secrets file when there are no secrets: never deleted (`is_excluded`). `scan_secrets`
+fills `SyncPlan.secret_files` + notes via `secrets.scan_files` (the `.py` files of the sync
+root, sources before compiling). `make_plan` gives a generated item the same `DIR_ON_DEVICE` / `FILE_ON_DEVICE` conflict checks
+as any file. `filter_plan` keeps the data. The values appear only in
+`SyncItem.data` / `GeneratedFile.data` (excluded from repr) and on the board.
+
+**UI.** `DeviceBridge.edit_secrets` (`micropython.edit_secrets`; `dialogs.SecretsDialog`,
+`dialogs.edit_secrets`, `dialogs.ask_secret`): loads in the background, applies the changes in
+the background. `_publish_secret_warnings` writes WARNINGs (source `micropython`, server key
+`micropython-secrets`) into `bridge.pins.store` after each plan (files that are clean lose
+theirs; they are also cleared at the start of every sync, so a failed or cancelled plan leaves
+none, and by `refresh_board` when the project or target changed). `DeviceBridge.download` asks
+(`dialogs.confirm`) when the target is inside the project and the board path is the target's
+secrets file; `edit_remote` refuses it (`_is_secrets_path`; only the **active** target's file
+is known). The scan (`scan_files`, utf-8-sig; unparsable / oversize files become plan notes)
+runs at sync only, not on typing. The dialog returns `SecretsEdit(changes, forget_all)`.
+
+Tests: `tests/core/test_mpy_secrets.py`, `tests/services/micropython/test_mpy_board_secrets.py`
+(fake store + fake board: nothing lands in the project, no value in log records / reprs),
+`tests/ui/test_micropython_secrets_ui.py` (GUI scenarios).

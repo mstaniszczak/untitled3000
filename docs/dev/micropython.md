@@ -935,15 +935,26 @@ per-line `# mpy: allow-secret` (any line of the statement); columns converted fr
 offsets to characters; a file that does not parse gives no hits.
 
 **Store.** `BoardSecrets(SecretService, project_root, target_name)` reuses the plugin secrets
-service (`services/secrets.py`) as the plugin `micropython` with the keys above - so the
-credential-store naming, value limits, `SecretStoreError` hygiene (`from None`, no value in a
-message) and the **index** (`plugin-secrets.json` in the user data folder: names only) are the
-ones documented in `core/secrets_naming.py`; `names()` filters the index by scope, so nothing
-is kept in the project. Blocking: call from a worker. Never "memory only": `set` / `delete`
+service (`services/secrets.py`, constructed by `make_board_service` with
+`name_factory=core.mpy_secrets.board_secret_name` and `memory_fallback=False`) under the one
+pseudo-plugin `board`: **its own store namespace** (`BoardSecretName`: Windows
+`untitled3000/board/<key>`, macOS service `untitled3000.board`, libsecret `plugin=@board`) and
+**its own index file** `board-secrets.json` - not the plugins' `plugin-secrets.json`, so
+*Forget Saved Secrets* and the uninstall offer never see them, and no plugin-style "kept in
+memory" warning exists (`on_unavailable` is None). Limits and `SecretStoreError` hygiene are
+those of `core/secrets_naming.py`; `names()` filters the index by scope, so nothing is kept
+in the project. The one service of the app is created by `DeviceBridge._board_service()` under a
+lock (`app._board_secret_service`), on the GUI thread. Blocking: call from a worker. Never "memory only": `set` / `delete`
 raise `SecretStoreError` when `probe()` says the store is unusable (`edit_secrets` shows the
-reason). `values()` does not touch the store when the index has no name for the scope (a
-project without secrets never prompts the keychain). `generated_file(rel)` -> `GeneratedFile`
-(`core/mpy_sync.py`; `data` has `repr=False`) or `None` with no secrets.
+reason). `read()` -> `SecretRead(values, unreadable, unavailable)` does not touch the store when the
+index has no name for the scope (a project without secrets never prompts the keychain); a
+failed / missing read is listed in `unreadable`. `generated_file(rel)` -> `Generated(file,
+note)`: `file` is a `GeneratedFile` (`core/mpy_sync.py`; `data` has `repr=False`) or None with
+no secrets, and None with a `note` ("N of M secrets could not be read ...") when anything is
+unreadable - never a partial file; the bridge then also sets `protect`. An invalid
+`secrets_file` (`valid_device_file`: relative, `/`, `.py`, no `..` / `:`) writes nothing, adds a
+note and protects `normalize_device_file(raw)`. `apply()` tries every change and returns the
+failures per name.
 
 **Sync.** `DeviceSession.plan_sync(generated=, protect=, scan_secrets=)`: a local file of the
 same name is dropped from the listing before compiling (note in `SyncPlan.notes`), then a
@@ -952,15 +963,20 @@ content like any file); `make_plan` turns it into a `SyncItem` with `local_path=
 and `generated` (label shown by `SyncDialog`); `apply_sync` writes `item.data`. `protect` =
 the secrets file when there are no secrets: never deleted (`is_excluded`). `scan_secrets`
 fills `SyncPlan.secret_files` + notes via `secrets.scan_files` (the `.py` files of the sync
-root, sources before compiling). `filter_plan` keeps the data. The values appear only in
+root, sources before compiling). `make_plan` gives a generated item the same `DIR_ON_DEVICE` / `FILE_ON_DEVICE` conflict checks
+as any file. `filter_plan` keeps the data. The values appear only in
 `SyncItem.data` / `GeneratedFile.data` (excluded from repr) and on the board.
 
 **UI.** `DeviceBridge.edit_secrets` (`micropython.edit_secrets`; `dialogs.SecretsDialog`,
 `dialogs.edit_secrets`, `dialogs.ask_secret`): loads in the background, applies the changes in
 the background. `_publish_secret_warnings` writes WARNINGs (source `micropython`, server key
 `micropython-secrets`) into `bridge.pins.store` after each plan (files that are clean lose
-theirs). `DeviceBridge.download` asks (`dialogs.confirm`) when the target is inside the project
-and the board path is the target's secrets file. The scan runs at sync only, not on typing.
+theirs; they are also cleared at the start of every sync, so a failed or cancelled plan leaves
+none, and by `refresh_board` when the project or target changed). `DeviceBridge.download` asks
+(`dialogs.confirm`) when the target is inside the project and the board path is the target's
+secrets file; `edit_remote` refuses it (`_is_secrets_path`; only the **active** target's file
+is known). The scan (`scan_files`, utf-8-sig; unparsable / oversize files become plan notes)
+runs at sync only, not on typing. The dialog returns `SecretsEdit(changes, forget_all)`.
 
 Tests: `tests/core/test_mpy_secrets.py`, `tests/services/micropython/test_mpy_board_secrets.py`
 (fake store + fake board: nothing lands in the project, no value in log records / reprs),

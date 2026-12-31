@@ -17,7 +17,8 @@ from tests.ui.conftest import pump, wait_project
 from tests.ui.test_micropython_ui import connect, write
 from untitled3000.core import mpy_secrets
 from untitled3000.services.micropython import register_fake
-from untitled3000.services.secrets import INDEX_FILE, SecretService
+from untitled3000.services.micropython.secrets import BOARD_INDEX_FILE, make_board_service
+from untitled3000.ui.micropython.dialogs import SecretsEdit
 
 _names = itertools.count(1)
 PASSWORD = "hunter2-\u2603-pw"
@@ -36,7 +37,7 @@ def board() -> Iterator[FakeBoard]:
 @pytest.fixture
 def store(u3k: Any, tmp_path: Path) -> FakeStore:
     st = FakeStore()
-    u3k.app.plugins._secrets = SecretService(st, tmp_path / "idx" / INDEX_FILE)
+    u3k.app._board_secret_service = make_board_service(st, tmp_path / "idx" / BOARD_INDEX_FILE)
     return st
 
 
@@ -81,7 +82,9 @@ def test_edit_secrets_then_sync_writes_only_to_the_board(
     monkeypatch.setattr(
         dialogs,
         "edit_secrets",
-        lambda parent, values, target: {"WIFI_PASSWORD": PASSWORD, "API_KEY": "abc"},
+        lambda parent, values, target, unreadable=(): SecretsEdit(
+            {"WIFI_PASSWORD": PASSWORD, "API_KEY": "abc"}
+        ),
     )
     u3k.run_command("micropython.edit_secrets")
     assert pump(lambda: len(store.items) == 2, timeout=5)
@@ -89,7 +92,7 @@ def test_edit_secrets_then_sync_writes_only_to_the_board(
     # the dialog now shows them masked: it gets the stored values
     seen: dict[str, Any] = {}
 
-    def second(parent: Any, values: dict[str, str], target: str) -> None:
+    def second(parent: Any, values: dict[str, str], target: str, unreadable: Any = ()) -> None:
         seen.update(values, _target=target)
         return None
 
@@ -120,8 +123,8 @@ def test_no_credential_store_says_so_and_changes_nothing(
 ) -> None:
     from untitled3000.ui.micropython import dialogs
 
-    u3k.app.plugins._secrets = SecretService(
-        FakeStore(unavailable="no keychain on this box"), tmp_path / INDEX_FILE
+    u3k.app._board_secret_service = make_board_service(
+        FakeStore(unavailable="no keychain on this box"), tmp_path / BOARD_INDEX_FILE
     )
     project(u3k, tmp_path)
     infos: list[str] = []
@@ -193,3 +196,178 @@ def test_downloading_the_secrets_file_into_the_project_asks_first(
     pane.download_selected()
     assert pump(lambda: other.exists(), timeout=5)
     assert asked == []
+
+
+def sync_plans(u3k: Any, monkeypatch: Any) -> list[Any]:
+    from untitled3000.ui.micropython import dialogs
+
+    plans: list[Any] = []
+    monkeypatch.setattr(
+        dialogs,
+        "review_sync",
+        lambda parent, plan: plans.append(plan) or {i.rel for i in plan.uploads},
+    )
+    return plans
+
+
+def test_dialog_validates_values_and_forgets_all(u3k: Any) -> None:
+    from untitled3000.ui.micropython import dialogs
+
+    dlg = dialogs.SecretsDialog(u3k, {"A": "one", "B": "two"}, "default", ["LOST"])
+    try:
+        assert dlg.set_value("C", "x" * 3000) is not None  # over the store's limit
+        assert dlg.set_value("C", "a\x00b") is not None  # NUL
+        assert "C" not in dlg.changes()
+        assert dlg.set_value("LOST", "new") is None  # an unreadable one can be replaced
+        assert dlg.changes() == {"LOST": "new"}
+        dlg.forget_all(ask=False)
+        assert dlg.forgot and dlg.list.GetItemCount() == 0
+        assert dlg.changes() == {"A": None, "B": None, "LOST": None}
+    finally:
+        dlg.Destroy()
+
+
+def test_forget_all_deletes_every_secret_of_the_target(
+    u3k: Any, store: FakeStore, tmp_path: Path, monkeypatch
+) -> None:
+    from untitled3000.ui.micropython import dialogs
+
+    project(u3k, tmp_path)
+    monkeypatch.setattr(dialogs, "edit_secrets", lambda *a: SecretsEdit({"A": "1", "B": "2"}))
+    u3k.run_command("micropython.edit_secrets")
+    assert pump(lambda: len(store.items) == 2, timeout=5)
+    monkeypatch.setattr(dialogs, "edit_secrets", lambda *a: SecretsEdit({}, forget_all=True))
+    u3k.run_command("micropython.edit_secrets")
+    assert pump(lambda: not store.items, timeout=5)
+
+
+def test_board_secrets_are_not_in_the_plugin_forget_list(
+    u3k: Any, store: FakeStore, tmp_path: Path, monkeypatch
+) -> None:
+    from untitled3000.ui.micropython import dialogs
+
+    project(u3k, tmp_path)
+    monkeypatch.setattr(dialogs, "edit_secrets", lambda *a: SecretsEdit({"A": "1"}))
+    u3k.run_command("micropython.edit_secrets")
+    assert pump(lambda: len(store.items) == 1, timeout=5)
+    from tests.fake_secrets import FakeStore as Fake
+    from untitled3000.services.secrets import INDEX_FILE, SecretService
+
+    plugins = SecretService(Fake(), tmp_path / "plugins" / INDEX_FILE)
+    assert plugins.saved() == {}
+    assert not (tmp_path / "plugins" / INDEX_FILE).exists()
+
+
+def test_a_partial_read_does_not_update_the_board_file(
+    u3k: Any, board: FakeBoard, store: FakeStore, tmp_path: Path, monkeypatch
+) -> None:
+    from untitled3000.ui.micropython import dialogs
+
+    project(u3k, tmp_path)
+    connect(u3k, board)
+    monkeypatch.setattr(dialogs, "edit_secrets", lambda *a: SecretsEdit({"A": "1", "B": "2"}))
+    u3k.run_command("micropython.edit_secrets")
+    assert pump(lambda: len(store.items) == 2, timeout=5)
+    board.fs.put("/secrets.py", "A = 'old'\nB = 'old'\n")
+    store.items.pop(next(k for k in store.items if k[1].endswith(":B")))
+    plans = sync_plans(u3k, monkeypatch)
+    u3k.run_command("micropython.sync")
+    assert pump(lambda: bool(plans), timeout=10)
+    assert "1 of 2 secrets could not be read; secrets.py was not updated" in plans[0].notes
+    assert "secrets.py" not in [i.rel for i in plans[0].items]
+    assert board.fs.get("/secrets.py") == b"A = 'old'\nB = 'old'\n"
+
+
+def test_an_invalid_secrets_file_says_so_and_protects_the_guess(
+    u3k: Any, board: FakeBoard, store: FakeStore, tmp_path: Path, monkeypatch
+) -> None:
+    from untitled3000.ui.micropython import dialogs
+
+    project(u3k, tmp_path)
+    connect(u3k, board, secrets_file="/secrets.py", sync_delete_remote=True)
+    monkeypatch.setattr(dialogs, "edit_secrets", lambda *a: SecretsEdit({"A": "1"}))
+    u3k.run_command("micropython.edit_secrets")
+    assert pump(lambda: len(store.items) == 1, timeout=5)
+    board.fs.put("/secrets.py", "A = 'old'\n")
+    plans = sync_plans(u3k, monkeypatch)
+    u3k.run_command("micropython.sync")
+    assert pump(lambda: bool(plans), timeout=10)
+    assert any("micropython.secrets_file '/secrets.py'" in n for n in plans[0].notes)
+    assert not any(i.rel == "secrets.py" for i in plans[0].deletes)  # the guess is protected
+    assert board.fs.get("/secrets.py") == b"A = 'old'\n"
+
+
+def test_the_secrets_file_cannot_be_opened_for_editing(
+    u3k: Any, board: FakeBoard, tmp_path: Path
+) -> None:
+    project(u3k, tmp_path)
+    board.fs.put("/secrets.py", "A = 'x'\n")
+    board.fs.put("/other.py", "B = 1\n")
+    connect(u3k, board)
+    u3k.run_command("micropython.toggle_device_files")
+    pane = u3k.device_files_pane
+    assert pump(lambda: "/" in pane.loaded, timeout=5)
+    errors: list[str] = []
+    u3k.show_error = errors.append
+    assert pump(lambda: pane.select("/secrets.py"), timeout=5)
+    pane.open_selected()
+    assert pump(lambda: bool(errors), timeout=5)
+    assert "Edit Secrets" in errors[0]
+    pump(lambda: False, timeout=0.5)
+    assert (
+        u3k.active_view() is None
+        or u3k.active_view().buffer.path is None
+        or ("secrets" not in u3k.active_view().buffer.path.name)
+    )
+    assert pump(lambda: pane.select("/other.py"), timeout=5)
+    pane.open_selected()  # another file still opens
+    assert pump(
+        lambda: (
+            (v := u3k.active_view()) is not None
+            and v.buffer.path is not None
+            and v.buffer.path.name == "other.py"
+        ),
+        timeout=5,
+    )
+
+
+def _warned(u3k: Any, board: FakeBoard, tmp_path: Path, monkeypatch: Any) -> tuple[Path, Path, Any]:
+    from untitled3000.core.uris import path_to_uri
+
+    root = project(u3k, tmp_path)
+    bad = write(root / "wifi.py", "password = 'abc'\n")
+    connect(u3k, board)
+    plans = sync_plans(u3k, monkeypatch)
+    u3k.run_command("micropython.sync")
+    assert pump(lambda: bool(plans), timeout=10)
+    pins = u3k.micropython.pins.store
+    assert pins.get(path_to_uri(bad))
+    return root, bad, pins
+
+
+def test_password_warnings_go_with_a_failed_plan(
+    u3k: Any, board: FakeBoard, store: FakeStore, tmp_path: Path, monkeypatch
+) -> None:
+    from untitled3000.core.uris import path_to_uri
+
+    root, bad, pins = _warned(u3k, board, tmp_path, monkeypatch)
+    write(root / ".untitled" / "project.json", '{"micropython": {"sync_root": "nowhere"}}\n')
+    errors: list[str] = []
+    monkeypatch.setattr(u3k, "show_error", errors.append)
+    u3k.run_command("micropython.sync")
+    assert pump(lambda: bool(errors), timeout=10)
+    assert not pins.get(path_to_uri(bad))
+
+
+def test_password_warnings_go_with_a_project_switch(
+    u3k: Any, board: FakeBoard, store: FakeStore, tmp_path: Path, monkeypatch
+) -> None:
+    from untitled3000.core.uris import path_to_uri
+
+    _root, bad, pins = _warned(u3k, board, tmp_path, monkeypatch)
+    other = tmp_path / "other"
+    other.mkdir()
+    u3k.open_folder(other)
+    wait_project(u3k)
+    u3k.micropython.refresh_board()
+    assert pump(lambda: not pins.get(path_to_uri(bad)), timeout=5)

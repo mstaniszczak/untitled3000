@@ -825,6 +825,7 @@ class DeviceSession:
         generated: mpy_sync.GeneratedFile | None = None,
         protect: str | None = None,
         scan_secrets: bool = False,
+        notes: Sequence[str] = (),
     ) -> SyncPlan:
         """Compare ``local_root`` with ``device_root`` on the board (dry run: nothing is
         changed). ``excludes``: project ``exclude`` + ``micropython.sync_exclude``.
@@ -834,23 +835,27 @@ class DeviceSession:
         a local file of the same name (the plan says so); ``protect``: a board path (relative
         to the device root) that is never deleted when it is not local (the secrets file when
         no secrets are defined); ``scan_secrets``: look for passwords in the local ``.py``
-        files (``plan.secret_files``)."""
+        files (``plan.secret_files``); ``notes``: lines the plan shows as they are."""
         root = Path(local_root)
         dev_root = mpy_paths.normpath(device_root)
         rules = mpy_sync.make_rules(root, excludes, use_ignore_files=use_ignore_files)
         local = await asyncio.to_thread(mpy_sync.scan_local, root, rules)
-        notes: list[str] = []
+        plan_notes: list[str] = list(notes)
         secret_files: tuple[mpy_sync.SecretFile, ...] = ()
         if scan_secrets:
             from untitled3000.services.micropython.secrets import scan_files
 
-            secret_files = await asyncio.to_thread(scan_files, local)
-            notes.extend(
+            report = await asyncio.to_thread(scan_files, local)
+            secret_files = report.files
+            plan_notes.extend(
                 f"{f.rel} looks like it holds a password; use MicroPython: Edit Secrets"
                 for f in secret_files
             )
+            plan_notes.extend(
+                f"{rel} was not checked for passwords ({why})" for rel, why in report.unchecked
+            )
         if generated is not None and local.pop(generated.rel, None) is not None:
-            notes.append(
+            plan_notes.append(
                 f"{generated.rel}: the generated secrets file replaces the local file of that name"
             )
         built = (
@@ -926,7 +931,7 @@ class DeviceSession:
                 superseded=built.superseded if built else None,
                 blocked=built.blocked if built else None,
                 problems=built.problems if built else (),
-                notes=notes,
+                notes=plan_notes,
                 secret_files=secret_files,
             )
 

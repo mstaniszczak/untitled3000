@@ -221,13 +221,18 @@ A Wi-Fi password in `config.py` ends up in git. **MicroPython: Edit Secrets…**
 - The dialog lists the **names** (Python names such as `WIFI_PASSWORD`) of the open project
   and the active target; values are shown masked (`••••`, and the last two characters when
   the value is long). **Add…**, **Replace…** and **Delete**, then OK. Values are asked in a
-  hidden field.
+  hidden field. **Forget all…** deletes every secret of this project and target (on OK). A
+  name that is listed but whose value cannot be read is shown as "(cannot be read)"; replace
+  or delete it.
 - The values live **only in the system credential store** (Windows Credential Manager, the
-  macOS Keychain, the Secret Service on Linux), per project folder and target. They are not in
-  `project.json`, in the settings, in the logs or in the command log; the editor's user data
-  folder keeps only a list of names (and a hash that stands for the project), never a value.
-  Moving or renaming the project folder starts a new, empty set. Without a credential store
-  (for example no keychain on Linux) the command says so and changes nothing.
+  macOS Keychain, the Secret Service on Linux), per project folder and target, in a namespace
+  of their own (service `untitled3000.board`; they are not plugin secrets and never appear in
+  *Plugins: Forget Saved Secrets…*). They are not in `project.json`, in the settings, in the
+  logs or in the command log; the editor's user data folder keeps only a list of names
+  (`board-secrets.json`, with a hash that stands for the project), never a value. **Moving or
+  renaming the project folder gives an empty set** (the old entries stay in the store; use
+  *Forget all…* before moving, or delete them in the OS's credential manager). Without a
+  credential store (for example no keychain on Linux) the command says so and changes nothing.
 - **Sync** builds `micropython.secrets_file` (default `secrets.py`, relative to the board's
   device root) in memory from `NAME = 'value'` lines and writes it **to the board only**. The
   plan lists it as "secrets.py (generated, 2 values)"; it never exists as a file in the
@@ -236,6 +241,13 @@ A Wi-Fi password in `config.py` ends up in git. **MicroPython: Edit Secrets…**
   in the sync root is **not** uploaded: the generated one wins, and the plan says so.
 - With no secrets defined nothing is written, and a `secrets.py` already on the board is left
   alone, even with `sync_delete_remote`.
+- **Never a partial file**: if any stored value cannot be read (a store error, a cancelled
+  unlock prompt, a missing entry, or the store being unavailable while names exist), the file
+  is not written at all, the file already on the board stays, and the plan says "N of M
+  secrets could not be read; secrets.py was not updated".
+- A `micropython.secrets_file` that is not a relative `.py` path (`/secrets.py`, `./x.py`,
+  `a//b.py`, `C:/x.py`) writes nothing and the plan names the setting; the board file its
+  normalised form points to (`secrets.py`) is still protected from deletion.
 - The board stores the file as **plain text** (MicroPython has no protected storage): anyone
   with the board can read it (`mpremote cat`, the REPL). Use this for Wi-Fi and API keys you
   accept to keep on the device, not for anything stronger.
@@ -245,10 +257,14 @@ A Wi-Fi password in `config.py` ends up in git. **MicroPython: Edit Secrets…**
   get a warning (source `micropython`, in Problems), and the plan notes the file. Variables,
   f-strings, concatenations and empty strings are not flagged; `ssid` is not a secret. Put
   `# mpy: allow-secret` at the end of a line to accept it. Nothing outside the sync root is
-  scanned.
+  scanned. The scan is deliberately conservative: a positional argument
+  (`wlan.connect("ssid", "pw")`) and short names such as `pwd` or `pass` are **not** flagged.
+  A file that does not parse (or is over 1 MB) is not scanned, and the plan says so.
 - **Download**: saving the secrets file from the board into the project (Device Files →
-  *Download to…*, *MicroPython: Download File…*) asks first. A copy outside the project, and
-  *edit on the board*, do not ask.
+  *Download to…*, *MicroPython: Download File…*) asks first. A copy outside the project does
+  not ask. *Edit on the board* (opening the secrets file from the Device Files pane) is
+  refused with a pointer to *Edit Secrets…*, so the plaintext never reaches the editor cache,
+  a tab or the undo history. Both guards know only the **active target's** secrets file.
 
 ## Resets
 

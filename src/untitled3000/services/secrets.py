@@ -51,7 +51,14 @@ class SecretService:
         index_path: Path,
         *,
         on_unavailable: Callable[[str, str], None] | None = None,
+        name_factory: Callable[[str, str], SecretName] = secret_name,
+        memory_fallback: bool = True,
     ) -> None:
+        """``name_factory``: how ``(plugin, key)`` maps to the store's names (the board
+        secrets use their own namespace, ``core/mpy_secrets.py``). ``memory_fallback``
+        False: a value the store refused is not kept in memory either."""
+        self._name = name_factory
+        self._memory_fallback = memory_fallback
         self.store = store
         self.index_path = index_path
         self.on_unavailable = on_unavailable
@@ -106,7 +113,7 @@ class SecretService:
 
     # -- one plugin's keys -------------------------------------------------------------
     def get(self, plugin: str, key: str) -> str | None:
-        name = secret_name(plugin, key)
+        name = self._name(plugin, key)
         with self._lock:
             if name in self._memory:
                 return self._memory[name]
@@ -117,15 +124,18 @@ class SecretService:
     def set(self, plugin: str, key: str, value: str, *, remember: bool = True) -> bool:
         """Keep ``value``: in the OS store (``remember`` and a usable store: returns True)
         or in memory for the session (False; a stored value is then deleted)."""
-        name = secret_name(plugin, key)
+        name = self._name(plugin, key)
         value_bytes(value)  # ValueError before anything changes
         with self._lock:
             usable = self._usable(plugin)
+            if not usable and not self._memory_fallback:
+                raise SecretStoreError(self.probe() or "the credential store is unavailable")
             if remember and usable:
                 try:
                     self._call("save", name, lambda: self.store.set(name, value))
                 except SecretStoreError:
-                    self._memory[name] = value  # still usable this session
+                    if self._memory_fallback:
+                        self._memory[name] = value  # still usable this session
                     raise
                 self._memory.pop(name, None)
                 self._update_index(index_add, name)
@@ -141,7 +151,7 @@ class SecretService:
             return False
 
     def delete(self, plugin: str, key: str) -> bool:
-        name = secret_name(plugin, key)
+        name = self._name(plugin, key)
         with self._lock:
             had = self._memory.pop(name, None) is not None
             if not self._usable(plugin):
@@ -174,7 +184,7 @@ class SecretService:
             deleted, errors = 0, []
             index = self._load_index()
             for key in keys:
-                name = secret_name(plugin, key)
+                name = self._name(plugin, key)
                 try:
                     self._call("delete", name, lambda name=name: self.store.delete(name))
                 except SecretStoreError as e:

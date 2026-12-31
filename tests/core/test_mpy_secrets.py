@@ -66,8 +66,30 @@ def test_generate_rejects_a_bad_name() -> None:
 def test_valid_device_file() -> None:
     assert mpy_secrets.valid_device_file("secrets.py")
     assert mpy_secrets.valid_device_file("lib/secrets.py")
-    for bad in ("", " ", "/secrets.py", "../x.py", "a//b.py", "a/./b.py"):
-        assert not mpy_secrets.valid_device_file(bad)
+    for bad in (
+        "", " ", "/secrets.py", "../x.py", "a//b.py", "a/./b.py", "./x.py", "C:/x.py",
+        "x.txt", "secrets", "lib\\x.py", " x.py",
+    ):  # fmt: skip
+        assert not mpy_secrets.valid_device_file(bad), bad
+
+
+def test_normalize_device_file_guesses_the_intent() -> None:
+    n = mpy_secrets.normalize_device_file
+    assert n("/secrets.py") == "secrets.py" and n("./x.py") == "x.py"
+    assert n("a//b.py") == "a/b.py" and n("lib\\x.py") == "lib/x.py"
+    assert n("C:/x.py") is None and n("../x.py") is None and n("x.txt") is None
+
+
+def test_board_secret_names_have_their_own_namespace() -> None:
+    from untitled3000.core.secrets_naming import secret_name
+
+    key = mpy_secrets.key("0123456789ab", "WIFI_PASSWORD")
+    b = mpy_secrets.board_secret_name(mpy_secrets.PLUGIN, key)
+    p = secret_name("board", key)  # a plugin that happens to be called "board"
+    assert b.service != p.service and b.target != p.target and b.account != p.account
+    assert b.attributes != p.attributes and b.attributes["plugin"] == "@board"
+    with pytest.raises(ValueError):
+        mpy_secrets.board_secret_name("other", key)
 
 
 # -- the scan ----------------------------------------------------------------------------------
@@ -138,3 +160,19 @@ def test_scan_columns_are_characters_and_syntax_errors_give_nothing() -> None:
     assert (hit.col, hit.end_col) == (20, 23)
     assert scan_text("def (:\n") == []
     assert scan_text("") == []
+
+
+def test_scan_uses_ast_line_breaks_not_splitlines() -> None:
+    # \x0c (form feed) and \x1c are str.splitlines breaks but not Python's
+    text = "x = 1\x0c\npassword = 'a'  # mpy: allow-secret\ny = '\x1c'; token = 'b'\n"
+    assert names(text) == [(3, "token")]
+    (hit,) = scan_text(text)
+    assert hit.col == 17
+    assert names("a = 1\rpassword = 'x'\r") == [(2, "password")]
+
+
+def test_scan_checked_tells_unparsable_from_clean() -> None:
+    from untitled3000.core.mpy_secret_scan import scan_checked
+
+    assert scan_checked("x = 1\n") == ([], True)
+    assert scan_checked("def (:\n") == ([], False)

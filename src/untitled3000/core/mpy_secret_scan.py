@@ -58,11 +58,19 @@ def _target_names(target: ast.expr) -> list[str]:
 
 def scan_text(text: str) -> list[SecretHit]:
     """The hits of one source text, in line order."""
+    return scan_checked(text)[0]
+
+
+_LINES = re.compile(r"\r\n|\r|\n")  # the line breaks ``ast`` counts (not str.splitlines)
+
+
+def scan_checked(text: str) -> tuple[list[SecretHit], bool]:
+    """``(hits, parsed)``: ``parsed`` False when the text is not valid Python (no hits)."""
     try:
         tree = ast.parse(text)
     except SyntaxError, ValueError, RecursionError:
-        return []
-    lines = text.splitlines()
+        return [], False
+    lines = _LINES.split(text)
 
     def ignored(first: int, last: int) -> bool:
         return any(IGNORE_RE.search(lines[n - 1]) for n in range(first, min(last, len(lines)) + 1))
@@ -97,4 +105,4 @@ def scan_text(text: str) -> list[SecretHit]:
             for kw in node.keywords:
                 if kw.arg and _is_secret_name(kw.arg) and _literal(kw.value):
                     add(kw.arg, kw.value, kw.value)
-    return [hits[k] for k in sorted(hits)]
+    return [hits[k] for k in sorted(hits)], True

@@ -297,22 +297,41 @@ def make_plan(
     for rel, lf in local.items():
         dev = mpy_paths.join(root_dir, rel)
         rf = remote.get(rel)
-        if lf.data is not None:
-            items.append(_generated_item(lf, dev, rf, force, remote_hashes, hashes))
-            continue
-        if blocked and rel in blocked:
+        if blocked and rel in blocked and lf.data is None:
             items.append(SyncItem(rel, "conflict", blocked[rel], lf.path, dev, lf.size))
             continue
+        path = None if lf.data is not None else lf.path  # a generated file is no local file
         if rel in dirs:
             items.append(
-                SyncItem(rel, "conflict", DIR_ON_DEVICE, lf.path, dev, lf.size, source=lf.source)
+                SyncItem(
+                    rel,
+                    "conflict",
+                    DIR_ON_DEVICE,
+                    path,
+                    dev,
+                    lf.size,
+                    source=lf.source,
+                    generated=lf.generated,
+                )
             )
             continue
         blocker = next((p for p in _parents(rel) if p in remote), None)
         if blocker is not None:
             items.append(
-                SyncItem(rel, "conflict", FILE_ON_DEVICE, lf.path, dev, lf.size, source=lf.source)
+                SyncItem(
+                    rel,
+                    "conflict",
+                    FILE_ON_DEVICE,
+                    path,
+                    dev,
+                    lf.size,
+                    source=lf.source,
+                    generated=lf.generated,
+                )
             )
+            continue
+        if lf.data is not None:
+            items.append(_generated_item(lf, dev, rf, force, remote_hashes, hashes))
             continue
         if rf is None:
             items.append(SyncItem(rel, "upload", NEW, lf.path, dev, lf.size, source=lf.source))

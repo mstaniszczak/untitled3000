@@ -3,13 +3,14 @@ monkeypatching these functions)."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import wx
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
     from untitled3000.core.mpy_sync import SyncPlan
     from untitled3000.ui.micropython.flash import FlashController, FlashRequest
@@ -279,16 +280,28 @@ def ask_secret(parent: wx.Window | None, prompt: str) -> str | None:
         dlg.Destroy()
 
 
+@dataclass(frozen=True, slots=True)
+class SecretsEdit:
+    """What the secrets dialog asks for: ``changes`` (``name -> new value``, ``None`` =
+    delete; values never in repr) or, with ``forget_all``, deleting every secret."""
+
+    changes: dict[str, str | None] = field(repr=False)
+    forget_all: bool = False
+
+
 def edit_secrets(
-    parent: wx.Window | None, values: Mapping[str, str], target: str
-) -> dict[str, str | None] | None:
-    """The secrets dialog: names with masked values; add / replace / delete. Returns what
-    changed (``name -> new value``, ``None`` = delete) or None when cancelled."""
-    dlg = SecretsDialog(parent, values, target)
+    parent: wx.Window | None,
+    values: Mapping[str, str],
+    target: str,
+    unreadable: Sequence[str] = (),
+) -> SecretsEdit | None:
+    """The secrets dialog: names with masked values; add / replace / delete / forget all.
+    ``unreadable``: names listed in the index whose value could not be read. None = cancelled."""
+    dlg = SecretsDialog(parent, values, target, unreadable)
     try:
         if dlg.ShowModal() != wx.ID_OK:
             return None
-        return dlg.changes()
+        return SecretsEdit(dlg.changes(), dlg.forgot)
     finally:
         dlg.Destroy()
 
@@ -297,7 +310,15 @@ class SecretsDialog(wx.Dialog):
     """Name + masked value per row (``••••`` and at most the last two characters). Values
     are never written anywhere by the dialog itself."""
 
-    def __init__(self, parent: wx.Window | None, values: Mapping[str, str], target: str) -> None:
+    UNREADABLE = "(cannot be read)"
+
+    def __init__(
+        self,
+        parent: wx.Window | None,
+        values: Mapping[str, str],
+        target: str,
+        unreadable: Sequence[str] = (),
+    ) -> None:
         super().__init__(
             parent,
             title="Board secrets",
@@ -306,6 +327,9 @@ class SecretsDialog(wx.Dialog):
         )
         self._start = dict(values)
         self._now = dict(values)
+        self._lost = set(unreadable)  # names with no readable value (until replaced / deleted)
+        self._start_lost = set(unreadable)
+        self.forgot = False
         note = wx.StaticText(
             self,
             label=(
@@ -320,11 +344,13 @@ class SecretsDialog(wx.Dialog):
         self.add_btn = wx.Button(self, label="Add…")
         self.set_btn = wx.Button(self, label="Replace…")
         self.del_btn = wx.Button(self, label="Delete")
+        self.forget_btn = wx.Button(self, label="Forget all…")
         self.add_btn.Bind(wx.EVT_BUTTON, lambda _e: self.add())
         self.set_btn.Bind(wx.EVT_BUTTON, lambda _e: self.replace())
         self.del_btn.Bind(wx.EVT_BUTTON, lambda _e: self.delete())
+        self.forget_btn.Bind(wx.EVT_BUTTON, lambda _e: self.forget_all())
         row = wx.BoxSizer(wx.HORIZONTAL)
-        for b in (self.add_btn, self.set_btn, self.del_btn):
+        for b in (self.add_btn, self.set_btn, self.del_btn, self.forget_btn):
             row.Add(b, 0, wx.RIGHT, 6)
         s = wx.BoxSizer(wx.VERTICAL)
         s.Add(note, 0, wx.EXPAND | wx.ALL, 8)
@@ -338,26 +364,36 @@ class SecretsDialog(wx.Dialog):
         from untitled3000.core.mpy_secrets import mask
 
         self.list.DeleteAllItems()
-        for name in sorted(self._now):
-            self.list.Append((name, mask(self._now[name])))
+        for name in sorted(set(self._now) | self._lost):
+            shown = self.UNREADABLE if name in self._lost else mask(self._now[name])
+            self.list.Append((name, shown))
 
     def selected_name(self) -> str | None:
         i = self.list.GetFirstSelected()
         return self.list.GetItemText(i) if i >= 0 else None
 
     def set_value(self, name: str, value: str) -> str | None:
-        """Add or replace ``name``; the problem (a bad name) or None."""
+        """Add or replace ``name``; the problem (a bad name or a value the store cannot
+        hold) or None."""
         from untitled3000.core.mpy_secrets import check_name
+        from untitled3000.core.secrets_naming import SecretNameError, value_bytes
 
         problem = check_name(name)
         if problem is not None:
             return problem
+        try:
+            value_bytes(value)
+        except SecretNameError as e:
+            return str(e)
         self._now[name] = value
+        self._lost.discard(name)
+        self.forgot = False
         self._fill()
         return None
 
     def remove(self, name: str) -> None:
         self._now.pop(name, None)
+        self._lost.discard(name)
         self._fill()
 
     def add(self) -> None:
@@ -376,15 +412,33 @@ class SecretsDialog(wx.Dialog):
         if name is None:
             return
         value = ask_secret(self, f"New value of {name}:")
-        if value is not None:
-            self.set_value(name, value)
+        if value is None:
+            return
+        problem = self.set_value(name, value)
+        if problem is not None:
+            show_info(self, "Board secrets", problem)
 
     def delete(self) -> None:
         name = self.selected_name()
         if name is not None:
             self.remove(name)
 
+    def forget_all(self, ask: bool = True) -> None:
+        """Empty the list and delete every stored secret of this target on OK."""
+        if ask and not confirm(
+            self,
+            "Delete every secret of this project and target from the credential store "
+            "(when you press OK)?",
+            action="Forget all",
+        ):
+            return
+        self._now.clear()
+        self._lost.clear()
+        self.forgot = True
+        self._fill()
+
     def changes(self) -> dict[str, str | None]:
         out: dict[str, str | None] = {n: v for n, v in self._now.items() if self._start.get(n) != v}
-        out.update({n: None for n in self._start if n not in self._now})
+        gone = {n for n in self._start if n not in self._now} | (self._start_lost - self._lost)
+        out.update({n: None for n in gone if n not in self._now})
         return out

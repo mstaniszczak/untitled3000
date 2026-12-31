@@ -330,3 +330,20 @@ def test_nothing_runs_at_startup(u3k: Any) -> None:
     assert not pane.built
     assert not u3k.panes.is_shown("git_log")
     assert u3k.ext.get("git_log").state is None
+
+
+def test_column_widths_are_remembered_per_project(u3k: Any, repo: Path) -> None:
+    pane = open_log(u3k, repo)
+    ctl = pane.controller
+    assert ctl.load_widths() is None
+    pane.list_panel.set_widths({"graph": 180, "author": 120}, False)
+    ctl.save_widths(pane.list.widths, pane.list.subject_auto)
+    assert pump(lambda: ctl.load_widths() is not None, timeout=5)
+    widths, auto = ctl.load_widths() or ({}, True)
+    assert widths["graph"] == pane.list.widths["graph"] and auto is False
+    # another project has its own entry
+    other = repo.parent / "other"
+    other.mkdir()
+    u3k.open_folder(other, restore=False)
+    wait_project(u3k)
+    assert ctl.load_widths() is None

@@ -135,7 +135,9 @@ class GitLogController:
     # -- opening ------------------------------------------------------------------------
     def open(self, state: RepoState, paths: tuple[str, ...] = (), *, follow: bool = False) -> None:
         """Show the history of ``state``'s repository (a repository other than the shown one
-        starts with default filters); ``paths`` narrow it to those files / folders."""
+        starts with default filters); ``paths`` narrow it to those files / folders and reset
+        the text, author and ref filters (a Show History starts from the whole history of
+        that path)."""
         same = state is self.state
         self.stale = False
         self.state = state
@@ -145,8 +147,10 @@ class GitLogController:
             self._refs_key = None
             self.refs = None
             self._widths = None
-        if paths or not same:
-            self.filters = dataclasses.replace(self.filters, paths=tuple(paths), follow=follow)
+        if paths:  # Show History: that path's history, not narrowed by an earlier search
+            self.filters = ViewFilters(paths=tuple(paths), follow=follow)
+        elif not same:
+            self.filters = dataclasses.replace(self.filters, paths=(), follow=False)
         self.pane.filters_changed()
         self.reload()
 

@@ -521,3 +521,20 @@ def test_the_ref_tree_is_updated_in_place(u3k: Any, repo: Path) -> None:
     assert ctl.filters.refs == ("refs/heads/feature/x",)
     assert second < max(first, 1.0), (first, second)
     print(f"ref tree: full build {first * 1000:.0f} ms, in place {second * 1000:.0f} ms")
+
+
+def test_show_history_clears_the_earlier_text_author_and_ref_filters(u3k: Any, repo: Path) -> None:
+    pane = open_log(u3k, repo)
+    ctl = pane.controller
+    pane.text.SetValue("work")
+    pane.author.SetValue("Test")
+    pane.all_branches.SetValue(True)
+    pane._apply_filters()
+    assert pump(lambda: ctl.filters.text == "work" and ctl.model.complete, timeout=5)
+    assert u3k.run_command("git.show_history", {"path": str(repo / "src" / "c.txt")})
+    assert pump(lambda: ctl.filters.paths == ("src/c.txt",) and ctl.model.complete, timeout=8)
+    f = ctl.filters
+    assert (f.text, f.author, f.all_branches, f.refs) == ("", "", False, ("HEAD",))
+    assert pane.text.GetValue() == "" and pane.author.GetValue() == ""
+    assert not pane.all_branches.GetValue()
+    assert subjects(pane) == ["second commit"]

@@ -274,7 +274,9 @@ until you open the pane, and nothing keeps running while it is closed.
   commit (for a merge: against its first parent).
 - **Show History** (`git.show_history`; file tree, tab menu, *Git* menu): the log narrowed to
   one file or folder. A single file is followed across renames. The path chip above the
-  list removes the filter.
+  list removes the filter. Show History starts from the whole history of that path: a text,
+  author or ref filter typed earlier is cleared (the repository's other filters are not
+  kept for it).
 - **Refresh**: when a commit, checkout, fetch, tag or branch change moves a ref (also one
   made in a terminal) the list is read again in the background; the selected commit and the
   scroll position stay.

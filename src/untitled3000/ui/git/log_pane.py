@@ -8,6 +8,7 @@ The controls are created the first time the pane is shown (startup budget).
 
 from __future__ import annotations
 
+import time
 from typing import TYPE_CHECKING, Any, cast
 
 import wx
@@ -27,6 +28,7 @@ if TYPE_CHECKING:
 FILTER_DELAY = 0.35  # s after the last key in a filter box
 REF_DELAY = 0.2  # s after the last change of the ref selection
 _STATUS_TEXT = {"A": "A", "M": "M", "D": "D", "R": "R", "C": "C", "T": "T"}
+STATUS_EVERY = 0.25  # s between status label updates while loading
 MAX_FILES = 3000  # changed files listed (a huge commit): the rest is summarised
 
 
@@ -38,6 +40,7 @@ class GitLogPane(wx.Panel):
         self._theme: Theme | None = None
         self._timer: Cancellable | None = None
         self._ref_timer: Cancellable | None = None
+        self._status_time = 0.0
         self._syncing = False  # widgets are being set from the controller: no events
         self._details: CommitDetails | None = None
         self._files: list[ChangedFile] = []
@@ -191,6 +194,9 @@ class GitLogPane(wx.Panel):
         self._select_refs(f.refs)
 
     def _rebuild_chips(self, paths: tuple[str, ...]) -> None:
+        had = not self.chips.IsEmpty()
+        if not had and not paths:
+            return  # nothing to show, nothing to lay out again
         self.chips.Clear(True)
         for p in paths:
             b = wx.Button(self, label=f"{p}  \u00d7", style=wx.BU_EXACTFIT)
@@ -243,6 +249,10 @@ class GitLogPane(wx.Panel):
         if not self._built:
             return
         c = self.controller
+        now = time.monotonic()
+        if c.loading and now - self._status_time < STATUS_EVERY and not c.error:
+            return  # a load in progress: the label (and its layout) at most 4 times a second
+        self._status_time = now
         m = c.model
         n = len(m) if m is not None else 0
         if c.error:

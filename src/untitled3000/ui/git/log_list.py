@@ -2,7 +2,8 @@
 
 Why own paint (G0 spike, ``findings.md``): a stock ``wx.VListBox`` draws every row through
 its own DC callbacks and already needs 26 ms per page with rows that draw nothing; this
-``wx.VScrolledWindow`` paints a page in ~6 ms (p95 12 ms on git/git, 87k rows) because
+``wx.ScrolledWindow`` (one scroll unit per row; the spike's ``VScrolledWindow`` asks a Python
+callback for every row's height whenever the row count changes, 40 ms at 40 000 rows) paints a page in ~6 ms (p95 12 ms on git/git, 87k rows) because
 
 * only the rows in the update region are drawn, into one ``AutoBufferedPaintDC``;
 * the graph column of **all** those rows goes through **one** ``GraphicsContext`` per paint
@@ -105,13 +106,13 @@ class _Style:
         self.arrow = win.FromDIP(4)
 
 
-class CommitList(wx.VScrolledWindow):
+class CommitList(wx.ScrolledWindow):
     """The virtual list. ``on_select(row or None)`` after the selection changed (click or
     key), ``on_activate(row)`` for Enter, ``on_context(row, screen position)`` for a right
     click, ``on_load_more()`` when the "load more" row is chosen."""
 
     def __init__(self, parent: wx.Window) -> None:
-        super().__init__(parent, style=wx.BORDER_NONE | wx.WANTS_CHARS)
+        super().__init__(parent, style=wx.BORDER_NONE | wx.WANTS_CHARS | wx.VSCROLL)
         self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
         self.on_select: Callable[[LogRow | None], None] = lambda _row: None
         self.on_activate: Callable[[LogRow], None] = lambda _row: None
@@ -123,6 +124,7 @@ class CommitList(wx.VScrolledWindow):
         self.more_text = "Load more commits…"
         self._theme: Theme | None = None
         self._style: _Style | None = None
+        self._rows = 0
         self._sel = -1  # selected row index (== len(rows): the "load more" row)
         self._widths = {k: self.FromDIP(v) for k, v in DEFAULT_WIDTHS.items()}
         self._subject_auto = True  # the subject column fills what the others leave
@@ -140,7 +142,7 @@ class CommitList(wx.VScrolledWindow):
         self.Bind(wx.EVT_KILL_FOCUS, lambda e: (self.Refresh(), e.Skip()))
         self.Bind(wx.EVT_ERASE_BACKGROUND, lambda e: None)
         self.Bind(wx.EVT_CONTEXT_MENU, self._on_context_menu)
-        self.SetRowCount(0)
+        self.set_row_count(0)
 
     # -- style --------------------------------------------------------------------------
     @property
@@ -161,8 +163,24 @@ class CommitList(wx.VScrolledWindow):
     def row_height(self) -> int:
         return self.style.row_h
 
-    def OnGetRowHeight(self, row: int) -> int:
-        return self.style.row_h
+    # -- scrolling: a plain ScrolledWindow with one scroll unit per row. A VScrolledWindow asks
+    # the Python height callback for every row whenever the count changes (40 ms at 40 000
+    # rows, growing while a load runs); here setting the count is O(1).
+    def set_row_count(self, n: int) -> None:
+        self._rows = n
+        first = min(self.first_row(), max(0, n - 1))
+        self.SetScrollbars(0, self.style.row_h, 0, n, 0, first, True)
+
+    def first_row(self) -> int:
+        return self.GetViewStart()[1]
+
+    def end_row(self) -> int:
+        """The first row below the visible page (rows partly visible count as visible)."""
+        h = self.style.row_h
+        return min(self._rows, self.first_row() + (self.GetClientSize().height + h - 1) // h)
+
+    def scroll_to_row(self, row: int) -> None:
+        self.Scroll(0, max(0, min(row, self._rows - 1)))
 
     # -- the model ----------------------------------------------------------------------
     def row_total(self) -> int:
@@ -177,7 +195,7 @@ class CommitList(wx.VScrolledWindow):
         self.model = model
         self._now = time.time()
         self._sel = -1
-        self.SetRowCount(self.row_total())
+        self.set_row_count(self.row_total())
         if keep_oid is not None and model is not None:
             i = model.index_of(keep_oid)
             if i is not None:
@@ -186,11 +204,11 @@ class CommitList(wx.VScrolledWindow):
 
     def rows_added(self) -> None:
         """The model grew (or got its "load more" row): keep the scroll position."""
-        first = self.GetVisibleRowsBegin()
+        first = self.first_row()
         self._now = time.time()
-        self.SetRowCount(self.row_total())
-        if self.GetRowCount() and first < self.GetRowCount():
-            self.ScrollToRow(first)
+        self.set_row_count(self.row_total())
+        if self._rows and first < self._rows:
+            self.scroll_to_row(first)
         self.Refresh()
 
     def set_message(self, text: str) -> None:
@@ -214,7 +232,7 @@ class CommitList(wx.VScrolledWindow):
 
     def top_oid(self) -> str | None:
         m = self.model
-        first = self.GetVisibleRowsBegin()
+        first = self.first_row()
         if m is not None and 0 <= first < len(m.rows):
             return m.rows[first].oid
         return None
@@ -223,7 +241,7 @@ class CommitList(wx.VScrolledWindow):
         i = self.model.index_of(oid) if self.model is not None else None
         if i is None:
             return False
-        self.ScrollToRow(i)
+        self.scroll_to_row(i)
         self.Refresh()
         return True
 
@@ -255,13 +273,13 @@ class CommitList(wx.VScrolledWindow):
         self.Refresh()
 
     def _reveal(self, index: int) -> None:
-        first, last = self.GetVisibleRowsBegin(), self.GetVisibleRowsEnd()
+        first, last = self.first_row(), self.end_row()
         if index < first:
-            self.ScrollToRow(index)
+            self.scroll_to_row(index)
         elif index >= last - 1:
             # the row ends the page: scroll so it is the last whole row
             page = max(1, last - first - 1)
-            self.ScrollToRow(max(0, index - page + 1))
+            self.scroll_to_row(max(0, index - page + 1))
 
     # -- columns ------------------------------------------------------------------------
     @property
@@ -317,8 +335,8 @@ class CommitList(wx.VScrolledWindow):
             return
         h = st.row_h
         width = self.GetClientSize().width
-        first = self.GetVisibleRowsBegin()
-        last = min(self.GetVisibleRowsEnd(), total)
+        first = self.first_row()
+        last = min(self.end_row(), total)
         if box is not None and box.height > 0:
             lo = max(first, first + box.y // h)
             hi = min(last, first + (box.y + box.height) // h + 1)
@@ -533,7 +551,7 @@ class CommitList(wx.VScrolledWindow):
     # -- mouse / keys ---------------------------------------------------------------------
     def hit_row(self, y: int) -> int:
         """The row at window y (-1: none)."""
-        n = self.GetVisibleRowsBegin() + y // max(1, self.style.row_h)
+        n = self.first_row() + y // max(1, self.style.row_h)
         return n if 0 <= n < self.row_total() else -1
 
     def _choose(self, index: int) -> None:
@@ -570,13 +588,13 @@ class CommitList(wx.VScrolledWindow):
         if row is None:
             return
         st = self.style
-        y = (self._sel - self.GetVisibleRowsBegin() + 1) * st.row_h
+        y = (self._sel - self.first_row() + 1) * st.row_h
         self.on_context(row, self.ClientToScreen(wx.Point(self.style.pad, y)))
 
     def _on_key(self, evt: wx.KeyEvent) -> None:
         total = self.row_total()
         key = evt.GetKeyCode()
-        page = max(1, self.GetVisibleRowsEnd() - self.GetVisibleRowsBegin() - 1)
+        page = max(1, self.end_row() - self.first_row() - 1)
         cur = self._sel
         if total == 0:
             evt.Skip()

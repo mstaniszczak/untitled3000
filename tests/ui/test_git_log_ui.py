@@ -80,7 +80,7 @@ def subjects(pane: Any) -> list[str]:
 
 def click_row(lst: Any, index: int) -> None:
     down = wx.MouseEvent(wx.wxEVT_LEFT_DOWN)
-    down.SetPosition(wx.Point(300, (index - lst.GetVisibleRowsBegin()) * lst.row_height + 3))
+    down.SetPosition(wx.Point(300, (index - lst.first_row()) * lst.row_height + 3))
     lst.GetEventHandler().ProcessEvent(down)
 
 

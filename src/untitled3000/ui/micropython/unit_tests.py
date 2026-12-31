@@ -52,6 +52,8 @@ class _Run:
     over: bool = False
     size: int = 0  # characters waiting in ``pending``
     dropped: bool = False
+    snap: dict[str, Any] = field(default_factory=dict)  # settings + the target the run started on
+    label: str = ""  # that target's name when the project has 2+ targets
 
 
 class UnitTestsController:
@@ -152,18 +154,20 @@ class UnitTestsController:
                 "running debug session. Stop the session first."
             )
             return
-        run = _Run(root, files)
+        bridge = self.bridge
+        run = _Run(root, files, snap=bridge._snapshot()[0], label=bridge.target_label())
         self._run = run
         self._clear_problems()
         console = self._console()
-        console.begin(f"{CONSOLE_TITLE}: {root.name}")
+        where = f" [{run.label}]" if run.label else ""
+        console.begin(f"{CONSOLE_TITLE}: {root.name}{where}")
         frame.debug.panes.show("debug_console")
-        self._say("running…", 3.0)
+        self._say(f"running ({run.label})…" if run.label else "running…", 3.0)
         self._launch(run)
 
     def _launch(self, run: _Run, *, pulled: bool = False) -> None:
         bridge = self.bridge
-        snap = bridge._snapshot()[0]
+        snap = run.snap  # the target the run started on, also after an image download
         docker_setting = bridge.app.settings.get("docker.docker_path", "")
         mip_index = bridge.app.settings.get("micropython.mip_index", "")
         docker_cmd = self._docker_command()
@@ -207,7 +211,7 @@ class UnitTestsController:
         bridge = self.bridge
         resolved = await bridge._resolve(snap, run.root)
         st = resolved.settings
-        sync_root = st.local_root(run.root)  # the one place that reads the sync root
+        sync_root = resolved.target.local_root(run.root)  # the run's target, captured at start
         files = run.files
         if files is None:
             files = await asyncio.to_thread(svc.discover, run.root, st.test_glob)
@@ -220,6 +224,8 @@ class UnitTestsController:
                 docker=docker_cmd,
             )
         mip = Mip(http=self.http, index=mip_index if isinstance(mip_index, str) else "")
+        if run.label:
+            self._post(run, "console", f"Target: {run.label}\n")
         self._post(run, "console", "Preparing the runner…\n")
         downloaded = await svc.prepare_tools(
             mip, self.tools, say=lambda t: self._post(run, "console", t + "\n")

@@ -55,7 +55,7 @@ GREEN = [result("passed"), summary(0)]
 
 
 class Env:
-    def __init__(self, u3k: Any, tmp_path: Path) -> None:
+    def __init__(self, u3k: Any, tmp_path: Path, targets: list[Any] | None = None) -> None:
         self.u3k = u3k
         self.state = tmp_path / "docker-state.json"
         self.calls = tmp_path / "calls.jsonl"
@@ -64,6 +64,12 @@ class Env:
         (self.root / "tests").mkdir()
         self.test = self.root / "tests" / "test_math.py"
         self.test.write_text("import unittest\nassert 4 == 5\n", encoding="utf-8")
+        if targets:
+            (self.root / ".untitled" / "project.json").write_text(
+                json.dumps({"micropython": {"targets": targets}}), encoding="utf-8"
+            )
+            for t in targets:
+                (self.root / t["sync_root"]).mkdir()
         self.docker(image=True, lines=RED, rc=1)
         site = FakeSite()
         site.add_index(["unittest"])
@@ -232,3 +238,29 @@ def test_run_test_file_refuses_odd_names(u3k: Any, env: Env, tmp_path: Path) -> 
     env.ctl.run_file(env.root / "tests" / "notes.txt")
     assert len(errors) == 2 and "dot" in errors[0] and "not a .py" in errors[1]
     assert not env.ctl.running
+
+
+def test_the_run_uses_the_active_target_it_started_on(u3k: Any, tmp_path: Path) -> None:
+    env = Env(
+        u3k,
+        tmp_path,
+        [{"name": "esp", "sync_root": "esp"}, {"name": "pico", "sync_root": "pico"}],
+    )
+    br = u3k.micropython
+    br.refresh_board()
+    assert pump(lambda: br._project_section is not None)
+    u3k.run_command("micropython.select_target", {"name": "pico"})
+    assert pump(lambda: br.active_target_name() == "pico")
+    u3k.run_command("micropython.run_tests")
+    assert env.ctl.running
+    # the run keeps its target even when another one is picked while it works
+    u3k.run_command("micropython.select_target", {"name": "esp"})
+    assert pump(env.done, timeout=30)
+    runs = [
+        json.loads(x)["args"]
+        for x in env.calls.read_text(encoding="utf-8").splitlines()
+        if "--entrypoint" in x
+    ]
+    assert runs, "no container run"
+    args = runs[0]
+    assert args[args.index("-w") + 1].endswith("/pico"), args

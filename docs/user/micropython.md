@@ -114,8 +114,8 @@ the board only once it arrived completely: a cancelled or broken transfer leaves
 Not copied: files ignored by the project (`exclude`, `.gitignore`) and
 `micropython.sync_exclude` (by default `.venv/`, `.vscode/`, `typings/`, `*.pyc` …). Board
 files that are missing locally are deleted only with `micropython.sync_delete_remote: true`,
-and excluded board files never. Files with secrets (e.g. `config.py` with Wi-Fi passwords)
-are copied to the board like any other file — and nowhere else.
+and excluded board files never. Other files are copied to the board as they are; keep
+passwords out of them, see [Secrets](#secrets-wi-fi-passwords-) below.
 
 ### Flash space
 
@@ -212,6 +212,66 @@ first, with sizes; folders are listed when you expand them.
   Selected Device File*, *Download Selected Device File…*, *Upload Files to the Board…*,
   *New Folder on the Board…*, *Rename Selected Device File…*, *Delete Selected Device File…*
   and *Refresh Device Files*.
+
+## Secrets (Wi-Fi passwords …)
+
+A Wi-Fi password in `config.py` ends up in git. **MicroPython: Edit Secrets…**
+(`micropython.edit_secrets`) keeps such values out of the project:
+
+- The dialog lists the **names** (Python names such as `WIFI_PASSWORD`) of the open project
+  and the active target; values are shown masked (`••••`, and the last two characters when
+  the value is long). **Add…**, **Replace…** and **Delete**, then OK. Values are asked in a
+  hidden field. **Forget all…** deletes every secret of this project and target (on OK). A
+  name that is listed but whose value cannot be read is shown as "(cannot be read)"; replace
+  or delete it.
+- The values live **only in the system credential store** (Windows Credential Manager, the
+  macOS Keychain, the Secret Service on Linux), per project folder and target, in a namespace
+  of their own (service `untitled3000.board`; they are not plugin secrets and never appear in
+  *Plugins: Forget Saved Secrets…*). They are not in `project.json`, in the settings, in the
+  logs or in the command log; the editor's user data folder keeps only a list of names
+  (`board-secrets.json`, with a hash that stands for the project), never a value. **Moving or
+  renaming the project folder gives an empty set** (the old entries stay in the store; use
+  *Forget all…* before moving, or delete them in the OS's credential manager). Without a
+  credential store (for example no keychain on Linux) the command says so and changes nothing.
+- **Sync** builds `micropython.secrets_file` (default `secrets.py`, relative to the board's
+  device root) in memory from `NAME = 'value'` lines and writes it **to the board only**. The
+  plan lists it as "secrets.py (generated, 2 values)"; it never exists as a file in the
+  project, in the local history or in the plan's local side. Use it on the board with
+  `import secrets` (or `from secrets import WIFI_PASSWORD`). A local file with the same name
+  in the sync root is **not** uploaded: the generated one wins, and the plan says so.
+- With no secrets defined nothing is written, and a `secrets.py` already on the board is left
+  alone, even with `sync_delete_remote`.
+- **Never a partial file**: if any stored value cannot be read (a store error, a cancelled
+  unlock prompt, a missing entry, or the store being unavailable while names exist), the file
+  is not written at all, the file already on the board stays, and the plan says "N of M
+  secrets could not be read; secrets.py was not updated".
+- If the editor's list of secret names (`board-secrets.json`) cannot be read or written, the
+  same happens: the plan says "the list of secret names could not be read", nothing is
+  written, a local file of that name is not uploaded either, and Edit Secrets reports the
+  damaged list instead of replacing it.
+- With several targets the secrets belong to the target the sync started on (the active one
+  when you press Sync) and Edit Secrets edits the active target's set (its title names the
+  target); the board file of each target is `secrets_file` under that target's `device_root`.
+- A `micropython.secrets_file` that is not a relative `.py` path (`/secrets.py`, `./x.py`,
+  `a//b.py`, `C:/x.py`) writes nothing and the plan names the setting; the board file its
+  normalised form points to (`secrets.py`) is still protected from deletion.
+- The board stores the file as **plain text** (MicroPython has no protected storage): anyone
+  with the board can read it (`mpremote cat`, the REPL). Use this for Wi-Fi and API keys you
+  accept to keep on the device, not for anything stronger.
+- **Scan**: when you sync, `.py` files under the sync root are checked for a string literal
+  assigned to (or passed as a keyword argument named) something with `password`, `passwd`,
+  `secret`, `token`, `psk` or `api_key` in its name, such as `password = 'abc'`. Those lines
+  get a warning (source `micropython`, in Problems), and the plan notes the file. Variables,
+  f-strings, concatenations and empty strings are not flagged; `ssid` is not a secret. Put
+  `# mpy: allow-secret` at the end of a line to accept it. Nothing outside the sync root is
+  scanned. The scan is deliberately conservative: a positional argument
+  (`wlan.connect("ssid", "pw")`) and short names such as `pwd` or `pass` are **not** flagged.
+  A file that does not parse (or is over 1 MB) is not scanned, and the plan says so.
+- **Download**: saving the secrets file from the board into the project (Device Files →
+  *Download to…*, *MicroPython: Download File…*) asks first. A copy outside the project does
+  not ask. *Edit on the board* (opening the secrets file from the Device Files pane) is
+  refused with a pointer to *Edit Secrets…*, so the plaintext never reaches the editor cache,
+  a tab or the undo history. Both guards know only the **active target's** secrets file.
 
 ## Resets
 
@@ -404,6 +464,62 @@ listed yet); the `.uf2` file is copied to it and the board restarts by itself. A
 another chip is rejected, also a Pico file for a Pico 2 and the other way round. The real Pico 2
 files (ARM or RISC-V) are accepted: they hold one "absolute" block followed by the image.
 
+## Several boards in one project
+
+A repository can hold code for more than one board (an ESP32 and a Pico, say). List them as
+**targets** in `.untitled/project.json`:
+
+```jsonc
+{
+  "micropython": {
+    "board": "esp32",              // flat keys are the defaults of every target
+    "targets": [
+      { "name": "esp",  "sync_root": "esp32", "board": "esp32", "port": "COM7" },
+      { "name": "pico", "sync_root": "rp2",   "board": "pico",  "device_root": "/app" }
+    ]
+  }
+}
+```
+
+An entry may carry any of `port`, `sync_root`, `device_root`, `board`, `sync_exclude`,
+`sync_delete_remote`, `mpy_compile`, `mpy_exclude`, `mpy_opt_level` and `packages`; a key
+it leaves out falls back to the flat key of the same name, then to the default. Names must
+be non-empty and unique (upper and lower case count as the same). An entry that is not valid
+is skipped: the status bar says so once and the log has a line for it. A project without
+`targets` works exactly as before (one implicit target, named `default`); the editor never
+rewrites your file to add one.
+
+With two or more targets the status bar shows **`MicroPython: <name>`**; click it, or run
+**MicroPython: Select Target...**, to pick the active target (`name` skips the picker). The
+choice is remembered for the project on this computer (it is never written to the project
+file); a name that is gone from the file falls back to the first target, and the status bar
+says so once. The active target is the one every MicroPython command acts on: sync (the plan
+dialog and the result name it), run (paths in tracebacks), Device Files, packages, Board
+Info, the flash dialog, the pin checks and the import check. A file outside the active
+target's `sync_root` is not checked. The REPL, Device Files and Live chart panes show the
+target in their titles.
+
+- **One port, two targets**: both use the one connection; switching does not reconnect.
+- **Another port**: while a board is connected, switching to a target that uses another port
+  asks first. *Disconnect and switch* closes the connection and selects the target (connect
+  again for the new board); *Cancel* stays where you are.
+- The port you pick in the port picker is remembered **per target**. Remembered ports of
+  a project without targets belong to the implicit `default` target: once you add `targets`,
+  each named target starts without a remembered port (pick it again once).
+- A switch is refused while a program is running or a transfer is under way. A pending
+  automatic reconnect to the old board is stopped when you switch to a target on another port.
+  A target without a fixed port (`"auto"`) asks too, because the open connection may be
+  another board.
+- **Select Board...** (and the board detected from the device) is written into the active
+  target's entry, not the flat key. Editing the `targets` list this way rewrites that array, so
+  comments inside it are not kept (comments elsewhere in the file are).
+- **Packages** (mip): a target with its own `"packages"` list uses it; the others use the flat
+  `micropython.packages` list as the default. Installing into a target that has no list of
+  its own starts from the flat one and writes the result into that target's entry.
+  The copied entries keep their file checksums, which are relative to the `lib/` of the target
+  they were installed into: next to another target's sync root they show up as *missing* in
+  the package list until you restore them there.
+
 ## Packages (mip)
 
 MicroPython libraries from [micropython-lib](https://github.com/micropython/micropython-lib)
@@ -520,7 +636,9 @@ leaves out (`micropython.sync_exclude`, the project's `exclude`, `.gitignore`: `
   https, checked) into the editor's cache (`.../mpy-unix/lib`) and says so in the output; later
   runs need no network at all.
 - Test files are the ones matching `micropython.test_glob` (default `tests/test_*.py`, relative
-  to the project); modules are found in the sync root, its `lib/` and the test file's own
+  to the project); modules are found in the sync root **of the active target** (see
+  "Several boards in one project"; with two or more targets the output names it), its `lib/`
+  and the test file's own
   folder. **MicroPython: Run Current Test File (No Board)** runs only the active (saved) `.py` file
   (its name must be importable: `test_v2.py`, not `test.v2.py`).
   **MicroPython: Cancel Tests** stops a run (the container is killed too). A run that takes
@@ -545,7 +663,7 @@ leaves out (`micropython.sync_exclude`, the project's `exclude`, `.gitignore`: `
 All under `"micropython"` (reference: [settings](reference/settings.md)); a project can
 override the connection / run / sync keys in `.untitled/project.json`:
 `port`, `baudrate`, `interrupt_on_connect`, `reconnect_timeout_s`, `run_timeout_s`,
-`soft_reset_before_run`, `board`, `pin_checks`, `check_imports`, `sync_root`, `device_root`, `sync_exclude`, `sync_delete_remote`;
+`soft_reset_before_run`, `board`, `targets`, `pin_checks`, `check_imports`, `sync_root`, `device_root`, `sync_exclude`, `sync_delete_remote`, `secrets_file`;
 editor UI: `repl_max_lines`, `open_repl_on_connect`, `reconnect_auto_s`, `chart_max_points`;
 packages: `mip_index` (machine scope);
 tests without a board: `test_glob`, `test_timeout_s`, and the machine settings `unix_runner`, `unix_image`, `unix_command`.

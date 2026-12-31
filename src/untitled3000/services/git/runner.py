@@ -28,11 +28,12 @@ Runs on the AsyncRuntime loop (any asyncio loop that supports subprocesses).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import re
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
 from untitled3000.core import bundled, programs
@@ -57,7 +58,9 @@ from untitled3000.core.wsl import (
 from untitled3000.services import process
 from untitled3000.services import wsl as wsl_service
 from untitled3000.services.cli import (
+    CliExit,
     CliNotFound,
+    CliResult,
     CliRunner,
     CliStartError,
     CliTimeout,
@@ -441,6 +444,51 @@ class GitRunner:
                 continue
             raise GitError(out.argv, out.returncode, out.stdout, out.stderr)
 
+    async def stream(
+        self,
+        args: Sequence[str],
+        *,
+        cwd: str | os.PathLike[str] | None,
+        env: Mapping[str, str] | None = None,
+    ) -> AsyncGenerator[bytes]:
+        """Run the read-only ``git <args>`` and yield its stdout in chunks while it runs
+        (``git log`` of a long history). The same argv, environment, WSL transport, trust
+        rules and command-log entry as :meth:`run`. A non-zero exit at the end raises
+        :class:`GitError` (what was yielded before stays valid). Closing the iterator
+        (use ``contextlib.aclosing``) or cancelling the consumer kills git and its children.
+        No timeout: the consumer sets the pace."""
+        safety: Safety | None = None
+        if cwd is not None and self.trust is not None and self.trusted_root(cwd) is None:
+            entries = await self.config_of(cwd)
+            safety = (untrusted_overrides(entries), untrusted_env(entries, os.environ))
+            args = untrusted_args(args)
+        while True:
+            launch, shown, distro = await self._prepare(args, cwd, False, env, safety)
+            yielded = False
+            try:
+                async with contextlib.aclosing(self._cli.stream(launch)) as chunks:
+                    async for chunk in chunks:
+                        yielded = True
+                        yield chunk
+            except CliNotFound as e:
+                if distro is not None:  # wsl.exe vanished: nothing ran
+                    self._fall_back(distro, f"wsl.exe failed: {e.cause}")
+                    continue
+                if not os.path.isfile(launch.argv[0]):
+                    self._exe = None
+                    raise GitNotFound(launch.argv[0]) from e.cause
+                raise GitError(shown, -1, b"", str(e.cause).encode()) from e.cause
+            except CliStartError as e:
+                raise GitError(shown, -1, b"", str(e.cause).encode()) from e.cause
+            except CliExit as e:
+                if distro is not None and not yielded:
+                    res = CliResult(e.returncode, b"", e.stderr, 0.0)
+                    if (reason := wsl_failure(res)) is not None:
+                        self._fall_back(distro, reason, retry=True)
+                        continue  # git never started inside WSL: Git for Windows instead
+                raise GitError(shown, e.returncode, b"", e.stderr) from None
+            return
+
     async def config_of(self, cwd: str | os.PathLike[str]) -> list[ConfigEntry] | None:
         """The configuration entries seen in ``cwd`` (an untrusted folder), listed with the
         fixed overrides in force; None = could not be listed. Reused for a moment; callers
@@ -489,23 +537,18 @@ class GitRunner:
             log.warning("git: listing the configuration in %s failed", cwd, exc_info=True)
         return entries
 
-    async def _run_once(
+    async def _prepare(
         self,
         args: Sequence[str],
         cwd: str | os.PathLike[str] | None,
-        input: bytes | None,
         write: bool,
-        timeout: float | None,
         env: Mapping[str, str] | None,
-        progress: ProgressCallback | None,
-        safety: Safety | None = None,
-        max_output: int | None = None,
-    ) -> GitOutput:
+        safety: Safety | None,
+    ) -> tuple[Launch, tuple[str, ...], str | None]:
+        """``(launch, argv as shown in errors, WSL distribution or None)`` of one command."""
         cwd_s = os.fspath(cwd) if cwd is not None else os.getcwd()
         target = await self.wsl_target(cwd)
         wsl_exe = self.wsl.exe() if target is not None else None
-        distro: str | None = None
-        argv: Sequence[str]
         if target is not None and wsl_exe is not None:
             distro, linux_cwd = target
             shown: tuple[str, ...] = ("git", *BASE_ARGS, *args)
@@ -522,17 +565,30 @@ class GitRunner:
                 display=("git", *args),
                 wsl=(distro, linux_cwd),
             )
-        else:
-            argv = (self.executable(), *BASE_ARGS, *args)
-            shown = tuple(argv)
-            full_env = _base_env(write, {**self._extra_env, **(env or {})})
-            # WSL repos: "dubious ownership" - Git for Windows trusts the trusted folder
-            full_env.update(git_trust_env(cwd_s, full_env, root=self.trusted_root(cwd)))
-            full_env.update(git_share_env(cwd_s, full_env))  # no mode changes over the share
-            if safety is not None:
-                full_env.update(config_env(safety[0], full_env))
-                full_env.update(safety[1])
-            launch = Launch(argv, cwd_s, full_env, cwd_s)
+            return launch, shown, distro
+        argv = (self.executable(), *BASE_ARGS, *args)
+        full_env = _base_env(write, {**self._extra_env, **(env or {})})
+        # WSL repos: "dubious ownership" - Git for Windows trusts the trusted folder
+        full_env.update(git_trust_env(cwd_s, full_env, root=self.trusted_root(cwd)))
+        full_env.update(git_share_env(cwd_s, full_env))  # no mode changes over the share
+        if safety is not None:
+            full_env.update(config_env(safety[0], full_env))
+            full_env.update(safety[1])
+        return Launch(argv, cwd_s, full_env, cwd_s), tuple(argv), None
+
+    async def _run_once(
+        self,
+        args: Sequence[str],
+        cwd: str | os.PathLike[str] | None,
+        input: bytes | None,
+        write: bool,
+        timeout: float | None,
+        env: Mapping[str, str] | None,
+        progress: ProgressCallback | None,
+        safety: Safety | None = None,
+        max_output: int | None = None,
+    ) -> GitOutput:
+        launch, shown, distro = await self._prepare(args, cwd, write, env, safety)
         communicate = _progress_communicate(progress) if progress is not None else None
 
         try:
@@ -552,9 +608,9 @@ class GitRunner:
                 return await self._run_once(
                     args, cwd, input, write, timeout, env, progress, safety, max_output
                 )
-            if not os.path.isfile(argv[0]):
+            if not os.path.isfile(launch.argv[0]):
                 self._exe = None
-                raise GitNotFound(argv[0]) from e.cause
+                raise GitNotFound(launch.argv[0]) from e.cause
             raise GitError(shown, -1, b"", str(e.cause).encode()) from e.cause
         except CliStartError as e:
             raise GitError(shown, -1, b"", str(e.cause).encode()) from e.cause

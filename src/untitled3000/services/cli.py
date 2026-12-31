@@ -299,7 +299,9 @@ class CliRunner:
         :data:`STREAM_STDERR_BYTES`); a start failure raises :class:`CliNotFound` /
         :class:`CliStartError`. Closing the iterator early (``aclose()``, leaving
         ``contextlib.aclosing``) or cancelling the consuming task kills the process tree
-        and records ``cancelled``. There is no timeout: the consumer sets the pace.
+        and records ``cancelled``; any other exception thrown into it ends the record as ``failed``.
+        There is no timeout here: the caller owns it (wrap the consuming code in
+        ``asyncio.timeout`` if it needs one).
         Callers that stop early must close the iterator (use ``contextlib.aclosing``)."""
         rec = self._start(launch, write, None)
         t0 = time.perf_counter()
@@ -330,6 +332,10 @@ class CliRunner:
         except ValueError as e:
             self._finish(rec, "failed", t0, stderr=str(e))
             raise CliStartError(e) from e
+        except BaseException as e:  # anything thrown into the generator: the record ends too
+            with contextlib.suppress(Exception):
+                self._finish(rec, "failed", t0, stderr=f"{type(e).__name__}: {e}")
+            raise
         reason = wsl_failure(CliResult(rc, b"", err, 0.0)) if launch.wsl is not None else None
         text = err.decode("utf-8", "replace")
         self._finish(

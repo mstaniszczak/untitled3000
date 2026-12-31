@@ -122,3 +122,12 @@ def test_packages_nest_per_target_with_the_flat_list_as_default() -> None:
     assert packages_value(project, "b") is own
     assert packages_value(project, None) is flat
     assert packages_value(None, "a") is None
+
+
+def test_invalid_value_in_an_entry_is_reported_not_logged(caplog: Any) -> None:
+    problems: list[str] = []
+    with caplog.at_level("WARNING"):
+        ts = targets_from(_get(), {"targets": [{"name": "a", "mpy_opt_level": 9}]}, problems)
+    assert ts[0].mpy_opt_level == -1
+    assert len(problems) == 1 and "targets[0] (a)" in problems[0] and "mpy_opt_level" in problems[0]
+    assert "invalid value" not in caplog.text  # the caller says it once

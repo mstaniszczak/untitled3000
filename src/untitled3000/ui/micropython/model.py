@@ -277,7 +277,7 @@ class PortMemory:
         """The project's key; a named target other than the implicit one has its own (the
         implicit target keeps the project key: nothing to migrate)."""
         key = path_key(project_root) if project_root is not None else "<no project>"
-        if target is None or target == "default":
+        if target is None or target.casefold() == "default":
             return key
         return f"{key}\n{target.casefold()}"
 

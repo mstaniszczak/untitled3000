@@ -77,6 +77,7 @@ log = logging.getLogger(__name__)
 RECONNECT_DELAYS = (0.5, 1.0, 2.0, 3.0, 5.0)  # s between automatic reconnect attempts
 BOARD_FIELD = "board"  # the status field (ui/micropython/subsystem.py)
 TARGET_FIELD = "target"  # the active target, shown with 2+ targets (same place)
+ACTIVE_KEY = "\0active_target"  # in an operation's settings snapshot: the active target name
 BOARD_POLL_S = 0.6  # the active Python file is checked for edits this often
 
 
@@ -142,7 +143,9 @@ class DeviceBridge:
         # in local state, the names the project lists, what was already said about them
         self._active_stored: str | None = None
         self._target_names: tuple[str, ...] = ()
-        self._target_notes: tuple[tuple[str, ...], str | None] = ((), None)  # (problems, unknown)
+        self._section_for: str | None = None  # the project ``_project_section`` was read for
+        self._problems_said: tuple[str, ...] = ()
+        self._unknown_said: str | None = None
         self._target_listeners: list[Callable[[], None]] = []
         self._board_seen: tuple[int | None, Resolution | None] = (None, None)
         self._board_stamp: tuple[int, int] | None = None  # (view id, change counter) last read
@@ -244,13 +247,16 @@ class DeviceBridge:
     def _snapshot(self) -> tuple[dict[str, Any], Path | None]:
         """The user's ``micropython`` section + the project root, read on the GUI thread."""
         section = self.app.settings.get("micropython")
-        return (dict(section) if isinstance(section, dict) else {}), self.frame.project_root
+        snap = dict(section) if isinstance(section, dict) else {}
+        snap[ACTIVE_KEY] = self.active_target_name()  # the worker never reads bridge state
+        return snap, self.frame.project_root
 
     async def _resolve(
         self, snap: dict[str, Any], root: Path | None, active: str | None = None
     ) -> Resolved:
         """Settings for one operation. ``active``: resolve for that target (the switch asks
-        what port the target it is about to select wants), else the active one."""
+        what port the target it is about to select wants), else the one the snapshot was taken
+        with (never the live one: an operation keeps the target it started on)."""
         from untitled3000.core.project import load_project_config
         from untitled3000.services.micropython import settings_from, targets_from
         from untitled3000.services.micropython.config import active_target, resolve_active_name
@@ -267,7 +273,7 @@ class DeviceBridge:
         def get(key: str, default: Any) -> Any:
             return snap.get(key.split(".", 1)[1], default)
 
-        name = active or resolve_active_name(project, self._active_stored)
+        name = active or snap.get(ACTIVE_KEY) or resolve_active_name(project, None)
         target = active_target(targets_from(get, project), name)
         remembered = await asyncio.to_thread(self.ports.get, root, target.name)
         return Resolved(settings_from(get, project), target, remembered, root, exclude)
@@ -351,9 +357,13 @@ class DeviceBridge:
         fn: Callable[[Resolved, DeviceSession], Coroutine[Any, Any, T]],
         on_done: Callable[[T], None] | None = None,
         on_error: Callable[[BaseException], None] | None = None,
+        target: str | None = None,
     ) -> Any:
-        """Run ``fn(resolved, session)`` on the loop, connecting first if needed."""
+        """Run ``fn(resolved, session)`` on the loop, connecting first if needed. ``target``:
+        the target the operation belongs to (default: the active one now)."""
         snap, root = self._snapshot()
+        if target is not None:
+            snap[ACTIVE_KEY] = target
 
         async def go() -> T:
             r, s = await self._connect_coro(snap, root)
@@ -523,9 +533,15 @@ class DeviceBridge:
         and messages add so that it is clear which board is meant)."""
         return (self.active_target_name() or "") if len(self._target_names) > 1 else ""
 
-    def _tagged(self, text: str) -> str:
-        """``text`` with the active target's name added (only with 2+ targets)."""
-        label = self.target_label()
+    def _label_of(self, name: str | None) -> str:
+        """The label of target ``name`` (``""`` unless the project has 2+ targets)."""
+        return (name or "") if len(self._target_names) > 1 else ""
+
+    def _tagged(self, text: str, label: str | None = None) -> str:
+        """``text`` with a target's name added (only with 2+ targets). ``label``: what the
+        operation captured when it started (``None``: the active target now)."""
+        if label is None:
+            label = self.target_label()
         return f"{text} [{label}]" if label else text
 
     def on_target_changed(self, callback: Callable[[], None]) -> Disposable:
@@ -564,7 +580,7 @@ class DeviceBridge:
         """The active target for the board setting, rebuilt only when the user's section, the
         project's object or the active name changed (so a bad value is logged once, not on
         every refresh)."""
-        from untitled3000.services.micropython import target_from
+        from untitled3000.services.micropython import active_target, targets_from
 
         user = self.app.settings.get("micropython", None)
         active = self.active_target_name()
@@ -575,10 +591,12 @@ class DeviceBridge:
             def get(k: str, default: Any) -> Any:
                 return snap.get(k.split(".", 1)[1], default)
 
+            problems: list[str] = []
             self._board_target_cache = (
                 (copy.deepcopy(user), copy.deepcopy(self._project_section), active),
-                target_from(get, self._project_section, active),
+                active_target(targets_from(get, self._project_section, problems), active),
             )
+            self._report_target_problems(problems)
         return self._board_target_cache[1]
 
     def _head_text(self, view: EditorView) -> str:
@@ -704,8 +722,10 @@ class DeviceBridge:
     def _load_project_board(self, root: Path) -> None:
         key = path_key(root)
         self._project_board_key = key
-        self._project_section = None
-        self._active_stored = None
+        if self._section_for != key:  # another project: nothing of the old one applies
+            self._forget_project_targets()
+        # a reload of the same project keeps the old section until the new one arrives, so
+        # the checks never see the flat target in between
 
         async def read() -> tuple[dict[str, Any], str | None]:
             from untitled3000.core.project import load_project_config
@@ -723,21 +743,33 @@ class DeviceBridge:
             before = (self.active_target_name(), self.board_setting())
             self._project_section = section
             self._active_stored = stored
+            self._section_for = key
             self._project_targets_changed()
-            if (self.active_target_name(), self.board_setting()) != before:
+            after = (self.active_target_name(), self.board_setting())
+            if after != before:
                 self.refresh_board()
-            if self.active_target_name() != before[0]:
+            if after[0] != before[0]:  # a real change of the resolved target
                 self._notify_target_changed()
 
         self._submit(read(), "MicroPython: read the project board", done, lambda e: None)
 
+    def _forget_project_targets(self) -> None:
+        had = bool(self._target_names)
+        self._project_section = None
+        self._active_stored = None
+        self._section_for = None
+        if had or self._target_names:
+            self._project_targets_changed()
+            self._notify_target_changed()
+
     def _project_targets_changed(self) -> None:
         """The project's ``targets`` were (re)read: names, the status field, the one-time notes
-        about skipped entries and a remembered target that is gone."""
+        about skipped entries / invalid values and a remembered target that is gone."""
         from untitled3000.services.micropython.config import parse_targets
 
-        entries, problems = parse_targets(self._project_section)
+        entries, _ = parse_targets(self._project_section)
         self._target_names = tuple(e.name for e in entries)
+        self._board_target()  # builds the targets: reports their problems (once)
         unknown = None
         stored = self._active_stored
         if (
@@ -746,23 +778,28 @@ class DeviceBridge:
             and stored.casefold() not in {n.casefold() for n in self._target_names}
         ):
             unknown = stored
-        notes = (tuple(problems), unknown)
-        if notes != self._target_notes:
-            self._target_notes = notes
-            for p in problems:
-                log.warning("%s (skipped)", p)
-            if problems:
-                self.frame.set_status_message(
-                    f"MicroPython: {len(problems)} target entr"
-                    f"{'y' if len(problems) == 1 else 'ies'} in project.json skipped "
-                    f"({problems[0]})"
-                )
-            elif unknown is not None:
+        if unknown != self._unknown_said:
+            self._unknown_said = unknown
+            if unknown is not None:
                 self.frame.set_status_message(
                     f"MicroPython: target {unknown!r} is not in the project any more — "
                     f"using {self._target_names[0]!r}"
                 )
         self._update_target_field()
+
+    def _report_target_problems(self, problems: list[str]) -> None:
+        """Skipped entries and invalid values in ``targets``: a log line each and one status
+        note, only when the list changed."""
+        found = tuple(problems)
+        if found == self._problems_said:
+            return
+        self._problems_said = found
+        for p in found:
+            log.warning("%s (skipped)", p)
+        if found:
+            self.frame.set_status_message(
+                f"MicroPython: {len(found)} problem(s) in project.json targets ({found[0]})"
+            )
 
     def _update_target_field(self) -> None:
         """The status field ``MicroPython: <name>`` (only with 2+ targets), the pane captions."""
@@ -774,6 +811,11 @@ class DeviceBridge:
             f"Active MicroPython target: {label} (click to select another)" if label else "",
         )
         self._name_panes(label)
+
+    def reapply_pane_names(self) -> None:
+        """Layout changed (a saved layout was loaded): the pane captions name the target again."""
+        if not self.closed:
+            self._name_panes(self.target_label())
 
     def _name_panes(self, label: str) -> None:
         """Captions of the REPL, Device Files and Live chart panes name the target."""
@@ -814,6 +856,8 @@ class DeviceBridge:
             return
         if self._refuse_while_flashing():
             return
+        if self._refuse_switch_while_busy():
+            return
         if name is not None:
             found = next((n for n in names if n.casefold() == name.casefold()), None)
             if found is None:
@@ -836,36 +880,75 @@ class DeviceBridge:
             placeholder="MicroPython target…",
         )
 
+    def _operation_in_progress(self) -> bool:
+        """A run, a sync, a transfer, a connect … is under way: the target must not change
+        under it."""
+        s = self.session
+        return (
+            self.running is not None
+            or bool(self.busy)
+            or (s is not None and s.busy)
+            or self.state in ("connecting", "resetting")
+            or (self._connecting is not None and not self._connecting.done())
+        )
+
+    def _refuse_switch_while_busy(self) -> bool:
+        if self._operation_in_progress():
+            what = self.running_name or self.busy or "an operation"
+            self.frame.set_status_message(
+                f"MicroPython: {what} is still running — wait for it (or stop it) before "
+                "selecting another target"
+            )
+            return True
+        return False
+
     def _switch_target(self, name: str) -> None:
         if name == self.active_target_name():
             return
-        if self.running is not None:
-            self.frame.set_status_message(
-                f"MicroPython: {self.running_name} is still running — stop it first"
-            )
+        if self._refuse_switch_while_busy():
             return
         snap, root = self._snapshot()
 
-        async def wanted() -> str:
-            r = await self._resolve(snap, root, name)
-            return r.remembered_port or r.target.port
+        async def wanted() -> tuple[str, str]:
+            new = await self._resolve(snap, root, name)
+            cur = await self._resolve(snap, root)
+            return (
+                new.remembered_port or new.target.port,
+                cur.remembered_port or cur.target.port,
+            )
 
-        def decide(want: str) -> None:
+        def decide(ports: tuple[str, str]) -> None:
+            want, current = ports
+            if self._refuse_switch_while_busy():  # something started while the ports were read
+                return
             s = self.session
-            if (
-                self.connected
-                and s is not None
-                and want not in ("", "auto")
-                and want.casefold() not in (s.port.casefold(), s.resolved_port.casefold())
-            ):
-                if not dialogs.confirm(
-                    self.frame,
-                    f"The board is connected on {self.port}, target {name!r} uses {want}. "
-                    "Disconnect and switch?",
-                    action="Disconnect and switch",
-                ):
-                    return
-                self.disconnect()
+            held = self.connected or self._reconnect is not None
+            if held and s is not None:
+                if want in ("", "auto") and current in ("", "auto"):
+                    same = True  # both pick the first board that looks like MicroPython
+                elif want in ("", "auto"):
+                    same = False  # the port is unknown: the connection might be another board
+                else:
+                    in_use = {s.port.casefold(), s.resolved_port.casefold()}
+                    if self._reconnect is not None:
+                        in_use.add(self._reconnect.port.casefold())
+                    same = want.casefold() in in_use
+                if not same:
+                    where = self.port or (self._reconnect.port if self._reconnect else "")
+                    uses = f"uses {want}" if want not in ("", "auto") else "has no fixed port"
+                    kind = "connected" if self.connected else "reconnecting"
+                    if self.connected and not dialogs.confirm(
+                        self.frame,
+                        f"The board is {kind} on {where}, target {name!r} {uses}. "
+                        "Disconnect and switch?",
+                        action="Disconnect and switch",
+                    ):
+                        return
+                    if self._refuse_switch_while_busy():  # the dialog was modal: look again
+                        return
+                    self._stop_reconnect()  # never keep dialling the old board's port
+                    self.lost = False
+                    self.disconnect()
             self._apply_target(name, root)
 
         self._submit(wanted(), "MicroPython: select target", decide)
@@ -898,10 +981,7 @@ class DeviceBridge:
             self._load_project_board(root)
         elif root is None and self._project_board_key is not None:
             self._project_board_key = None
-            self._project_section = None
-            self._active_stored = None
-            self._project_targets_changed()
-            self._notify_target_changed()
+            self._forget_project_targets()
         view = self.frame.active_view()
         if view is None or view.buffer.syntax != "python":
             self._board_shown(view, None, "", "")
@@ -993,34 +1073,17 @@ class DeviceBridge:
 
     def set_board_setting(self, board: str) -> None:
         """Write ``micropython.board`` (``""`` clears it) to the project file, else the user
-        settings file, in the background (``services.settings_writer``). A project with
-        several targets gets it in the active target's entry (the ``targets`` array is
-        written back, so comments inside it are not kept)."""
+        settings file, in the background. In a project the file is read, changed and written
+        again in the worker (an edit made meanwhile is kept); with several targets the value
+        goes into the active target's entry (the ``targets`` array is written back, so
+        comments inside it are not kept)."""
         from untitled3000.core.project import CONFIG_DIR, CONFIG_FILE
         from untitled3000.core.settings import read_project_layer
-        from untitled3000.services.micropython.config import with_target_value
 
         app = self.app
         loader = app.settings_loader
         root = self.frame.project_root
-        path = ["micropython", "board"]
-        value: Any = board
         name = self.active_target_name()
-        if root is not None:
-            file = root / CONFIG_DIR / CONFIG_FILE
-            remove = False  # "" in the project overrides a user value: detect again
-            entries = with_target_value(self._project_section, name, "board", board)
-            if entries is not None:
-                path, value = ["micropython", "targets"], entries
-        else:
-            file = loader.user_file
-            remove = not board
-        after: Callable[[], Any] = (
-            (lambda: read_project_layer(file)) if root is not None else loader.read_user_layer
-        )
-        fut = app.plugins.settings_writer.write(
-            file, path, value, scope="user", remove=remove, after=after
-        )
         where = f" for target {name}" if len(self._target_names) > 1 and name else ""
 
         def applied(out: tuple[bool, Any]) -> None:
@@ -1042,6 +1105,27 @@ class DeviceBridge:
                 if board
                 else f"MicroPython: board detected{where}"
             )
+
+        if root is not None:
+            from untitled3000.services.micropython.mip import write_target_key
+
+            file = root / CONFIG_DIR / CONFIG_FILE
+
+            def work() -> tuple[bool, Any]:
+                changed = write_target_key(root, "board", board, name)
+                return changed, read_project_layer(file)
+
+            self._submit(asyncio.to_thread(work), "MicroPython: set the board", applied)
+            return
+        file = loader.user_file
+        fut = app.plugins.settings_writer.write(
+            file,
+            ["micropython", "board"],
+            board,
+            scope="user",
+            remove=not board,
+            after=loader.read_user_layer,
+        )
 
         def done(f: Any) -> None:
             exc = f.exception()
@@ -1272,6 +1356,7 @@ class DeviceBridge:
             return
         self.show_repl()
         snap, root = self._snapshot()
+        label = self.target_label()  # the target the run started on
         self.repl.begin_run(path, name)
         self.running_name = name
 
@@ -1306,7 +1391,7 @@ class DeviceBridge:
                 self.frame.show_error(f"MicroPython: {where}{tb.summary}")
             else:
                 self.frame.set_status_message(
-                    self._tagged(f"MicroPython: {name} finished ({res.duration:.1f} s)")
+                    self._tagged(f"MicroPython: {name} finished ({res.duration:.1f} s)", label)
                 )
 
         def failed(exc: BaseException) -> None:
@@ -1346,6 +1431,8 @@ class DeviceBridge:
         board that is running a program is only read after the user agreed to interrupt it."""
         from untitled3000.services.micropython.probe import probe
 
+        label = self.target_label()
+
         def ask(interrupt: bool) -> None:
             async def go(r: Resolved, s: DeviceSession) -> Any:
                 return await probe(s, modules=False, interrupt=interrupt)
@@ -1371,7 +1458,6 @@ class DeviceBridge:
             text = describe_board(res.facts)
             if res.error:
                 text += f"\n\nThe board reported an error: {res.error}"
-            label = self.target_label()
             dialogs.show_info(self.frame, f"Board info ({label})" if label else "Board info", text)
 
         def failed(exc: BaseException) -> None:
@@ -1382,11 +1468,16 @@ class DeviceBridge:
 
     # ------------------------------------------------------------------ sync / upload
 
-    def sync(self, *, download_ok: bool = False) -> None:
+    def sync(self, *, download_ok: bool = False, target: str | None = None) -> None:
         """Plan (dry run) → review dialog → apply with progress. With
         ``micropython.mpy_compile`` the ``.py`` files are compiled first; the mpy-cross tool is
-        downloaded only after the user agreed (``download_ok``)."""
+        downloaded only after the user agreed (``download_ok``). The whole sync belongs to the
+        target it started on (``target``: the one a repeated call after the download question
+        keeps)."""
         snap, root = self._snapshot()
+        if target is not None:
+            snap[ACTIVE_KEY] = target
+        started = snap.get(ACTIVE_KEY)
         if root is None:
             self.frame.show_error(
                 "MicroPython: open the project folder first (Sync copies its sync_root)"
@@ -1431,9 +1522,10 @@ class DeviceBridge:
 
         self._clear_compile_problems()  # a plan that fails (or compiles nothing) leaves none
         self.frame.set_status_message("MicroPython: comparing files with the board…", timeout=0)
-        self._submit(plan(), "MicroPython: sync", self._review_plan)
+        self._submit(plan(), "MicroPython: sync", lambda p: self._review_plan(p, started))
 
-    def _review_plan(self, plan: SyncPlan | ToolNeeded) -> None:
+    def _review_plan(self, plan: SyncPlan | ToolNeeded, started: str | None = None) -> None:
+        label = self._label_of(started)
         self.frame.set_status_message("")
         from untitled3000.services.micropython.mpycross import ToolNeeded
 
@@ -1445,7 +1537,7 @@ class DeviceBridge:
                 "(nothing is installed system-wide).",
                 action="Download and sync",
             ):
-                self.sync(download_ok=True)
+                self.sync(download_ok=True, target=started)
             else:
                 self.frame.set_status_message("MicroPython: sync cancelled")
             return
@@ -1459,10 +1551,9 @@ class DeviceBridge:
         if plan.is_noop:
             if not plan.problems:
                 self.frame.set_status_message(
-                    self._tagged(f"MicroPython: board is up to date ({plan.summary()})")
+                    self._tagged(f"MicroPython: board is up to date ({plan.summary()})", label)
                 )
             return
-        label = self.target_label()
         if label:
             keep = dialogs.review_sync(self.frame, plan, target=label)
         else:
@@ -1470,7 +1561,7 @@ class DeviceBridge:
         if keep is None:
             self.frame.set_status_message("MicroPython: sync cancelled")
             return
-        self.apply_plan(model.filter_plan(plan, keep))
+        self.apply_plan(model.filter_plan(plan, keep), target=started)
 
     def _clear_compile_problems(self) -> None:
         pins = self.pins
@@ -1508,13 +1599,19 @@ class DeviceBridge:
         self._compile_uris = set(now)
 
     def apply_plan(
-        self, plan: SyncPlan, on_done: Callable[[SyncResult], None] | None = None
+        self,
+        plan: SyncPlan,
+        on_done: Callable[[SyncResult], None] | None = None,
+        target: str | None = None,
     ) -> None:
         if plan.is_noop:
             return
+        if target is None:
+            target = self.active_target_name()
+        label = self._label_of(target)
 
         def done(res: SyncResult) -> None:
-            text = self._tagged(model.describe_sync(res))
+            text = self._tagged(model.describe_sync(res), label)
             if res.failed:
                 self.frame.show_error(f"MicroPython: {text}")
             else:
@@ -1523,7 +1620,9 @@ class DeviceBridge:
             if on_done is not None:
                 on_done(res)
 
-        self._with_session("MicroPython: sync", lambda r, s: s.apply_sync(plan), done)
+        self._with_session(
+            "MicroPython: sync", lambda r, s: s.apply_sync(plan), done, target=target
+        )
 
     def upload_view(self, view: EditorView) -> None:
         """Upload the tab's text (saved or not) to its board path: the sync mapping for files

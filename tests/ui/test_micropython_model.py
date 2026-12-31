@@ -291,3 +291,10 @@ def test_filter_plan_drops_the_stale_delete_with_an_unticked_upload(tmp_path) ->
     assert [i.rel for i in plan.deletes] == ["a.py"]
     assert not filter_plan(plan, {"a.py"}).deletes  # the upload is unticked: the source stays
     assert [i.rel for i in filter_plan(plan, {"a.py", "a.mpy"}).deletes] == ["a.py"]
+
+
+def test_port_memory_default_target_is_case_insensitive(tmp_path: Path) -> None:
+    mem = model.PortMemory(tmp_path / "mp.json")
+    proj = tmp_path / "proj"
+    mem.remember(proj, "COM7", "Default")
+    assert mem.get(proj) == "COM7" and mem.get(proj, "DEFAULT") == "COM7"

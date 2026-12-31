@@ -362,7 +362,14 @@ together with the project's object (`_load_project_board`), exposes `active_targ
 (`_resolve`, `_board_target`, the import check). `select_target` asks before leaving a
 connection for a target on another port; two targets on one port share the session. The
 status field (`target`, shown with 2+ targets), the pane captions and the "[name]" tags of the
-sync / run messages come from `target_label()`. Skipped entries and a vanished remembered name
+sync / run messages come from `target_label()`. An operation takes
+the active name into its settings snapshot (`ACTIVE_KEY`, `_snapshot()`), so a worker never
+reads bridge state and a sync / run keeps its target (and its label) even if the user selects
+another one; a switch is refused while anything is running (`_operation_in_progress`) and
+stops a pending reconnect. The board and the packages are written by read-modify-write against
+the file as it is (`mip.write_target_key`, `mip._write_records`, one lock per project). Invalid
+values inside an entry are not logged by `targets_from`; its `problems` list is said once by the
+bridge. Skipped entries and a vanished remembered name
 are said once (`_target_notes`).
 
 ## Fake board

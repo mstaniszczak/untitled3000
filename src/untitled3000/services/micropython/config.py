@@ -96,9 +96,11 @@ def _read[T](
     get: Callable[[str, Any], Any],
     project: Mapping[str, Any] | None,
     skip: tuple[str, ...] = (),
+    report: Callable[[str], None] | None = None,
 ) -> T:
     """The dataclass ``cls`` from ``micropython.*`` (``get``) over ``defaults``, then the
-    project's object over that. A value of the wrong type is logged and ignored."""
+    project's object over that. A value of the wrong type is logged and ignored (or handed
+    to ``report`` instead of the log: the caller says it once)."""
     values: dict[str, Any] = {}
     for f in fields(cls):  # pyright: ignore[reportArgumentType]
         if f.name in skip:
@@ -106,7 +108,7 @@ def _read[T](
         default = getattr(defaults, f.name)
         v = _check(f.name, get(f"micropython.{f.name}", default), default)
         if project is not None and f.name in project:
-            v = _check(f.name, project[f.name], v)  # invalid project value -> keep v
+            v = _check(f.name, project[f.name], v, report)  # invalid project value -> keep v
         values[f.name] = v
     return cls(**values)
 
@@ -174,18 +176,25 @@ def targets_from(
     project's ``micropython`` object) are the defaults; ``project["targets"]`` (a list of
     objects with a ``name`` and any of the per-board keys) gives one target per valid entry,
     each key falling back to the flat value. Without a valid entry: the one implicit target
-    :data:`DEFAULT_TARGET`. Nothing is ever written. Skipped entries are appended to
-    ``problems`` (not logged here: the same project is read on every operation)."""
+    :data:`DEFAULT_TARGET`. Nothing is ever written. Skipped entries and invalid values
+    inside an entry go to ``problems`` (not logged here: the same project is read on every
+    operation; the caller says it once)."""
     base = _read(Target, Target(sync_exclude=_DEFAULT_EXCLUDES), get, project, skip=("name",))
     entries, found = parse_targets(project)
-    if problems is not None:
-        problems.extend(found)
     if not entries:
+        if problems is not None:
+            problems.extend(found)
         return (base,)
     out: list[Target] = []
     for e in entries:
-        t = _read(Target, base, lambda _k, d: d, e.entry, skip=("name",))
+
+        def report(msg: str, e: RawTarget = e) -> None:
+            found.append(f"micropython.targets[{e.index}] ({e.name}): {msg}")
+
+        t = _read(Target, base, lambda _k, d: d, e.entry, skip=("name",), report=report)
         out.append(replace(t, name=e.name))
+    if problems is not None:
+        problems.extend(found)
     return tuple(out)
 
 
@@ -255,7 +264,7 @@ def packages_value(project: Mapping[str, Any] | None, name: str | None) -> Any:
     return project.get("packages")
 
 
-def _check(name: str, v: Any, default: Any) -> Any:
+def _check(name: str, v: Any, default: Any, report: Callable[[str], None] | None = None) -> Any:
     """``v`` if it has the type of ``default`` (lists of strings for tuples), else
     ``default`` (logged)."""
     if isinstance(default, tuple):
@@ -274,5 +283,8 @@ def _check(name: str, v: Any, default: Any) -> Any:
             return v
     elif isinstance(default, str) and isinstance(v, str):
         return v
-    log.warning("micropython.%s: invalid value %r, using %r", name, v, default)
+    if report is not None:
+        report(f"{name}: invalid value {v!r}, using {default!r}")
+    else:
+        log.warning("micropython.%s: invalid value %r, using %r", name, v, default)
     return default

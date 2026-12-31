@@ -770,3 +770,37 @@ def test_the_opener_has_proxy_support(monkeypatch: pytest.MonkeyPatch) -> None:
     opener = mip.UrllibHttp()._build()
     handlers: Any = getattr(opener, "handlers")  # noqa: B009
     assert any(type(h).__name__ == "ProxyHandler" for h in handlers)
+
+
+def _targets_file(root: Path, text: str) -> Path:
+    f = root / ".untitled" / "project.json"
+    f.parent.mkdir(exist_ok=True)
+    f.write_text(text, encoding="utf-8")
+    return f
+
+
+def test_write_target_key_keeps_an_edit_made_meanwhile(root: Path) -> None:
+    f = _targets_file(
+        root,
+        '{"micropython": {"targets": [{"name": "esp", "board": "esp32"},'
+        ' {"name": "pico", "extra": {"k": 1}}]}}',
+    )
+    # the editor's cached copy is old: another target was added by hand since
+    f.write_text(
+        '{"micropython": {"targets": [{"name": "esp", "board": "esp32"},'
+        ' {"name": "pico", "extra": {"k": 1}}, {"name": "new", "port": "COM9"}]}}',
+        encoding="utf-8",
+    )
+    assert mip.write_target_key(root, "board", "rp2", "PICO")  # a case variant of the name
+    targets = project_json(root)["micropython"]["targets"]
+    assert [t["name"] for t in targets] == ["esp", "pico", "new"]
+    assert targets[1] == {"name": "pico", "extra": {"k": 1}, "board": "rp2"}  # unknown keys stay
+    assert targets[2]["port"] == "COM9" and targets[0]["board"] == "esp32"
+
+
+def test_write_target_key_without_a_matching_target_writes_the_flat_key(root: Path) -> None:
+    _targets_file(root, '{"micropython": {"targets": [{"name": "esp"}]}}')
+    assert mip.write_target_key(root, "board", "pico", "gone")
+    assert mip.write_target_key(root, "board", "pico", None) is False  # same text
+    section = project_json(root)["micropython"]
+    assert section["board"] == "pico" and "board" not in section["targets"][0]

@@ -106,4 +106,5 @@ def install(frame: MainFrame) -> None:
     ext.on_theme(theme)
     ext.on_close(imports.close)
     ext.on_close(pins.close)
+    ext.on_layout_change(bridge.reapply_pane_names)  # a loaded layout brings its own captions
     ext.on_close(bridge.close)

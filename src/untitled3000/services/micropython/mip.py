@@ -757,6 +757,25 @@ def _write_records(
         raise MipError(f"cannot update .untitled/project.json: {e}") from e
 
 
+def write_target_key(root: Path, key: str, value: Any, target: str | None) -> bool:
+    """Set ``micropython.<key>`` of ``.untitled/project.json`` (blocking; call in a worker): in
+    the entry of ``target`` when the file lists a target of that name, else the flat key.
+    Read-modify-write against the file as it is now, under the lock of the package writer —
+    so an edit made meanwhile (by hand, by another window) is kept. False: nothing changed."""
+    from untitled3000.services.micropython.config import with_target_value
+    from untitled3000.services.settings_writer import write_setting
+
+    with _project_lock(root, threading.Event()):
+        targets = with_target_value(_read_section(root), target, key, value)
+        path = ["micropython", key] if targets is None else ["micropython", "targets"]
+        try:
+            return write_setting(
+                project_file(root), path, value if targets is None else targets, scope="user"
+            )
+        except (OSError, ValueError) as e:
+            raise MipError(f"cannot update .untitled/project.json: {e}") from e
+
+
 # == module-level lookup (the import check calls this) ========================================
 async def find_in_index(
     name: str, *, index: str = mp.DEFAULT_INDEX, http: Http | None = None

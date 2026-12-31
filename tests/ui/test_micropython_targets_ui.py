@@ -145,22 +145,76 @@ def test_the_field_opens_the_picker_and_a_choice_is_remembered(
     assert br.active_target_name() == "pico"
 
 
-def test_a_removed_target_falls_back_to_the_first_and_says_so_once(u3k, tmp_path: Path) -> None:
-    root = make_project(tmp_path, [{"name": "esp"}, {"name": "pico"}])
-    open_project(u3k, root)
-    u3k.micropython.ports.set_active(root, "gone")
-    br = u3k.micropython
+def record_status(u3k: Any, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    said: list[str] = []
+    orig = u3k.set_status_message
+
+    def say(text: str, *a: Any, **k: Any) -> Any:
+        said.append(text)
+        return orig(text, *a, **k)
+
+    monkeypatch.setattr(u3k, "set_status_message", say)
+    return said
+
+
+def reload_project(u3k: Any, br: Any) -> None:
     br._project_board_key = None
     br.refresh_board()
-    assert pump(lambda: br._active_stored == "gone")
-    assert br.active_target_name() == "esp"
-    assert pump(lambda: "not in the project any more" in u3k.status.GetStatusText(0))
-    u3k.set_status_message("")
-    br._project_board_key = None  # read again: the same state is not announced again
-    br.refresh_board()
-    assert pump(lambda: br._project_section is not None)
-    pump(lambda: False, timeout=0.3)
-    assert "not in the project" not in u3k.status.GetStatusText(0)
+    pump(lambda: False, timeout=0.5)
+
+
+def test_a_removed_target_falls_back_to_the_first_and_says_so_once(
+    u3k, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = make_project(tmp_path, [{"name": "esp"}, {"name": "pico"}])
+    br = open_project(u3k, root)
+    said = record_status(u3k, monkeypatch)
+    br.ports.set_active(root, "gone")
+    for _ in range(3):  # three reloads of the same state: one message
+        reload_project(u3k, br)
+    assert br._active_stored == "gone" and br.active_target_name() == "esp"
+    assert sum("not in the project any more" in t for t in said) == 1
+
+
+def test_a_reload_notifies_only_when_the_resolved_target_changed(u3k, tmp_path: Path) -> None:
+    root = make_project(tmp_path, [{"name": "esp"}, {"name": "pico"}])
+    br = open_project(u3k, root)
+    seen: list[int] = []
+    sub = br.on_target_changed(lambda: seen.append(1))
+    for _ in range(2):
+        reload_project(u3k, br)
+    assert seen == []  # same project, same target: no spurious "changed", no flat-target window
+    assert br._project_section is not None
+    br.ports.set_active(root, "pico")
+    reload_project(u3k, br)
+    assert seen == [1] and br.active_target_name() == "pico"
+    sub.dispose()
+
+
+def test_invalid_targets_are_said_once_and_never_crash(
+    u3k, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = make_project(
+        tmp_path,
+        [{"name": "esp", "mpy_opt_level": 9}, 7, {"name": "ESP"}, {"name": "pico"}],
+    )
+    said = record_status(u3k, monkeypatch)
+    br = open_project(u3k, root)
+    for _ in range(3):
+        reload_project(u3k, br)
+    assert br.target_names == ("esp", "pico")
+    assert br.active_target().mpy_opt_level == -1  # the invalid value fell back
+    assert sum("problem(s) in project.json targets" in t for t in said) == 1
+    # targets of a wrong shape: the implicit target, no crash
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    (bad / ".untitled").mkdir()
+    (bad / ".untitled" / "project.json").write_text(
+        '{"micropython": {"targets": "oops"}}', encoding="utf-8"
+    )
+    br = open_project(u3k, bad)
+    assert br.target_names == () and br.active_target().name == "default"
+    assert field(u3k) == ""
 
 
 def test_sync_acts_on_the_active_target_and_names_it(
@@ -297,3 +351,94 @@ def test_an_unknown_target_name_is_reported(u3k, tmp_path: Path) -> None:
     u3k.show_error = errors.append  # type: ignore[method-assign]
     assert u3k.run_command("micropython.select_target", {"name": "nope"})
     assert errors and "nope" in errors[0] and br.active_target_name() == "esp"
+
+
+def test_switching_is_refused_while_a_program_runs(
+    u3k, tmp_path: Path, board_a: FakeBoard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    port = port_of(board_a)
+    root = make_project(tmp_path, [{"name": "esp", "port": port}, {"name": "pico", "port": port}])
+    br = open_project(u3k, root)
+    connect(br)
+    br.run_source("import time\nwhile True:\n    time.sleep(0.05)\n", None, "loop.py")
+    assert pump(lambda: br.running is not None)
+    u3k.run_command("micropython.select_target", {"name": "pico"})
+    pump(lambda: False, timeout=0.5)
+    assert br.active_target_name() == "esp"
+    assert "still running" in u3k.status.GetStatusText(0)
+    br.interrupt()
+    assert pump(lambda: br.running is None, timeout=10)
+    u3k.run_command("micropython.select_target", {"name": "pico"})
+    assert pump(lambda: br.active_target_name() == "pico")
+
+
+def test_a_target_without_a_fixed_port_asks_while_connected(
+    u3k, tmp_path: Path, board_a: FakeBoard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from untitled3000.ui.micropython import dialogs
+
+    root = make_project(tmp_path, [{"name": "esp", "port": port_of(board_a)}, {"name": "any"}])
+    br = open_project(u3k, root)
+    connect(br)
+    asked: list[str] = []
+    answers = [False, True]
+
+    def confirm(parent: Any, message: str, *, action: str = "OK") -> bool:
+        asked.append(message)
+        return answers.pop(0)
+
+    monkeypatch.setattr(dialogs, "confirm", confirm)
+    u3k.run_command("micropython.select_target", {"name": "any"})
+    assert pump(lambda: len(asked) == 1)
+    assert "no fixed port" in asked[0]
+    pump(lambda: False, timeout=0.3)
+    assert br.active_target_name() == "esp" and br.connected
+    u3k.run_command("micropython.select_target", {"name": "any"})
+    assert pump(lambda: br.active_target_name() == "any")
+    assert pump(lambda: br.state == "disconnected")
+
+
+def test_a_pending_reconnect_does_not_follow_the_old_port(
+    u3k, tmp_path: Path, board_a: FakeBoard, board_b: FakeBoard
+) -> None:
+    from untitled3000.core.settings import parse_settings_object
+
+    root = make_project(
+        tmp_path,
+        [{"name": "esp", "port": port_of(board_a)}, {"name": "pico", "port": port_of(board_b)}],
+    )
+    br = open_project(u3k, root)
+    u3k.app.settings.set_layer(
+        "user", parse_settings_object({"micropython": {"reconnect_auto_s": 30}})
+    )
+    connect(br)
+    board_a.unplug()
+    assert pump(lambda: br._reconnect is not None, timeout=10)
+    u3k.run_command("micropython.select_target", {"name": "pico"})
+    assert pump(lambda: br.active_target_name() == "pico")
+    assert br._reconnect is None  # nobody keeps dialling the old board
+    board_a.plug()
+    pump(lambda: False, timeout=2.5)
+    assert br.state != "connected"
+    connect(br)  # the next connect goes to the new target's board
+    assert br.port == port_of(board_b)
+
+
+def test_board_write_keeps_an_edit_made_meanwhile(u3k, tmp_path: Path) -> None:
+    root = make_project(tmp_path, [{"name": "esp", "extra": 1}, {"name": "pico"}])
+    br = open_project(u3k, root)
+    u3k.run_command("micropython.select_target", {"name": "PICO"})  # a case variant
+    assert pump(lambda: br.active_target_name() == "pico")
+    cfg = root / ".untitled" / "project.json"
+    data = json.loads(cfg.read_text(encoding="utf-8"))
+    data["micropython"]["targets"].append({"name": "by_hand", "port": "COM9"})
+    cfg.write_text(json.dumps(data), encoding="utf-8")  # the editor's copy is old now
+    br.set_board_setting("rp2040")
+
+    def written() -> bool:
+        t = json.loads(cfg.read_text(encoding="utf-8"))["micropython"]["targets"]
+        return len(t) == 3 and t[1].get("board") == "rp2040"
+
+    assert pump(written, timeout=5)
+    t = json.loads(cfg.read_text(encoding="utf-8"))["micropython"]["targets"]
+    assert t[0] == {"name": "esp", "extra": 1} and t[2]["port"] == "COM9"

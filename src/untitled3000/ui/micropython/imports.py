@@ -380,6 +380,7 @@ class ImportChecks:
         path = root / ".untitled" / "project.json"
         snap = self.app.settings.get("micropython")
         section = dict(snap) if isinstance(snap, dict) else {}
+        active = self.bridge.active_target_name()  # read here: the worker takes no bridge state
 
         async def read() -> _Project:
             from untitled3000.core.project import load_project_config
@@ -391,7 +392,7 @@ class ImportChecks:
                 return section.get(k.split(".", 1)[1], default)
 
             s = settings_from(get, cfg.micropython)
-            t = target_from(get, cfg.micropython, self.bridge.active_target_name())
+            t = target_from(get, cfg.micropython, active)
             return _Project(
                 t.local_root(root),
                 s.check_imports,

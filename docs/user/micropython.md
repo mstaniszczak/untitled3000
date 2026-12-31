@@ -443,13 +443,22 @@ target in their titles.
 - **Another port**: while a board is connected, switching to a target that uses another port
   asks first. *Disconnect and switch* closes the connection and selects the target (connect
   again for the new board); *Cancel* stays where you are.
-- The port you pick in the port picker is remembered **per target**.
+- The port you pick in the port picker is remembered **per target**. Remembered ports of
+  a project without targets belong to the implicit `default` target: once you add `targets`,
+  each named target starts without a remembered port (pick it again once).
+- A switch is refused while a program is running or a transfer is under way. A pending
+  automatic reconnect to the old board is stopped when you switch to a target on another port.
+  A target without a fixed port (`"auto"`) asks too, because the open connection may be
+  another board.
 - **Select Board...** (and the board detected from the device) is written into the active
   target's entry, not the flat key. Editing the `targets` list this way rewrites that array, so
   comments inside it are not kept (comments elsewhere in the file are).
 - **Packages** (mip): a target with its own `"packages"` list uses it; the others use the flat
   `micropython.packages` list as the default. Installing into a target that has no list of
   its own starts from the flat one and writes the result into that target's entry.
+  The copied entries keep their file checksums, which are relative to the `lib/` of the target
+  they were installed into: next to another target's sync root they show up as *missing* in
+  the package list until you restore them there.
 
 ## Packages (mip)
 

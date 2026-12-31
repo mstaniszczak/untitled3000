@@ -21,6 +21,14 @@ minor versions may still change settings, commands and the plugin API.
 - Commands for a breakpoint by id, used by the Breakpoints pane's row menu (no change for the
   user): `debug.edit_breakpoint_by_id`, `debug.set_breakpoint_enabled_by_id`,
   `debug.remove_breakpoint_by_id`, `debug.go_to_breakpoint_by_id`.
+- **Several MicroPython targets in one project**: `"micropython": {"targets": [...]}` in
+  `.untitled/project.json` lists the boards (each with its own `sync_root`, `device_root`,
+  `board`, `port`, mpy options and optionally `packages`; missing keys fall back to the flat
+  keys, which alone still work as before). With two or more targets the status bar shows
+  `MicroPython: <name>`; *MicroPython: Select Target…* (`micropython.select_target`) picks
+  the active one, remembered per project on this computer. Sync, run, Device Files, packages,
+  Board Info, the pin checks and the import check act on it; switching to a target on another
+  port while connected asks first.
 - *Terminal: Switch View…* (`terminal.switch_view`): switch the bottom tabs of a Claude Code
   terminal (*Console* / *Agent changes*) from the palette or a key binding, not only by click.
 

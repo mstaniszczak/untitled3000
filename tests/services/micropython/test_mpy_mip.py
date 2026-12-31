@@ -115,6 +115,44 @@ def test_install_under_sync_root(site: FakeSite, root: Path) -> None:
     assert (root / ".untitled" / "project.json").is_file()
 
 
+def test_packages_are_recorded_per_target(site: FakeSite, root: Path) -> None:
+    f = root / ".untitled" / "project.json"
+    f.parent.mkdir()
+    f.write_text(
+        '{"micropython": {"targets": [{"name": "esp", "sync_root": "esp"},'
+        ' {"name": "pico", "sync_root": "pico"}]}}',
+        encoding="utf-8",
+    )
+    run(make(site).install("aioble", root=root, sync_root=root / "esp", mpy=6, target="esp"))
+    section = project_json(root)["micropython"]
+    esp, pico = section["targets"]
+    assert [p["name"] for p in esp["packages"]] == ["aioble"]
+    assert "packages" not in pico and "packages" not in section
+    assert esp["sync_root"] == "esp"  # the rest of the entry stays
+    assert (root / "esp" / "lib" / "aioble" / "core.mpy").is_file()
+    listed, _ = run(make(site).list_packages(root=root, target="esp"))
+    assert [r.name for r in listed] == ["aioble"]
+    assert run(make(site).list_packages(root=root, target="pico"))[0] == []
+    res = run(make(site).remove(["aioble"], root=root, sync_root=root / "esp", target="esp"))
+    assert res.removed and project_json(root)["micropython"]["targets"][0]["packages"] == []
+
+
+def test_target_without_own_packages_starts_from_the_flat_list(site: FakeSite, root: Path) -> None:
+    f = root / ".untitled" / "project.json"
+    f.parent.mkdir()
+    f.write_text(
+        '{"micropython": {"packages": [{"name": "old", "version": "1", "source": "index:'
+        + IDX
+        + '", "files": {}}], "targets": [{"name": "a"}]}}',
+        encoding="utf-8",
+    )
+    assert [r.name for r in run(make(site).list_packages(root=root, target="a"))[0]] == ["old"]
+    run(make(site).install("aioble", root=root, mpy=6, target="a"))
+    section = project_json(root)["micropython"]
+    assert [p["name"] for p in section["packages"]] == ["old"]  # the flat list is untouched
+    assert [p["name"] for p in section["targets"][0]["packages"]] == ["old", "aioble"]
+
+
 def test_project_json_comments_and_keys_are_kept(site: FakeSite, root: Path) -> None:
     f = root / ".untitled" / "project.json"
     f.parent.mkdir()
@@ -622,14 +660,14 @@ def test_two_instances_share_the_project_lock(site: FakeSite, root: Path) -> Non
     a, b = make(site), make(site)
     orig = mip._write_records
 
-    def watched(r: Path, updates: Any) -> None:
+    def watched(r: Path, updates: Any, target: str | None = None) -> None:
         with gate:
             inside.append(1)
             peak[0] = max(peak[0], len(inside))
         import time
 
         time.sleep(0.15)
-        orig(r, updates)
+        orig(r, updates, target)
         with gate:
             inside.pop()
 
@@ -732,3 +770,37 @@ def test_the_opener_has_proxy_support(monkeypatch: pytest.MonkeyPatch) -> None:
     opener = mip.UrllibHttp()._build()
     handlers: Any = getattr(opener, "handlers")  # noqa: B009
     assert any(type(h).__name__ == "ProxyHandler" for h in handlers)
+
+
+def _targets_file(root: Path, text: str) -> Path:
+    f = root / ".untitled" / "project.json"
+    f.parent.mkdir(exist_ok=True)
+    f.write_text(text, encoding="utf-8")
+    return f
+
+
+def test_write_target_key_keeps_an_edit_made_meanwhile(root: Path) -> None:
+    f = _targets_file(
+        root,
+        '{"micropython": {"targets": [{"name": "esp", "board": "esp32"},'
+        ' {"name": "pico", "extra": {"k": 1}}]}}',
+    )
+    # the editor's cached copy is old: another target was added by hand since
+    f.write_text(
+        '{"micropython": {"targets": [{"name": "esp", "board": "esp32"},'
+        ' {"name": "pico", "extra": {"k": 1}}, {"name": "new", "port": "COM9"}]}}',
+        encoding="utf-8",
+    )
+    assert mip.write_target_key(root, "board", "rp2", "PICO")  # a case variant of the name
+    targets = project_json(root)["micropython"]["targets"]
+    assert [t["name"] for t in targets] == ["esp", "pico", "new"]
+    assert targets[1] == {"name": "pico", "extra": {"k": 1}, "board": "rp2"}  # unknown keys stay
+    assert targets[2]["port"] == "COM9" and targets[0]["board"] == "esp32"
+
+
+def test_write_target_key_without_a_matching_target_writes_the_flat_key(root: Path) -> None:
+    _targets_file(root, '{"micropython": {"targets": [{"name": "esp"}]}}')
+    assert mip.write_target_key(root, "board", "pico", "gone")
+    assert mip.write_target_key(root, "board", "pico", None) is False  # same text
+    section = project_json(root)["micropython"]
+    assert section["board"] == "pico" and "board" not in section["targets"][0]

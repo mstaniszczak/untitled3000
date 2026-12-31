@@ -82,7 +82,7 @@ def test_edit_secrets_then_sync_writes_only_to_the_board(
     monkeypatch.setattr(
         dialogs,
         "edit_secrets",
-        lambda parent, values, target, unreadable=(): SecretsEdit(
+        lambda parent, values, target, unreadable=(), show=False: SecretsEdit(
             {"WIFI_PASSWORD": PASSWORD, "API_KEY": "abc"}
         ),
     )
@@ -92,7 +92,9 @@ def test_edit_secrets_then_sync_writes_only_to_the_board(
     # the dialog now shows them masked: it gets the stored values
     seen: dict[str, Any] = {}
 
-    def second(parent: Any, values: dict[str, str], target: str, unreadable: Any = ()) -> None:
+    def second(
+        parent: Any, values: dict[str, str], target: str, unreadable: Any = (), show: bool = False
+    ) -> None:
         seen.update(values, _target=target)
         return None
 
@@ -103,7 +105,7 @@ def test_edit_secrets_then_sync_writes_only_to_the_board(
     # sync: the plan lists a generated file, the board gets it
     plans: list[Any] = []
 
-    def review(parent: Any, plan: Any) -> set[str]:
+    def review(parent: Any, plan: Any, target: str = "") -> set[str]:
         plans.append(plan)
         return {i.rel for i in plan.uploads}
 
@@ -149,7 +151,7 @@ def test_sync_warns_about_a_password_in_the_sources(
     bad = write(root / "wifi.py", "password = 'abc'\nssid = 'home'\n")
     connect(u3k, board)
     plans: list[Any] = []
-    monkeypatch.setattr(dialogs, "review_sync", lambda parent, plan: plans.append(plan))
+    monkeypatch.setattr(dialogs, "review_sync", lambda parent, plan, target="": plans.append(plan))
     u3k.run_command("micropython.sync")
     assert pump(lambda: bool(plans), timeout=10)
     assert any("wifi.py looks like it holds a password" in n for n in plans[0].notes)
@@ -205,7 +207,7 @@ def sync_plans(u3k: Any, monkeypatch: Any) -> list[Any]:
     monkeypatch.setattr(
         dialogs,
         "review_sync",
-        lambda parent, plan: plans.append(plan) or {i.rel for i in plan.uploads},
+        lambda parent, plan, target="": plans.append(plan) or {i.rel for i in plan.uploads},
     )
     return plans
 
@@ -371,3 +373,52 @@ def test_password_warnings_go_with_a_project_switch(
     wait_project(u3k)
     u3k.micropython.refresh_board()
     assert pump(lambda: not pins.get(path_to_uri(bad)), timeout=5)
+
+
+def test_two_targets_each_sync_writes_its_own_secrets(
+    u3k: Any, board: FakeBoard, store: FakeStore, tmp_path: Path, monkeypatch
+) -> None:
+    import json
+
+    from untitled3000.ui.micropython import dialogs
+
+    port = board.test_port  # type: ignore[attr-defined]
+    root = tmp_path / "multi"
+    write(root / "esp" / "main.py", "print('esp')\n")
+    write(root / "pico" / "main.py", "print('pico')\n")
+    targets = [
+        {"name": "esp", "sync_root": "esp", "port": port},
+        {"name": "pico", "sync_root": "pico", "port": port, "device_root": "/app"},
+    ]
+    write(root / ".untitled" / "project.json", json.dumps({"micropython": {"targets": targets}}))
+    u3k.open_folder(root)
+    wait_project(u3k)
+    br = u3k.micropython
+    br.refresh_board()
+    assert pump(lambda: br._project_section is not None)
+    connect(u3k, board)
+    titles: list[tuple[str, bool]] = []
+
+    def edit(
+        parent: Any, values: dict[str, str], target: str, unreadable: Any = (), show: bool = False
+    ):
+        titles.append((target, show))
+        return SecretsEdit({"WIFI_PASSWORD": "pw-" + target})
+
+    monkeypatch.setattr(dialogs, "edit_secrets", edit)
+    for name in ("esp", "pico"):
+        u3k.run_command("micropython.select_target", {"name": name})
+        assert pump(lambda name=name: br.active_target_name() == name)
+        u3k.run_command("micropython.edit_secrets")
+        assert pump(lambda name=name: any(t == (name, True) for t in titles), timeout=5)
+    assert pump(lambda: len(store.items) == 2, timeout=5)  # one entry per target
+    plans = sync_plans(u3k, monkeypatch)
+    for name, path in (("esp", "/secrets.py"), ("pico", "/app/secrets.py")):
+        u3k.run_command("micropython.select_target", {"name": name})
+        assert pump(lambda name=name: br.active_target_name() == name)
+        plans.clear()
+        u3k.run_command("micropython.sync")
+        assert pump(lambda path=path: board.fs.get(path) is not None, timeout=10)
+        assert f"WIFI_PASSWORD = {'pw-' + name!r}".encode() in (board.fs.get(path) or b"")
+    other = board.fs.get("/app/secrets.py") or b""
+    assert b"pw-esp" not in other and b"pw-pico" in other

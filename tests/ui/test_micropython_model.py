@@ -222,6 +222,26 @@ def test_port_memory(tmp_path: Path) -> None:
     assert model.PortMemory(tmp_path / "mp.json").get(proj) is None
 
 
+def test_port_memory_per_target_and_active_target(tmp_path: Path) -> None:
+    f = tmp_path / "mp.json"
+    mem = model.PortMemory(f)
+    proj = tmp_path / "proj"
+    mem.remember(proj, "COM7")  # the implicit target keeps the project key
+    mem.remember(proj, "COM8", "esp")
+    mem.remember(proj, "COM9", "Pico")
+    assert mem.active(proj) is None
+    mem.set_active(proj, "pico")
+    again = model.PortMemory(f)
+    assert again.get(proj) == "COM7" and again.get(proj, "default") == "COM7"
+    assert again.get(proj, "esp") == "COM8" and again.get(proj, "PICO") == "COM9"
+    assert again.active(proj) == "pico" and again.active(tmp_path / "other") is None
+    again.remember(proj, "auto", "esp")  # forgets only that target's port
+    assert again.get(proj, "esp") is None and again.get(proj) == "COM7"
+    assert again.active(proj) == "pico"  # saving ports keeps the active target
+    again.set_active(proj, None)
+    assert model.PortMemory(f).active(proj) is None
+
+
 def test_filter_plan_keeps_only_chosen_changes(tmp_path: Path) -> None:
     items = (
         SyncItem("main.py", "upload", "new", tmp_path / "main.py", "/main.py", 10),
@@ -271,3 +291,10 @@ def test_filter_plan_drops_the_stale_delete_with_an_unticked_upload(tmp_path) ->
     assert [i.rel for i in plan.deletes] == ["a.py"]
     assert not filter_plan(plan, {"a.py"}).deletes  # the upload is unticked: the source stays
     assert [i.rel for i in filter_plan(plan, {"a.py", "a.mpy"}).deletes] == ["a.py"]
+
+
+def test_port_memory_default_target_is_case_insensitive(tmp_path: Path) -> None:
+    mem = model.PortMemory(tmp_path / "mp.json")
+    proj = tmp_path / "proj"
+    mem.remember(proj, "COM7", "Default")
+    assert mem.get(proj) == "COM7" and mem.get(proj, "DEFAULT") == "COM7"

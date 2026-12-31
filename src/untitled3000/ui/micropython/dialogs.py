@@ -173,10 +173,10 @@ def show_flash_failure(
         dlg.Destroy()
 
 
-def review_sync(parent: wx.Window | None, plan: SyncPlan) -> set[str] | None:
+def review_sync(parent: wx.Window | None, plan: SyncPlan, target: str = "") -> set[str] | None:
     """The sync plan with a checkbox per upload / delete. Returns the ``rel`` paths to
-    apply (None = cancelled)."""
-    dlg = SyncDialog(parent, plan)
+    apply (None = cancelled). ``target``: the name of the project target (several targets)."""
+    dlg = SyncDialog(parent, plan, target)
     try:
         if dlg.ShowModal() != wx.ID_OK:
             return None
@@ -189,10 +189,11 @@ class SyncDialog(wx.Dialog):
     """Uploads (new / changed) and deletes are checked; unchanged files, files only on
     the board and conflicts are listed for information."""
 
-    def __init__(self, parent: wx.Window | None, plan: SyncPlan) -> None:
+    def __init__(self, parent: wx.Window | None, plan: SyncPlan, target: str = "") -> None:
+        self.target = target
         super().__init__(
             parent,
-            title="Sync to the board",
+            title=f"Sync to the board ({target})" if target else "Sync to the board",
             size=(720, 520),
             style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
         )
@@ -243,6 +244,8 @@ class SyncDialog(wx.Dialog):
 
     def _head_text(self, plan: SyncPlan) -> str:
         text = f"{plan.local_root}  →  board {plan.device_root}\n{plan.summary()}"
+        if self.target:
+            text = f"Target {self.target}: {text}"
         est = plan.flash_estimate()
         if est is not None:
             text += f"\n{est.line()}" + ("" if est.fits else "  (does not fit)")
@@ -294,10 +297,12 @@ def edit_secrets(
     values: Mapping[str, str],
     target: str,
     unreadable: Sequence[str] = (),
+    show_target: bool = False,
 ) -> SecretsEdit | None:
     """The secrets dialog: names with masked values; add / replace / delete / forget all.
-    ``unreadable``: names listed in the index whose value could not be read. None = cancelled."""
-    dlg = SecretsDialog(parent, values, target, unreadable)
+    ``unreadable``: names listed in the index whose value could not be read;
+    ``show_target``: the project has 2+ targets, so the title names this one. None = cancelled."""
+    dlg = SecretsDialog(parent, values, target, unreadable, show_target)
     try:
         if dlg.ShowModal() != wx.ID_OK:
             return None
@@ -318,10 +323,11 @@ class SecretsDialog(wx.Dialog):
         values: Mapping[str, str],
         target: str,
         unreadable: Sequence[str] = (),
+        show_target: bool = False,
     ) -> None:
         super().__init__(
             parent,
-            title="Board secrets",
+            title=f"Board secrets [{target}]" if show_target else "Board secrets",
             size=(520, 380),
             style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
         )

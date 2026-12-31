@@ -52,6 +52,21 @@ def select_board(ctx: CommandContext) -> None:
     _mpy(ctx).select_board()
 
 
+@commands.command(
+    "micropython.select_target",
+    title="MicroPython: Select Target…",
+    is_enabled=lambda c: len(_mpy(c).target_names) > 1,
+)
+def select_target(ctx: CommandContext, name: str | None = None) -> None:
+    """Pick which of the project's MicroPython targets (`micropython.targets` in
+    `.untitled/project.json`: one entry per board, each with its own sync root, board, port
+    and device root) the sync, run, checks, device files, packages and board info act on.
+    Pass `name` to skip the picker. The choice is remembered for this project on this
+    computer (never written to the project file). Switching to a target on another port
+    while connected asks to disconnect first."""
+    _mpy(ctx).select_target(name)
+
+
 # -- panes -----------------------------------------------------------------------------------
 @commands.command(
     "micropython.toggle_repl",

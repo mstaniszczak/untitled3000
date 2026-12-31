@@ -4,10 +4,11 @@
 
 from __future__ import annotations
 
+import copy
 import logging
 import os
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any
 
@@ -96,9 +97,11 @@ def _read[T](
     get: Callable[[str, Any], Any],
     project: Mapping[str, Any] | None,
     skip: tuple[str, ...] = (),
+    report: Callable[[str], None] | None = None,
 ) -> T:
     """The dataclass ``cls`` from ``micropython.*`` (``get``) over ``defaults``, then the
-    project's object over that. A value of the wrong type is logged and ignored."""
+    project's object over that. A value of the wrong type is logged and ignored (or handed
+    to ``report`` instead of the log: the caller says it once)."""
     values: dict[str, Any] = {}
     for f in fields(cls):  # pyright: ignore[reportArgumentType]
         if f.name in skip:
@@ -106,7 +109,7 @@ def _read[T](
         default = getattr(defaults, f.name)
         v = _check(f.name, get(f"micropython.{f.name}", default), default)
         if project is not None and f.name in project:
-            v = _check(f.name, project[f.name], v)  # invalid project value -> keep v
+            v = _check(f.name, project[f.name], v, report)  # invalid project value -> keep v
         values[f.name] = v
     return cls(**values)
 
@@ -121,21 +124,89 @@ def settings_from(
     return _read(MicroPythonSettings, MicroPythonSettings(), get, project)
 
 
+@dataclass(frozen=True, slots=True)
+class RawTarget:
+    """One valid entry of ``targets`` in the project's ``micropython`` object."""
+
+    index: int  # position in the raw list (what a writer edits)
+    name: str
+    entry: Mapping[str, Any]
+
+
+def parse_targets(project: Mapping[str, Any] | None) -> tuple[list[RawTarget], list[str]]:
+    """The valid entries of ``project["targets"]`` and a problem line for every entry that was
+    skipped (not an object, no / empty / duplicate name — names are unique case-insensitively;
+    the first one wins). ``targets`` that is not a list: no entries, one problem. Never
+    raises."""
+    raw = project.get("targets") if project is not None else None
+    if raw is None:
+        return [], []
+    if not isinstance(raw, list):
+        return [], ["micropython.targets is not a list"]
+    out: list[RawTarget] = []
+    problems: list[str] = []
+    seen: set[str] = set()
+    for i, item in enumerate(raw):
+        if not isinstance(item, Mapping):
+            problems.append(f"micropython.targets[{i}]: not an object")
+            continue
+        name = item.get("name")
+        if not isinstance(name, str) or not name.strip():
+            problems.append(f'micropython.targets[{i}]: needs a non-empty "name"')
+            continue
+        name = name.strip()
+        if name.casefold() in seen:
+            problems.append(f"micropython.targets[{i}]: the name {name!r} is used twice")
+            continue
+        seen.add(name.casefold())
+        out.append(RawTarget(i, name, item))
+    return out, problems
+
+
+def target_names(project: Mapping[str, Any] | None) -> tuple[str, ...]:
+    """The names of the project's explicit targets (``()``: the implicit one only)."""
+    return tuple(t.name for t in parse_targets(project)[0])
+
+
 def targets_from(
-    get: Callable[[str, Any], Any], project: Mapping[str, Any] | None = None
+    get: Callable[[str, Any], Any],
+    project: Mapping[str, Any] | None = None,
+    problems: list[str] | None = None,
 ) -> tuple[Target, ...]:
-    """The project's targets (never empty). Today: the one implicit target
-    :data:`DEFAULT_TARGET` built from the flat per-board keys (user settings, then the
-    project's ``micropython`` object); it is never written anywhere."""
+    """The project's targets (never empty). The flat per-board keys (user settings, then the
+    project's ``micropython`` object) are the defaults; ``project["targets"]`` (a list of
+    objects with a ``name`` and any of the per-board keys) gives one target per valid entry,
+    each key falling back to the flat value. Without a valid entry: the one implicit target
+    :data:`DEFAULT_TARGET`. Nothing is ever written. Skipped entries and invalid values
+    inside an entry go to ``problems`` (not logged here: the same project is read on every
+    operation; the caller says it once)."""
     base = _read(Target, Target(sync_exclude=_DEFAULT_EXCLUDES), get, project, skip=("name",))
-    return (base,)
+    entries, found = parse_targets(project)
+    if not entries:
+        if problems is not None:
+            problems.extend(found)
+        return (base,)
+    out: list[Target] = []
+    for e in entries:
+
+        def report(msg: str, e: RawTarget = e) -> None:
+            found.append(f"micropython.targets[{e.index}] ({e.name}): {msg}")
+
+        t = _read(Target, base, lambda _k, d: d, e.entry, skip=("name",), report=report)
+        out.append(replace(t, name=e.name))
+    if problems is not None:
+        problems.extend(found)
+    return tuple(out)
 
 
 def active_target(targets: tuple[Target, ...], name: str | None = None) -> Target:
-    """The target called ``name``, else the first one (``targets`` is never empty)."""
-    for t in targets:
-        if t.name == name:
-            return t
+    """The target called ``name`` (case-insensitive), else the first one (``targets`` is never
+    empty)."""
+    if name is not None:
+        key = name.casefold()
+        for t in targets:
+            if t.name.casefold() == key:
+                return t
     return targets[0]
 
 
@@ -149,7 +220,52 @@ def target_from(
     return active_target(targets_from(get, project), active_name)
 
 
-def _check(name: str, v: Any, default: Any) -> Any:
+def resolve_active_name(project: Mapping[str, Any] | None, stored: str | None) -> str | None:
+    """The name of the active target: ``stored`` (the choice kept in local state) when the
+    project has a target of that name, else the first target's; ``None`` when the project has
+    no explicit targets (the implicit one)."""
+    names = target_names(project)
+    if not names:
+        return None
+    if stored is not None:
+        key = stored.casefold()
+        for n in names:
+            if n.casefold() == key:
+                return n
+    return names[0]
+
+
+def with_target_value(
+    project: Mapping[str, Any] | None, name: str | None, key: str, value: Any
+) -> list[Any] | None:
+    """A copy of ``project["targets"]`` with ``key`` set to ``value`` in the entry called
+    ``name`` (what to write to ``micropython.targets``), or ``None`` when the project has no
+    such target (then the flat key is the place to write)."""
+    if name is None:
+        return None
+    entries, _ = parse_targets(project)
+    key_name = name.casefold()
+    for e in entries:
+        if e.name.casefold() == key_name:
+            raw = copy.deepcopy(list(project["targets"]))  # pyright: ignore[reportOptionalSubscript]
+            raw[e.index][key] = value
+            return raw
+    return None
+
+
+def packages_value(project: Mapping[str, Any] | None, name: str | None) -> Any:
+    """The recorded ``packages`` list for target ``name``: the entry's own list when it has one,
+    else the flat ``micropython.packages`` (the default of every target)."""
+    if project is None:
+        return None
+    if name is not None:
+        for e in parse_targets(project)[0]:
+            if e.name.casefold() == name.casefold() and "packages" in e.entry:
+                return e.entry["packages"]
+    return project.get("packages")
+
+
+def _check(name: str, v: Any, default: Any, report: Callable[[str], None] | None = None) -> Any:
     """``v`` if it has the type of ``default`` (lists of strings for tuples), else
     ``default`` (logged)."""
     if isinstance(default, tuple):
@@ -168,5 +284,8 @@ def _check(name: str, v: Any, default: Any) -> Any:
             return v
     elif isinstance(default, str) and isinstance(v, str):
         return v
-    log.warning("micropython.%s: invalid value %r, using %r", name, v, default)
+    if report is not None:
+        report(f"{name}: invalid value {v!r}, using {default!r}")
+    else:
+        log.warning("micropython.%s: invalid value %r, using %r", name, v, default)
     return default

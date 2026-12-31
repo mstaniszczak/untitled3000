@@ -336,14 +336,41 @@ holds what differs per board: `name`, `port`, `board`, `sync_root`, `device_root
 `sync_exclude`, `sync_delete_remote` and the three `mpy_*` keys, plus `local_root()`,
 `mapper()` and `compile_options` (the only place that reads the mpy keys).
 
-Today there is one implicit target, named `"default"`, built from the flat keys (user
-settings, then the project's `micropython` object); it is never written anywhere.
-`targets_from(get, project)` returns the project's targets (never empty),
-`active_target(targets, name)` picks one, `target_from(...)` is the two together. Every
-reader (`bridge.Resolved.target`, the import check, packages, flashing, the board
-setting) asks for the target; nothing reads `sync_root`, `device_root`, `board` or `port`
-from the flat settings. Several targets per project only need `targets_from` to read a list
-and a way to name the active one.
+Without `targets` there is one implicit target, named `"default"`, built from the flat keys
+(user settings, then the project's `micropython` object); it is never written anywhere.
+
+**Format (a contract).** `"micropython": {"targets": [{"name": "esp", "sync_root": ..., ...}]}`
+in `.untitled/project.json`. `parse_targets(project)` returns the valid entries
+(`RawTarget(index, name, entry)`) and one problem line per skipped one (not an object, no /
+empty name, a duplicate name compared with `casefold`); `targets_from(get, project, problems)`
+builds one `Target` per entry, every key falling back to the flat project key, the user
+setting, the default. No valid entry: the implicit target. `active_target(targets, name)`
+picks by name (case-insensitive), else the first; `target_from(...)` is the two together;
+`resolve_active_name(project, stored)` names the active target (`None` = no explicit
+targets); `with_target_value(project, name, key, value)` returns the `targets` list to write
+back with one key changed (the JSONC editor addresses object keys only, so the whole array is
+written); `packages_value(project, name)` is the per-target packages list with the flat list
+as the default (`mip.py` reads and writes through it; a write into a target with no list of
+its own starts from the flat one).
+
+**Active target.** Local state, never project.json: `PortMemory` (`ui/micropython/model.py`,
+`<user data>/micropython.json`) keeps `active_target` per project and the remembered port per
+project and target (the implicit target keeps the plain project key). `DeviceBridge` reads it
+together with the project's object (`_load_project_board`), exposes `active_target_name()`,
+`target_names`, `active_target()`, `in_active_target(path)` and `on_target_changed(cb)`
+(pin / import checks look again), and every reader builds its target with the active name
+(`_resolve`, `_board_target`, the import check). `select_target` asks before leaving a
+connection for a target on another port; two targets on one port share the session. The
+status field (`target`, shown with 2+ targets), the pane captions and the "[name]" tags of the
+sync / run messages come from `target_label()`. An operation takes
+the active name into its settings snapshot (`ACTIVE_KEY`, `_snapshot()`), so a worker never
+reads bridge state and a sync / run keeps its target (and its label) even if the user selects
+another one; a switch is refused while anything is running (`_operation_in_progress`) and
+stops a pending reconnect. The board and the packages are written by read-modify-write against
+the file as it is (`mip.write_target_key`, `mip._write_records`, one lock per project). Invalid
+values inside an entry are not logged by `targets_from`; its `problems` list is said once by the
+bridge. Skipped entries and a vanished remembered name
+are said once (`_target_notes`).
 
 ## Fake board
 

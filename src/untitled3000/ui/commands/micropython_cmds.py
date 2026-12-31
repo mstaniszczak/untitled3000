@@ -401,6 +401,62 @@ def cancel_flash(ctx: CommandContext) -> None:
     _mpy(ctx).flash_controller().request_cancel()
 
 
+# -- tests without a board ---------------------------------------------------------------------
+def _can_test(ctx: CommandContext) -> bool:
+    return ctx.window.project_root is not None
+
+
+def _can_test_file(ctx: CommandContext) -> bool:
+    return ctx.window.project_root is not None and ctx.view is not None
+
+
+def _tests_running(ctx: CommandContext) -> bool:
+    return bool(_mpy(ctx).unit_tests().running)
+
+
+@commands.command(
+    "micropython.run_tests",
+    title="MicroPython: Run Tests (No Board)",
+    is_enabled=_can_test,
+)
+def run_tests(ctx: CommandContext) -> None:
+    """Run the project's MicroPython tests on this computer with the unix port of MicroPython
+    (no board needed): every file matching `micropython.test_glob` (default
+    `tests/test_*.py`), `unittest.TestCase` classes. The default runner is Docker (the
+    official `micropython/unix` image: no network, the project read-only; downloaded once after
+    you confirm, about 330 MB); `micropython.unix_runner` = `command` uses a `micropython`
+    program (`micropython.unix_command`, e.g. `wsl -e micropython`). The first run downloads
+    `unittest` from micropython-lib into the cache. The run shows in the Debug Console,
+    failures become Problems rows (cleared by the next run) and the results are written as
+    JUnit XML to `.untitled/local/mpy-tests.xml`. `machine` and other board modules do not
+    exist on the unix port: fake them in the tests."""
+    _mpy(ctx).unit_tests().run_all()
+
+
+@commands.command(
+    "micropython.run_test_file",
+    title="MicroPython: Run Current Test File (No Board)",
+    is_enabled=_can_test_file,
+)
+def run_test_file(ctx: CommandContext) -> None:
+    """Like Run Tests (No Board), but only the file of the active tab (it must be saved; the
+    saved version runs). The file does not have to match `micropython.test_glob`."""
+    view = ctx.view
+    if view is not None:
+        _mpy(ctx).unit_tests().run_file(view.buffer.path)
+
+
+@commands.command(
+    "micropython.cancel_tests",
+    title="MicroPython: Cancel Tests",
+    is_enabled=_tests_running,
+)
+def cancel_tests(ctx: CommandContext) -> None:
+    """Stop the running unix-port tests: the process (and the Docker container) is killed;
+    the Problems rows of the earlier run were already cleared."""
+    _mpy(ctx).unit_tests().cancel()
+
+
 # -- packages --------------------------------------------------------------------------------
 def _has_project(ctx: CommandContext) -> bool:
     return ctx.window.project_root is not None

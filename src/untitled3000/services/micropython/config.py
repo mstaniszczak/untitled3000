@@ -14,6 +14,12 @@ from typing import Any
 
 from untitled3000.core.mpy_compile import MAX_OPT_LEVEL, MpyCompileOptions
 from untitled3000.core.mpy_paths import DevicePathMapper, normpath
+from untitled3000.core.mpy_unix import (
+    DEFAULT_COMMAND,
+    DEFAULT_IMAGE,
+    DEFAULT_RUNNER,
+    DEFAULT_TEST_GLOB,
+)
 
 log = logging.getLogger(__name__)
 
@@ -74,11 +80,22 @@ class MicroPythonSettings:
     reconnect_timeout_s: int = 10
     pin_checks: bool = True  # check GPIO use in files that import machine (squiggles, hover)
     check_imports: bool = True  # flag imports the board / lib/ / the project cannot satisfy
+    unix_runner: str = DEFAULT_RUNNER  # tests without a board: "docker" or "command"
+    unix_image: str = DEFAULT_IMAGE  # the micropython/unix image of the docker runner
+    unix_command: str = DEFAULT_COMMAND  # the micropython binary of the command runner
+    test_glob: str = DEFAULT_TEST_GLOB  # test files, relative to the project
+    test_timeout_s: int = 120  # stop a test run after this long (0 = no limit)
 
     @property
     def run_timeout(self) -> float | None:
         return float(self.run_timeout_s) if self.run_timeout_s > 0 else None
 
+
+#: Keys the project.json ``micropython`` object cannot set: they name a program or an image
+#: (machine scope, ``core/settings_scope.py``); a trusted folder sets them in its ``settings``.
+_NOT_FROM_PROJECT_OBJECT = frozenset(
+    {"unix_runner", "unix_image", "unix_command", "test_timeout_s"}
+)
 
 _DEFAULT_EXCLUDES: tuple[str, ...] = (
     ".untitled/",
@@ -108,7 +125,7 @@ def _read[T](
             continue
         default = getattr(defaults, f.name)
         v = _check(f.name, get(f"micropython.{f.name}", default), default)
-        if project is not None and f.name in project:
+        if project is not None and f.name in project and f.name not in _NOT_FROM_PROJECT_OBJECT:
             v = _check(f.name, project[f.name], v, report)  # invalid project value -> keep v
         values[f.name] = v
     return cls(**values)

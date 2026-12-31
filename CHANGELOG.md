@@ -9,6 +9,16 @@ minor versions may still change settings, commands and the plugin API.
 ## [Unreleased]
 
 ### Added
+- **MicroPython tests without a board.** *MicroPython: Run Tests (No Board)*
+  (`micropython.run_tests`), *Run Current Test File (No Board)* (`micropython.run_test_file`)
+  and *Cancel Tests* (`micropython.cancel_tests`) run your `unittest` tests on the unix port
+  of MicroPython. Docker is the default (the official `micropython/unix` image, no network,
+  project read-only; the image is downloaded only after you confirm); a `micropython` program
+  (also `wsl -e micropython`) is the alternative. Output in the Debug Console, failures as
+  Problems rows, results as JUnit XML in `.untitled/local/mpy-tests.xml`. New settings
+  `micropython.unix_runner`, `unix_image`, `unix_command` (machine scope), `test_glob` and
+  `test_timeout_s` (default 120 s). With several targets the run uses the active target's sync
+  root (the one it started on) and the output names it.
 - **MicroPython secrets** (`micropython.edit_secrets`, *MicroPython: Edit Secrets…*): Wi-Fi
   passwords and API keys per project and target in the system credential store, shown masked;
   sync writes them to the board only, as `NAME = 'value'` lines in `micropython.secrets_file`

@@ -1,0 +1,267 @@
+# Runs test modules with MicroPython's unittest on the unix port (Untitled 3000:
+# "MicroPython: Run Tests"). It is MicroPython code, not CPython: it is copied to the
+# cache folder as unix_runner.py and run as
+#   micropython unix_runner.py [--token <t>] [--path <folder>]... [--files <list file>] <test file>...
+#
+# unittest.main() always exits 0 and prints no stable format. This script lets micropython-lib's
+# own machinery run each TestCase class (TestSuite / TestResult: setUp / tearDown, cleanups,
+# subTest, expectedFailure and skips behave exactly as upstream) and converts its TestResult
+# into one machine-readable line per test:
+#
+#   U3K-RESULT <token> {"id": ..., "file": ..., "outcome": "passed|failed|error|skipped",
+#                       "message": ..., "traceback": ..., "duration": <seconds>}
+#   U3K-SUMMARY <token> {"ran": n, "failed": n, "errors": n, "skipped": n, "files": n}
+#   U3K-FATAL <token> <text>
+#
+# A marker always starts a line (a "\n" is written first) and carries the per-run token, so a
+# test that prints something that looks like a marker cannot forge a result.
+# Exit code: 0 = all passed, 1 = a test failed or errored (or a file could not be loaded).
+import io
+import sys
+import time
+
+TOKEN = ""
+for _i in range(len(sys.argv) - 1):  # known before anything can be reported
+    if sys.argv[_i] == "--token":
+        TOKEN = sys.argv[_i + 1]
+
+
+def _ticks():
+    try:
+        return time.ticks_ms()
+    except AttributeError:
+        return int(time.time() * 1000)
+
+
+def _elapsed(start):
+    try:
+        return time.ticks_diff(_ticks(), start) / 1000
+    except AttributeError:
+        return (_ticks() - start) / 1000
+
+
+def marker(kind, payload):
+    sys.stdout.write("\nU3K-%s %s %s\n" % (kind, TOKEN, payload))
+
+
+try:
+    import json
+except ImportError:  # a build without json cannot report; say so
+    marker("FATAL", "the json module is missing in this MicroPython build")
+    sys.exit(3)
+
+try:
+    import unittest
+except ImportError as _e:
+    marker("FATAL", "unittest is not available: %s" % (_e,))
+    sys.exit(3)
+
+
+MAX_MESSAGE = 2000  # a result line must stay far below the host's 64 KB line cap
+MAX_TRACEBACK = 6000
+
+
+def clip_tail(text, limit):
+    """Keep the end of a long text (the innermost frames and the exception line of a
+    traceback), with its first line (the "Traceback ..." header) in front."""
+    if len(text) <= limit:
+        return text
+    lines = [ln[:500] for ln in text.split("\n")]  # a huge message must not push the rest out
+    head = lines[0]
+    kept = []
+    size = len(head)
+    for line in reversed(lines[1:]):
+        size += len(line) + 1
+        if size > limit and kept:
+            break
+        kept.append(line)
+    kept.reverse()
+    return head + "\n" + "\n".join(kept)
+
+
+def emit(rec):
+    rec["message"] = rec["message"][:MAX_MESSAGE]
+    rec["traceback"] = clip_tail(rec["traceback"], MAX_TRACEBACK)
+    rec["id"] = rec["id"][:500]
+    marker("RESULT", json.dumps(rec))
+
+
+def traceback_text(exc):
+    buf = io.StringIO()
+    sys.print_exception(exc, buf)
+    return buf.getvalue()
+
+
+def describe(exc):
+    name = type(exc).__name__
+    text = str(exc)
+    return "%s: %s" % (name, text) if text else name
+
+
+def last_line(text):
+    lines = [x for x in text.split("\n") if x.strip()]
+    return lines[-1] if lines else ""
+
+
+class Counts:
+    def __init__(self):
+        self.ran = 0
+        self.failed = 0
+        self.errors = 0
+        self.skipped = 0
+        self.files = 0
+
+
+def record(counts, test_id, path, outcome, message="", tb="", duration=0.0):
+    counts.ran += 1
+    if outcome == "failed":
+        counts.failed += 1
+    elif outcome == "error":
+        counts.errors += 1
+    elif outcome == "skipped":
+        counts.skipped += 1
+    emit(
+        {
+            "id": test_id,
+            "file": path,
+            "outcome": outcome,
+            "message": message,
+            "traceback": tb,
+            "duration": duration,
+        }
+    )
+
+
+def test_names(cls):
+    """The names unittest itself runs: callables whose name starts with "test", else runTest."""
+    names = []
+    for n in sorted(dir(cls)):
+        if n.startswith("test") and callable(getattr(cls, n)):
+            names.append(n)
+    if not names and callable(getattr(cls, "runTest", None)):
+        names.append("runTest")
+    return names
+
+
+def entry_id(prefix, entry):
+    """(current_test, ...) of a TestResult list -> id. current_test is (name, class) plus
+    optional subTest details."""
+    test = entry[0]
+    if isinstance(test, tuple):
+        name = test[0]
+        detail = "".join([str(x) for x in test[2:]])
+    else:
+        name, detail = str(test), ""
+    return "%s.%s%s" % (prefix, name, detail), name
+
+
+def run_class(counts, cls, modname, path):
+    prefix = "%s.%s" % (modname, cls.__name__)
+    names = test_names(cls)
+    if not names:
+        return
+    result = unittest.TestResult()
+    suite = unittest.TestSuite()
+    suite.addTest(cls)
+    start = _ticks()
+    try:
+        suite.run(result)
+    except Exception as e:  # something upstream does not catch (a broken setUpClass ...)
+        record(counts, prefix, path, "error", describe(e), traceback_text(e), _elapsed(start))
+        return
+    seconds = _elapsed(start) / max(len(names), 1)  # unittest times nothing: an average
+    bad = {}
+    for outcome, entries in (
+        ("failed", getattr(result, "failures", [])),
+        ("error", getattr(result, "errors", [])),
+    ):
+        for entry in entries:
+            test_id, name = entry_id(prefix, entry)
+            text = entry[1] if len(entry) > 1 and isinstance(entry[1], str) else str(entry[1:])
+            record(counts, test_id, path, outcome, last_line(text), text, seconds)
+            bad[name] = True
+    for entry in getattr(result, "skipped", []):
+        test_id, name = entry_id(prefix, entry)
+        reason = entry[1] if len(entry) > 1 else ""
+        record(counts, test_id, path, "skipped", str(reason), "", seconds)
+        bad[name] = True
+    for n in names:
+        if n not in bad:
+            record(counts, "%s.%s" % (prefix, n), path, "passed", "", "", seconds)
+
+
+def run_file(counts, path):
+    folder, _, base = path.rpartition("/")
+    modname = base[:-3] if base.endswith(".py") else base
+    added = False
+    if folder and folder not in sys.path:
+        sys.path.insert(0, folder)
+        added = True
+    try:
+        sys.modules.pop(modname, None)
+    except AttributeError:
+        pass
+    counts.files += 1
+    try:
+        try:
+            module = __import__(modname)
+        except Exception as e:
+            record(counts, modname, path, "error", describe(e), traceback_text(e))
+            return
+        for attr in sorted(dir(module)):
+            obj = getattr(module, attr)
+            if (
+                isinstance(obj, type)
+                and obj is not unittest.TestCase
+                and issubclass(obj, unittest.TestCase)
+            ):
+                run_class(counts, obj, modname, path)
+    finally:
+        if added:
+            try:
+                sys.path.remove(folder)
+            except ValueError:
+                pass
+        try:
+            del sys.modules[modname]
+        except (KeyError, AttributeError):
+            pass
+
+
+def main(args):
+    global TOKEN
+    # --token <t>, --path <folder> (repeatable: folders put in front of sys.path in order)
+    paths = []
+    front = 0
+    n = 0
+    while n < len(args):
+        if args[n] == "--token" and n + 1 < len(args):
+            TOKEN = args[n + 1]
+            n += 2
+        elif args[n] == "--files" and n + 1 < len(args):
+            # a file with one test file per line (a long list does not fit a command line)
+            with open(args[n + 1]) as f:
+                paths.extend([ln for ln in f.read().split("\n") if ln.strip()])
+            n += 2
+        elif args[n] == "--path" and n + 1 < len(args):
+            sys.path.insert(front, args[n + 1])
+            front += 1
+            n += 2
+        else:
+            paths.append(args[n])
+            n += 1
+    counts = Counts()
+    for path in paths:
+        run_file(counts, path)
+    summary = {
+        "ran": counts.ran,
+        "failed": counts.failed,
+        "errors": counts.errors,
+        "skipped": counts.skipped,
+        "files": counts.files,
+    }
+    marker("SUMMARY", json.dumps(summary))
+    sys.exit(1 if counts.failed or counts.errors else 0)
+
+
+main(sys.argv[1:])

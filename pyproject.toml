@@ -55,7 +55,8 @@ src = ["src", "tests"]
 # spikes/: early throwaway experiments, kept for reference, not maintained;
 # tests/fixtures/docker_sample: a sample Django project that runs inside a container;
 # docs/tutorial: the tutorial's Django project (data; it has a ruff warning on purpose)
-extend-exclude = ["spikes", "tests/fixtures/docker_sample", "docs/tutorial"]
+# tests/fixtures/mpy_unix: a stand-in for MicroPython's unittest (MicroPython idioms)
+extend-exclude = ["spikes", "tests/fixtures/docker_sample", "docs/tutorial", "tests/fixtures/mpy_unix"]
 # runs in a foreign Python (a plugin backend's environment, the project's interpreter): 3.10+
 per-file-target-version = { "src/untitled3000/api/backend_runtime/*.py" = "py310", "tests/plugin_fixtures/*/backend/*.py" = "py310" }
 
@@ -69,7 +70,8 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
 [tool.basedpyright]
 pythonVersion = "3.15"
 include = ["src", "tests"]
-exclude = ["tests/fixtures/docker_sample", "docs/tutorial"]  # Django samples (data)
+# Django samples and the MicroPython unittest stand-in (data)
+exclude = ["tests/fixtures/docker_sample", "docs/tutorial", "tests/fixtures/mpy_unix"]
 typeCheckingMode = "standard"
 
 # the plugin backend runner runs in a foreign Python (3.10+): checked against 3.10

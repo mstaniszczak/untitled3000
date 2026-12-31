@@ -303,6 +303,58 @@ class Mip:
             ),
         )
 
+    async def fetch_to(
+        self,
+        spec: PackageSpec | str,
+        dest: Path,
+        *,
+        progress: Callable[[str], None] | None = None,
+    ) -> list[str]:
+        """Download ``spec`` and its dependencies as ``.py`` files into the folder ``dest``
+        (``dest/<package path>``), for the host to use itself (the unix port's ``unittest``):
+        nothing is recorded in a project and no project is touched. Same https-only, size,
+        hash and path checks as an install. Returns the files written (relative to ``dest``)."""
+        try:
+            parsed = mp.parse_spec(spec) if isinstance(spec, str) else spec
+        except PackageError as e:
+            raise MipError(str(e)) from e
+        if parsed.kind == "index" and parsed.index is None:
+            self.index_url()
+        cancel = threading.Event()
+
+        def work() -> list[str]:
+            say = progress or (lambda _t: None)
+            say(f"Resolving {parsed.display_name}…")
+            plan = mp.resolve(
+                parsed,
+                fetch_json=self._fetch_json(cancel),
+                index=self.index,
+                no_mpy=True,
+            )
+            blobs = self._download(plan, None, say, cancel)
+            if cancel.is_set():
+                raise MipError("cancelled")
+            dest.mkdir(parents=True, exist_ok=True)
+            real = Path(os.path.realpath(dest))
+            written: list[str] = []
+            for pkg in plan.packages:
+                for f in pkg.files:
+                    target = _safe_target(dest, real, f.path)
+                    try:
+                        atomic_write_bytes(target, blobs[(pkg.name, f.path)])
+                    except OSError as e:
+                        raise MipError(f"cannot write {target}: {e.strerror or e}") from e
+                    written.append(f.path)
+            return written
+
+        try:
+            return await asyncio.to_thread(work)
+        except PackageError as e:
+            raise MipError(str(e)) from e
+        except asyncio.CancelledError:
+            cancel.set()
+            raise
+
     async def restore(
         self,
         *,

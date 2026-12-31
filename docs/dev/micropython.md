@@ -948,6 +948,100 @@ Its actions run `micropython.install_package` (with `spec`, or the picker).
 Tests: `tests/core/test_mpy_imports.py`, `tests/services/micropython/test_mpy_imports_service.py`,
 `tests/ui/test_micropython_imports_ui.py` (GUI scenarios incl. the fake mip site and fake board).
 
+## Tests on the unix port (`core/mpy_unix.py`, `core/mpy_unittest.py`, `services/micropython/unix_tests.py`, `ui/micropython/unit_tests.py`, `data/micropython/unix_runner.py.txt`)
+
+**Settings and targets.** `unix_runner`, `unix_image`, `unix_command`, `test_glob` and
+`test_timeout_s` are the same for every board: they live on `MicroPythonSettings`, not on
+`Target` (the first four are machine scope; a project's `micropython` object cannot set
+them, `_NOT_FROM_PROJECT_OBJECT` in `config.py`). The one per-board read is the sync root: the
+controller reads it from `Resolved.target.local_root(project)` of the target captured when the
+run starts (`_Run.snap` / `_Run.label`; also kept across the image download), so picking
+another target while a run works does not change it. With 2+ targets the console title, the
+first output line and the status say which target runs.
+
+**Why a runner script.** The unix port has no `unittest` and `unittest.main()` always exits 0
+(and prints no stable format). `unix_runner.py` (MicroPython code, shipped as `.py.txt` so no
+CPython tool reads it) drives **micropython-lib's own machinery** per `TestCase` class
+(`TestSuite.addTest(cls)`, `suite.run(TestResult())`), so `subTest`, `expectedFailure`,
+cleanups, hooks and skips behave as upstream, and converts the `TestResult` lists (`failures`,
+`errors`: `(current_test, ex_str)`; `skipped`: `(current_test, reason)`; `current_test` =
+`(name, class)` + subTest details) into `U3K-RESULT <token> {json}` lines; tests that are in no
+list are `passed`. unittest times nothing: `duration` is the class's time averaged over its
+tests. `U3K-SUMMARY <token> {json}` ends the run, `U3K-FATAL <token> <text>` when `unittest` /
+`json` are missing. Every marker starts a line (the runner writes `\n` first) and carries the
+per-run random token (`--token`, `Request.token` fixes it in tests); the parser takes only
+such lines, so output that merely looks like a marker is plain text (empty plain lines are
+dropped for that reason). Exit code 1 when a test failed or errored. Arguments: `--token`,
+`--path <folder>` (repeatable, put in front of `sys.path` in the order given: the sync root, its
+`lib/`, the tools `lib/`), then the files. A file that cannot be imported is one `error` result
+named after the module. The upstream API surface was taken from the micropython-lib source
+(manifest 0.11.0) as described to us; the CPython test uses a stand-in with those shapes
+(`tests/fixtures/mpy_unix/fake_mp_unittest/`). The result shapes follow micropython-lib's
+unittest (checked 2026-12-31): entries are `(current_test, text)`; `current_test` is
+`(name, <class object>)` outside a subTest and `(name, "(Suite.Name)")` plus `" [msg]"` /
+`" (k=v)"` extras inside one (the stand-in and `test_the_stand_in_has_the_shapes_...` pin them).
+The runner clips `message` (2000 chars) and the traceback (6000: header + the **end**, long lines
+to 500) before `json.dumps`, so a result line stays far below the host's 64 KB line cap;
+`resolve_result` clips the same way. The test files are passed in a file (`--files`,
+`<tools>/files-<token>.txt`, removed after the run), not on the command line. unittest's own
+`name (Class) ... ok` lines are stripped from the plain output (`strip_chatter`, display only):
+each test is shown once, as the editor's result line.
+
+**Limits.** `Request.timeout` (`micropython.test_timeout_s`) stops the run and sets
+`RunReport.fatal`; output is read by `_merged` with a line cap (64 KB, rest of the line
+dropped), a bounded queue and a total cap (16 MB, `OutputLimit`); `RunParser` keeps the last
+2000 plain lines (`RunReport.dropped` counts the rest); the pane's pending text is capped like
+the coverage run's. The JUnit write is best effort (a warning in the pane). `docker run` has
+`--pull never`; an image name that starts with `-` or has blanks is refused. The sync root and
+test files must be inside the project. The command route needs POSIX paths (Linux / macOS /
+`wsl -e`); the unittest cache has a `.complete` marker so a partial download is repaired.
+
+**Record contract** (what `MpyTestResult.to_json()` and the JUnit file carry; do not rename):
+`id` (`module.Class.test`), `file` (local path; the container path when unmapped), `line`
+(1-based failing line, 0 unknown), `outcome` (`passed` | `failed` | `error` | `skipped`),
+`message` (`AssertionError: 3 != 4`, a skip reason), `duration` (seconds). The runner's own line
+also has `traceback` (board-style text); the host picks `file` / `line` from the **innermost
+frame that maps into the project** (frames of `unittest` live in the tools folder: skipped).
+JUnit: one `testsuite` `micropython-unix`, `classname` = id without its last part, `name` = the
+last part, `file`, `line`, `time`, `failure` / `error` / `skipped` children - written to
+`<project>/.untitled/local/mpy-tests.xml` for the later pytest explorer.
+
+**Routes** (`core/mpy_unix.py`, pure). `container_layout` + `docker_run_args`: `docker run --rm
+--name u3k-mpy-<id> --network none --cap-drop ALL --security-opt no-new-privileges --read-only
+--tmpfs /tmp --mount type=bind,...,readonly` (project at `/proj`, a sync root outside the project
+at `/sync`, the tools folder at `/u3k`), `-w <sync root>`, `--entrypoint micropython <image>
+/u3k/unix_runner.py --path ... files`; `--platform linux/amd64` on arm64 hosts. The docker CLI
+is `configured_cli(...)` (`DockerCli`), so a project inside WSL uses the distribution's docker
+and `core.docker.cli_path` spells the mounts. `command_layout` + `command_argv`: the program
+words of `micropython.unix_command`; for `wsl` / `wsl.exe` drive paths become `/mnt/<drive>/...`
+(a UNC / WSL project is refused: use docker). Container paths map back through
+`DevicePathMapper(project, "/proj")`.
+
+**Tools folder** `<user cache>/mpy-unix/`: `unix_runner.py` (rewritten when it differs) and
+`lib/unittest/` fetched by `Mip.fetch_to("unittest", ...)` (host-side mip code: https only, hash
+and path checks, `.py` files, nothing recorded in a project). The download is the only network
+use and happens on a run; the container itself has none.
+
+**Rules.** The image is never pulled by `run_tests`: `ImageMissing` goes to the UI, which asks and
+calls `pull_image`; tests never pull. Cancelling the awaiting task kills the process tree and
+`docker kill <name>`. The three program settings are machine scope and are not read from the
+project.json `micropython` object (`settings_from`). The sync root is read in one place
+(`UnitTestsController._work`: `settings.local_root(root)`).
+
+**UI.** `bridge.unit_tests()` -> `UnitTestsController`: trust question, Debug Console output
+(refused while a debug session owns the console), Problems rows in `bridge.pins.store` under
+the server key `micropython-tests` (cleared when the next run starts), the image question
+(`dialogs.confirm`), status text. Commands: `micropython.run_tests`, `run_test_file`,
+`cancel_tests`.
+
+Tests: `tests/core/test_mpy_unittest.py` (recorded output in `tests/fixtures/mpy_unix/`),
+`tests/core/test_mpy_unix.py`, `tests/services/micropython/test_unix_runner.py` (the runner under
+CPython with a `sys.print_exception` shim), `test_unix_tests_service.py` (fake docker, fake
+package site), `tests/ui/test_micropython_tests_ui.py` (GUI scenarios). No test needs Docker,
+MicroPython or the network. **Not verified against a real interpreter / image**: the exact
+`unittest` API surface of micropython-lib versions (the runner uses only `TestCase`, `SkipTest`,
+`setUp` / `tearDown` / `setUpClass` / `tearDownClass` and the `__unittest_expecting_failure__`
+attribute) and the image's entrypoint (`--entrypoint micropython` is passed explicitly).
 
 ## Board secrets (`core/mpy_secrets.py`, `core/mpy_secret_scan.py`, `services/micropython/secrets.py`)
 

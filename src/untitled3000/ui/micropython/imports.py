@@ -137,6 +137,7 @@ class ImportChecks:
             bus.on(ProjectConfigChanged, self._on_project_config, owner="window"),
             bridge.on_board_changed(self._on_board_changed),
             bridge.on_modules_changed(self._on_modules_changed),
+            bridge.on_target_changed(self._on_target_changed),
             self.frame.lsp.add_native_actions(self),
         ]
 
@@ -335,6 +336,10 @@ class ImportChecks:
     def _on_modules_changed(self) -> None:
         self.check_all()
 
+    def _on_target_changed(self) -> None:
+        self._project_key = None  # the active target's sync root / excludes apply
+        self._load_project()
+
     def _on_settings(self, ev: SettingsChanged) -> None:
         if any(k == "micropython" or k.startswith("micropython.") for k in ev.keys):
             self._project_key = None  # sync_root may have changed
@@ -375,6 +380,7 @@ class ImportChecks:
         path = root / ".untitled" / "project.json"
         snap = self.app.settings.get("micropython")
         section = dict(snap) if isinstance(snap, dict) else {}
+        active = self.bridge.active_target_name()  # read here: the worker takes no bridge state
 
         async def read() -> _Project:
             from untitled3000.core.project import load_project_config
@@ -386,7 +392,7 @@ class ImportChecks:
                 return section.get(k.split(".", 1)[1], default)
 
             s = settings_from(get, cfg.micropython)
-            t = target_from(get, cfg.micropython, self.bridge.active_target_name())
+            t = target_from(get, cfg.micropython, active)
             return _Project(
                 t.local_root(root),
                 s.check_imports,

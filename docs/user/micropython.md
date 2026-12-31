@@ -404,6 +404,62 @@ listed yet); the `.uf2` file is copied to it and the board restarts by itself. A
 another chip is rejected, also a Pico file for a Pico 2 and the other way round. The real Pico 2
 files (ARM or RISC-V) are accepted: they hold one "absolute" block followed by the image.
 
+## Several boards in one project
+
+A repository can hold code for more than one board (an ESP32 and a Pico, say). List them as
+**targets** in `.untitled/project.json`:
+
+```jsonc
+{
+  "micropython": {
+    "board": "esp32",              // flat keys are the defaults of every target
+    "targets": [
+      { "name": "esp",  "sync_root": "esp32", "board": "esp32", "port": "COM7" },
+      { "name": "pico", "sync_root": "rp2",   "board": "pico",  "device_root": "/app" }
+    ]
+  }
+}
+```
+
+An entry may carry any of `port`, `sync_root`, `device_root`, `board`, `sync_exclude`,
+`sync_delete_remote`, `mpy_compile`, `mpy_exclude`, `mpy_opt_level` and `packages`; a key
+it leaves out falls back to the flat key of the same name, then to the default. Names must
+be non-empty and unique (upper and lower case count as the same). An entry that is not valid
+is skipped: the status bar says so once and the log has a line for it. A project without
+`targets` works exactly as before (one implicit target, named `default`); the editor never
+rewrites your file to add one.
+
+With two or more targets the status bar shows **`MicroPython: <name>`**; click it, or run
+**MicroPython: Select Target...**, to pick the active target (`name` skips the picker). The
+choice is remembered for the project on this computer (it is never written to the project
+file); a name that is gone from the file falls back to the first target, and the status bar
+says so once. The active target is the one every MicroPython command acts on: sync (the plan
+dialog and the result name it), run (paths in tracebacks), Device Files, packages, Board
+Info, the flash dialog, the pin checks and the import check. A file outside the active
+target's `sync_root` is not checked. The REPL, Device Files and Live chart panes show the
+target in their titles.
+
+- **One port, two targets**: both use the one connection; switching does not reconnect.
+- **Another port**: while a board is connected, switching to a target that uses another port
+  asks first. *Disconnect and switch* closes the connection and selects the target (connect
+  again for the new board); *Cancel* stays where you are.
+- The port you pick in the port picker is remembered **per target**. Remembered ports of
+  a project without targets belong to the implicit `default` target: once you add `targets`,
+  each named target starts without a remembered port (pick it again once).
+- A switch is refused while a program is running or a transfer is under way. A pending
+  automatic reconnect to the old board is stopped when you switch to a target on another port.
+  A target without a fixed port (`"auto"`) asks too, because the open connection may be
+  another board.
+- **Select Board...** (and the board detected from the device) is written into the active
+  target's entry, not the flat key. Editing the `targets` list this way rewrites that array, so
+  comments inside it are not kept (comments elsewhere in the file are).
+- **Packages** (mip): a target with its own `"packages"` list uses it; the others use the flat
+  `micropython.packages` list as the default. Installing into a target that has no list of
+  its own starts from the flat one and writes the result into that target's entry.
+  The copied entries keep their file checksums, which are relative to the `lib/` of the target
+  they were installed into: next to another target's sync root they show up as *missing* in
+  the package list until you restore them there.
+
 ## Packages (mip)
 
 MicroPython libraries from [micropython-lib](https://github.com/micropython/micropython-lib)
@@ -501,7 +557,7 @@ leaves out (`micropython.sync_exclude`, the project's `exclude`, `.gitignore`: `
 All under `"micropython"` (reference: [settings](reference/settings.md)); a project can
 override the connection / run / sync keys in `.untitled/project.json`:
 `port`, `baudrate`, `interrupt_on_connect`, `reconnect_timeout_s`, `run_timeout_s`,
-`soft_reset_before_run`, `board`, `pin_checks`, `check_imports`, `sync_root`, `device_root`, `sync_exclude`, `sync_delete_remote`;
+`soft_reset_before_run`, `board`, `targets`, `pin_checks`, `check_imports`, `sync_root`, `device_root`, `sync_exclude`, `sync_delete_remote`;
 editor UI: `repl_max_lines`, `open_repl_on_connect`, `reconnect_auto_s`, `chart_max_points`;
 packages: `mip_index` (machine scope).
 

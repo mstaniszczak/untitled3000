@@ -25,6 +25,7 @@ CONTEXT_KEYS: dict[str, str] = {
 
 STATUS_FIELD = "device"  # the connection field of the status bar
 BOARD_FIELD = "board"  # the board of the active file (ui/micropython/bridge.py)
+TARGET_FIELD = "target"  # the active target, only with 2+ targets (ui/micropython/bridge.py)
 
 
 def install(frame: MainFrame) -> None:
@@ -71,6 +72,14 @@ def install(frame: MainFrame) -> None:
     ext.add_status_field(
         StatusField(BOARD_FIELD, 130, order=11, collapse_when_empty=True, on_click=pick_board)
     )
+
+    # the project's active target (several targets only); a click picks it
+    def pick_target(_pos: Any) -> None:
+        frame.run_command("micropython.select_target", None, "menu")
+
+    ext.add_status_field(
+        StatusField(TARGET_FIELD, 140, order=12, collapse_when_empty=True, on_click=pick_target)
+    )
     # the board session is created on first use (connect / run / sync)
     bridge = DeviceBridge(frame, repl, files)
     ext.provide("micropython", bridge)
@@ -97,4 +106,5 @@ def install(frame: MainFrame) -> None:
     ext.on_theme(theme)
     ext.on_close(imports.close)
     ext.on_close(pins.close)
+    ext.on_layout_change(bridge.reapply_pane_names)  # a loaded layout brings its own captions
     ext.on_close(bridge.close)

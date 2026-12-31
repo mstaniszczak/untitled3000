@@ -231,7 +231,10 @@ A Wi-Fi password in `config.py` ends up in git. **MicroPython: Edit Secrets…**
   logs or in the command log; the editor's user data folder keeps only a list of names
   (`board-secrets.json`, with a hash that stands for the project), never a value. **Moving or
   renaming the project folder gives an empty set** (the old entries stay in the store; use
-  *Forget all…* before moving, or delete them in the OS's credential manager). Without a
+  *Forget all…* before moving, or delete them in the OS's credential manager). Secrets (like
+  the remembered port) follow the **target name**: renaming a target, or adding `targets` to a
+  project that used the flat keys (whose implicit target is `default`), starts that target with
+  no secrets — enter them again with *Edit Secrets*. Without a
   credential store (for example no keychain on Linux) the command says so and changes nothing.
 - **Sync** builds `micropython.secrets_file` (default `secrets.py`, relative to the board's
   device root) in memory from `NAME = 'value'` lines and writes it **to the board only**. The

@@ -42,7 +42,7 @@ def port_of(b: FakeBoard) -> str:
     return b.test_port  # type: ignore[attr-defined]
 
 
-def make_project(tmp_path: Path, targets: list[dict[str, Any]], **flat: Any) -> Path:
+def make_project(tmp_path: Path, targets: list[Any], **flat: Any) -> Path:
     root = tmp_path / "proj"
     (root / ".untitled").mkdir(parents=True)
     (root / "esp").mkdir()

@@ -172,7 +172,8 @@ def test_engine_down_is_not_mistaken_for_a_missing_image(project: Path, tmp_path
 def test_pull_streams_progress(tmp_path: Path) -> None:
     cli, _ = fake_docker(tmp_path, {"pull img": {"lines": ["layer 1", "done"]}}, [])
     got: list[str] = []
-    asyncio.run(svc.pull_image(cli, "img", got.append))
+    # emulated=False: the plain pull on any host (an ARM host would add --platform)
+    asyncio.run(svc.pull_image(cli, "img", got.append, emulated=False))
     assert got == ["layer 1", "done"]
 
 

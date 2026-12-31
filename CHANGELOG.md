@@ -9,6 +9,14 @@ minor versions may still change settings, commands and the plugin API.
 ## [Unreleased]
 
 ### Added
+- **Git Log** (*Git: Show Log*, `git.show_log`; *View: Toggle Git Log Pane*): a dockable pane with
+  the commit graph (lanes, merges, branch colours), the ref tree (HEAD, local, remote, tags), a
+  filter row (message or hash, regex, match case, author, all branches), the details of the
+  selected commit with its changed files (a click opens that commit's DIFF tab) and *Copy
+  Hash*. The history is read in portions off the GUI thread (`git.log.max_commits`,
+  `git.log.order`, `git.log.max_lanes`) and re-read when a ref moves. *Git: Show History*
+  (`git.show_history`, in the file tree and tab menus) narrows it to a file or folder; new
+  command `git.copy_commit_hash`.
 - **Homebrew**: on macOS, `brew install --cask mstaniszczak/untitled3000/untitled3000` installs
   the signed package from the project's own tap and `brew upgrade --cask untitled3000` updates it;
   the release pipeline keeps the tap in step with every final release.

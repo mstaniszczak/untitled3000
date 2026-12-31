@@ -485,6 +485,11 @@ GitHub checkout through git. Deselect with `-m "not wsl_integration"`.
 | `ui/git/gutter.py` | `GutterMixin`: change gutter, index base text, conflict blocks (next / accept) |
 | `ui/git/blame.py` | `BlameMixin`: inline blame of the caret line |
 | `ui/git/operations.py` | `OperationsMixin`: stage / unstage / discard, hunks and lines, commit, branches, fetch / pull / push, diff tabs |
+| `ui/git/log_controller.py` | `GitLogController` (`frame.ext.get("git_log")`): the repository and filters the Git Log shows, the load (a generation number per load; the future of an older one is cancelled, which kills its `git log`), the details of the selected commit (`commit_message` + `commit_files`), `jump_to`, refresh on `RepoHub.history_listeners` (debounced; `repo.refs()` first, the log is read again only when HEAD or a ref moved; `reload(keep=True)` swaps the new list in at the end keeping selection and scroll), remembered column widths (`<data>/git-log-columns.json`) |
+| `ui/git/log_pane.py` | `GitLogPane`: filter row, ref tree, `_Details`; built on first show |
+| `ui/git/log_list.py` | `CommitList` / `CommitListPanel`: the own-paint list and its header (below) |
+| `ui/git/log_commands.py`, `log_subsystem.py` | `git.show_log`, `git.show_history`, `git.copy_commit_hash`, `view.toggle_git_log`; the subsystem installs the pane (bottom, hidden) |
+| `services/git/logview.py` | wx-free: `LogModel`, `stream_history` (reads `log_stream` and lays the lanes out on the loop's thread), dates, badges, lane palettes, ref selection → log refs |
 | `core/hub_ops.py` | shared by the git and the forge hub: `ReloadGate` (one reload at a time, one more if asked meanwhile) and `run_operation` (finish once, then the callbacks) |
 | `ui/git/pane.py` | `GitPane` — the dockable `git` pane ("Changes"), built on first show |
 | `ui/git/model.py` | pure helpers, no wx (unit-tested in `tests/ui/test_git_model.py`): relative dates, blame text, status → tree marks (folders: most important child), sections, hunk at a line, worktree → index line mapping, change navigation, conflict block replacement |
@@ -493,6 +498,25 @@ GitHub checkout through git. Deselect with `-m "not wsl_integration"`.
 | `ui/diffview/` | the diff view's host ([diffview](diffview.md)): `DiffTab`, the git sources (working / staged / untracked / commit / compare), syntax colours, staging from rows; `git.diff_file`, `git.diff_file_staged` and the pane's file activation open it (`GitBridge.open_diff` → `diffview.open_git`); `open_text_diff` is the text fallback (`diff.web_view: false`, no web view engine) |
 | `ui/commands/diff_cmds.py` | the `diff.*` commands |
 | `ui/editor/git_decor.py` | painting only: change bars (markers 14–16, margin `MARGIN_GIT`), blame EOL annotation (style 200), conflict line backgrounds (markers 17–19, 21) |
+
+**Git Log list (`log_list.py`).** The list paints itself (`EVT_PAINT`, `AutoBufferedPaintDC`) and
+draws only the rows of the update region. The G0 spike (git/git, 87k rows) measured a stock
+`VListBox` at 26 ms per page with rows that draw nothing, an own-paint list at ~6 ms (p95
+12 ms): so **one** `GraphicsContext` per paint draws the graph column of all visible rows
+(straight lines grouped per colour into one `StrokeLineSegments`, curves into one path per
+colour, nodes last), text goes through the DC (`gc.DrawText` is 20 times slower), pens, brushes
+and fonts are made once per theme / DPI (`_Style`). The scroll window is a plain
+`wx.ScrolledWindow` with one scroll unit per row: a `VScrolledWindow` calls its Python height
+callback for every row each time the count changes (40 ms at 40 000 rows while a load keeps
+adding rows). Lane colours are the palette of `logview.py` modulo its size (a `RowGraph` colour
+is a lane counter). Selection, keys, hit-testing and the tooltip are ours; the window's name is
+the selected row's text (subject, author, date) for screen readers. `render(dc, box)` draws into
+any DC (the smoke test paints a page into a memory DC; use a 24-bit bitmap there, GDI text on a
+32-bit one has no alpha). Loads: `stream_history` runs on the AsyncRuntime, each portion (1000
+rows) is parsed and laid out there and handed over with `dispatcher.post`; the GUI thread only
+extends the model and calls `rows_added` (O(1) scrollbar update). **Load more** continues the
+same `GraphLayout` with `git log --skip=N`. Closing the pane (`on_layout_change`) cancels the
+load and marks the list stale; showing it reads again.
 
 **Startup.** Nothing git-related runs on the startup path: `GitBridge` schedules `start()`
 0.6 s after the window is created; it imports `services.git` (+ `core.line_changes`,
@@ -582,5 +606,7 @@ the same isolation as the service tests (`GIT_CONFIG_GLOBAL` = empty file,
 - Hunk patches do not carry renames or mode changes (whole-file staging does).
 - `blame` of a file not in HEAD returns [] (the UI shows nothing / "not committed").
 - `log` is minimal (the history list uses `log_stream`, see "History").
+- The Git Log (G2) has no commit actions, favourites, ref search or date filter yet (G3 / G4);
+  a renamed file's DIFF tab shows the new path only.
 - A history with more commits than git's `--topo-order` can order without reading everything
   (the Linux kernel: ~1.3M commits) is read to the end unless the caller sets `limit`.

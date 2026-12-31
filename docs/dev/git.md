@@ -251,7 +251,7 @@ repo.watch() -> RepoWatch(files, dirs)        # index, HEAD, refs/, packed-refs,
 | `log_stream(refs=(), filters=None, order="topo", limit=None, *, portion=2000)` | async generator of `list[LogRow]`: one `git log` process, see "History" below |
 | `refs() -> RefSnapshot` | branches, remote-tracking branches, tags (`for-each-ref`) + where HEAD is |
 | `resolve_commit(text) -> oid \| None` | `rev-parse --verify <text>^{commit}`; None for unknown / ambiguous / not a commit |
-| `commit_files(oid) -> list[ChangedFile]` | `show --name-status -z -M --diff-merges=first-parent`; renames carry the old path |
+| `commit_files(oid) -> list[ChangedFile]` | `show --name-status -z -M -m --first-parent`; renames carry the old path |
 | `branches(*, remotes=True) -> list[Branch]` | `for-each-ref` (`%00` separated): upstream, ahead/behind, gone, subject, date, worktree |
 | `checkout(name, *, detach=False, track=False)` | `switch`; `track` for `origin/x` → local `x` |
 | `create_branch(name, start=None, *, checkout=True)`, `delete_branch(name, *, force=False)` | |
@@ -364,7 +364,9 @@ A caller that stops early closes the generator (`contextlib.aclosing`); `limit` 
 
 **Filters → arguments** (`LogFilters` → `log_args`, pure; `LogQuery.args`): text →
 `--grep=…` (+ `--regexp-ignore-case` unless `match_case`; `--extended-regexp` for `regex`,
-else `--fixed-strings`; they apply to `--author=` too); `--since=` / `--until=`; refs → the
+else `--fixed-strings`; they apply to `--author=` too); `--since=` / `--until=` (checked by `check_date`: a date, a time, `N unit ago`, `yesterday` …;
+anything else raises `ValueError` when the `LogFilters` is made, because git reads garbage as
+"now" and the list would silently be empty); refs → the
 selected refs after `--end-of-options`, none → `--all`; paths → `--parents … -- <paths>`
 (the parents are rewritten, so the graph joins the simplified history; `--follow` only with
 exactly one path). Values are always glued (`--opt=value`) or placed after
@@ -372,15 +374,14 @@ exactly one path). Values are always glued (`--opt=value`) or placed after
 `LogQuery.hash_hint`: the caller asks `repo.resolve_commit(hint)` and jumps to the commit.
 
 **Lanes** (`GraphLayout(max_lanes=24)`, `feed(rows) -> list[RowGraph]`). The classic "active
-lanes" walk, our own code: a lane is a column waiting for one commit (the parent some
-earlier row points at); a dict `oid → lane` makes every edge O(1). A commit takes the lane
-waiting for it (a tip takes the lowest free lane); its first parent keeps that lane and its
-colour; further parents join the lane that already waits for them (`MERGE_IN`) or open the
-lowest free lane (`BRANCH_OUT`, new colour). State survives between portions, so feeding the
-rows one by one gives the same layout as all at once. Each `RowGraph` is self-contained:
-`col`, `color`, `passing` (lanes behind the row; the same tuple object as the row above
-while the lanes do not change), `own` (the node's lower half), `top` (a line enters the
-node), `stub_in`; `segments = passing + own`:
+lanes" walk, our own code: a lane is a line waiting for one commit (the parent some earlier
+row points at); a dict `oid → lane` makes every edge O(1). A commit takes the lane waiting
+for it (a tip a new one); its first parent keeps that lane and its colour; further parents
+join the lane that already waits for them (`MERGE_IN`) or open a new one (`BRANCH_OUT`).
+State survives between portions, so feeding the rows one by one gives the same layout as all
+at once. Each `RowGraph` is self-contained: `col`, `color`, `passing` (lanes behind the row;
+the same tuple object as the row above while the lanes do not change), `own` (the node's
+lower half), `top` (a line enters the node), `stub_in`; `segments = passing + own`:
 
 ```
  * M (A, B)   col 0   own: 0 straight, 0>1 branch-out
@@ -391,14 +392,27 @@ node), `stub_in`; `segments = passing + own`:
  *    R       col 0   top, no segments
 ```
 
-Lanes from index `max_lanes` on are not drawn but stay reserved (later rows still join
-correctly): the node of a commit in such a lane is shown in the overflow column
-`max_lanes` (arrow above: `stub_in`), lines into or out of the hidden area end in a `STUB`
-segment. The input must list every commit before its parents (`--topo-order` /
-`--date-order`; the default order does not promise it). Measured on git/git with `--all`
-(a hard case: up to 157 lanes): 0.27 s for 86,839 rows in portions, ~320 bytes per row of
-layout (a linear history shares the tuples: ~110). Colour indices grow without bound; the
-renderer takes them modulo its palette.
+**Width cap, never a hidden node.** A lane has a *logical id* (a counter, also its colour)
+and, only while it is visible, a *display column* (`max_lanes` columns, a min-heap of free
+ones: the lowest is taken first). A node always sits in a real column. When a commit needs
+a column (a tip, or the commit of a collapsed lane) and none is free, the visible lane
+**touched longest ago** (an LRU: a node placed, a parent assigned, a line merged in; rows a
+lane merely passes do not count) is collapsed: it leaves in that row as a `STUB` segment
+(`Segment(col, max_lanes, colour, STUB)`) and the node takes its column. A branch-out with
+no free column is created collapsed (a stub, nobody is evicted); a merge-in to a collapsed
+lane is a stub too. The commit found in a collapsed lane gets `stub_in` (an arrow above its
+node). The overflow column `max_lanes` only holds arrows. `GraphLayout.collapses` counts
+collapse events (each ends in one `stub_in` row once the history is complete).
+The input must list every commit before its parents (`--topo-order` / `--date-order`; the
+default order does not promise it). Colour indices grow without bound; the renderer takes
+them modulo its palette.
+
+**Measured** with `bench/git_log.py <repo>` (by hand, read-only, never in pytest) on git/git
+(86,839 commits, `--all`, Windows 11, git 2.55; a hard case: 157 lanes waiting at once):
+first portion 0.2-0.3 s, whole stream (git + parse) 1.0-1.1 s, layout in portions of 2000
+0.22 s, rows ~430 bytes, layout ~310 bytes per row (a linear history shares the tuples: ~110);
+with `max_lanes` 24, 18,069 rows carry a stub (at most 9 in one row), 6,180 lanes were
+collapsed.
 
 **Refs.** `refs()` → `RefSnapshot(refs: tuple[RefInfo], head_oid, head_branch, detached)`;
 `RefInfo(full, name, kind, oid, upstream, current, symref, annotated)` (a tag's `oid` is the
@@ -406,13 +420,14 @@ tagged commit). `group_refs(refs)` builds the tree `Local` / `Remote` (one folde
 remote) / `Tags` by `/` prefixes (`RefNode(name, path, ref, children)`; folders first,
 case-insensitive; `origin/HEAD` aliases left out).
 
-**Changed files.** `commit_files(oid)`: `show --name-status -z -M --format=
---diff-merges=first-parent` — a merge against its first parent, a root commit all added;
+**Changed files.** `commit_files(oid)`: `show --name-status -z -M --format= -m
+--first-parent` — a merge against its first parent, a root commit all added;
 `ChangedFile(status, path, old_path, score)`.
 
 **Refresh.** `fingerprint()` also covers `refs/remotes`, `refs/tags` and every folder below
 `refs/heads`, `refs/remotes`, `refs/tags` (at most `MAX_REF_DIRS` = 256; git replaces a ref
-file, which changes its folder's time), plus `packed-refs`: a fetch or a new tag changes it.
+file, which changes its folder's time), plus `packed-refs` and the reftable backend
+(`reftable/`, `tables.list`, git 2.45+): a fetch or a new tag changes it.
 
 ## What the UI watches
 

@@ -132,9 +132,7 @@ class GitLogPane(wx.Panel):
         self.list.on_context = self._on_context
         self.list.on_load_more = self.controller.load_more
         self.list_panel.on_widths_changed = self.controller.save_widths
-        saved = self.controller.load_widths()
-        if saved is not None:
-            self.list_panel.set_widths(saved[0], saved[1])
+        self.controller.load_widths_async(lambda saved: self.list_panel.set_widths(*saved))
         self.Thaw()
         if self._theme is not None:
             self.apply_theme(self._theme)
@@ -221,6 +219,8 @@ class GitLogPane(wx.Panel):
     def show_filter_error(self, text: str) -> None:
         if not self._built:
             return
+        if text == self.error.GetLabel() and self.error.IsShown() == bool(text):
+            return  # nothing changed: no layout pass
         self.error.SetLabel(text)
         self.error.Show(bool(text))
         self.Layout()

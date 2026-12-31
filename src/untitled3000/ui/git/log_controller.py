@@ -104,6 +104,8 @@ class GitLogController:
         self.opening = False  # ``show`` is waiting for the repository
         self.stale = False  # the pane was hidden: the list is read again when it is shown
         self._widths: dict[str, Any] | None = None
+        self._pending_save: tuple[Path, str, dict[str, int], bool] | None = None
+        self._saving = False
         self.hub = frame.app.git
         self.hub.history_listeners.append(self._repo_changed)
 
@@ -199,6 +201,7 @@ class GitLogController:
         self._open_token += 1
         self.opening = False
         self.stop()
+        self.flush_widths()
         if self._repo_changed in self.hub.history_listeners:
             self.hub.history_listeners.remove(self._repo_changed)
 
@@ -601,36 +604,94 @@ class GitLogController:
         return path_key(root) if root is not None else ""
 
     def load_widths(self) -> tuple[dict[str, int], bool] | None:
-        data = load_json(self._columns_file(), max_bytes=1_000_000, max_depth=6)
-        entry = (data or {}).get("projects", {}).get(self._project_key()) if data else None
-        if not isinstance(entry, dict):
-            return None
-        widths = {
-            k: int(v)
-            for k, v in entry.get("widths", {}).items()
-            if k in ("graph", "subject", "author", "date")
-            and isinstance(v, int)
-            and not isinstance(v, bool)
-            and 20 <= v <= 4000
-        }
-        return widths, bool(entry.get("subject_auto", True))
+        """The remembered columns of this project (reads the file: not for the GUI thread
+        unless it is tiny; the pane uses :meth:`load_widths_async`)."""
+        return _read_widths(self._columns_file(), self._project_key())
+
+    def load_widths_async(self, apply: Callable[[tuple[dict[str, int], bool]], None]) -> None:
+        """Read the remembered columns off the GUI thread; ``apply(widths, subject_auto)``
+        runs on it when they arrive (not at all when there are none, or the project
+        changed meanwhile)."""
+        if not self.app.runtime.running:
+            return
+        path, key = self._columns_file(), self._project_key()
+
+        def done(saved: tuple[dict[str, int], bool] | None) -> None:
+            if saved is not None and not self.closed and key == self._project_key():
+                apply(saved)
+
+        run_async(
+            self.app.runtime,
+            self.dispatcher,
+            asyncio.to_thread(_read_widths, path, key),
+            on_done=done,
+            on_error=lambda e: log.warning("git log: reading the columns failed: %s", e),
+        )
 
     def save_widths(self, widths: dict[str, int], subject_auto: bool) -> None:
-        key = self._project_key()
-        path = self._columns_file()
+        """Remember the columns of this project. One write runs at a time; while it runs the
+        newest request waits (the last one wins)."""
+        self._pending_save = (self._columns_file(), self._project_key(), widths, subject_auto)
+        if not self._saving:
+            self._start_save()
 
-        def write() -> None:
-            data = load_json(path, max_bytes=1_000_000, max_depth=6)
-            projects = data.get("projects") if isinstance(data, dict) else None
-            projects = dict(projects) if isinstance(projects, dict) else {}
-            projects[key] = {"widths": widths, "subject_auto": subject_auto}
-            if len(projects) > 200:  # keep the file small: forget the oldest entries
-                for k in list(projects)[: len(projects) - 200]:
-                    del projects[k]
-            atomic_write_json(path, {"projects": projects})
+    def _start_save(self) -> None:
+        pending, self._pending_save = self._pending_save, None
+        if pending is None or not self.app.runtime.running:
+            self._saving = False
+            return
+        self._saving = True
 
-        if self.app.runtime.running:
-            self.app.runtime.run_blocking(write)
+        def finished(*_a: object) -> None:
+            self._start_save()
+
+        run_async(
+            self.app.runtime,
+            self.dispatcher,
+            asyncio.to_thread(_write_widths, *pending),
+            on_done=finished,
+            on_error=lambda e: (
+                log.warning("git log: saving the columns failed: %s", e),
+                finished(),
+            ),
+        )
+
+    def flush_widths(self) -> None:
+        """Write a request that is still waiting (the window closes)."""
+        pending, self._pending_save = self._pending_save, None
+        if pending is not None:
+            try:
+                _write_widths(*pending)
+            except OSError as e:
+                log.warning("git log: saving the columns failed: %s", e)
+
+
+def _read_widths(path: Path, key: str) -> tuple[dict[str, int], bool] | None:
+    data = load_json(path, max_bytes=1_000_000, max_depth=6)
+    entry = (data or {}).get("projects", {}).get(key) if data else None
+    if not isinstance(entry, dict):
+        return None
+    widths = {
+        k: int(v)
+        for k, v in entry.get("widths", {}).items()
+        if k in ("graph", "subject", "author", "date")
+        and isinstance(v, int)
+        and not isinstance(v, bool)
+        and 20 <= v <= 4000
+    }
+    return widths, bool(entry.get("subject_auto", True))
+
+
+def _write_widths(path: Path, key: str, widths: dict[str, int], subject_auto: bool) -> None:
+    data = load_json(path, max_bytes=1_000_000, max_depth=6)
+    projects = data.get("projects") if isinstance(data, dict) else None
+    projects = dict(projects) if isinstance(projects, dict) else {}
+    projects.pop(key, None)  # the newest entry goes last
+    projects[key] = {"widths": widths, "subject_auto": subject_auto}
+    if len(projects) > 200:  # keep the file small: forget the oldest entries
+        for k in list(projects)[: len(projects) - 200]:
+            del projects[k]
+    atomic_write_json(path, {"projects": projects})
 
 
 def _refs_key(snap: RefSnapshot) -> tuple[Any, ...]:

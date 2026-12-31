@@ -444,3 +444,31 @@ def test_load_more_after_a_hash_jump_keeps_the_filters_of_the_stream(u3k: Any, r
     assert pump(lambda: pane.list.selected_oid() == first, timeout=15)
     assert len(ctl.model) == 135 and not ctl.model.truncated
     assert not ctl.loading
+
+
+def test_column_widths_are_read_off_the_gui_thread_and_saved_one_at_a_time(
+    u3k: Any, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from untitled3000.ui.git import log_controller
+
+    pane = open_log(u3k, repo)
+    ctl = pane.controller
+    writes: list[tuple[int, int]] = []  # (thread id, graph width)
+    real = log_controller._write_widths
+
+    def counting(path: Path, key: str, widths: dict[str, int], auto: bool) -> None:
+        writes.append((threading.get_ident(), widths["graph"]))
+        real(path, key, widths, auto)
+
+    monkeypatch.setattr(log_controller, "_write_widths", counting)
+    for w in range(100, 130, 5):  # a drag: a request per step
+        ctl.save_widths({"graph": w, "subject": 300, "author": 90, "date": 80}, False)
+    assert pump(lambda: bool(writes) and not ctl._saving and ctl._pending_save is None, timeout=5)
+    assert len(writes) <= 2 and writes[-1][1] == 125  # one pending write, the last wins
+    assert all(tid != threading.get_ident() for tid, _ in writes)  # never on the GUI thread
+    got: list[Any] = []
+    ctl.load_widths_async(got.append)
+    assert pump(lambda: bool(got), timeout=5)
+    assert got[0][0]["graph"] == 125 and got[0][1] is False

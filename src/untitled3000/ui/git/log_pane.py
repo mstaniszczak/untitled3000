@@ -37,6 +37,7 @@ class GitLogPane(wx.Panel):
         super().__init__(parent)
         self.frame = frame
         self._built = False
+        self._head_item: Any = None
         self._theme: Theme | None = None
         self._timer: Cancellable | None = None
         self._ref_timer: Cancellable | None = None
@@ -292,46 +293,76 @@ class GitLogPane(wx.Panel):
 
     # -- ref tree -----------------------------------------------------------------------
     def refs_changed(self) -> None:
-        """Rebuild the ref tree from the controller's snapshot, keeping the selection."""
+        """Bring the ref tree up to date with the controller's snapshot **in place**: items of
+        refs that are still there stay (so do the expansion, the selection and the scroll
+        position), new refs are inserted, vanished ones deleted."""
         if not self._built:
             return
         from untitled3000.services.git.history import group_refs
 
         snap = self.controller.refs
-        keep = set(self.controller.filters.refs)
+        want = set(self.controller.filters.refs)
         self._syncing = True
+        tree = self.tree
+        tree.Freeze()
         try:
-            tree = self.tree
-            tree.Freeze()
-            tree.DeleteAllItems()
-            root = tree.AddRoot("")
+            root = tree.GetRootItem()
+            if not root.IsOk():
+                root = tree.AddRoot("")
             head_label = "HEAD"
             if snap is not None and snap.head_branch:
                 head_label = f"HEAD ({snap.head_branch})"
             elif snap is not None and snap.detached:
                 head_label = "HEAD (detached)"
-            head = tree.AppendItem(root, head_label, data="HEAD")
-            tree.SetItemBold(head, True)
-            if snap is not None:
-                for node in group_refs(snap.refs):
-                    self._add_node(root, node, snap.head_branch, expand=True)
-            tree.Thaw()
+            head = self._head_item
+            if head is None or not head.IsOk():
+                head = self._head_item = tree.InsertItem(root, 0, head_label, data="HEAD")
+                tree.SetItemBold(head, True)
+            elif tree.GetItemText(head) != head_label:
+                tree.SetItemText(head, head_label)
+            nodes = group_refs(snap.refs) if snap is not None else []
+            current = snap.head_branch if snap is not None else None
+            self._sync_nodes(root, head, nodes, current, top=True)
         finally:
+            tree.Thaw()
             self._syncing = False
-        self._select_refs(tuple(keep))
+        if not tree.GetSelections() or set(self._selected_ref_names()) != want:
+            # only touch the selection (and with it the scroll position) when it differs
+            self._select_refs(tuple(want))
 
-    def _add_node(
-        self, parent: Any, node: RefNode, current: str | None, *, expand: bool = False
+    def _sync_nodes(
+        self, parent: Any, after: Any, nodes: list[RefNode], current: str | None, *, top: bool
     ) -> None:
+        """Make the children of ``parent`` match ``nodes`` (``after``: the item the first one
+        goes behind). Items are found by the node's unique path."""
         tree = self.tree
-        label = node.name
-        item = tree.AppendItem(parent, label, data=node)
-        if node.ref is not None and node.ref.kind == "branch" and node.ref.name == current:
-            tree.SetItemBold(item, True)
-        for child in node.children:
-            self._add_node(item, child, current)
-        if expand and node.children:
-            tree.Expand(item)
+        existing: dict[str, Any] = {}
+        child, cookie = tree.GetFirstChild(parent)
+        while child.IsOk():
+            data = tree.GetItemData(child)
+            if data != "HEAD" and data is not None:
+                existing[data.path] = child
+            child, cookie = tree.GetNextChild(parent, cookie)
+        wanted = {n.path for n in nodes}
+        for path, item in existing.items():
+            if path not in wanted:
+                tree.Delete(item)
+        prev = after
+        for node in nodes:
+            item = existing.get(node.path)
+            if item is None:
+                item = tree.InsertItem(parent, prev, node.name, data=node)
+                new = True
+            else:
+                tree.SetItemData(item, node)
+                new = False
+            if node.ref is not None and node.ref.kind == "branch":
+                tree.SetItemBold(item, node.ref.name == current)
+            if node.children:
+                self._sync_nodes(item, 0, node.children, current, top=False)
+                if new and top:
+                    tree.Expand(item)
+            prev = item
 
     def _walk(self) -> list[tuple[Any, Any]]:
         out: list[tuple[Any, Any]] = []

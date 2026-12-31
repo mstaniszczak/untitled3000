@@ -472,3 +472,52 @@ def test_column_widths_are_read_off_the_gui_thread_and_saved_one_at_a_time(
     ctl.load_widths_async(got.append)
     assert pump(lambda: bool(got), timeout=5)
     assert got[0][0]["graph"] == 125 and got[0][1] is False
+
+
+def test_the_ref_tree_is_updated_in_place(u3k: Any, repo: Path) -> None:
+    import dataclasses
+    import time
+
+    from untitled3000.services.git import RefInfo
+
+    pane = open_log(u3k, repo)
+    ctl = pane.controller
+    assert pump(lambda: ctl.refs is not None and len(pane._walk()) > 3)
+    base = ctl.refs
+    tags = tuple(
+        RefInfo(f"refs/tags/rel/{i // 100}/v{i}", f"rel/{i // 100}/v{i}", "tag", "a" * 40)
+        for i in range(3000)
+    )
+    ctl.refs = dataclasses.replace(base, refs=base.refs + tags)
+    t0 = time.perf_counter()
+    pane.refs_changed()
+    first = time.perf_counter() - t0
+    tree = pane.tree
+    items = {d.path: i for i, d in pane._walk() if d != "HEAD"}
+    assert len(items) > 3000
+    # the user opened a tag folder, selected the feature branch and looked at the tags
+    folder = items["tags/rel"]
+    deep = items["tags/rel/7"]
+    tree.Expand(folder)
+    tree.Expand(deep)
+    leaf = next(i for p, i in items.items() if p.endswith("feature/x"))
+    tree.UnselectAll()
+    tree.SelectItem(leaf)
+    assert pump(lambda: ctl.filters.refs == ("refs/heads/feature/x",), timeout=5)
+    pump(lambda: ctl.model.complete, timeout=10)
+    # a tag appears and one vanishes
+    changed = tags[:10] + tags[11:] + (RefInfo("refs/tags/new", "new", "tag", "b" * 40),)
+    ctl.refs = dataclasses.replace(base, refs=base.refs + changed)
+    t0 = time.perf_counter()
+    pane.refs_changed()
+    second = time.perf_counter() - t0
+    after = {d.path: i for i, d in pane._walk() if d != "HEAD"}
+    assert "tags/new" in after and "tags/rel/0/v10" not in after and "tags/rel/0/v9" in after
+    assert tree.IsExpanded(after["tags/rel"]) and tree.IsExpanded(after["tags/rel/7"])
+    assert not tree.IsExpanded(after["tags/rel/8"])
+    assert [tree.GetItemData(i).path for i in tree.GetSelections()] == [
+        "local/feature/x"
+    ]  # the selection stayed; the filters did not change
+    assert ctl.filters.refs == ("refs/heads/feature/x",)
+    assert second < max(first, 1.0), (first, second)
+    print(f"ref tree: full build {first * 1000:.0f} ms, in place {second * 1000:.0f} ms")

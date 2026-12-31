@@ -4,6 +4,7 @@ real repositories, portions of any size, the width cap."""
 from __future__ import annotations
 
 import contextlib
+import random
 from collections.abc import Sequence
 from pathlib import Path
 from typing import NamedTuple
@@ -44,8 +45,9 @@ def check_invariants(rows: Sequence[N | LogRow], graphs: list[RowGraph], cap: in
         assert all(s.kind == STRAIGHT and s.from_col == s.to_col < cap for s in g.passing)
         for s in g.segments:
             assert 0 <= s.from_col <= cap and 0 <= s.to_col <= cap
-        if g.col < cap:  # a visible node: one own segment per distinct parent
-            assert len(g.own) == len(set(row.parents))
+        # one own segment per distinct parent (a root: none), plus the stub of an evicted lane
+        assert len(g.own) - len(set(row.parents)) in (0, 1)
+        assert g.col < cap
         seen_parents.update(row.parents)
     assert all(g.stub_in <= g.top for g in graphs)
 
@@ -122,43 +124,102 @@ def test_duplicate_parent_and_unknown_parent() -> None:
     assert len(g[0].own) == 1 and gl.open_lanes == 1
 
 
-def test_width_cap_collapses_hidden_lanes() -> None:
+def test_width_cap_collapses_lanes_never_nodes() -> None:
     rows = nodes(("M", "A B C"), ("A", "R"), ("B", "R"), ("C", "R"), ("R", ""))
-    g = layout(rows, cap=2)
-    # C waits in the hidden lane 2: an arrow stub leaves the merge ...
+    gl = GraphLayout(2)
+    g = gl.feed(rows)
+    # C gets no column: an arrow stub leaves the merge, nobody is evicted
     assert seg(g[0]) == [(0, 0, STRAIGHT), (0, 1, BRANCH_OUT), (0, 2, STUB)]
-    assert g[0].segments[2].kind == STUB and g[0].segments[2].to_col == 2
-    # ... and the commit in that lane is drawn in the overflow column with an arrow above
-    assert (g[3].col, g[3].top, g[3].stub_in) == (2, True, True)
-    assert seg(g[3]) == [(0, 0, STRAIGHT), (2, 0, MERGE_IN)]
-    # lanes behind the cap are not drawn, but R still joins correctly
-    assert (g[4].col, g[4].top) == (0, True)
+    # B ended and freed column 1: C's commit is drawn there, with an arrow above
+    assert (g[3].col, g[3].top, g[3].stub_in) == (1, True, True)
+    assert seg(g[3]) == [(0, 0, STRAIGHT), (1, 0, MERGE_IN)]
+    assert (g[4].col, g[4].top, g[4].stub_in) == (0, True, False)
+    assert gl.collapses == 1 and sum(r.stub_in for r in g) == 1
     check_invariants(rows, g, 2)
 
 
-def test_hidden_chain_keeps_a_stub_per_row() -> None:
+def test_hidden_chain_evicts_the_longest_dormant_lane() -> None:
     rows = nodes(
-        ("M", "A B C"),
-        ("A", "A0"),
-        ("B", "B0"),
-        ("C", "C1"),
-        ("C1", "C0"),
-        ("A0", ""),
-        ("B0", ""),
-        ("C0", ""),
-    )
-    g = layout(rows, cap=2)
-    assert [s.kind for s in g[3].own] == [STUB]  # C goes on in the hidden lane
-    assert [s.kind for s in g[4].own] == [STUB] and g[4].stub_in
-    assert g[5].col == 0 and not g[7].own
+        ("M", "A B C"), ("A", "A0"), ("B", "B0"), ("C", "C1"), ("C1", "C0"), ("A0", ""),
+        ("B0", ""), ("C0", ""),
+    )  # fmt: skip
+    gl = GraphLayout(2)
+    g = gl.feed(rows)
+    # C's lane has no column and none is free: A's lane (touched longest ago) leaves
+    assert (g[3].col, g[3].stub_in) == (0, True)
+    assert [s.kind for s in g[3].own] == [STRAIGHT, STUB] and g[3].own[1].from_col == 0
+    assert g[3].own[1].color == g[1].color  # the stub is A's colour
+    assert (g[5].col, g[5].stub_in) == (1, True)  # A0 comes back through the overflow arrow
+    assert all(r.col < 2 for r in g) and sum(r.stub_in for r in g) == gl.collapses
     check_invariants(rows, g, 2)
+
+
+def test_passing_rows_do_not_refresh_a_lane() -> None:
+    # lane A is dormant (only passes), lane B is busy: a new tip takes A's column
+    rows = nodes(
+        ("T1", "A"), ("T2", "B"), ("B", "B1"), ("B1", "B2"), ("T3", "X"), ("A", ""),
+        ("B2", ""), ("X", ""),
+    )  # fmt: skip
+    g = layout(rows, 2)
+    assert (g[0].col, g[1].col, g[4].col) == (0, 1, 0)  # T3 evicts dormant A, not busy B
+    assert g[4].own[-1].kind == STUB
+    assert g[5].stub_in and g[5].col < 2
 
 
 def test_cap_of_one() -> None:
     rows = nodes(("M", "A B"), ("A", ""), ("B", ""))
-    g = layout(rows, cap=1)
+    gl = GraphLayout(1)
+    g = gl.feed(rows)
     check_invariants(rows, g, 1)
-    assert (g[2].col, g[2].stub_in) == (1, True)
+    assert [r.col for r in g] == [0, 0, 0]
+    assert (g[2].stub_in, g[1].stub_in) == (True, False)
+    assert seg(g[0]) == [(0, 0, STRAIGHT), (0, 1, STUB)]
+
+
+def random_dag(rng: random.Random, n: int) -> list[N]:
+    """Newest first; parents are older commits; some commits have no parent."""
+    ids = [f"c{i}" for i in range(n)]
+    out = []
+    for i, oid in enumerate(ids):
+        k = rng.choice([0, 1, 1, 1, 2, 2, 3]) if i < n - 1 else 0
+        older = ids[i + 1 :]
+        parents = rng.sample(older, min(k, len(older)))
+        out.append(N(oid, tuple(parents)))
+    return out
+
+
+def test_random_dags_never_hide_a_node() -> None:
+    rng = random.Random(7)
+    for _ in range(60):
+        rows = random_dag(rng, rng.randint(1, 80))
+        for cap in (1, 2, 3, 24):
+            gl = GraphLayout(cap)
+            g = gl.feed(rows)
+            check_invariants(rows, g, cap)
+            assert all(r.col < cap for r in g)
+            # every lane that lost its column gets exactly one arrow above its commit
+            # (a commit nobody points at, or a lane never closed, would not)
+            assert sum(r.stub_in for r in g) <= gl.collapses
+            gl2 = GraphLayout(cap)
+            assert [x for r in rows for x in gl2.feed([r])] == g
+            # the layout is complete when every parent is listed: all lanes close
+            assert gl.open_lanes == 0 or any(
+                p not in {r.oid for r in rows} for r in rows for p in r.parents
+            )
+            if gl.open_lanes == 0:
+                assert sum(r.stub_in for r in g) == gl.collapses
+
+
+def test_many_tips_then_their_nodes() -> None:
+    n = 40  # far more tips than columns, then the commits below them
+    rows = [N(f"t{i}", (f"p{i}",)) for i in range(n)] + [N(f"p{i}", ()) for i in range(n)]
+    gl = GraphLayout(5)
+    g = gl.feed(rows)
+    check_invariants(rows, g, 5)
+    assert all(r.col < 5 for r in g)
+    assert not any(r.stub_in for r in g[:n])  # tips have nothing above them
+    assert sum(r.stub_in for r in g) == gl.collapses >= n - 5
+    assert gl.open_lanes == 0 and gl.widest == n
 
 
 def test_portions_give_the_same_layout() -> None:
@@ -271,3 +332,30 @@ def test_path_filter_rewrites_parents(make_repo) -> None:  # type: ignore[no-unt
     assert [g.col for g in graphs] == [0, 0] and graphs[1].top
     plain = run(stream_rows(repo, filters=LogFilters()))
     assert len(plain) == 4
+
+
+def test_octopus_in_a_real_repo(make_repo) -> None:  # type: ignore[no-untyped-def]
+    root = make_repo("octo")
+    make_history(root, HISTORIES["octopus"])
+    rows = run(stream_rows(open_repo(root)))
+    g = layout(rows)
+    octo = g[[r.subject for r in rows].index("o")]
+    assert [s.kind for s in octo.own] == [STRAIGHT, BRANCH_OUT, BRANCH_OUT] and octo.col == 0
+    assert len(rows[0].parents) == 3
+    check_invariants(rows, g, 24)
+
+
+def test_more_tips_than_columns_in_a_real_repo(make_repo) -> None:  # type: ignore[no-untyped-def]
+    root = make_repo("tips")
+    spec: Spec = [(f"p{i}", [], []) for i in range(8)]
+    spec += [(f"t{i}", [f"p{i}"], [f"b{i}"]) for i in range(8)]
+    make_history(root, spec)
+    rows = run(stream_rows(open_repo(root), order="date"))  # all tips first, then their parents
+    assert [r.subject[0] for r in rows] == ["t"] * 8 + ["p"] * 8
+    for cap in (1, 3):
+        gl = GraphLayout(cap)
+        g = gl.feed(rows)
+        check_invariants(rows, g, cap)
+        assert all(r.col < cap for r in g)
+        assert sum(r.stub_in for r in g) == gl.collapses and gl.open_lanes == 0
+    assert gl.collapses > 0

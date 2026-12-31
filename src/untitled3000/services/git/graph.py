@@ -18,22 +18,31 @@ diagonally from the node (centre of the row) to the bottom of the row in the oth
     |/
     *    R       node col 0, top, no segments
 
-Rules: a commit takes the lane that waits for it (a new, lowest free lane when no commit
-shown so far points at it); its first parent keeps that lane (and its colour); each further
-parent takes the lane that already waits for it (``merge-in``, the line joins that lane) or
-opens a new one to the right (``branch-out``). A first parent that already has a lane frees
-the node's lane (``merge-in``). Every edge costs O(1): a dict maps a commit id to its lane.
+Rules: a commit takes the lane that waits for it (a new lane when no commit shown so far
+points at it); its first parent keeps that lane (and its colour); each further parent joins the
+lane that already waits for it (``merge-in``) or opens a new one (``branch-out``). A first
+parent that already has a lane ends the node's lane (``merge-in``). Every edge costs O(1): a
+dict maps a commit id to its lane.
 Own algorithm (the classic "active lanes" walk); no code of gitk or git-graph is used.
 
-Width cap: lanes with an index of ``max_lanes`` or more are not drawn. They stay reserved
-(later rows still join them correctly); a node in such a lane is shown in the overflow
-column ``max_lanes`` and lines that enter or leave the hidden area end in an arrow stub
-(:data:`STUB`, plus :attr:`RowGraph.stub_in` above the node).
+Width cap and display columns. A lane has a **logical id** (a counter; also its colour) that
+never changes; the **display column** is separate and only exists for *visible* lanes
+(``max_lanes`` columns, the lowest free one is taken first). A node is always drawn in a real
+column ``< max_lanes``. When a commit needs a column (a tip, or its lane is collapsed) and none
+is free, the visible lane that was *touched longest ago* (a node placed in it, a parent
+assigned, a line merged in; passing rows do not count) is collapsed: its line leaves in this
+row as a :data:`STUB` arrow (``Segment(col, max_lanes, ...)``) and its column goes to the
+node. A collapsed lane stays reserved (later rows still join it: a merge-in to it is a stub
+too); a commit found in a collapsed lane gets ``stub_in`` (an arrow above its node). A branch-out
+without a free column is created collapsed (a stub, nobody is evicted). The overflow column
+``max_lanes`` only ever holds arrows.
 """
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from collections.abc import Iterable
+from heapq import heappop, heappush
 from typing import NamedTuple, Protocol
 
 DEFAULT_MAX_LANES = 24  # proposed default of ``git.log.max_lanes``
@@ -42,7 +51,7 @@ DEFAULT_MAX_LANES = 24  # proposed default of ``git.log.max_lanes``
 STRAIGHT = 0  # a lane passes (or the node's lane continues): from == to
 MERGE_IN = 1  # the line from the node joins a lane that already waits for the parent
 BRANCH_OUT = 2  # the node opens a new lane for a further parent (``to`` is the new lane)
-STUB = 3  # a line goes on in the hidden lanes: an arrow in the overflow column
+STUB = 3  # a line leaves to / enters from the collapsed lanes: an arrow in the overflow column
 
 
 class Segment(NamedTuple):
@@ -61,12 +70,12 @@ class RowGraph(NamedTuple):
     its first parent in the node's lane, diagonals to other lanes, stubs) together are the
     lower half; ``segments`` joins them."""
 
-    col: int  # the node's column (``max_lanes`` = the overflow column)
+    col: int  # the node's column, always < max_lanes
     color: int
     passing: tuple[Segment, ...]
     own: tuple[Segment, ...]
     top: bool  # a line comes into the node from above (it has a child in the list)
-    stub_in: bool  # ... but through hidden lanes: an arrow above the node
+    stub_in: bool  # ... but from a collapsed lane: an arrow above the node
 
     @property
     def segments(self) -> tuple[Segment, ...]:
@@ -88,17 +97,21 @@ class GraphLayout:
         if max_lanes < 1:
             raise ValueError("max_lanes must be at least 1")
         self.max_lanes = max_lanes
-        self._lanes: list[str | None] = []  # lane -> the commit it waits for (None: free)
-        self._colors: list[int] = []
-        self._where: dict[str, int] = {}  # commit -> its lane
-        self._through: list[Segment | None] = [None] * max_lanes  # straight segments
+        self._where: dict[str, int] = {}  # commit -> the logical lane waiting for it
+        self._next_lane = 0  # logical lane ids (the colour is the id)
+        self._col: dict[int, int] = {}  # visible lane -> its display column
+        self._occ: list[int | None] = [None] * max_lanes  # column -> lane
+        self._free: list[int] = list(range(max_lanes))  # min-heap of free columns
+        self._lru: OrderedDict[int, None] = OrderedDict()  # visible lanes, least recent first
+        self._through: list[Segment | None] = [None] * max_lanes  # straight segments by column
         self._ver = 0  # bumped when ``_through`` changes
         self._passing_key: tuple[int, int] = (-1, -1)  # (version, node column) of the cache
         self._passing: tuple[Segment, ...] = ()
         self._straight: dict[tuple[int, int], tuple[Segment, ...]] = {}  # (col, colour) -> own
-        self._next_color = 0
+        self._pending: list[tuple[int, Segment]] = []  # lanes opened in the current row
         self._rows = 0
-        self._widest = 0  # most lanes in use at once
+        self._collapses = 0
+        self._widest = 0  # most lanes waiting at once
 
     @property
     def rows(self) -> int:
@@ -107,7 +120,7 @@ class GraphLayout:
 
     @property
     def widest(self) -> int:
-        """The largest lane index used so far, plus one (not capped)."""
+        """The most lanes that waited at the same time (visible and collapsed)."""
         return self._widest
 
     @property
@@ -115,100 +128,122 @@ class GraphLayout:
         """Lanes that still wait for a commit."""
         return len(self._where)
 
-    def _alloc(self, start: int) -> int:
-        lanes = self._lanes
-        try:
-            k = lanes.index(None, start)
-        except ValueError:
-            k = len(lanes)
-            lanes.append(None)
-            self._colors.append(0)
-            if k + 1 > self._widest:
-                self._widest = k + 1
-        return k
+    @property
+    def collapses(self) -> int:
+        """How often a lane lost its column (evicted, or opened without one). Every such
+        lane gets a ``stub_in`` row where its commit shows up."""
+        return self._collapses
 
-    def _new_color(self) -> int:
-        c = self._next_color
-        self._next_color = c + 1
-        return c
+    @property
+    def collapsed_lanes(self) -> int:
+        """Lanes that wait without a column."""
+        return len(self._where) - len(self._col)
+
+    def _set_through(self, col: int, seg: Segment | None) -> None:
+        if self._through[col] != seg:
+            self._through[col] = seg
+            self._ver += 1
+
+    def _place(self, lane: int, extra: list[Segment]) -> int:
+        """A column for ``lane``: the lowest free one, else the one of the visible lane touched
+        longest ago, which is collapsed (its stub goes to ``extra``)."""
+        if self._free:
+            col = heappop(self._free)
+        else:
+            victim = next(iter(self._lru))
+            del self._lru[victim]
+            col = self._col.pop(victim)
+            extra.append(Segment(col, self.max_lanes, victim, STUB))
+            self._collapses += 1
+        self._col[lane] = col
+        self._occ[col] = lane
+        self._lru[lane] = None
+        return col
+
+    def _release(self, lane: int) -> None:
+        col = self._col.pop(lane)
+        del self._lru[lane]
+        self._occ[col] = None
+        heappush(self._free, col)
+        self._set_through(col, None)
 
     def feed(self, rows: Iterable[HasParents]) -> list[RowGraph]:
         cap = self.max_lanes
-        lanes, colors, where, through = self._lanes, self._colors, self._where, self._through
+        where, colmap, lru = self._where, self._col, self._lru
         out: list[RowGraph] = []
         for row in rows:
-            oid = row.oid
-            col = where.pop(oid, -1)
-            if col >= 0:
-                top = True
-                color = colors[col]
-            else:  # a tip: no commit shown so far points at it
-                top = False
-                col = self._alloc(0)
-                color = colors[col] = self._new_color()
-            lanes[col] = None
-            hidden = col >= cap
-            node_col = cap if hidden else col
-            extra: list[Segment] = []
-            fresh: list[tuple[int, Segment]] = []  # lanes opened here: passing from the next row
-            keep = False  # the node's lane goes on (its first parent has no lane yet)
-            stubbed = False  # one arrow is enough for a node in the hidden area
+            lane = where.pop(row.oid, -1)
+            top = lane >= 0
+            stub_in = False
+            if not top:  # a tip: no commit shown so far points at it
+                lane = self._next_lane
+                self._next_lane += 1
+            extra: list[Segment] = []  # own lines, first the stub of an evicted lane
+            col = colmap.get(lane, -1)
+            if col < 0:
+                stub_in = top  # the lane was collapsed
+                col = self._place(lane, extra)
+            else:
+                lru.move_to_end(lane)
+            color = lane
+            ends = True  # the node's lane ends here (no parent takes it)
             first = True
+            seen: tuple[str, ...] = ()
             for p in row.parents:
-                j = where.get(p, -1)
-                if j >= 0:
+                if p in seen:  # a duplicate parent
+                    continue
+                if len(row.parents) > 1:
+                    seen += (p,)
+                other = where.get(p, -1)
+                if other >= 0:
                     # the parent already has a lane: this line joins it
-                    if j == col:  # a duplicate parent
-                        continue
-                    pc = color if first else colors[j]
-                    if j < cap:
-                        extra.append(Segment(node_col, j, pc, MERGE_IN))
-                    elif not (hidden and stubbed):
-                        extra.append(Segment(node_col, cap, pc, STUB))
-                        stubbed = hidden
+                    pc = color if first else other
+                    ocol = colmap.get(other, -1)
+                    if ocol >= 0:
+                        extra.append(Segment(col, ocol, pc, MERGE_IN))
+                        lru.move_to_end(other)
+                    else:
+                        extra.append(Segment(col, cap, pc, STUB))
                 elif first:
-                    lanes[col] = p
-                    where[p] = col
-                    keep = True
-                    if hidden:
-                        extra.append(Segment(cap, cap, color, STUB))
-                        stubbed = True
+                    where[p] = lane
+                    ends = False
                 else:
-                    k = self._alloc(0)
-                    pc = colors[k] = self._new_color()
-                    lanes[k] = p
-                    where[p] = k
-                    if k < cap:
-                        fresh.append((k, Segment(k, k, pc, STRAIGHT)))
-                        extra.append(Segment(node_col, k, pc, BRANCH_OUT))
-                    elif not (hidden and stubbed):
-                        extra.append(Segment(node_col, cap, pc, STUB))
-                        stubbed = hidden
+                    new = self._next_lane
+                    self._next_lane += 1
+                    where[p] = new
+                    if self._free:
+                        k = heappop(self._free)
+                        colmap[new] = k
+                        self._occ[k] = new
+                        lru[new] = None
+                        extra.append(Segment(col, k, new, BRANCH_OUT))
+                        # a lane opened here passes behind the rows from the next one on
+                        self._pending.append((k, Segment(k, k, new, STRAIGHT)))
+                    else:
+                        extra.append(Segment(col, cap, new, STUB))
+                        self._collapses += 1
                 first = False
             # lanes passing behind this row: all but the node's own
             if self._passing_key != (self._ver, col):
                 self._passing = tuple(
-                    s for i, s in enumerate(through) if s is not None and i != col
+                    s for i, s in enumerate(self._through) if s is not None and i != col
                 )
                 self._passing_key = (self._ver, col)
             passing = self._passing
-            own: tuple[Segment, ...]
-            if keep and not hidden:
+            if ends:
+                own = tuple(extra)
+                self._release(lane)
+            else:
                 base = self._straight.get((col, color))
                 if base is None:
                     base = self._straight[(col, color)] = (Segment(col, col, color, STRAIGHT),)
                 own = base + tuple(extra) if extra else base
-                want: Segment | None = base[0]
-            else:
-                own = tuple(extra)
-                want = None
-            # the lane table for the next row
-            if col < cap and through[col] != want:
-                through[col] = want
-                self._ver += 1
-            for k, seg in fresh:
-                through[k] = seg
-                self._ver += 1
-            out.append(RowGraph(node_col, color, passing, own, top, top and hidden))
+                self._set_through(col, base[0])
+            for k, seg in self._pending:
+                self._set_through(k, seg)
+            self._pending.clear()
+            if len(where) > self._widest:
+                self._widest = len(where)
+            out.append(RowGraph(col, color, passing, own, top, stub_in))
         self._rows += len(out)
         return out

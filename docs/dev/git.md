@@ -68,6 +68,12 @@ Every command: `git --no-pager -c core.quotepath=false -c color.ui=false
   remote, done, line)`; other lines are kept as the command's stderr (messages, errors).
 - `max_output=n`: git is stopped once more than `n` bytes of stdout came; the first ones are
   returned with `GitOutput.cut` (a listing nobody can bound in advance).
+- `runner.stream(args, cwd=…)`: an async generator of stdout chunks while git runs (one
+  process, for `log` of a long history). Same argv, environment, WSL transport, untrusted-folder
+  overrides and command-log entry as `run` (read-only, no retry); a non-zero exit at the end
+  raises `GitError` (chunks already yielded stay valid); closing it (`contextlib.aclosing`) or
+  cancelling the consumer kills git and its children (log state `cancelled`). No timeout: the
+  consumer sets the pace. Built on `CliRunner.stream` (`services/cli.py`).
 - Errors: `GitException` (base) → `GitError(argv, returncode, stdout_tail, stderr)` (+
   `.command` as typed by a user, `.summary` = first meaningful line without `fatal:`),
   `GitTimeout`, `GitNotFound`, `NotARepository`. Hook output (pre-commit, commit-msg) ends up
@@ -242,6 +248,10 @@ repo.watch() -> RepoWatch(files, dirs)        # index, HEAD, refs/, packed-refs,
 | `head_message() -> str \| None` | None before the first commit |
 | `blame(path, *, contents=None, rev=None, lines=None) -> list[BlameLine]` | `--porcelain`; `contents` = unsaved buffer (`--contents -`); `lines` = (first, last), 0-based (`-L`); [] for files not in HEAD |
 | `log(path=None, rev="HEAD", limit=100, skip=0, *, follow=False) -> list[Commit]` | `-z --format=%H%x00%P…`; [] on an unborn branch / unknown rev |
+| `log_stream(refs=(), filters=None, order="topo", limit=None, *, portion=2000)` | async generator of `list[LogRow]`: one `git log` process, see "History" below |
+| `refs() -> RefSnapshot` | branches, remote-tracking branches, tags (`for-each-ref`) + where HEAD is |
+| `resolve_commit(text) -> oid \| None` | `rev-parse --verify <text>^{commit}`; None for unknown / ambiguous / not a commit |
+| `commit_files(oid) -> list[ChangedFile]` | `show --name-status -z -M --diff-merges=first-parent`; renames carry the old path |
 | `branches(*, remotes=True) -> list[Branch]` | `for-each-ref` (`%00` separated): upstream, ahead/behind, gone, subject, date, worktree |
 | `checkout(name, *, detach=False, track=False)` | `switch`; `track` for `origin/x` → local `x` |
 | `create_branch(name, start=None, *, checkout=True)`, `delete_branch(name, *, force=False)` | |
@@ -332,6 +342,77 @@ the marker lines, labels; diff3 / zdiff3 base sections; CRLF tolerant; malformed
 skipped) and `resolve(text, conflict, "ours" | "theirs" | "both" | "base") -> str` (everything
 outside the block byte-identical). `show(":2", p)` / `show(":3", p)` give the full ours /
 theirs versions for a 3-way view; `stage(p)` marks the file resolved.
+
+## History (log stream, graph layout)
+
+The Git Log view's service half (`history.py`, `graph.py`; no wx).
+
+**Record format.** `GitRepo.log_stream` runs **one** `git log -z --decorate=full
+--format=%H %P %an %ae %at %cn %ce %ct %D %s` (NUL between fields and records) with
+`--topo-order` (default; keeps a branch's commits together) or `--date-order`, plus the
+arguments of the filters. `LogParser` takes chunks of any size and returns `LogRow`s — a
+`NamedTuple` (`oid, parents, author, author_email, author_time, committer, committer_email,
+committer_time, subject, refs`); `refs` are `RefLabel(kind, name, current)` from `%D`
+(`HEAD -> main`, `tag: v1`, remotes, a detached `HEAD`; full ref names tell a local
+`origin/x` from a remote one). Rows are handed out in **portions** of `PORTION` = 2000;
+paging with `--skip` would re-walk the history each time. Memory is kept small: a parent
+string is the same object as the `oid` of its own row, names / e-mails are pooled, equal
+author / committer times share one int. Measured on git/git (86,839 commits, `--all`):
+~430 bytes per row, 0.12-0.36 s to the first portion, 0.8-1.1 s for everything (cold / warm).
+A caller that stops early closes the generator (`contextlib.aclosing`); `limit` maps to
+`--max-count`.
+
+**Filters → arguments** (`LogFilters` → `log_args`, pure; `LogQuery.args`): text →
+`--grep=…` (+ `--regexp-ignore-case` unless `match_case`; `--extended-regexp` for `regex`,
+else `--fixed-strings`; they apply to `--author=` too); `--since=` / `--until=`; refs → the
+selected refs after `--end-of-options`, none → `--all`; paths → `--parents … -- <paths>`
+(the parents are rewritten, so the graph joins the simplified history; `--follow` only with
+exactly one path). Values are always glued (`--opt=value`) or placed after
+`--end-of-options` / `--`, so user text is never an option. A 4–40 hex `text` sets
+`LogQuery.hash_hint`: the caller asks `repo.resolve_commit(hint)` and jumps to the commit.
+
+**Lanes** (`GraphLayout(max_lanes=24)`, `feed(rows) -> list[RowGraph]`). The classic "active
+lanes" walk, our own code: a lane is a column waiting for one commit (the parent some
+earlier row points at); a dict `oid → lane` makes every edge O(1). A commit takes the lane
+waiting for it (a tip takes the lowest free lane); its first parent keeps that lane and its
+colour; further parents join the lane that already waits for them (`MERGE_IN`) or open the
+lowest free lane (`BRANCH_OUT`, new colour). State survives between portions, so feeding the
+rows one by one gives the same layout as all at once. Each `RowGraph` is self-contained:
+`col`, `color`, `passing` (lanes behind the row; the same tuple object as the row above
+while the lanes do not change), `own` (the node's lower half), `top` (a line enters the
+node), `stub_in`; `segments = passing + own`:
+
+```
+ * M (A, B)   col 0   own: 0 straight, 0>1 branch-out
+ |\
+ * |  A       col 0   passing: 1       own: 0 straight
+ | *  B       col 1   passing: 0       own: 1>0 merge-in   (R already waits in lane 0)
+ |/
+ *    R       col 0   top, no segments
+```
+
+Lanes from index `max_lanes` on are not drawn but stay reserved (later rows still join
+correctly): the node of a commit in such a lane is shown in the overflow column
+`max_lanes` (arrow above: `stub_in`), lines into or out of the hidden area end in a `STUB`
+segment. The input must list every commit before its parents (`--topo-order` /
+`--date-order`; the default order does not promise it). Measured on git/git with `--all`
+(a hard case: up to 157 lanes): 0.27 s for 86,839 rows in portions, ~320 bytes per row of
+layout (a linear history shares the tuples: ~110). Colour indices grow without bound; the
+renderer takes them modulo its palette.
+
+**Refs.** `refs()` → `RefSnapshot(refs: tuple[RefInfo], head_oid, head_branch, detached)`;
+`RefInfo(full, name, kind, oid, upstream, current, symref, annotated)` (a tag's `oid` is the
+tagged commit). `group_refs(refs)` builds the tree `Local` / `Remote` (one folder per
+remote) / `Tags` by `/` prefixes (`RefNode(name, path, ref, children)`; folders first,
+case-insensitive; `origin/HEAD` aliases left out).
+
+**Changed files.** `commit_files(oid)`: `show --name-status -z -M --format=
+--diff-merges=first-parent` — a merge against its first parent, a root commit all added;
+`ChangedFile(status, path, old_path, score)`.
+
+**Refresh.** `fingerprint()` also covers `refs/remotes`, `refs/tags` and every folder below
+`refs/heads`, `refs/remotes`, `refs/tags` (at most `MAX_REF_DIRS` = 256; git replaces a ref
+file, which changes its folder's time), plus `packed-refs`: a fetch or a new tag changes it.
 
 ## What the UI watches
 
@@ -485,4 +566,6 @@ the same isolation as the service tests (`GIT_CONFIG_GLOBAL` = empty file,
   wrappers yet (use `repo.git(...)`).
 - Hunk patches do not carry renames or mode changes (whole-file staging does).
 - `blame` of a file not in HEAD returns [] (the UI shows nothing / "not committed").
-- `log` is minimal (no graph layout, no `--topo-order` option yet).
+- `log` is minimal (the history list uses `log_stream`, see "History").
+- A history with more commits than git's `--topo-order` can order without reading everything
+  (the Linux kernel: ~1.3M commits) is read to the end unless the caller sets `limit`.

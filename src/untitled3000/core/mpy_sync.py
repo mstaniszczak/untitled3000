@@ -19,13 +19,14 @@ from __future__ import annotations
 import hashlib
 import os
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
 from untitled3000.core import mpy_paths
 from untitled3000.core.ignore import IgnoreRules
 from untitled3000.core.mpy_budget import FlashEstimate, FlashFacts, estimate_flash
+from untitled3000.core.mpy_secret_scan import SecretHit
 from untitled3000.core.paths import human_size as _human_size
 
 type SyncAction = Literal["upload", "unchanged", "delete", "keep", "conflict"]
@@ -50,6 +51,29 @@ class LocalFile:
     path: Path
     size: int
     source: str | None = None  # the ``.py`` this compiled ``.mpy`` was made from
+    # a file built in memory at sync (the board secrets): its content (never shown by repr)
+    # and the plan's label, e.g. "generated, 2 values"; ``path`` is not a real file then
+    data: bytes | None = field(default=None, repr=False)
+    generated: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class GeneratedFile:
+    """A board file built in memory at sync (``rel`` relative to the sync root / device
+    root): the board secrets file. ``label`` is what the plan shows next to the name."""
+
+    rel: str
+    data: bytes = field(repr=False)
+    label: str
+
+
+@dataclass(frozen=True, slots=True)
+class SecretFile:
+    """A local ``.py`` file with string literals that look like passwords."""
+
+    rel: str
+    path: Path
+    hits: tuple[SecretHit, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,6 +110,8 @@ class SyncItem:
     replaced_by: str | None = (
         None  # a stale ``x.py``: the ``x.mpy`` that must be on the board first
     )
+    data: bytes | None = field(default=None, repr=False)  # generated content (see LocalFile)
+    generated: str = ""  # non-empty: built at sync, not a local file (plan: ``rel (label)``)
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,6 +124,8 @@ class SyncPlan:
     excluded_remote: tuple[str, ...] = ()  # board files the exclude rules protect
     budget: FlashFacts | None = None  # the board's file system (None = unknown)
     problems: tuple[CompileProblem, ...] = ()  # sources mpy-cross refused (listed as conflicts)
+    notes: tuple[str, ...] = ()  # lines the plan shows as they are (never a secret value)
+    secret_files: tuple[SecretFile, ...] = ()  # sources that look like they hold a password
 
     def _with(self, action: SyncAction) -> tuple[SyncItem, ...]:
         return tuple(i for i in self.items if i.action == action)
@@ -246,6 +274,8 @@ def make_plan(
     superseded: Mapping[str, str] | None = None,
     blocked: Mapping[str, str] | None = None,
     problems: Sequence[CompileProblem] = (),
+    notes: Sequence[str] = (),
+    secret_files: Sequence[SecretFile] = (),
 ) -> SyncPlan:
     """Compare the listings.
 
@@ -267,6 +297,9 @@ def make_plan(
     for rel, lf in local.items():
         dev = mpy_paths.join(root_dir, rel)
         rf = remote.get(rel)
+        if lf.data is not None:
+            items.append(_generated_item(lf, dev, rf, force, remote_hashes, hashes))
+            continue
         if blocked and rel in blocked:
             items.append(SyncItem(rel, "conflict", blocked[rel], lf.path, dev, lf.size))
             continue
@@ -365,7 +398,40 @@ def make_plan(
         tuple(sorted(excluded)),
         budget,
         tuple(problems),
+        tuple(notes),
+        tuple(secret_files),
     )
+
+
+def _generated_item(
+    lf: LocalFile,
+    dev: str,
+    rf: RemoteFile | None,
+    force: bool,
+    remote_hashes: Mapping[str, bytes | None] | None,
+    hashes: dict[str, bytes],
+) -> SyncItem:
+    """The plan item of a file built in memory (compared like a local file, by its content)."""
+    assert lf.data is not None
+    rel = lf.rel
+
+    def item(action: SyncAction, reason: str, old: int | None = None) -> SyncItem:
+        return SyncItem(
+            rel, action, reason, None, dev, lf.size, old, None, None, lf.data, lf.generated
+        )
+
+    if rf is None:
+        return item("upload", NEW)
+    if force:
+        return item("upload", FORCED, rf.size)
+    if rf.size != lf.size:
+        return item("upload", SIZE_DIFFERS, rf.size)
+    if remote_hashes is None:
+        return item("unchanged", SAME_SIZE_UNVERIFIED)
+    ours = hashes.get(rel) or hashlib.sha256(lf.data).digest()
+    if remote_hashes.get(rel) == ours:
+        return item("unchanged", SAME_CONTENT)
+    return item("upload", CONTENT_DIFFERS, rf.size)
 
 
 def _parents(rel: str) -> list[str]:

@@ -36,6 +36,7 @@ class Target:
     mpy_compile: bool = False  # compile .py to .mpy at sync (mpy-cross, managed environment)
     mpy_exclude: tuple[str, ...] = ("main.py", "boot.py")  # globs (sync root) never compiled
     mpy_opt_level: int = -1  # mpy-cross -O<n> (0-3); -1 = its default
+    secrets_file: str = "secrets.py"  # the generated board-secrets file (device root relative)
 
     def local_root(self, project_root: str | os.PathLike[str]) -> Path:
         """The local folder mirrored to the board (``sync_root`` relative to the project)."""

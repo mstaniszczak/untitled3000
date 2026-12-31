@@ -34,6 +34,7 @@ import codecs
 import collections
 import concurrent.futures
 import contextlib
+import hashlib
 import logging
 import os
 import queue
@@ -821,15 +822,37 @@ class DeviceSession:
         force: bool = False,
         use_ignore_files: bool = True,
         compiler: SyncCompiler | None = None,
+        generated: mpy_sync.GeneratedFile | None = None,
+        protect: str | None = None,
+        scan_secrets: bool = False,
     ) -> SyncPlan:
         """Compare ``local_root`` with ``device_root`` on the board (dry run: nothing is
         changed). ``excludes``: project ``exclude`` + ``micropython.sync_exclude``.
         ``compiler``: compile the ``.py`` files first (``.mpy`` files take their place in the
-        plan; a source with an error is listed as a conflict, see ``plan.problems``)."""
+        plan; a source with an error is listed as a conflict, see ``plan.problems``).
+        ``generated``: a file built in memory (the board secrets) that is uploaded in place of
+        a local file of the same name (the plan says so); ``protect``: a board path (relative
+        to the device root) that is never deleted when it is not local (the secrets file when
+        no secrets are defined); ``scan_secrets``: look for passwords in the local ``.py``
+        files (``plan.secret_files``)."""
         root = Path(local_root)
         dev_root = mpy_paths.normpath(device_root)
         rules = mpy_sync.make_rules(root, excludes, use_ignore_files=use_ignore_files)
         local = await asyncio.to_thread(mpy_sync.scan_local, root, rules)
+        notes: list[str] = []
+        secret_files: tuple[mpy_sync.SecretFile, ...] = ()
+        if scan_secrets:
+            from untitled3000.services.micropython.secrets import scan_files
+
+            secret_files = await asyncio.to_thread(scan_files, local)
+            notes.extend(
+                f"{f.rel} looks like it holds a password; use MicroPython: Edit Secrets"
+                for f in secret_files
+            )
+        if generated is not None and local.pop(generated.rel, None) is not None:
+            notes.append(
+                f"{generated.rel}: the generated secrets file replaces the local file of that name"
+            )
         built = (
             await compiler.build(local, dev_root, lambda rel: rules.is_ignored(rel, False))
             if compiler is not None
@@ -837,6 +860,17 @@ class DeviceSession:
         )
         if built is not None:
             local = built.local
+        local_hashes: dict[str, bytes] = {}
+        if generated is not None:
+            local[generated.rel] = mpy_sync.LocalFile(
+                generated.rel,
+                Path(generated.rel),
+                len(generated.data),
+                data=generated.data,
+                generated=generated.label,
+            )
+            local_hashes[generated.rel] = hashlib.sha256(generated.data).digest()
+            local = dict(sorted(local.items()))
 
         def op() -> SyncPlan:
             self._cancel_check()()
@@ -883,14 +917,17 @@ class DeviceSession:
                 device_root=dev_root,
                 remote_dirs=dirs,
                 remote_hashes=remote_hashes,
+                local_hashes=local_hashes,
                 delete_remote=delete_remote,
-                is_excluded=lambda rel: rules.is_ignored(rel, False),
+                is_excluded=lambda rel: rel == protect or rules.is_ignored(rel, False),
                 force=force,
                 root_exists=root_exists,
                 budget=budget,
                 superseded=built.superseded if built else None,
                 blocked=built.blocked if built else None,
                 problems=built.problems if built else (),
+                notes=notes,
+                secret_files=secret_files,
             )
 
         return await self._submit("sync plan", op)
@@ -925,12 +962,15 @@ class DeviceSession:
                     cancelled = True
                     skipped.extend(i.rel for i in uploads[idx:])
                     break
-                assert item.local_path is not None
-                try:
-                    data = item.local_path.read_bytes()
-                except OSError as e:
-                    failed.append(SyncFailure(item.rel, f"cannot read: {e}"))
-                    continue
+                if item.data is not None:  # built at sync (the board secrets)
+                    data = item.data
+                else:
+                    assert item.local_path is not None
+                    try:
+                        data = item.local_path.read_bytes()
+                    except OSError as e:
+                        failed.append(SyncFailure(item.rel, f"cannot read: {e}"))
+                        continue
                 try:
                     ops.write_file(
                         repl,

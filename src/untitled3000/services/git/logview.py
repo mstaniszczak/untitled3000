@@ -9,7 +9,7 @@ import time
 from collections.abc import Callable, Iterable, Sequence
 from typing import TYPE_CHECKING, Literal
 
-from untitled3000.services.git.graph import GraphLayout, RowGraph
+from untitled3000.services.git.graph import STRAIGHT, STUB, GraphLayout, RowGraph, Segment
 from untitled3000.services.git.models import LogRow, RefInfo, RefLabel, RefNode
 
 if TYPE_CHECKING:
@@ -110,6 +110,30 @@ def selected_refs(nodes: Iterable[RefNode], *, head: bool = False) -> tuple[str,
     return tuple(out)
 
 
+# ---------------------------------------------------------------------------- stubs
+
+
+def is_evicted_stub(graphs: Sequence[RowGraph], n: int, seg: Segment) -> bool:
+    """Is ``seg`` (a ``STUB`` of row ``n``) the end of a lane that was **collapsed in this
+    row**? Then the lane's line arrives from above in the node's column (the row above has
+    it as a straight segment of the same colour) and must end in an arrow; other stubs (a
+    branch-out or merge-in that finds no free column) start at the node."""
+    if n <= 0 or seg.kind != STUB or seg.color == graphs[n].color:
+        return False
+    prev = graphs[n - 1]
+    for s in prev.passing + prev.own:
+        if s.kind == STRAIGHT and s.from_col == seg.from_col and s.color == seg.color:
+            return True
+    return False
+
+
+def graph_columns(model: LogModel, max_lanes: int) -> int:
+    """Lane columns the graph column needs: the rightmost lane used (capped at
+    ``max_lanes``) and one more for the overflow arrows when a row has stubs."""
+    cols = min(model.max_col + 1, max_lanes)
+    return cols + 1 if model.has_stubs else cols
+
+
 # ---------------------------------------------------------------------------- the list
 
 
@@ -120,6 +144,11 @@ class LogModel:
         self.rows: list[LogRow] = []
         self.graphs: list[RowGraph] = []
         self._index: dict[str, int] = {}
+        #: the rightmost lane column any row uses (nodes, passing lanes, diagonals)
+        self.max_col = 0
+        #: some row carries a stub arrow (the overflow column is needed)
+        self.has_stubs = False
+        self._last_passing: tuple[Segment, ...] | None = None
         #: the load stopped at its row limit: more rows exist ("Load more")
         self.truncated = False
         #: the load is finished (nothing more arrives unless asked for)
@@ -135,6 +164,23 @@ class LogModel:
         index = self._index
         for i, r in enumerate(rows):
             index[r.oid] = base + i
+        mc = self.max_col
+        last = self._last_passing
+        for g in graphs:
+            if g.col > mc:
+                mc = g.col
+            if g.passing is not last:  # the same tuple object while the lanes do not change
+                last = g.passing
+                for s in last:
+                    if s.from_col > mc:
+                        mc = s.from_col
+            for s in g.own:
+                if s.kind == STUB:
+                    self.has_stubs = True
+                elif s.to_col > mc:
+                    mc = s.to_col
+        self.max_col = mc
+        self._last_passing = last
 
     def index_of(self, oid: str) -> int | None:
         return self._index.get(oid)

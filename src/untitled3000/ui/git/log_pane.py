@@ -105,6 +105,7 @@ class GitLogPane(wx.Panel):
         self.right_split.SetSashGravity(1.0)
         self.list_panel = CommitListPanel(self.right_split)
         self.list = self.list_panel.list
+        self.list.max_lanes = self.controller.max_lanes
         self.details = _Details(self.right_split, self)
         self.right_split.SplitVertically(self.list_panel, self.details, -sc(340))
         self.main_split.SplitVertically(self.tree, self.right_split, sc(200))
@@ -228,6 +229,7 @@ class GitLogPane(wx.Panel):
         if not self._built:
             return
         top = self.list.top_oid() if keep_scroll else None
+        self.list.max_lanes = self.controller.max_lanes
         self.list.set_model(self.controller.model, keep_oid=keep_oid)
         if top is not None:
             self.list.scroll_to_oid(top)

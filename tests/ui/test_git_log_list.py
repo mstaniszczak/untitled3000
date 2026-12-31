@@ -95,15 +95,103 @@ def _theme() -> Any:
     )
 
 
+def pixel(bmp: wx.Bitmap, x: int, y: int) -> tuple[int, int, int]:
+    img = bmp.ConvertToImage()
+    return (img.GetRed(x, y), img.GetGreen(x, y), img.GetBlue(x, y))
+
+
+def has_colour(bmp: wx.Bitmap, x: int, y: int, want: str, *, reach: int = 1) -> bool:
+    """A pixel within ``reach`` of (x, y) is (nearly) the colour ``want``."""
+    w = wx.Colour(want)
+    for dx in range(-reach, reach + 1):
+        for dy in range(-reach, reach + 1):
+            r, g, b = pixel(bmp, x + dx, y + dy)
+            if abs(r - w.Red()) + abs(g - w.Green()) + abs(b - w.Blue()) < 60:
+                return True
+    return False
+
+
 def test_collapsed_lanes_paint_stubs(listing: Any) -> None:
+    from untitled3000.services.git.graph import STUB
+    from untitled3000.services.git.logview import is_evicted_stub
+
     lst, _panel, _frame = listing
     lst.apply_theme(_theme())
     model = synthetic(max_lanes=2)
+    lst.max_lanes = 2
     assert any(s.kind == 3 for g in model.graphs for s in g.own), "the history makes stubs"
     lst.set_model(model)
-    render(lst)  # no exception
+    bmp = render(lst)
+    st = lst.style
+    h = lst.row_height
+    base = st.pad + st.lane_w // 2
+    palette = lane_palette(True)
+    stubs = [(n, s) for n, g in enumerate(model.graphs) for s in g.own if s.kind == STUB]
+    evicted = [(n, s) for n, s in stubs if is_evicted_stub(model.graphs, n, s)]
+    assert evicted, "a lane is collapsed in some row"
+    seen: dict[int, int] = {}
+    for n, seg in stubs:
+        colour_ = palette[seg.color % len(palette)]
+        xa = base + seg.from_col * st.lane_w
+        ym = n * h + h // 2
+        k = seen[n] = seen.get(n, -1) + 1  # the k-th stub of a row sits k arrows further right
+        # the arrow sits next to the node, in the lane's own colour
+        assert has_colour(bmp, xa + st.radius + 3 + 2 + k * (st.arrow + 2), ym, colour_), (n, seg)
+    for n, seg in evicted:
+        # the collapsed lane's line arrives from above in its colour (not the node's)
+        xa = base + seg.from_col * st.lane_w
+        assert has_colour(bmp, xa, n * h + h // 4, palette[seg.color % len(palette)]), (n, seg)
+    # the stub_in arrow above a node is in the node's colour
+    for n, g in enumerate(model.graphs):
+        if g.stub_in:
+            x = base + g.col * st.lane_w
+            assert has_colour(bmp, x, n * h + h // 2 - st.radius - 2 - 1, palette[g.color % 8])
+    lst.max_lanes = 24
     lst.set_model(synthetic())
     render(lst)
+
+
+def wide_model(lanes: int, max_lanes: int) -> LogModel:
+    tips = [commit(f"t{i}", f"p{i}") for i in range(lanes)]
+    rows = [*tips, *[commit(f"p{i}") for i in range(lanes)]]
+    layout = GraphLayout(max_lanes)
+    model = LogModel()
+    model.extend(rows, layout.feed(rows))
+    return model
+
+
+def test_graph_column_follows_the_widest_lane(listing: Any) -> None:
+    lst, panel, _frame = listing
+    lst.apply_theme(_theme())
+    lst.max_lanes = 24
+    st = lst.style
+    model = wide_model(20, 24)
+    lst.set_model(model)
+    assert lst.widths["graph"] >= 20 * st.lane_w, "every lane fits, not only the first 8"
+    assert panel.header.GetColumn(0).GetWidth() == lst.widths["graph"]
+    # lane 15 (a column well beyond the old fixed width) is painted
+    lst.scroll_to_row(10)
+    bmp = render(lst)
+    n = min(lst.end_row() - 1, 19)
+    x = st.pad + st.lane_w // 2 + 15 * st.lane_w
+    y = (n - lst.first_row()) * lst.row_height + lst.row_height // 4
+    assert x > 110
+    assert has_colour(bmp, x, y, lane_palette(True)[15 % 8]), (n, x, y)
+    # the user's width wins
+    panel.set_widths({"graph": 100}, True)
+    assert not lst.graph_auto
+    lst.set_model(wide_model(20, 24))
+    assert lst.widths["graph"] == lst.FromDIP(100) or lst.widths["graph"] == 100
+
+
+def test_graph_column_is_capped_by_max_lanes(listing: Any) -> None:
+    lst, _panel, _frame = listing
+    lst.apply_theme(_theme())
+    lst.max_lanes = 4
+    lst.set_model(wide_model(12, 4))
+    st = lst.style
+    # four lanes + the overflow column for the stubs, nothing more
+    assert lst.widths["graph"] == 5 * st.lane_w + 2 * st.pad
 
 
 def test_message_and_empty_model_paint(listing: Any) -> None:

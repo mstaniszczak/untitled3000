@@ -196,3 +196,31 @@ def test_stream_history_can_continue_a_cut_list(tmp_path: Path) -> None:
     assert len(whole) == 5 and whole.rows[0].subject == "top"
     assert [r.oid for r in cut.rows] == [r.oid for r in whole.rows]
     assert cut.graphs == whole.graphs  # the lanes continue where the cut was made
+
+
+def _row(oid: str, *parents: str) -> LogRow:
+    return LogRow(oid, parents, "A", "a@e", 1, "A", "a@e", 1, oid, ())
+
+
+def test_model_tracks_the_widest_column_and_stubs() -> None:
+    from untitled3000.services.git.logview import graph_columns, is_evicted_stub
+
+    rows = [_row(f"t{i}", f"p{i}") for i in range(6)] + [_row(f"p{i}") for i in range(6)]
+    wide = LogModel()
+    wide.extend(rows, GraphLayout(24).feed(rows))
+    assert wide.max_col == 5 and not wide.has_stubs
+    assert graph_columns(wide, 24) == 6
+    cut = LogModel()
+    cut.extend(rows, GraphLayout(3).feed(rows))
+    assert cut.has_stubs and cut.max_col == 2
+    assert graph_columns(cut, 3) == 4  # three lanes + the overflow column
+    # a lane collapsed in a row arrives from above there: that stub is "evicted"; the first
+    # tip that finds no column evicts the least recently touched lane
+    evicted = [
+        (n, s)
+        for n, g in enumerate(cut.graphs)
+        for s in g.own
+        if s.kind == 3 and is_evicted_stub(cut.graphs, n, s)
+    ]
+    assert evicted and all(n > 0 for n, _ in evicted)
+    assert not is_evicted_stub(cut.graphs, 0, cut.graphs[0].own[0])

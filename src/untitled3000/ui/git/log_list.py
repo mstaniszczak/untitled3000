@@ -33,6 +33,8 @@ from untitled3000.services.git.logview import (
     LogModel,
     absolute_date,
     badge_text,
+    graph_columns,
+    is_evicted_stub,
     lane_palette,
     ref_badges,
     relative_date,
@@ -129,6 +131,9 @@ class CommitList(wx.ScrolledWindow):
         self._sel = -1  # selected row index (== len(rows): the "load more" row)
         self._widths = {k: self.FromDIP(v) for k, v in DEFAULT_WIDTHS.items()}
         self._subject_auto = True  # the subject column fills what the others leave
+        self._graph_auto = True  # the graph column follows the widest lane (until resized)
+        #: called after the graph column changed its width on its own (the header follows)
+        self.on_auto_width: Callable[[], None] = lambda: None
         self._now = time.time()
         self._fit: dict[tuple[str, int, int], str] = {}
         self._extent: dict[tuple[int, str], int] = {}
@@ -197,6 +202,7 @@ class CommitList(wx.ScrolledWindow):
         self._now = time.time()
         self._sel = -1
         self.set_row_count(self.row_total())
+        self.fit_graph()
         if keep_oid is not None and model is not None:
             i = model.index_of(keep_oid)
             if i is not None:
@@ -208,6 +214,7 @@ class CommitList(wx.ScrolledWindow):
         first = self.first_row()
         self._now = time.time()
         self.set_row_count(self.row_total())
+        self.fit_graph()
         if self._rows and first < self._rows:
             self.scroll_to_row(first)
         self.Refresh()
@@ -291,6 +298,8 @@ class CommitList(wx.ScrolledWindow):
         for k, v in widths.items():
             if k in self._widths:
                 self._widths[k] = max(self.FromDIP(MIN_WIDTH), int(v))
+                if k == "graph":
+                    self._graph_auto = False  # the user's width (or a remembered one) wins
         if subject_auto is not None:
             self._subject_auto = subject_auto
         self._fit.clear()
@@ -299,6 +308,29 @@ class CommitList(wx.ScrolledWindow):
     @property
     def subject_auto(self) -> bool:
         return self._subject_auto
+
+    @property
+    def graph_auto(self) -> bool:
+        return self._graph_auto
+
+    def fit_graph(self) -> bool:
+        """Make the graph column as wide as the lanes seen so far need (``max_lanes`` caps
+        it), unless the user set its width. True when the width changed."""
+        m = self.model
+        if not self._graph_auto or m is None:
+            return False
+        st = self.style
+        new = max(
+            self.FromDIP(MIN_WIDTH),
+            graph_columns(m, self.max_lanes) * st.lane_w + 2 * st.pad,
+        )
+        if new == self._widths["graph"]:
+            return False
+        self._widths["graph"] = new
+        self.fill_subject()
+        self._fit.clear()
+        self.on_auto_width()
+        return True
 
     def fill_subject(self) -> bool:
         """Give the subject column what the other three leave (while the user has not set
@@ -379,11 +411,12 @@ class CommitList(wx.ScrolledWindow):
         pad = st.pad
         lw = st.lane_w
         base = pad + lw // 2
-        arrow_x = gw - pad - st.arrow  # stubs: the arrows sit at the right edge of the column
         lines: dict[int, tuple[list[tuple[float, float]], list[tuple[float, float]]]] = {}
         curves: dict[int, wx.GraphicsPath] = {}
         nodes: list[tuple[int, int, int, bool, bool]] = []  # x, y, colour, merge, selected
-        arrows: list[tuple[float, float, bool]] = []  # x, y, pointing down (stub_in)
+        # arrow triangles per colour: (x, y, direction) with direction 0 = down (a line comes
+        # in from the collapsed lanes), 1 = right (a line leaves towards them)
+        arrows: dict[int, list[tuple[float, float, int]]] = {}
         graphs = model.graphs
         rows = model.rows
         r = st.radius
@@ -395,8 +428,8 @@ class CommitList(wx.ScrolledWindow):
             cx = base + g.col * lw
             if g.top and not g.stub_in:
                 _line(lines, g.color % palette_n, cx, y0, cx, ym)
-            elif g.stub_in:
-                arrows.append((cx, ym - r - 2, True))
+            elif g.stub_in:  # the node's lane came from the collapsed lanes
+                arrows.setdefault(g.color % palette_n, []).append((cx, ym - r - 2, 0))
             for seg in g.passing:
                 x = base + seg.from_col * lw
                 _line(lines, seg.color % palette_n, x, y0, x, y1)
@@ -415,7 +448,12 @@ class CommitList(wx.ScrolledWindow):
                     path.MoveToPoint(xa, ym)
                     path.AddCurveToPoint(xa, mid, xb, mid, xb, y1)
                 elif seg.kind == STUB:
-                    arrows.append((arrow_x - stubs * (st.arrow + 2), ym, False))
+                    # ``from_col`` is the node's column. A lane collapsed in this row arrives
+                    # from above and ends here; the arrow points to the overflow side.
+                    if is_evicted_stub(graphs, n, seg):
+                        _line(lines, c, xa, y0, xa, ym)
+                    ax = xa + r + 3 + stubs * (st.arrow + 2)
+                    arrows.setdefault(c, []).append((ax, ym, 1))
                     stubs += 1
             nodes.append((cx, ym, g.color % palette_n, len(rows[n].parents) > 1, n == self._sel))
         for c, (begin, end) in lines.items():
@@ -434,20 +472,21 @@ class CommitList(wx.ScrolledWindow):
                 gc.DrawEllipse(x - r, y - r, 2 * r, 2 * r)
         if arrows:
             gc.SetPen(wx.TRANSPARENT_PEN)
-            gc.SetBrush(st.dim_brush)
-            path = gc.CreatePath()
             a = st.arrow
-            for x, y, down in arrows:
-                if down:
-                    path.MoveToPoint(x - a, y - a)
-                    path.AddLineToPoint(x + a, y - a)
-                    path.AddLineToPoint(x, y + 1)
-                else:
-                    path.MoveToPoint(x, y - a)
-                    path.AddLineToPoint(x + a + 1, y)
-                    path.AddLineToPoint(x, y + a)
-                path.CloseSubpath()
-            gc.FillPath(path)
+            for c, items in arrows.items():
+                path = gc.CreatePath()
+                for x, y, direction in items:
+                    if direction == 0:
+                        path.MoveToPoint(x - a, y - a)
+                        path.AddLineToPoint(x + a, y - a)
+                        path.AddLineToPoint(x, y + 1)
+                    else:
+                        path.MoveToPoint(x, y - a)
+                        path.AddLineToPoint(x + a + 1, y)
+                        path.AddLineToPoint(x, y + a)
+                    path.CloseSubpath()
+                gc.SetBrush(st.brushes[c])
+                gc.FillPath(path)
         gc.ResetClip()
         del gc
 
@@ -690,6 +729,7 @@ class CommitListPanel(wx.Panel):
         self.header.Bind(wx.EVT_HEADER_RESIZING, self._on_resizing)
         self.header.Bind(wx.EVT_HEADER_END_RESIZE, self._on_end_resize)
         self.list.Bind(wx.EVT_SIZE, self._on_list_size)
+        self.list.on_auto_width = self._sync_header
 
     def _on_resizing(self, evt: wx.HeaderCtrlEvent) -> None:
         key = COLUMNS[evt.GetColumn()]
@@ -704,7 +744,10 @@ class CommitListPanel(wx.Panel):
         evt.Skip()
         self.list.fill_subject()
         self._sync_header()
-        self.on_widths_changed(self.list.widths, self.list.subject_auto)
+        widths = self.list.widths
+        if self.list.graph_auto:
+            del widths["graph"]  # not remembered: it follows the lanes
+        self.on_widths_changed(widths, self.list.subject_auto)
 
     def _on_list_size(self, evt: wx.SizeEvent) -> None:
         evt.Skip()

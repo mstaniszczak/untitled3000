@@ -267,6 +267,8 @@ def test_the_homebrew_job_runs_for_a_published_final_release_only() -> None:
     # no pre-release and no build metadata: the renderer accepts X.Y.Z only
     assert "!contains(needs.check.outputs.version, '-')" in cond.group(1)
     assert "!contains(needs.check.outputs.version, '+')" in cond.group(1)
+    # off until the maintainer has set up the tap (a release before that stays green)
+    assert "vars.HOMEBREW_TAP_ENABLED == 'true'" in cond.group(1)
     # its own environment, not the signing one, and no signing secret in it
     assert re.search(r"^    environment: homebrew-tap$", job, re.MULTILINE)
     assert "code-signing" not in job

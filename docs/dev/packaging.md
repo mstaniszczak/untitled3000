@@ -571,7 +571,7 @@ repository; never "larger runners"). Jobs:
 | `build-linux` | `ubuntu-22.04` | apt packages, `build_linux.sh` under `xvfb-run` (see [Linux](#linux-appimage-built-on-ubuntu-2204)) → `.AppImage` + `.zsync` |
 | `build-macos` | `macos-latest` (arm64) | in the environment `code-signing` when signing (tag builds; dry runs with `-f sign_macos=true`), else in none: the signing secrets are checked, a temporary keychain gets the certificate, `build_macos.sh` (self-tests on the signed bundle, the final signature, the dmg signed + notarised + stapled, mounted read-only and the app in it verified, `spctl` must accept both; without signing: ad-hoc signature), the keychain and key files are removed (always) → `.dmg` |
 | `release` | `ubuntu-latest` | tag pushes only, after all three builds: `release_check.py <tag> --notes-file …`, downloads the packages, writes `SHA256SUMS.txt`, attests the build provenance of every file listed in it (`actions/attest-build-provenance`, below), `gh release create <tag> --verify-tag [--prerelease] --title "Untitled 3000 X.Y.Z" --notes-file …` with the five packages + checksums; a re-run of an already published tag uploads only the missing assets and **fails** when a published asset differs from the rebuilt one (never `--clobber`: people may have downloaded and checked it) |
-| `homebrew` | `macos-latest` | tag pushes of final releases only (no `-` in the version), after `release`, in the environment `homebrew-tap`: downloads the published dmg, compares its `shasum -a 256` with `SHA256SUMS.txt`, renders the cask (`tools/homebrew_cask.py`), `brew style` + `brew audit --cask --strict --online` on it in a throw-away local tap, then commits `Casks/untitled3000.rb` to the tap and pushes (below) |
+| `homebrew` | `macos-latest` | tag pushes of final releases only (no `-` in the version) once the repository variable `HOMEBREW_TAP_ENABLED` is `true`, after `release`, in the environment `homebrew-tap`: downloads the published dmg, compares its `shasum -a 256` with `SHA256SUMS.txt`, renders the cask (`tools/homebrew_cask.py`), `brew style` + `brew audit --cask --strict --online` on it in a throw-away local tap, then commits `Casks/untitled3000.rb` to the tap and pushes (below) |
 
 Details: `permissions: contents: read` for everything, `contents: write` only for the
 `release` job (`GITHUB_TOKEN`); the only other secrets are the two code-signing ones, read
@@ -659,6 +659,10 @@ Without the input the job is skipped and no macOS runner is used.
    secrets are not visible to this job and the token is not visible to the builds.
 4. Leave the tap's default branch without a ruleset that requires pull requests (or status
    checks): the job pushes straight to it, and such a rule makes the push fail.
+5. Last, turn the job on: *Settings → Secrets and variables → Actions → Variables → New
+   repository variable* **`HOMEBREW_TAP_ENABLED`** = `true`. Until then the `homebrew` job is
+   skipped (grey), so a release made before the tap exists stays green; the first release
+   after it bumps the tap.
 
 If the secret is missing the job fails at once with an `::error::` that names the
 environment and the secret. **Renewal**: the token expires on the date chosen above; before

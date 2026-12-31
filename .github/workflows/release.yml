@@ -592,7 +592,9 @@ jobs:
   homebrew:
     name: Homebrew tap
     needs: [check, release]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !contains(needs.check.outputs.version, '-') && !contains(needs.check.outputs.version, '+')
+    # skipped until the maintainer turns it on (repository variable HOMEBREW_TAP_ENABLED=true,
+    # docs/dev/packaging.md "Homebrew tap"), so a release before the tap exists stays green
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !contains(needs.check.outputs.version, '-') && !contains(needs.check.outputs.version, '+') && vars.HOMEBREW_TAP_ENABLED == 'true'
     runs-on: macos-latest
     timeout-minutes: 20
     environment: homebrew-tap

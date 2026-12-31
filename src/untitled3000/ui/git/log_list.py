@@ -100,9 +100,7 @@ class _Style:
         self.badge_brushes = {k: wx.Brush(wx.Colour(v[0])) for k, v in _BADGE.items()}
         self.badge_text = {k: wx.Colour(v[1]) for k, v in _BADGE.items()}
         self.badge_pen = wx.TRANSPARENT_PEN
-        dc = wx.ClientDC(win)
-        dc.SetFont(self.font)
-        self.text_h = dc.GetTextExtent("Ag")[1]
+        self.text_h = win.GetTextExtent("Ag")[1]  # the window's own font: no DC outside a paint
         self.row_h = max(self.text_h + win.FromDIP(6), win.FromDIP(22))
         self.badge_gap = win.FromDIP(4)
         self.badge_pad = win.FromDIP(4)
@@ -147,6 +145,7 @@ class CommitList(wx.ScrolledWindow):
         self.Bind(wx.EVT_SET_FOCUS, lambda e: (self.Refresh(), e.Skip()))
         self.Bind(wx.EVT_KILL_FOCUS, lambda e: (self.Refresh(), e.Skip()))
         self.Bind(wx.EVT_ERASE_BACKGROUND, lambda e: None)
+        self.Bind(wx.EVT_DPI_CHANGED, self._on_dpi_changed)
         self.Bind(wx.EVT_CONTEXT_MENU, self._on_context_menu)
         self.set_row_count(0)
 
@@ -157,12 +156,23 @@ class CommitList(wx.ScrolledWindow):
             self._style = _Style(self, self._theme)
         return self._style
 
+    def _on_dpi_changed(self, evt: wx.DPIChangedEvent) -> None:
+        evt.Skip()
+        self._style = None  # pens, fonts and the row height are made for the new scale
+        self._fit.clear()
+        self._extent.clear()
+        self.set_row_count(self.row_total())
+        self.fit_graph()
+        self.Refresh()
+
     def apply_theme(self, theme: Theme) -> None:
         self._theme = theme
         self._style = None
         self._fit.clear()
         self._extent.clear()
         self.SetBackgroundColour(colour(theme.color("background")))
+        self.set_row_count(self.row_total())  # the row height may have changed
+        self.fit_graph()
         self.Refresh()
 
     @property

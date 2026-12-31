@@ -270,3 +270,24 @@ def test_columns_header_follows_the_list(listing: Any) -> None:
     assert lst.widths["graph"] == lst.FromDIP(200) or lst.widths["graph"] == 200
     assert lst.widths["subject"] > 100
     assert panel.header.GetColumn(0).GetWidth() == lst.widths["graph"]
+
+
+def test_a_new_font_or_scale_resizes_the_rows_and_the_scroll_unit(listing: Any) -> None:
+    lst, _panel, _frame = listing
+    lst.apply_theme(_theme())
+    lst.set_model(wide_model(20, 24))
+    h = lst.row_height
+    assert lst.GetScrollPixelsPerUnit()[1] == h
+    font = lst.GetFont()
+    font.SetFractionalPointSize(font.GetFractionalPointSize() * 2)
+    lst.SetFont(font)
+    lst.apply_theme(_theme())  # a theme change rebuilds the style
+    assert lst.row_height > h
+    assert lst.GetScrollPixelsPerUnit()[1] == lst.row_height
+    h2 = lst.row_height
+    font.SetFractionalPointSize(font.GetFractionalPointSize() / 2)
+    lst.SetFont(font)
+    lst.GetEventHandler().ProcessEvent(wx.DPIChangedEvent())
+    assert lst.row_height < h2
+    assert lst.GetScrollPixelsPerUnit()[1] == lst.row_height
+    render(lst)

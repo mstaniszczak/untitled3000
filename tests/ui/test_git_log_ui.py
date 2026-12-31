@@ -55,6 +55,26 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return root.resolve()
 
 
+def bulk_commits(repo: Path, count: int) -> None:
+    """``count`` more commits on main in one ``git fast-import`` (fast, no worktree)."""
+    lines: list[str] = []
+    for i in range(count):
+        msg = f"bulk {i}"
+        lines += [
+            "commit refs/heads/main",
+            f"committer T <t@example.com> {1_800_000_000 + i} +0000",
+            f"data {len(msg)}",
+            msg,
+        ]
+        if i == 0:
+            lines.append("from refs/heads/main^0")
+        lines.append("")
+    assert GIT is not None
+    subprocess.run(
+        [GIT, "fast-import", "--quiet"], cwd=repo, input="\n".join(lines).encode(), check=True
+    )
+
+
 def settings(frame: Any, **extra: Any) -> None:
     data: dict[str, Any] = {"diff": {"web_view": False}, "git": {"status_debounce_ms": 20}}
     data["git"].update(extra)
@@ -279,22 +299,7 @@ def test_a_commit_made_outside_the_editor_refreshes_the_list(
 def test_load_more_continues_a_cut_list(
     u3k: Any, repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    lines: list[str] = []
-    for i in range(130):
-        msg = f"bulk {i}"
-        lines += [
-            "commit refs/heads/main",
-            f"committer T <t@example.com> {1_800_000_000 + i} +0000",
-            f"data {len(msg)}",
-            msg,
-        ]
-        if i == 0:
-            lines.append("from refs/heads/main^0")
-        lines.append("")
-    assert GIT is not None
-    subprocess.run(
-        [GIT, "fast-import", "--quiet"], cwd=repo, input="\n".join(lines).encode(), check=True
-    )
+    bulk_commits(repo, 130)
     pane = open_log(u3k, repo, **{"log": {"max_commits": 100}})
     ctl = pane.controller
     assert len(ctl.model) == 100 and ctl.model.truncated
@@ -347,3 +352,95 @@ def test_column_widths_are_remembered_per_project(u3k: Any, repo: Path) -> None:
     u3k.open_folder(other, restore=False)
     wait_project(u3k)
     assert ctl.load_widths() is None
+
+
+def test_a_burst_of_selections_reads_the_details_once(
+    u3k: Any, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pane = open_log(u3k, repo)
+    ctl = pane.controller
+    repo_obj = ctl.state.repo
+    calls: list[str] = []
+    real = repo_obj.commit_message
+
+    async def counting(oid: str) -> str:
+        calls.append(oid)
+        return await real(oid)
+
+    monkeypatch.setattr(repo_obj, "commit_message", counting)
+    for i in range(30):  # holding an arrow key
+        pane.list.select_index(i % 5)
+        assert pane.details.hash.GetValue() == ctl.model.rows[i % 5].oid  # the row shows at once
+    last = ctl.model.rows[29 % 5].oid
+    assert pump(lambda: pane.details._current and pane.details._current.files is not None)
+    assert pump(lambda: len(calls) >= 1, timeout=5)
+    pump(lambda: False, timeout=0.3)
+    assert 1 <= len(calls) <= 3, calls
+    assert calls[-1] == last
+    assert pane.details.hash.GetValue() == last
+
+
+def test_a_show_that_arrives_after_the_project_changed_is_dropped(
+    u3k: Any, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pane = open_log(u3k, repo)
+    ctl = pane.controller
+    state = ctl.state
+    pending: list[Any] = []
+    monkeypatch.setattr(ctl, "resolve", lambda path, got: pending.append(got))
+    ctl.show()
+    assert ctl.opening and len(pending) == 1
+    ctl.workspace_left()  # the project was switched while the repository was looked up
+    assert not ctl.opening
+    pending[0](state)  # the old project's answer arrives late
+    assert ctl.state is None and not ctl.opening
+    # a newer show() wins over an older answer
+    ctl.show()
+    ctl.show()
+    pending[1](state)
+    assert ctl.opening and ctl.state is None
+    pending[2](state)
+    assert not ctl.opening and ctl.state is state
+
+
+def test_the_refs_key_is_the_snapshot_taken_before_the_stream(
+    u3k: Any, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from untitled3000.ui.git.log_controller import _refs_key
+
+    pane = open_log(u3k, repo)
+    ctl = pane.controller
+    repo_obj = ctl.state.repo
+    real = repo_obj.refs
+    taken: list[Any] = []
+
+    async def racing() -> Any:
+        snap = await real()
+        taken.append(snap)
+        write(repo / "race.txt", "r\n")
+        commit(repo, monkeypatch, "raced commit", 7)  # lands after the snapshot
+        return snap
+
+    monkeypatch.setattr(repo_obj, "refs", racing)
+    ctl.reload()
+    assert pump(lambda: ctl.model.complete and not ctl.loading, timeout=15)
+    assert taken and ctl._refs_key == _refs_key(taken[0])  # not the key of the newer state
+    monkeypatch.setattr(repo_obj, "refs", real)
+    head = sh(repo, "rev-parse", "HEAD").strip()
+    assert ctl._refs_key[0] != head
+    ctl.refresh_now()  # sees the difference and reads the list again
+    assert pump(lambda: ctl._refs_key[0] == head and ctl.model.complete, timeout=15)
+    assert subjects(pane)[0] == "raced commit"
+
+
+def test_load_more_after_a_hash_jump_keeps_the_filters_of_the_stream(u3k: Any, repo: Path) -> None:
+    first = sh(repo, "rev-list", "--max-parents=0", "HEAD").strip()
+    bulk_commits(repo, 130)
+    pane = open_log(u3k, repo, **{"log": {"max_commits": 100}})
+    ctl = pane.controller
+    pane.text.SetValue(first[:10])
+    pane._apply_filters()
+    # the commit is beyond the cut: the jump reads on with the same filters (no text)
+    assert pump(lambda: pane.list.selected_oid() == first, timeout=15)
+    assert len(ctl.model) == 135 and not ctl.model.truncated
+    assert not ctl.loading

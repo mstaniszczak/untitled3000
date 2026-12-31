@@ -35,6 +35,7 @@ log = logging.getLogger(__name__)
 
 PANE = "git_log"
 REFRESH_DEBOUNCE = 0.3  # s after the git files changed
+DETAILS_DELAY = 0.1  # s a selection rests before its message and files are read
 DEFAULT_MAX_COMMITS = 200_000
 
 
@@ -71,6 +72,10 @@ class _Load:
     limit: int = 0
     done: bool = False
     seen: bool = field(default=False)  # the pane got the model
+    #: the filters the stream actually ran with (a hash jump streams without the text)
+    filters: Any = None
+    #: key of the refs snapshot taken just before the stream started
+    refs_key: Any = None
 
 
 class GitLogController:
@@ -90,8 +95,10 @@ class GitLogController:
         self._gen = 0
         self._load: _Load | None = None
         self._details_gen = 0
+        self._details_timer: Cancellable | None = None
+        self._details_future: concurrent.futures.Future[Any] | None = None
+        self._open_token = 0  # a show() whose repository arrives after this changed is dropped
         self._refs_key: Any = None
-        self._refs_future: concurrent.futures.Future[Any] | None = None
         self._timer: Cancellable | None = None
         self._jump: str | None = None
         self.opening = False  # ``show`` is waiting for the repository
@@ -139,12 +146,13 @@ class GitLogController:
         if paths or not same:
             self.filters = dataclasses.replace(self.filters, paths=tuple(paths), follow=follow)
         self.pane.filters_changed()
-        self._load_refs()
         self.reload()
 
     def workspace_left(self) -> None:
         """Another project is shown (or none): stop everything and forget the repository."""
         self.stop()
+        self._open_token += 1  # a repository still being looked up belongs to the old project
+        self.opening = False
         self.state = None
         self.model = None
         self.refs = None
@@ -155,18 +163,24 @@ class GitLogController:
     def stop(self) -> None:
         """Cancel the running ``git log`` and the pending refresh."""
         self._gen += 1
-        self._details_gen += 1
+        self._cancel_details()
         load, self._load = self._load, None
         if load is not None and load.future is not None:
             load.future.cancel()
-        if self._refs_future is not None:
-            self._refs_future.cancel()
-            self._refs_future = None
         if self._timer is not None:
             self._timer.cancel()
             self._timer = None
         self.loading = False
         self._jump = None
+
+    def _cancel_details(self) -> None:
+        self._details_gen += 1
+        if self._details_timer is not None:
+            self._details_timer.cancel()
+            self._details_timer = None
+        if self._details_future is not None:
+            self._details_future.cancel()
+            self._details_future = None
 
     def pane_hidden(self) -> None:
         """The pane was closed: no ``git log`` keeps running; the list is read again (the
@@ -178,11 +192,12 @@ class GitLogController:
     def pane_shown(self) -> None:
         if self.stale and self.state is not None:
             self.stale = False
-            self._load_refs()
             self.reload(keep=True)
 
     def close(self) -> None:
         self.closed = True
+        self._open_token += 1
+        self.opening = False
         self.stop()
         if self._repo_changed in self.hub.history_listeners:
             self.hub.history_listeners.remove(self._repo_changed)
@@ -194,11 +209,15 @@ class GitLogController:
         tab, else of the project. Several repositories: the one of the active tab wins; there is
         no picker yet."""
         frame = self.frame
+        self._open_token += 1
+        token = self._open_token
         self.opening = True
         frame.panes.show(PANE, True)
         frame.after_layout_change()
 
         def got(st: RepoState | None, is_file: bool = False) -> None:
+            if token != self._open_token:
+                return  # another show(), another project or a closed window: not ours any more
             self.opening = False
             if st is None or self.closed:
                 if not self.closed:
@@ -216,9 +235,13 @@ class GitLogController:
     def show_default(self) -> None:
         """Load the history of the active tab's (else the project's) repository, without
         showing the pane (it is shown already)."""
+        self._open_token += 1
+        token = self._open_token
         self.opening = True
 
         def got(st: RepoState | None, is_file: bool = False) -> None:
+            if token != self._open_token:
+                return
             self.opening = False
             if st is not None and not self.closed and self.state is None:
                 self.open(st)
@@ -351,15 +374,23 @@ class GitLogController:
         repo = self.state.repo
         limit = self.max_commits
         load.limit = limit
+        load.filters = lf
         dispatcher = self.dispatcher
 
         def deliver(rows: list[LogRow], graphs: list[RowGraph]) -> None:
             dispatcher.post(lambda: self._portion(load, rows, graphs))
 
-        load.future = run_async(
-            self.app.runtime,
-            dispatcher,
-            stream_history(
+        async def run() -> int:
+            if skip == 0:
+                # the refs first: the key of this snapshot is what the list is compared
+                # with later (a ref that moves after the stream began must trigger a reload)
+                try:
+                    snap = await repo.refs()
+                except Exception as e:  # the list matters more than the tree
+                    log.warning("git log: refs failed: %s", e)
+                else:
+                    dispatcher.post(lambda: self._refs_loaded(load, snap))
+            return await stream_history(
                 repo,
                 lf,
                 load.layout,
@@ -367,7 +398,12 @@ class GitLogController:
                 order=self.order,
                 limit=limit,
                 skip=skip,
-            ),
+            )
+
+        load.future = run_async(
+            self.app.runtime,
+            dispatcher,
+            run(),
             on_done=lambda n: self._finished(load, n),
             on_error=lambda e: self._failed(load, e),
         )
@@ -416,16 +452,15 @@ class GitLogController:
         model = self.model
         if st is None or model is None or not model.truncated or self.loading or load is None:
             return
+        lf = load.filters  # the filters the first stream ran with (not the typed hash)
+        if lf is None:
+            return
         model.truncated = False
         load.done = False
         load.limit = self.max_commits
         load.delivered = 0
         self.loading = True
         gen = self._gen
-        try:
-            lf = self._log_filters(self.filters)
-        except ValueError:
-            return
         self.pane.rows_added()
         self.pane.status_changed()
         self._begin(gen, load, lf, len(model))
@@ -455,27 +490,16 @@ class GitLogController:
                 )
 
     # -- refs -----------------------------------------------------------------------------
-    def _load_refs(self) -> None:
-        st = self.state
-        if st is None or not self.app.runtime.running:
+    def _refs_loaded(self, load: _Load, snap: RefSnapshot) -> None:
+        """The snapshot taken just before ``load``'s stream: the tree and the key."""
+        if load.gen != self._gen or self.closed:
             return
-        if self._refs_future is not None:
-            self._refs_future.cancel()
-        repo = st.repo
-        self._refs_future = run_async(
-            self.app.runtime,
-            self.dispatcher,
-            repo.refs(),
-            on_done=lambda snap: self._refs_loaded(st, snap),
-            on_error=lambda e: log.warning("git log: refs failed: %s", e),
-        )
-
-    def _refs_loaded(self, st: RepoState, snap: RefSnapshot) -> None:
-        if st is not self.state or self.closed:
-            return
-        self.refs = snap
-        self._refs_key = _refs_key(snap)
-        self.pane.refs_changed()
+        key = _refs_key(snap)
+        load.refs_key = key
+        changed = key != self._refs_key or self.refs is None
+        self.refs, self._refs_key = snap, key
+        if changed:
+            self.pane.refs_changed()
 
     def _repo_changed(self, st: RepoState) -> None:
         """The git files of the shown repository changed: look at the refs shortly."""
@@ -497,9 +521,7 @@ class GitLogController:
             key = _refs_key(snap)
             if key == self._refs_key:
                 return
-            self.refs, self._refs_key = snap, key
-            self.pane.refs_changed()
-            self.reload(keep=True)
+            self.reload(keep=True)  # the load's own snapshot sets the tree and the key
 
         run_async(
             self.app.runtime,
@@ -511,9 +533,11 @@ class GitLogController:
 
     # -- details --------------------------------------------------------------------------
     def select(self, oid: str | None) -> None:
-        """A commit was selected in the list: fetch its message and files."""
+        """A commit was selected in the list: its row shows at once; the message and the
+        changed files (two git processes) are read when the selection rests for
+        ``DETAILS_DELAY`` (holding an arrow key must not start a process per row)."""
         self.selected = oid
-        self._details_gen += 1
+        self._cancel_details()
         st = self.state
         model = self.model
         row = model.row_for(oid) if model is not None and oid else None
@@ -542,7 +566,15 @@ class GitLogController:
             details.files = details.files or []
             self.pane.show_details(details, fresh=False)
 
-        run_async(self.app.runtime, self.dispatcher, fetch(), on_done=done, on_error=failed)
+        def start() -> None:
+            self._details_timer = None
+            if gen != self._details_gen or self.closed:
+                return
+            self._details_future = run_async(
+                self.app.runtime, self.dispatcher, fetch(), on_done=done, on_error=failed
+            )
+
+        self._details_timer = self.dispatcher.call_later(DETAILS_DELAY, start)
 
     def open_file_diff(self, oid: str, path: str) -> None:
         """The DIFF tab of ``path`` in commit ``oid``."""

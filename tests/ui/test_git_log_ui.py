@@ -538,3 +538,133 @@ def test_show_history_clears_the_earlier_text_author_and_ref_filters(u3k: Any, r
     assert pane.text.GetValue() == "" and pane.author.GetValue() == ""
     assert not pane.all_branches.GetValue()
     assert subjects(pane) == ["second commit"]
+
+
+class _Probe:
+    """Replaces ``runner.stream``: the real git log for the first chunk, then it stalls (a
+    long history). Records which streams started and which ended (their git was killed)."""
+
+    def __init__(self, runner: Any, *, stall: bool = True) -> None:
+        self.real = runner.stream
+        self.stall = stall
+        self.started = 0
+        self.ended = 0
+
+    @property
+    def alive(self) -> int:
+        return self.started - self.ended
+
+    def __call__(self, args: Any, **kw: Any) -> Any:
+        import contextlib
+
+        async def gen() -> Any:
+            self.started += 1
+            try:
+                async with contextlib.aclosing(self.real(args, **kw)) as chunks:
+                    async for chunk in chunks:
+                        yield chunk
+                        break
+                if self.stall:
+                    import asyncio
+
+                    await asyncio.sleep(3600)
+            finally:
+                self.ended += 1
+
+        return gen()
+
+
+def test_the_git_log_process_is_gone_after_close_filter_change_and_project_switch(
+    u3k: Any, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pane = open_log(u3k, repo)
+    ctl = pane.controller
+    runner = ctl.state.repo.runner
+    probe = _Probe(runner)
+    monkeypatch.setattr(runner, "stream", probe)
+    ctl.reload()
+    assert pump(lambda: probe.alive == 1 and ctl.loading, timeout=10)
+    # a filter change kills the running one and starts another
+    pane.text.SetValue("work")
+    pane._apply_filters()
+    assert pump(lambda: probe.started == 2 and probe.ended == 1, timeout=10)
+    assert probe.alive == 1
+    # hiding the pane stops it
+    assert u3k.run_command("view.toggle_git_log")
+    assert pump(lambda: probe.alive == 0, timeout=10)
+    assert not ctl.loading and ctl.stale
+    # shown again: a stream runs; switching the project kills it
+    assert u3k.run_command("view.toggle_git_log")
+    assert pump(lambda: probe.alive == 1, timeout=10)
+    other = repo.parent / "other"
+    other.mkdir()
+    u3k.workspace.switch(other)  # the real project switch (parks the workspace)
+    assert pump(lambda: probe.alive == 0, timeout=10)
+    assert ctl._load is None
+
+
+def test_a_stale_portion_is_ignored_and_a_refresh_restarts_a_running_load(
+    u3k: Any, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pane = open_log(u3k, repo)
+    ctl = pane.controller
+    runner = ctl.state.repo.runner
+    probe = _Probe(runner)
+    monkeypatch.setattr(runner, "stream", probe)
+    ctl.reload()
+    assert pump(lambda: probe.alive == 1 and ctl.loading, timeout=10)
+    old = ctl._load
+    rows = list(ctl.model.rows)  # whatever is there
+    assert old is not None
+    # a filter change while the stream runs: the old load's portion arrives late
+    pane.text.SetValue("main")
+    pane._apply_filters()
+    assert pump(lambda: ctl._load is not old and probe.alive == 1, timeout=10)
+    fresh = ctl._load
+    before = len(fresh.model) if fresh else 0
+    from untitled3000.services.git import GraphLayout
+
+    extra = [rows[0]] if rows else []
+    ctl._portion(old, extra, GraphLayout(4).feed(extra))
+    ctl._finished(old, 1)
+    assert len(old.model) == 0 and not old.done  # nothing was added, nothing finished
+    assert ctl.loading and (len(fresh.model) if fresh else 0) == before
+    # a ref moves while that load is still running: the refresh restarts it
+    sh(repo, "tag", "late")
+    ctl.refresh_now()
+    assert pump(lambda: probe.started == 3 and probe.ended == 2 and probe.alive == 1, timeout=10)
+    assert ctl.loading
+    monkeypatch.setattr(runner, "stream", probe.real)
+    ctl.reload()
+    assert pump(lambda: ctl.model.complete and not ctl.loading, timeout=10)
+    assert probe.alive == 0
+
+
+def test_copy_hash_runs_through_the_context_menu_command_path(u3k: Any, repo: Path) -> None:
+    pane = open_log(u3k, repo)
+    ctl = pane.controller
+    row = ctl.model.rows[1]
+    copied: list[str] = []
+
+    class Clip:
+        def Open(self) -> bool:
+            return True
+
+        def SetData(self, data: wx.TextDataObject) -> None:
+            copied.append(data.GetText())
+
+        def Close(self) -> None:
+            pass
+
+    real = wx.TheClipboard
+    wx.TheClipboard = Clip()
+    try:
+        menu = pane.context_menu(row)
+        labels = [i.GetItemLabelText() for i in menu.GetMenuItems()]
+        assert labels == ["Copy Hash", "Copy Short Hash"]
+        for item, want in zip(menu.GetMenuItems(), (row.oid, row.oid[:7]), strict=True):
+            menu.ProcessEvent(wx.CommandEvent(wx.wxEVT_MENU, item.GetId()))
+            assert pump(lambda w=want: copied[-1:] == [w], timeout=5)  # type: ignore[misc]
+        menu.Destroy()
+    finally:
+        wx.TheClipboard = real

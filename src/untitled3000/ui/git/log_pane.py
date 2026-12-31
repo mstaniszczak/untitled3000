@@ -461,6 +461,12 @@ class GitLogPane(wx.Panel):
         self.controller.select(row.oid if row is not None else None)
 
     def _on_context(self, row: LogRow, pos: wx.Point) -> None:
+        menu = self.context_menu(row)
+        self.list.PopupMenu(menu, self.list.ScreenToClient(pos))
+        menu.Destroy()
+
+    def context_menu(self, row: LogRow) -> wx.Menu:
+        """The commit menu of ``row``; every entry runs a ``git.*`` command."""
         menu = wx.Menu()
         items = (
             ("Copy Hash", {"oid": row.oid, "short": False}),
@@ -480,8 +486,7 @@ class GitLogPane(wx.Panel):
                 ),
                 mi,
             )
-        self.list.PopupMenu(menu, self.list.ScreenToClient(pos))
-        menu.Destroy()
+        return menu
 
     def show_details(self, details: CommitDetails | None, fresh: bool = True) -> None:
         if self._built:

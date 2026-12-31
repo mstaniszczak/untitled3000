@@ -291,3 +291,49 @@ def test_a_new_font_or_scale_resizes_the_rows_and_the_scroll_unit(listing: Any) 
     assert lst.row_height < h2
     assert lst.GetScrollPixelsPerUnit()[1] == lst.row_height
     render(lst)
+
+
+def test_a_200k_row_history_scrolls_and_paints_its_last_page(listing: Any) -> None:
+    lst, _panel, _frame = listing
+    lst.apply_theme(_theme())
+    n = 200_000
+    rows = []
+    for i in range(n):
+        parents = (f"c{i + 1}",) if i + 1 < n else ()
+        if i % 50 == 0 and i + 3 < n:
+            parents = (f"c{i + 1}", f"c{i + 3}")  # now and then a merge
+        rows.append(commit(f"c{i}", *parents))
+    model = LogModel()
+    layout = GraphLayout(24)
+    for k in range(0, n, 2000):
+        part = rows[k : k + 2000]
+        model.extend(part, layout.feed(part))
+    t0 = time.perf_counter()
+    lst.set_model(model)
+    assert lst.row_total() == n
+    assert time.perf_counter() - t0 < 1.0  # setting the count is O(1)
+    chosen: list[str | None] = []
+    lst.on_select = lambda r: chosen.append(r.oid if r else None)
+
+    def key(code: int) -> None:
+        evt = wx.KeyEvent(wx.wxEVT_KEY_DOWN)
+        evt.SetKeyCode(code)
+        lst.GetEventHandler().ProcessEvent(evt)
+
+    key(wx.WXK_END)
+    assert lst.selected_oid() == f"c{n - 1}"
+    assert lst.end_row() == n and lst.first_row() > n - 100
+    t0 = time.perf_counter()
+    bmp = render(lst)  # the last page
+    assert time.perf_counter() - t0 < 1.0
+    assert len(colours_in(bmp, lst.widths["graph"] + 10, lst.widths["graph"] + 200)) > 1
+    key(wx.WXK_PAGEUP)
+    assert lst.selection < n - 1
+    back = lst.selection
+    key(wx.WXK_PAGEDOWN)
+    assert lst.selection > back
+    key(wx.WXK_HOME)
+    assert lst.selected_oid() == "c0" and lst.first_row() == 0
+    key(wx.WXK_PAGEDOWN)
+    assert 5 < lst.selection < 100
+    render(lst)

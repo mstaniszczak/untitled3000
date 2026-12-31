@@ -179,8 +179,7 @@ def test_targets_today_one_implicit_target(caplog: pytest.LogCaptureFixture) -> 
     assert not targets[0].mpy_compile and targets[0].mpy_exclude == ("main.py", "boot.py")
     assert active_target(targets) is targets[0]
     assert active_target(targets, "elsewhere") is targets[0]  # unknown name: the first one
-    # a "targets" key is not read yet; a stray one changes nothing
-    assert targets_from(lambda k, d: d, {"targets": [{"name": "x"}]}) == targets
+    assert targets_from(lambda k, d: d, {"targets": []}) == targets  # no valid entry: implicit
     with caplog.at_level("WARNING"):
         t = target_from(
             lambda k, d: d,

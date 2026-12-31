@@ -649,15 +649,16 @@ class GitLogController:
         def finished(*_a: object) -> None:
             self._start_save()
 
+        def failed(e: BaseException) -> None:
+            log.warning("git log: saving the columns failed: %s", e)
+            finished()
+
         run_async(
             self.app.runtime,
             self.dispatcher,
             asyncio.to_thread(_write_widths, *pending),
             on_done=finished,
-            on_error=lambda e: (
-                log.warning("git log: saving the columns failed: %s", e),
-                finished(),
-            ),
+            on_error=failed,
         )
 
     def flush_widths(self) -> None:

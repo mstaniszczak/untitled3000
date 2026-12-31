@@ -113,6 +113,15 @@ class UnitTestsController:
         if path is None:
             self._frame.show_error(f"{STATUS_PREFIX}: save the file first")
             return
+        if path.suffix != ".py":
+            self._frame.show_error(f"{STATUS_PREFIX}: {path.name} is not a .py file")
+            return
+        if "." in path.stem:
+            self._frame.show_error(
+                f"{STATUS_PREFIX}: {path.name} cannot be imported as a module (the name has a "
+                "dot): rename it, e.g. test_v2.py"
+            )
+            return
         self._start([path])
 
     def _start(self, files: list[Path] | None) -> None:
@@ -283,6 +292,10 @@ class UnitTestsController:
         console = self._console()
         self._show_problems(problems)
         text = ut.format_summary(report)
+        if report.fatal:  # a timeout / output limit / missing unittest: never reported as OK
+            console.error(f"{report.fatal}\n")
+            self._frame.show_error(f"{STATUS_PREFIX}: {report.fatal.splitlines()[0]}")
+            return
         if report.summary is None:
             reason = ut.crash_text(report) or f"exit code {report.exit_code}"
             console.error(f"The tests did not finish: {reason}\n")

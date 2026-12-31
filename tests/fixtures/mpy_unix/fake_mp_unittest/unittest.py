@@ -2,7 +2,9 @@
 # the runner under CPython: only the SHAPES the runner relies on, not CPython's semantics.
 #  - TestSuite.addTest(cls) / run(result); run_suite runs `dir()` names that start with "test"
 #  - TestResult: failures / errors (current_test, ex_str), skipped (current_test, reason),
-#    counters; current_test = (name, class_name) plus subTest details
+#    counters. Shapes as micropython-lib master (checked 2026-12-31): for a test that fails
+#    outside a subTest, current_test is (name, <the CLASS OBJECT>); inside subTest it is
+#    (name, "(Suite.Name)") + (" [msg]",) / (" (k=v)",) extras
 #  - subTest returns a context whose __exit__ records the failure in the result and swallows it
 #  - expectedFailure swallows the exception, else raises AssertionError("unexpected success")
 #  - SkipTest(Exception); skip() replaces the function by one that raises SkipTest
@@ -130,7 +132,8 @@ def run_suite(c, result):
             m = getattr(o, name)
             if not callable(m):
                 continue
-            __current_test__ = (name, c.__qualname__)
+            __current_test__ = (name, "(%s)" % c.__name__)  # what SubtestContext sees
+            current = (name, c)  # what the except paths store
             result.testsRun += 1
             print("%s (%s) ..." % __current_test__, end="")
             try:
@@ -143,10 +146,10 @@ def run_suite(c, result):
                 print(" ok")
             except SkipTest as e:
                 result.skippedNum += 1
-                result.skipped.append((__current_test__, e.args[0]))
+                result.skipped.append((current, e.args[0]))
                 print(" skipped")
             except Exception as ex:
-                _handle(__current_test__, result, ex)
+                _handle(current, result, ex)
                 print(" FAIL")
     finally:
         tear_down_class()

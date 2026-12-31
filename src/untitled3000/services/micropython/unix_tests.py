@@ -268,24 +268,27 @@ async def run_tests(req: Request, emit: Callable[[ut.ParsedLine], None]) -> ut.R
     :class:`UnixTestError` before anything runs."""
     tools = req.tools or tools_dir()
     token = req.token or secrets.token_hex(8)  # markers without it are plain output
+    list_name = f"files-{token}.txt"  # the test files, one per line (argv would be too long)
     name = ""
     cli = req.cli
     try:
         if req.runner == "docker":
             if cli is None:
                 raise UnixTestError("docker is not available for this project")
-            if not await image_present(cli, req.image):
-                raise ImageMissing(req.image)
+            image = unix.check_image(req.image)  # before docker ever sees the name
+            if not await image_present(cli, image):
+                raise ImageMissing(image)
             layout = unix.container_layout(
                 req.project,
                 req.sync_root,
                 req.files,
                 tools,
                 cli_path=lambda p: cli_path(p, cli.place),
+                list_name=list_name,
             )
             name = container_name()
             emulated = is_arm_host() if req.emulated is None else req.emulated
-            args = unix.docker_run_args(layout, req.image, name, emulated=emulated, token=token)
+            args = unix.docker_run_args(layout, image, name, emulated=emulated, token=token)
             argv, cwd = cli.argv(args)
             env = cli.process_env()
         else:
@@ -295,13 +298,20 @@ async def run_tests(req: Request, emit: Callable[[ut.ParsedLine], None]) -> ut.R
                     f"{words[0]} was not found: install MicroPython's unix port, set "
                     "micropython.unix_command, or use the docker runner"
                 )
-            layout = unix.command_layout(req.project, req.sync_root, req.files, tools, words=words)
+            layout = unix.command_layout(
+                req.project, req.sync_root, req.files, tools, words=words, list_name=list_name
+            )
             argv = unix.command_argv(words, layout, token=token)
             cwd, env = str(req.sync_root), None
     except (unix.UnixError, ValueError) as e:  # cli_path: a path docker cannot see
         raise UnixTestError(str(e)) from None
     parser = ut.RunParser(layout.mappers, token)
     rc: int | None = None
+    list_path = tools / list_name
+    try:
+        await asyncio.to_thread(_write_list, list_path, layout.files)
+    except OSError as e:
+        raise UnixTestError(f"cannot write {list_path}: {e.strerror or e}") from None
     try:
         async with process.running(argv, cwd=cwd, env=env) as proc:
             assert proc.stdout is not None and proc.stderr is not None
@@ -322,7 +332,13 @@ async def run_tests(req: Request, emit: Callable[[ut.ParsedLine], None]) -> ut.R
     finally:
         if name and cli is not None:
             await asyncio.shield(_kill_container(cli, name))
+        with contextlib.suppress(OSError):
+            list_path.unlink()
     return parser.finish(rc)
+
+
+def _write_list(path: Path, files: Sequence[str]) -> None:
+    atomic_write_bytes(path, ("\n".join(files) + "\n").encode("utf-8"), fsync=False)
 
 
 async def _kill_container(cli: DockerCli, name: str) -> None:

@@ -62,6 +62,7 @@ class Layout:
     runner: str
     files: tuple[str, ...]
     paths: tuple[str, ...]
+    list_file: str = ""  # the file that lists ``files`` (a long list does not fit argv)
     mounts: tuple[tuple[str, str], ...] = ()
     mappers: tuple[DevicePathMapper, ...] = ()
 
@@ -88,6 +89,7 @@ def container_layout(
     tools: Path,
     *,
     cli_path: Callable[[str], str],
+    list_name: str = "files.txt",
 ) -> Layout:
     """The folders as the container sees them. ``cli_path`` turns a local folder into the
     spelling the docker CLI mounts (``core.docker.cli_path``: the identity on the host, the
@@ -111,6 +113,7 @@ def container_layout(
         posixpath.join(TOOLS_DIR, RUNNER_FILE),
         tuple(out_files),
         paths,
+        posixpath.join(TOOLS_DIR, list_name),
         tuple(mounts),
         tuple(mappers),
     )
@@ -167,8 +170,7 @@ def docker_run_args(
         args += ["--token", token]
     for p in layout.paths:
         args += ["--path", p]
-    args += list(layout.files)
-    return args
+    return [*args, "--files", layout.list_file]
 
 
 # -- binary ----------------------------------------------------------------------------------
@@ -207,6 +209,7 @@ def command_layout(
     tools: Path,
     *,
     words: Sequence[str],
+    list_name: str = "files.txt",
 ) -> Layout:
     """The folders as a ``micropython`` binary on this computer (or in WSL) sees them."""
     wsl = is_wsl_command(words)
@@ -238,6 +241,7 @@ def command_layout(
         spell(tools / RUNNER_FILE),
         tuple(spell(f) for f in files),
         (sync_s, posixpath.join(sync_s, "lib"), spell(tools / "lib")),
+        spell(tools / list_name),
         (),
         mappers,
     )
@@ -250,4 +254,4 @@ def command_argv(words: Sequence[str], layout: Layout, *, token: str = "") -> li
         argv += ["--token", token]
     for p in layout.paths:
         argv += ["--path", p]
-    return [*argv, *layout.files]
+    return [*argv, "--files", layout.list_file]

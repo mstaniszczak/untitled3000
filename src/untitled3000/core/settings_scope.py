@@ -73,6 +73,7 @@ MACHINE_SCOPE: tuple[str, ...] = (
     "micropython.unix_runner",  # picks docker or a program that runs the project's tests
     "micropython.unix_image",  # the image docker runs (and downloads on a click)
     "micropython.unix_command",  # a program run on every test run
+    "micropython.test_timeout_s",  # the limit on a test run: a project must not lift it
     "terminal.profiles",  # what a terminal runs: program, arguments, environment, folder
     "terminal.confirm_multiline_paste",  # a folder must not switch this safety question off
     "claude.config_dir",  # Claude Code's configuration (its hooks run programs)

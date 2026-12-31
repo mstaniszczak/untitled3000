@@ -111,3 +111,32 @@ def test_junit_xml() -> None:
 def test_junit_drops_characters_xml_cannot_hold() -> None:
     r = ut.MpyTestResult("m.T.t", "f.py", 1, ut.FAILED, "bad \x00 char", 0.0, "tb \x0b")
     ElementTree.fromstring(ut.junit_xml([r]))  # parses
+
+
+def test_unittests_own_progress_lines_are_not_shown_twice() -> None:
+    parser = ut.RunParser()
+    lines = [
+        "test_a (T) ... ok",
+        "test_b (T) ...hello",
+        " ok",
+        "test_c (T) ... FAIL",
+        " skipped: x",
+        "real output",
+        "test_d (T) ...",
+    ]
+    for ln in lines:
+        parser.feed(ln)
+    assert list(parser.finish(0).output) == ["hello", "real output"]
+
+
+def test_a_long_traceback_keeps_its_header_and_its_end() -> None:
+    frames = "".join(f'  File "/proj/m{i}.py", line {i}, in f\n' for i in range(1, 2000))
+    tb = "Traceback (most recent call last):\n" + frames + "ValueError: bad\n"
+    out = ut.clip_traceback(tb, 1000)
+    assert len(out) <= 1100 and out.startswith("Traceback (most recent call last):\n")
+    assert out.rstrip().endswith("ValueError: bad") and "m1999.py" in out and "m1.py" not in out
+    assert ut.clip_traceback("short") == "short"
+    # the clipped text still parses: the failing frame is the innermost one
+    rec = {"id": "m.T.t", "file": "/proj/m.py", "outcome": "error", "traceback": tb}
+    r = ut.resolve_result(rec, (DevicePathMapper(ROOT, "/proj"),))
+    assert r.line == 1999 and r.path == ROOT / "m1999.py"

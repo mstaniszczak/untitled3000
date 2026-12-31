@@ -207,3 +207,28 @@ def test_a_junit_file_that_cannot_be_written_does_not_fail_the_run(u3k: Any, env
     assert pump(env.done, timeout=30)
     assert "FAILED" in env.status(), env.status()  # the summary, not an error
     assert pump(lambda: len(env.rows()) == 1, timeout=5)  # Problems kept
+
+
+def test_a_fatal_report_is_an_error_even_with_a_summary(u3k: Any, env: Env) -> None:
+    from untitled3000.core import mpy_unittest as ut
+    from untitled3000.ui.micropython.unit_tests import _Run
+
+    errors: list[str] = []
+    u3k.show_error = errors.append
+    run = _Run(env.root, None)
+    env.ctl._run = run
+    report = ut.RunReport(
+        summary=ut.Summary(1, 0, 0, 0, 1), fatal="output limit reached", exit_code=None
+    )
+    env.ctl._finished(run, (report, "img", {}), False)
+    assert errors and "output limit reached" in errors[0]
+    assert "OK" not in env.status() and not env.ctl.running
+
+
+def test_run_test_file_refuses_odd_names(u3k: Any, env: Env, tmp_path: Path) -> None:
+    errors: list[str] = []
+    u3k.show_error = errors.append
+    env.ctl.run_file(env.root / "tests" / "test.v2.py")
+    env.ctl.run_file(env.root / "tests" / "notes.txt")
+    assert len(errors) == 2 and "dot" in errors[0] and "not a .py" in errors[1]
+    assert not env.ctl.running

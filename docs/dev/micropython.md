@@ -916,7 +916,16 @@ dropped for that reason). Exit code 1 when a test failed or errored. Arguments: 
 `lib/`, the tools `lib/`), then the files. A file that cannot be imported is one `error` result
 named after the module. The upstream API surface was taken from the micropython-lib source
 (manifest 0.11.0) as described to us; the CPython test uses a stand-in with those shapes
-(`tests/fixtures/mpy_unix/fake_mp_unittest/`).
+(`tests/fixtures/mpy_unix/fake_mp_unittest/`). The result shapes follow micropython-lib's
+unittest (checked 2026-12-31): entries are `(current_test, text)`; `current_test` is
+`(name, <class object>)` outside a subTest and `(name, "(Suite.Name)")` plus `" [msg]"` /
+`" (k=v)"` extras inside one (the stand-in and `test_the_stand_in_has_the_shapes_...` pin them).
+The runner clips `message` (2000 chars) and the traceback (6000: header + the **end**, long lines
+to 500) before `json.dumps`, so a result line stays far below the host's 64 KB line cap;
+`resolve_result` clips the same way. The test files are passed in a file (`--files`,
+`<tools>/files-<token>.txt`, removed after the run), not on the command line. unittest's own
+`name (Class) ... ok` lines are stripped from the plain output (`strip_chatter`, display only):
+each test is shown once, as the editor's result line.
 
 **Limits.** `Request.timeout` (`micropython.test_timeout_s`) stops the run and sets
 `RunReport.fatal`; output is read by `_merged` with a line cap (64 KB, rest of the line

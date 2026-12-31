@@ -253,6 +253,7 @@ def test_machine_settings_do_not_come_from_the_project_object() -> None:
     )
     assert st.unix_command == "micropython" and st.unix_runner == "docker"
     assert st.unix_image == DEFAULT_IMAGE and st.test_glob == "t/*.py"
+    assert st.test_timeout_s == 120  # a project cannot lift the limit
 
 
 def test_partial_unittest_download_is_repaired(tmp_path: Path) -> None:
@@ -316,3 +317,30 @@ def test_pull_asks_for_amd64_on_an_emulated_host(tmp_path: Path) -> None:
     ]
     with pytest.raises(svc.UnixTestError):
         asyncio.run(svc.pull_image(cli, "--all-tags", lambda _t: None))
+
+
+def test_a_bad_image_name_never_reaches_docker(project: Path, tmp_path: Path) -> None:
+    import dataclasses
+
+    cli, calls = fake_docker(tmp_path, {}, [])
+    req = dataclasses.replace(request(project, cli, tmp_path / "t"), image="-h")
+    with pytest.raises(svc.UnixTestError, match="not an image name"):
+        asyncio.run(svc.run_tests(req, lambda _l: None))
+    assert not calls.exists()  # docker was not called at all
+
+
+def test_the_file_list_goes_through_a_file_not_argv(project: Path, tmp_path: Path) -> None:
+    lines = tokened(RECORDED).splitlines()
+    cli, calls = fake_docker(
+        tmp_path,
+        {f"image inspect --format {{{{.Id}}}} {DEFAULT_IMAGE}": {"stdout": "x\n"}},
+        [{"contains": "--entrypoint micropython", "lines": lines, "rc": 1}],
+    )
+    tools = tmp_path / "tools"
+    asyncio.run(svc.run_tests(request(project, cli, tools), lambda _l: None))
+    run = next(
+        json.loads(x)["args"] for x in read_lines(calls) if json.loads(x)["args"][0] == "run"
+    )
+    assert run[-2:] == ["--files", f"/u3k/files-{TOKEN}.txt"]
+    assert "/proj/tests/test_a.py" not in run
+    assert not (tools / f"files-{TOKEN}.txt").exists()  # removed after the run

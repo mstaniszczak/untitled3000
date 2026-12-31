@@ -132,6 +132,36 @@ def clip(text: str, limit: int = MAX_MESSAGE) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+def clip_traceback(text: str, limit: int = 8000) -> str:
+    """A traceback cut to ``limit`` characters keeping its header and its **end** (the
+    innermost frames and the exception line: the part that names the failing line)."""
+    if len(text) <= limit:
+        return text
+    lines = [ln[:500] for ln in text.split("\n")]  # a huge message must not push the rest out
+    kept: list[str] = []
+    size = len(lines[0])
+    for line in reversed(lines[1:]):
+        size += len(line) + 1
+        if size > limit and kept:
+            break
+        kept.append(line)
+    return lines[0] + "\n" + "\n".join(reversed(kept))
+
+
+_CHATTER_START = re.compile(r"^\w+ \([^)]*\) \.\.\.(?P<rest>.*)$")
+_CHATTER_END = re.compile(r"^ ?(ok|FAIL|ERROR|skipped.*|expected failure.*|unexpected success.*)$")
+
+
+def strip_chatter(line: str) -> str:
+    """micropython-lib's unittest prints ``name (Class) ... ok`` itself; the editor shows
+    its own result line for every test instead, so that part of a plain line is removed
+    (what a test printed in between stays). Display only: nothing is parsed from it."""
+    m = _CHATTER_START.match(line)
+    if m is not None:
+        line = m.group("rest")
+    return "" if _CHATTER_END.match(line) else line
+
+
 def _decode(line: str, mark: str) -> Any | None:
     if not line.startswith(mark):
         return None
@@ -191,7 +221,7 @@ def resolve_result(data: dict[str, Any], mappers: Sequence[DevicePathMapper]) ->
     outcome = _str(data.get("outcome"))
     if outcome not in OUTCOMES:
         outcome = ERROR
-    tb = clip(_str(data.get("traceback")), 8000)
+    tb = clip_traceback(_str(data.get("traceback")))
     file = _str(data.get("file"))
     path = local_file(file, mappers) if file else None
     line = 0
@@ -230,6 +260,8 @@ class RunParser:
 
     def feed(self, line: str) -> ParsedLine:
         p = parse_line(line, self.mappers, self.token)
+        if p.kind == "text":
+            p = ParsedLine("text", strip_chatter(p.text))
         if p.kind == "result" and p.result is not None:
             self.results.append(p.result)
         elif p.kind == "summary":

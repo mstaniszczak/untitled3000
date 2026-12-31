@@ -76,7 +76,9 @@ class MicroPythonSettings:
 
 #: Keys the project.json ``micropython`` object cannot set: they name a program or an image
 #: (machine scope, ``core/settings_scope.py``); a trusted folder sets them in its ``settings``.
-_NOT_FROM_PROJECT_OBJECT = frozenset({"unix_runner", "unix_image", "unix_command"})
+_NOT_FROM_PROJECT_OBJECT = frozenset(
+    {"unix_runner", "unix_image", "unix_command", "test_timeout_s"}
+)
 
 _DEFAULT_EXCLUDES: tuple[str, ...] = (
     ".untitled/",

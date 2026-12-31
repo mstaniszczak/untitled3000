@@ -1,7 +1,7 @@
 # Runs test modules with MicroPython's unittest on the unix port (Untitled 3000:
 # "MicroPython: Run Tests"). It is MicroPython code, not CPython: it is copied to the
 # cache folder as unix_runner.py and run as
-#   micropython unix_runner.py [--token <t>] [--path <folder>]... <test file>...
+#   micropython unix_runner.py [--token <t>] [--path <folder>]... [--files <list file>] <test file>...
 #
 # unittest.main() always exits 0 and prints no stable format. This script lets micropython-lib's
 # own machinery run each TestCase class (TestSuite / TestResult: setUp / tearDown, cleanups,
@@ -57,7 +57,32 @@ except ImportError as _e:
     sys.exit(3)
 
 
+MAX_MESSAGE = 2000  # a result line must stay far below the host's 64 KB line cap
+MAX_TRACEBACK = 6000
+
+
+def clip_tail(text, limit):
+    """Keep the end of a long text (the innermost frames and the exception line of a
+    traceback), with its first line (the "Traceback ..." header) in front."""
+    if len(text) <= limit:
+        return text
+    lines = [ln[:500] for ln in text.split("\n")]  # a huge message must not push the rest out
+    head = lines[0]
+    kept = []
+    size = len(head)
+    for line in reversed(lines[1:]):
+        size += len(line) + 1
+        if size > limit and kept:
+            break
+        kept.append(line)
+    kept.reverse()
+    return head + "\n" + "\n".join(kept)
+
+
 def emit(rec):
+    rec["message"] = rec["message"][:MAX_MESSAGE]
+    rec["traceback"] = clip_tail(rec["traceback"], MAX_TRACEBACK)
+    rec["id"] = rec["id"][:500]
     marker("RESULT", json.dumps(rec))
 
 
@@ -212,6 +237,11 @@ def main(args):
     while n < len(args):
         if args[n] == "--token" and n + 1 < len(args):
             TOKEN = args[n + 1]
+            n += 2
+        elif args[n] == "--files" and n + 1 < len(args):
+            # a file with one test file per line (a long list does not fit a command line)
+            with open(args[n + 1]) as f:
+                paths.extend([ln for ln in f.read().split("\n") if ln.strip()])
             n += 2
         elif args[n] == "--path" and n + 1 < len(args):
             sys.path.insert(front, args[n + 1])

@@ -513,18 +513,23 @@ leaves out (`micropython.sync_exclude`, the project's `exclude`, `.gitignore`: `
   is required; the drive paths are passed to WSL as `/mnt/c/...`). A native Windows
   `micropython.exe` is **not** supported (use Docker or WSL). **This route runs your project's
   code directly, with your rights and your network access** - Docker is the sandboxed one.
+  When a run is stopped (Cancel, the time limit) the editor ends `wsl.exe`, but the Linux
+  `micropython` process inside WSL may keep running until it finishes by itself; the editor
+  does not wrap it in `timeout` - end it with `pkill micropython` in a WSL terminal if needed.
 - The unix port has no `unittest`. The first run downloads it from micropython-lib (host side,
   https, checked) into the editor's cache (`.../mpy-unix/lib`) and says so in the output; later
   runs need no network at all.
 - Test files are the ones matching `micropython.test_glob` (default `tests/test_*.py`, relative
   to the project); modules are found in the sync root, its `lib/` and the test file's own
-  folder. **MicroPython: Run Current Test File (No Board)** runs only the active (saved) file.
+  folder. **MicroPython: Run Current Test File (No Board)** runs only the active (saved) `.py` file
+  (its name must be importable: `test_v2.py`, not `test.v2.py`).
   **MicroPython: Cancel Tests** stops a run (the container is killed too). A run that takes
   longer than `micropython.test_timeout_s` (default 120 s, 0 = no limit) or prints more than
   16 MB is stopped and reported as not finished. The sync root must lie inside the project.
 - The tests run with micropython-lib's own `unittest`, so `subTest`, `expectedFailure`,
   `addCleanup` and skips behave as on a board.
-- The run shows in the **Debug Console** (one line per test, then a summary); each failing or
+- The run shows in the **Debug Console** (one line per test - the editor's own, `unittest`'s
+  `name (Class) ... ok` lines are hidden - then a summary); each failing or
   erroring test is a row in **Problems** on the line it failed at (cleared when the next run
   starts); `.untitled/local/mpy-tests.xml` has the results as JUnit XML. A test file that cannot
   be loaded (a syntax error, a missing module) is one error.

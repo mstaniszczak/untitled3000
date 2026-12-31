@@ -32,8 +32,9 @@ def test_docker_line_is_sealed() -> None:
     assert tail[0] == "/u3k/unix_runner.py"
     assert tail[1:] == [
         "--path", "/proj/firmware", "--path", "/proj/firmware/lib", "--path", "/u3k/lib",
-        "/proj/tests/test_a.py",
+        "--files", "/u3k/files.txt",
     ]  # fmt: skip
+    assert layout().files == ("/proj/tests/test_a.py",) and "/proj/tests/test_a.py" not in args
     assert args[args.index("-w") + 1] == "/proj/firmware"
 
 
@@ -95,12 +96,12 @@ def test_command_runner_needs_posix_paths_and_wsl_dash_e() -> None:
 
 def test_binary_command_line() -> None:
     lay = unix.Layout(
-        "/s", "/t/unix_runner.py", ("/s/tests/test_a.py",), ("/s", "/s/lib", "/t/lib")
+        "/s", "/t/unix_runner.py", ("/s/tests/test_a.py",), ("/s", "/s/lib", "/t/lib"), "/t/f.txt"
     )
     argv = unix.command_argv(["micropython"], lay, token="tk")
     assert argv == [
         "micropython", "/t/unix_runner.py", "--token", "tk",
-        "--path", "/s", "--path", "/s/lib", "--path", "/t/lib", "/s/tests/test_a.py",
+        "--path", "/s", "--path", "/s/lib", "--path", "/t/lib", "--files", "/t/f.txt",
     ]  # fmt: skip
 
 

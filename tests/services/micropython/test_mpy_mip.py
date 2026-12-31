@@ -115,6 +115,44 @@ def test_install_under_sync_root(site: FakeSite, root: Path) -> None:
     assert (root / ".untitled" / "project.json").is_file()
 
 
+def test_packages_are_recorded_per_target(site: FakeSite, root: Path) -> None:
+    f = root / ".untitled" / "project.json"
+    f.parent.mkdir()
+    f.write_text(
+        '{"micropython": {"targets": [{"name": "esp", "sync_root": "esp"},'
+        ' {"name": "pico", "sync_root": "pico"}]}}',
+        encoding="utf-8",
+    )
+    run(make(site).install("aioble", root=root, sync_root=root / "esp", mpy=6, target="esp"))
+    section = project_json(root)["micropython"]
+    esp, pico = section["targets"]
+    assert [p["name"] for p in esp["packages"]] == ["aioble"]
+    assert "packages" not in pico and "packages" not in section
+    assert esp["sync_root"] == "esp"  # the rest of the entry stays
+    assert (root / "esp" / "lib" / "aioble" / "core.mpy").is_file()
+    listed, _ = run(make(site).list_packages(root=root, target="esp"))
+    assert [r.name for r in listed] == ["aioble"]
+    assert run(make(site).list_packages(root=root, target="pico"))[0] == []
+    res = run(make(site).remove(["aioble"], root=root, sync_root=root / "esp", target="esp"))
+    assert res.removed and project_json(root)["micropython"]["targets"][0]["packages"] == []
+
+
+def test_target_without_own_packages_starts_from_the_flat_list(site: FakeSite, root: Path) -> None:
+    f = root / ".untitled" / "project.json"
+    f.parent.mkdir()
+    f.write_text(
+        '{"micropython": {"packages": [{"name": "old", "version": "1", "source": "index:'
+        + IDX
+        + '", "files": {}}], "targets": [{"name": "a"}]}}',
+        encoding="utf-8",
+    )
+    assert [r.name for r in run(make(site).list_packages(root=root, target="a"))[0]] == ["old"]
+    run(make(site).install("aioble", root=root, mpy=6, target="a"))
+    section = project_json(root)["micropython"]
+    assert [p["name"] for p in section["packages"]] == ["old"]  # the flat list is untouched
+    assert [p["name"] for p in section["targets"][0]["packages"]] == ["old", "aioble"]
+
+
 def test_project_json_comments_and_keys_are_kept(site: FakeSite, root: Path) -> None:
     f = root / ".untitled" / "project.json"
     f.parent.mkdir()
@@ -622,14 +660,14 @@ def test_two_instances_share_the_project_lock(site: FakeSite, root: Path) -> Non
     a, b = make(site), make(site)
     orig = mip._write_records
 
-    def watched(r: Path, updates: Any) -> None:
+    def watched(r: Path, updates: Any, target: str | None = None) -> None:
         with gate:
             inside.append(1)
             peak[0] = max(peak[0], len(inside))
         import time
 
         time.sleep(0.15)
-        orig(r, updates)
+        orig(r, updates, target)
         with gate:
             inside.pop()
 

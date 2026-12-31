@@ -102,6 +102,7 @@ class PinChecks:
             bus.on(SettingsChanged, self._on_settings, owner="window"),
             bus.on(ProjectConfigChanged, self._on_project_config, owner="window"),
             bridge.on_board_changed(self._on_board_changed),
+            bridge.on_target_changed(self._on_target_changed),
             frame.lsp.add_native_hover(self),
         ]
 
@@ -140,6 +141,10 @@ class PinChecks:
         bid = view.buffer.id
         if not self.enabled() or view.buffer.syntax != "python":
             self._drop(bid)
+            return
+        path = view.buffer.path
+        if path is not None and not self.bridge.in_active_target(path):
+            self._drop(bid)  # another target's file: its board is not the active one
             return
         st = self._states.get(bid)
         if st is not None and st.running:
@@ -283,6 +288,11 @@ class PinChecks:
     def _on_board_changed(self, view: EditorView | None, res: Resolution) -> None:
         if view is not None:
             self.check(view)
+
+    def _on_target_changed(self) -> None:
+        for view in self.frame.views():
+            if view.buffer.syntax == "python":
+                self.check(view)
 
     def _on_settings(self, ev: SettingsChanged) -> None:
         if any(k == "micropython" or k.startswith("micropython.") for k in ev.keys):

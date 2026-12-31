@@ -137,6 +137,7 @@ class ImportChecks:
             bus.on(ProjectConfigChanged, self._on_project_config, owner="window"),
             bridge.on_board_changed(self._on_board_changed),
             bridge.on_modules_changed(self._on_modules_changed),
+            bridge.on_target_changed(self._on_target_changed),
             self.frame.lsp.add_native_actions(self),
         ]
 
@@ -334,6 +335,10 @@ class ImportChecks:
 
     def _on_modules_changed(self) -> None:
         self.check_all()
+
+    def _on_target_changed(self) -> None:
+        self._project_key = None  # the active target's sync root / excludes apply
+        self._load_project()
 
     def _on_settings(self, ev: SettingsChanged) -> None:
         if any(k == "micropython" or k.startswith("micropython.") for k in ev.keys):

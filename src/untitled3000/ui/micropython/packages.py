@@ -104,11 +104,14 @@ class PackagesController:
         the folder the packages live in)."""
         bridge = self.bridge
         snap = bridge._snapshot()[0]
+        target = bridge.active_target_name()
 
         async def go() -> Any:
             resolved = await bridge._resolve(snap, root)
             sync_root = resolved.target.local_root(root)
-            return await mip.check_installed(root=root, sync_root=sync_root), sync_root / "lib"
+            return await mip.check_installed(
+                root=root, sync_root=sync_root, target=target
+            ), sync_root / "lib"
 
         bridge._submit(go(), "list packages", lambda out: on_done(*out))
 
@@ -177,7 +180,12 @@ class PackagesController:
 
         def make(mip: Mip, sync_root: Path) -> Any:
             return mip.install(
-                spec, root=root, sync_root=sync_root, mpy=mpy, progress=self._progress
+                spec,
+                root=root,
+                sync_root=sync_root,
+                mpy=mpy,
+                progress=self._progress,
+                target=self.bridge.active_target_name(),
             )
 
         def done(res: InstallResult) -> None:
@@ -249,7 +257,9 @@ class PackagesController:
             return
 
         def make(mip: Mip, sync_root: Path) -> Any:
-            return mip.remove([name], root=root, sync_root=sync_root)
+            return mip.remove(
+                [name], root=root, sync_root=sync_root, target=self.bridge.active_target_name()
+            )
 
         def done(res: Any) -> None:
             self._say(f"removed {name} ({len(res.removed)} files)")
@@ -297,7 +307,12 @@ class PackagesController:
         self._say("restoring the recorded packages…")
 
         def make(mip: Mip, sync_root: Path) -> Any:
-            return mip.restore(root=root, sync_root=sync_root, progress=self._progress)
+            return mip.restore(
+                root=root,
+                sync_root=sync_root,
+                progress=self._progress,
+                target=self.bridge.active_target_name(),
+            )
 
         def done(res: InstallResult) -> None:
             self._say(
@@ -319,6 +334,9 @@ class PackagesController:
         def listed(statuses: list[Any], lib: Path) -> None:
             if not statuses:
                 text = "No packages are recorded in this project's .untitled/project.json."
+                label = self.bridge.target_label()
+                if label:
+                    text = f"No packages are recorded for target {label}."
             else:
                 lines: list[str] = []
                 for s in statuses:
@@ -331,6 +349,11 @@ class PackagesController:
                     lines += [f"    missing: lib/{p}" for p in s.missing]
                     lines += [f"    changed: lib/{p}" for p in s.modified]
                 text = "\n".join(lines)
-            dialogs.show_text(self._frame, "MicroPython packages", text)
+            label = self.bridge.target_label()
+            dialogs.show_text(
+                self._frame,
+                f"MicroPython packages ({label})" if label else "MicroPython packages",
+                text,
+            )
 
         self._statuses(mip, root, listed)

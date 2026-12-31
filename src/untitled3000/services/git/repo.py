@@ -642,12 +642,15 @@ class GitRepo:
         limit: int | None = None,
         *,
         portion: int = PORTION,
+        skip: int = 0,
     ) -> AsyncGenerator[list[LogRow]]:
         """The history as portions of up to ``portion`` rows (newest first, every commit before
         its parents), read from **one** ``git log`` process while it runs. ``refs`` (or
         ``filters.refs``) are the starting points, none = ``--all``; ``filters`` narrow the
         list (:func:`~untitled3000.services.git.history.log_args`); ``order`` is
-        ``--topo-order`` or ``--date-order``; ``limit`` stops after that many commits.
+        ``--topo-order`` or ``--date-order``; ``limit`` stops after that many commits; ``skip``
+        leaves out the first commits (continuing a list cut at ``limit``: the order is the same
+        while no ref moved).
 
         Closing the iterator (``contextlib.aclosing``) or cancelling the consumer kills git.
         Errors raise :class:`GitError` (portions already yielded stay valid); an unborn
@@ -660,6 +663,8 @@ class GitRepo:
         query = log_args(f)
         args = ["log", "-z", f"--format={LOG_STREAM_FORMAT}", "--decorate=full"]
         args.append("--date-order" if order == "date" else "--topo-order")
+        if skip > 0:
+            args.append(f"--skip={skip}")
         if limit is not None:
             args.append(f"--max-count={limit}")
         args += query.args
@@ -695,6 +700,11 @@ class GitRepo:
             return None
         oid = out.text.strip()
         return oid or None
+
+    async def commit_message(self, oid: str) -> str:
+        """The full message of a commit (subject and body, trailing newlines removed)."""
+        out = await self.git("log", "-1", "--format=%B", EOO, oid)
+        return out.text.rstrip("\n")
 
     async def refs(self) -> RefSnapshot:
         """Local branches, remote-tracking branches and tags with the commit they point at,

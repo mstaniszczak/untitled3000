@@ -50,6 +50,7 @@ MENU: tuple[tuple[str, CloseKind | CopyKind | MoveKind | HistoryKind] | None, ..
     ("tab.copy_path", "path"),
     None,
     ("history.show_file", "history"),
+    ("git.show_history", "history"),
     None,
     ("tab.move_to_new_window", "new_window"),
     ("tab.move_to_main_window", "main_window"),

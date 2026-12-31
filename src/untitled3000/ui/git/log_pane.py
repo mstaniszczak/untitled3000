@@ -1,0 +1,606 @@
+"""The Git Log pane (``git_log``, dockable / floating like every pane): the ref tree on the
+left, the filter row and the commit list in the middle, the details of the selected commit
+(with its changed files) on the right. All state lives in
+:class:`~untitled3000.ui.git.log_controller.GitLogController`; this module only shows it.
+
+The controls are created the first time the pane is shown (startup budget).
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any, cast
+
+import wx
+
+from untitled3000.core.theme import Theme
+from untitled3000.services.git.logview import absolute_date, ref_badges, selected_refs
+from untitled3000.ui.deferred import later_alive, post_alive
+from untitled3000.ui.editor.styling import colour
+from untitled3000.ui.git.log_controller import PANE, CommitDetails, GitLogController, ViewFilters
+from untitled3000.ui.git.log_list import CommitListPanel
+
+if TYPE_CHECKING:
+    from untitled3000.core.async_bridge import Cancellable
+    from untitled3000.services.git import ChangedFile, LogRow, RefNode
+    from untitled3000.ui.main_frame import MainFrame
+
+FILTER_DELAY = 0.35  # s after the last key in a filter box
+REF_DELAY = 0.2  # s after the last change of the ref selection
+_STATUS_TEXT = {"A": "A", "M": "M", "D": "D", "R": "R", "C": "C", "T": "T"}
+MAX_FILES = 3000  # changed files listed (a huge commit): the rest is summarised
+
+
+class GitLogPane(wx.Panel):
+    def __init__(self, parent: wx.Window, frame: MainFrame) -> None:
+        super().__init__(parent)
+        self.frame = frame
+        self._built = False
+        self._theme: Theme | None = None
+        self._timer: Cancellable | None = None
+        self._ref_timer: Cancellable | None = None
+        self._syncing = False  # widgets are being set from the controller: no events
+        self._details: CommitDetails | None = None
+        self._files: list[ChangedFile] = []
+        self.controller = GitLogController(frame, self)
+
+    @property
+    def built(self) -> bool:
+        return self._built
+
+    @property
+    def active(self) -> bool:
+        """The pane is built and shown (a hidden pane does not follow the repository)."""
+        return self._built and self.frame.panes.is_shown(PANE)
+
+    # -- building -----------------------------------------------------------------------
+    def ensure_built(self) -> None:
+        if self._built:
+            return
+        self._built = True
+        self.Freeze()
+        sc = self.FromDIP
+        # filter row
+        self.text = wx.SearchCtrl(self, style=wx.TE_PROCESS_ENTER)
+        self.text.SetDescriptiveText("Message or hash")
+        self.text.ShowCancelButton(True)
+        self.text.SetToolTip("Search the commit messages; a hash jumps to that commit")
+        self.match_case = wx.ToggleButton(self, label="Aa", style=wx.BU_EXACTFIT)
+        self.match_case.SetToolTip("Match case")
+        self.regex = wx.ToggleButton(self, label=".*", style=wx.BU_EXACTFIT)
+        self.regex.SetToolTip("Regular expression (text and author)")
+        self.author = wx.SearchCtrl(self, size=sc(wx.Size(140, -1)), style=wx.TE_PROCESS_ENTER)
+        self.author.SetDescriptiveText("Author")
+        self.author.ShowCancelButton(True)
+        self.all_branches = wx.ToggleButton(self, label="All branches")
+        self.all_branches.SetToolTip("Show every branch, not only the selected refs")
+        row = wx.BoxSizer(wx.HORIZONTAL)
+        row.Add(self.text, 3, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, sc(4))
+        row.Add(self.match_case, 0, wx.RIGHT, sc(2))
+        row.Add(self.regex, 0, wx.RIGHT, sc(6))
+        row.Add(self.author, 1, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, sc(6))
+        row.Add(self.all_branches, 0)
+        self.chips = wx.WrapSizer(wx.HORIZONTAL)
+        self.error = wx.StaticText(self, label="")
+        self.error.SetForegroundColour(wx.Colour(215, 58, 73))
+        self.error.Hide()
+        # the three columns
+        self.main_split = wx.SplitterWindow(self, style=wx.SP_LIVE_UPDATE | wx.SP_3DSASH)
+        self.main_split.SetMinimumPaneSize(sc(80))
+        self.main_split.SetSashGravity(0.0)
+        self.tree = wx.TreeCtrl(
+            self.main_split,
+            style=wx.TR_HIDE_ROOT
+            | wx.TR_HAS_BUTTONS
+            | wx.TR_MULTIPLE
+            | wx.TR_NO_LINES
+            | wx.BORDER_NONE,
+        )
+        self.right_split = wx.SplitterWindow(
+            self.main_split, style=wx.SP_LIVE_UPDATE | wx.SP_3DSASH
+        )
+        self.right_split.SetMinimumPaneSize(sc(120))
+        self.right_split.SetSashGravity(1.0)
+        self.list_panel = CommitListPanel(self.right_split)
+        self.list = self.list_panel.list
+        self.details = _Details(self.right_split, self)
+        self.right_split.SplitVertically(self.list_panel, self.details, -sc(340))
+        self.main_split.SplitVertically(self.tree, self.right_split, sc(200))
+        self.status = wx.StaticText(self, label="")
+        top = wx.BoxSizer(wx.VERTICAL)
+        top.Add(row, 0, wx.EXPAND | wx.ALL, sc(4))
+        top.Add(self.chips, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, sc(4))
+        top.Add(self.error, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, sc(6))
+        top.Add(self.main_split, 1, wx.EXPAND)
+        top.Add(self.status, 0, wx.EXPAND | wx.ALL, sc(3))
+        self.SetSizer(top)
+        # events
+        self.text.Bind(wx.EVT_TEXT, self._on_filter_text)
+        self.author.Bind(wx.EVT_TEXT, self._on_filter_text)
+        self.text.Bind(wx.EVT_TEXT_ENTER, lambda e: self._apply_filters())
+        self.author.Bind(wx.EVT_TEXT_ENTER, lambda e: self._apply_filters())
+        for ctrl in (self.text, self.author):
+            ctrl.Bind(wx.EVT_SEARCH_CANCEL, self._on_cancel_search)
+        for b in (self.match_case, self.regex, self.all_branches):
+            b.Bind(wx.EVT_TOGGLEBUTTON, lambda e: self._apply_filters())
+        self.tree.Bind(wx.EVT_TREE_SEL_CHANGED, self._on_ref_selection)
+        self.list.on_select = self._on_select
+        self.list.on_activate = lambda row: self.details.focus_files()
+        self.list.on_context = self._on_context
+        self.list.on_load_more = self.controller.load_more
+        self.list_panel.on_widths_changed = self.controller.save_widths
+        saved = self.controller.load_widths()
+        if saved is not None:
+            self.list_panel.set_widths(saved[0], saved[1])
+        self.Thaw()
+        if self._theme is not None:
+            self.apply_theme(self._theme)
+        self.refs_changed()
+        self.filters_changed()
+        self.status_changed()
+
+    # -- theme ----------------------------------------------------------------------------
+    def apply_theme(self, theme: Theme) -> None:
+        self._theme = theme
+        if not self._built:
+            return
+        bg = colour(theme.color("chrome_background", theme.color("background")))
+        fg = colour(theme.color("chrome_foreground", theme.color("foreground")))
+        tree_bg = colour(
+            theme.color("sidebar_background", theme.color("chrome_background", "#000000"))
+        )
+        self.SetBackgroundColour(bg)
+        for w in (self.status,):
+            w.SetBackgroundColour(bg)
+            w.SetForegroundColour(fg)
+        self.tree.SetBackgroundColour(tree_bg)
+        self.tree.SetForegroundColour(
+            colour(theme.color("sidebar_foreground", theme.color("foreground")))
+        )
+        self.list.apply_theme(theme)
+        self.details.apply_theme(theme, bg, fg)
+        self.Refresh()
+
+    # -- controller → pane ------------------------------------------------------------------
+    def reset(self) -> None:
+        if not self._built:
+            return
+        self.list.set_model(None)
+        self.list.set_message("")
+        self.details.show(None)
+        self.refs_changed()
+        self.filters_changed()
+        self.status_changed()
+
+    def filters_changed(self) -> None:
+        """Set the widgets from the controller's filters (an open of another repository, a
+        Show History)."""
+        if not self._built:
+            return
+        f = self.controller.filters
+        self._syncing = True
+        try:
+            self.text.ChangeValue(f.text)
+            self.author.ChangeValue(f.author)
+            self.match_case.SetValue(f.match_case)
+            self.regex.SetValue(f.regex)
+            self.all_branches.SetValue(f.all_branches)
+            self._rebuild_chips(f.paths)
+        finally:
+            self._syncing = False
+        self.show_filter_error("")
+        self._select_refs(f.refs)
+
+    def _rebuild_chips(self, paths: tuple[str, ...]) -> None:
+        self.chips.Clear(True)
+        for p in paths:
+            b = wx.Button(self, label=f"{p}  \u00d7", style=wx.BU_EXACTFIT)
+            b.SetToolTip("Remove this path from the filter")
+            b.Bind(wx.EVT_BUTTON, lambda e, path=p: self._remove_path(path))
+            self.chips.Add(b, 0, wx.RIGHT | wx.BOTTOM, self.FromDIP(3))
+        self.Layout()
+
+    def _remove_path(self, path: str) -> None:
+        f = self.controller.filters
+        paths = tuple(p for p in f.paths if p != path)
+        self.controller.set_filters(self._replace(f, paths=paths, follow=False))
+        self.filters_changed()
+
+    @staticmethod
+    def _replace(f: ViewFilters, **kw: Any) -> ViewFilters:
+        import dataclasses
+
+        return dataclasses.replace(f, **kw)
+
+    def show_filter_error(self, text: str) -> None:
+        if not self._built:
+            return
+        self.error.SetLabel(text)
+        self.error.Show(bool(text))
+        self.Layout()
+
+    def model_replaced(self, keep_oid: str | None, *, keep_scroll: bool = False) -> None:
+        if not self._built:
+            return
+        top = self.list.top_oid() if keep_scroll else None
+        self.list.set_model(self.controller.model, keep_oid=keep_oid)
+        if top is not None:
+            self.list.scroll_to_oid(top)
+        if keep_oid is not None and self.list.selected_oid() is None:
+            self.controller.select(None)
+            self.details.show(None)
+        self._update_message()
+
+    def rows_added(self) -> None:
+        if self._built:
+            self.list.rows_added()
+            self._update_message()
+
+    def select_commit(self, oid: str) -> None:
+        if self._built and self.list.select_oid(oid):
+            self.list.SetFocus()
+
+    def status_changed(self) -> None:
+        if not self._built:
+            return
+        c = self.controller
+        m = c.model
+        n = len(m) if m is not None else 0
+        if c.error:
+            text = f"git log failed: {c.error}"
+        elif c.loading:
+            text = f"Loading\u2026 {n} commits"
+        elif m is not None and m.truncated:
+            text = f"{n} commits (limit reached: choose \u201cLoad more\u201d at the end)"
+        elif c.state is None:
+            text = ""
+        else:
+            text = f"{n} commits" if n != 1 else "1 commit"
+        if c.state is not None:
+            text = f"{c.state.name}: {text}" if text else c.state.name
+        self.status.SetLabel(text)
+        if c.error:
+            self.show_filter_error(c.error)
+        elif self.error.IsShown():
+            self.show_filter_error("")
+        self._update_message()
+
+    def _update_message(self) -> None:
+        c = self.controller
+        m = c.model
+        if m is not None and len(m):
+            self.list.set_message("")
+        elif c.error:
+            self.list.set_message(c.error)
+        elif c.loading:
+            self.list.set_message("Loading\u2026")
+        elif c.state is None:
+            self.list.set_message("Open a project inside a git repository to see its history")
+        else:
+            self.list.set_message("No commits match")
+
+    # -- ref tree -----------------------------------------------------------------------
+    def refs_changed(self) -> None:
+        """Rebuild the ref tree from the controller's snapshot, keeping the selection."""
+        if not self._built:
+            return
+        from untitled3000.services.git.history import group_refs
+
+        snap = self.controller.refs
+        keep = set(self.controller.filters.refs)
+        self._syncing = True
+        try:
+            tree = self.tree
+            tree.Freeze()
+            tree.DeleteAllItems()
+            root = tree.AddRoot("")
+            head_label = "HEAD"
+            if snap is not None and snap.head_branch:
+                head_label = f"HEAD ({snap.head_branch})"
+            elif snap is not None and snap.detached:
+                head_label = "HEAD (detached)"
+            head = tree.AppendItem(root, head_label, data="HEAD")
+            tree.SetItemBold(head, True)
+            if snap is not None:
+                for node in group_refs(snap.refs):
+                    self._add_node(root, node, snap.head_branch, expand=True)
+            tree.Thaw()
+        finally:
+            self._syncing = False
+        self._select_refs(tuple(keep))
+
+    def _add_node(
+        self, parent: Any, node: RefNode, current: str | None, *, expand: bool = False
+    ) -> None:
+        tree = self.tree
+        label = node.name
+        item = tree.AppendItem(parent, label, data=node)
+        if node.ref is not None and node.ref.kind == "branch" and node.ref.name == current:
+            tree.SetItemBold(item, True)
+        for child in node.children:
+            self._add_node(item, child, current)
+        if expand and node.children:
+            tree.Expand(item)
+
+    def _walk(self) -> list[tuple[Any, Any]]:
+        out: list[tuple[Any, Any]] = []
+
+        def visit(item: Any) -> None:
+            child, cookie = self.tree.GetFirstChild(item)
+            while child.IsOk():
+                out.append((child, self.tree.GetItemData(child)))
+                visit(child)
+                child, cookie = self.tree.GetNextChild(item, cookie)
+
+        visit(self.tree.GetRootItem())
+        return out
+
+    def _select_refs(self, refs: tuple[str, ...]) -> None:
+        """Select the tree items of the refs (``HEAD`` / full names)."""
+        if not self._built or not self.tree.GetRootItem().IsOk():
+            return
+        self._syncing = True
+        try:
+            self.tree.UnselectAll()
+            want = set(refs)
+            for item, data in self._walk():
+                if data == "HEAD":
+                    if "HEAD" in want:
+                        self.tree.SelectItem(item)
+                elif data is not None and data.ref is not None and data.ref.full in want:
+                    self.tree.SelectItem(item)
+                    self.tree.EnsureVisible(item)
+        finally:
+            self._syncing = False
+
+    def _selected_ref_names(self) -> tuple[str, ...]:
+        nodes: list[RefNode] = []
+        head = False
+        for item in self.tree.GetSelections():
+            data = self.tree.GetItemData(item)
+            if data == "HEAD":
+                head = True
+            elif data is not None:
+                nodes.append(data)
+        names = selected_refs(nodes, head=head)
+        return names or ("HEAD",)
+
+    def _on_ref_selection(self, evt: wx.TreeEvent) -> None:
+        evt.Skip()
+        if self._syncing:
+            return
+        if self._ref_timer is not None:
+            self._ref_timer.cancel()
+        self._ref_timer = later_alive(
+            self.frame.app.dispatcher, REF_DELAY, self, self._apply_filters
+        )
+
+    # -- filters ------------------------------------------------------------------------
+    def _on_filter_text(self, evt: wx.CommandEvent) -> None:
+        evt.Skip()
+        if self._syncing:
+            return
+        if self._timer is not None:
+            self._timer.cancel()
+        self._timer = later_alive(
+            self.frame.app.dispatcher, FILTER_DELAY, self, self._apply_filters
+        )
+
+    def _on_cancel_search(self, evt: wx.CommandEvent) -> None:
+        cast("wx.TextCtrl", evt.GetEventObject()).ChangeValue("")
+        self._apply_filters()
+
+    def _apply_filters(self) -> None:
+        if not self._built or self._syncing:
+            return
+        for t in (self._timer, self._ref_timer):
+            if t is not None:
+                t.cancel()
+        self._timer = self._ref_timer = None
+        old = self.controller.filters
+        new = ViewFilters(
+            text=self.text.GetValue(),
+            regex=self.regex.GetValue(),
+            match_case=self.match_case.GetValue(),
+            author=self.author.GetValue(),
+            paths=old.paths,
+            follow=old.follow,
+            refs=self._selected_ref_names(),
+            all_branches=self.all_branches.GetValue(),
+        )
+        if new == old:
+            return
+        err = self.controller.set_filters(new)
+        self.show_filter_error(err or "")
+
+    # -- the list ----------------------------------------------------------------------
+    def _on_select(self, row: LogRow | None) -> None:
+        self.controller.select(row.oid if row is not None else None)
+
+    def _on_context(self, row: LogRow, pos: wx.Point) -> None:
+        menu = wx.Menu()
+        items = (
+            ("Copy Hash", {"oid": row.oid, "short": False}),
+            ("Copy Short Hash", {"oid": row.oid, "short": True}),
+        )
+        for label, args in items:
+            mi = menu.Append(wx.ID_ANY, label)
+            menu.Bind(
+                wx.EVT_MENU,
+                lambda e, a=args: post_alive(
+                    self.frame.app.dispatcher,
+                    self,
+                    self.frame.run_command,
+                    "git.copy_commit_hash",
+                    a,
+                    "context_menu",
+                ),
+                mi,
+            )
+        self.list.PopupMenu(menu, self.list.ScreenToClient(pos))
+        menu.Destroy()
+
+    def show_details(self, details: CommitDetails | None, fresh: bool = True) -> None:
+        if self._built:
+            self.details.show(details, fresh=fresh)
+
+    def jump_to_parent(self, oid: str) -> None:
+        if not self.list.select_oid(oid):
+            self.controller.jump_to(oid)
+        else:
+            self.list.SetFocus()
+
+
+class _Details(wx.Panel):
+    """The right column: hash, people, parents, refs, message and the changed files."""
+
+    def __init__(self, parent: wx.Window, pane: GitLogPane) -> None:
+        super().__init__(parent)
+        self.pane = pane
+        sc = self.FromDIP
+        self.hash = wx.TextCtrl(self, style=wx.TE_READONLY | wx.BORDER_NONE)
+        self.copy = wx.Button(self, label="Copy", style=wx.BU_EXACTFIT)
+        self.copy.SetToolTip("Copy the full hash")
+        self.meta = wx.StaticText(self, label="")
+        self.parents_row = wx.WrapSizer(wx.HORIZONTAL)
+        self.parents_label = wx.StaticText(self, label="Parents:")
+        self.refs = wx.StaticText(self, label="")
+        self.message = wx.TextCtrl(
+            self,
+            style=wx.TE_MULTILINE | wx.TE_READONLY | wx.TE_RICH2 | wx.BORDER_THEME,
+            size=wx.Size(-1, sc(50)),
+        )
+        self.files = wx.ListCtrl(self, style=wx.LC_REPORT | wx.LC_NO_HEADER | wx.LC_SINGLE_SEL)
+        self.files.InsertColumn(0, "", width=sc(28))
+        self.files.InsertColumn(1, "File", width=sc(280))
+        self.files_label = wx.StaticText(self, label="Changed files")
+        hrow = wx.BoxSizer(wx.HORIZONTAL)
+        hrow.Add(self.hash, 1, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, sc(4))
+        hrow.Add(self.copy, 0)
+        prow = wx.BoxSizer(wx.HORIZONTAL)
+        prow.Add(self.parents_label, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, sc(4))
+        prow.Add(self.parents_row, 1, wx.ALIGN_CENTER_VERTICAL)
+        top = wx.BoxSizer(wx.VERTICAL)
+        top.Add(hrow, 0, wx.EXPAND | wx.ALL, sc(4))
+        top.Add(self.meta, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, sc(6))
+        top.Add(prow, 0, wx.EXPAND | wx.ALL, sc(4))
+        top.Add(self.refs, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, sc(6))
+        top.Add(self.message, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, sc(4))
+        top.Add(self.files_label, 0, wx.EXPAND | wx.ALL, sc(4))
+        top.Add(self.files, 2, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, sc(4))
+        self.SetSizer(top)
+        self.copy.Bind(wx.EVT_BUTTON, self._on_copy)
+        self.files.Bind(wx.EVT_LIST_ITEM_ACTIVATED, self._on_file_activated)
+        self.files.Bind(wx.EVT_LEFT_UP, self._on_files_click)
+        self._current: CommitDetails | None = None
+        self._shown_oid = ""
+        self.show(None)
+
+    def apply_theme(self, theme: Theme, bg: wx.Colour, fg: wx.Colour) -> None:
+        self.SetBackgroundColour(bg)
+        ebg = colour(theme.color("background"))
+        efg = colour(theme.color("foreground"))
+        for w in (self.meta, self.parents_label, self.refs, self.files_label):
+            w.SetBackgroundColour(bg)
+            w.SetForegroundColour(fg)
+        for w in (self.hash, self.message, self.files):
+            w.SetBackgroundColour(ebg)
+            w.SetForegroundColour(efg)
+
+    def focus_files(self) -> None:
+        if self.files.GetItemCount():
+            self.files.SetFocus()
+            if self.files.GetFirstSelected() < 0:
+                self.files.Select(0)
+                self.files.Focus(0)
+        else:
+            self.message.SetFocus()
+
+    def show(self, details: CommitDetails | None, *, fresh: bool = True) -> None:
+        self._current = details
+        if details is None:
+            self._clear()
+            return
+        row = details.row
+        if fresh:
+            self._shown_oid = row.oid
+            self.hash.ChangeValue(row.oid)
+            lines = [f"Author: {row.author} <{row.author_email}>  {absolute_date(row.author_time)}"]
+            if (row.committer, row.committer_email, row.committer_time) != (
+                row.author,
+                row.author_email,
+                row.author_time,
+            ):
+                lines.append(
+                    f"Committer: {row.committer} <{row.committer_email}>  "
+                    f"{absolute_date(row.committer_time)}"
+                )
+            self.meta.SetLabel("\n".join(lines))
+            self._set_parents(row)
+            shown, _more = ref_badges(row.refs, limit=99)
+            names = [("HEAD" if r.kind == "head" else r.name) for r in shown]
+            self.refs.SetLabel("Refs: " + ", ".join(names) if names else "")
+            self.message.ChangeValue(row.subject)
+            self.files.DeleteAllItems()
+            self.files_label.SetLabel("Changed files (loading\u2026)")
+        if details.message is not None:
+            self.message.ChangeValue(details.message or row.subject)
+        if details.files is not None:
+            self._set_files(details.files, details.error)
+        self.Layout()
+
+    def _clear(self) -> None:
+        self._shown_oid = ""
+        self.hash.ChangeValue("")
+        self.meta.SetLabel("")
+        self._set_parents(None)
+        self.refs.SetLabel("")
+        self.message.ChangeValue("")
+        self.files.DeleteAllItems()
+        self.files_label.SetLabel("Select a commit to see its details")
+        self.Layout()
+
+    def _set_parents(self, row: LogRow | None) -> None:
+        import wx.adv
+
+        self.parents_row.Clear(True)
+        parents = row.parents if row is not None else ()
+        self.parents_label.Show(bool(parents))
+        for p in parents:
+            link = wx.adv.HyperlinkCtrl(self, label=p[:7], url="")
+            link.SetToolTip(f"Go to {p}")
+            link.Bind(wx.adv.EVT_HYPERLINK, lambda e, oid=p: self.pane.jump_to_parent(oid))
+            self.parents_row.Add(link, 0, wx.RIGHT, self.FromDIP(6))
+
+    def _set_files(self, files: list[ChangedFile], error: str) -> None:
+        self.pane._files = files
+        lst = self.files
+        lst.Freeze()
+        lst.DeleteAllItems()
+        for f in files[:MAX_FILES]:
+            i = lst.InsertItem(lst.GetItemCount(), _STATUS_TEXT.get(f.status, f.status))
+            lst.SetItem(i, 1, f"{f.old_path} \u2192 {f.path}" if f.old_path else f.path)
+        if len(files) > MAX_FILES:
+            lst.InsertItem(lst.GetItemCount(), "")
+            lst.SetItem(lst.GetItemCount() - 1, 1, f"\u2026 and {len(files) - MAX_FILES} more")
+        lst.Thaw()
+        label = f"Changed files ({len(files)})" if files else "Changed files: none"
+        self.files_label.SetLabel(f"{label} \u2014 {error}" if error else label)
+
+    def _on_copy(self, _evt: wx.CommandEvent) -> None:
+        if self._shown_oid:
+            self.pane.controller.copy_hash(self._shown_oid)
+
+    def _open(self, index: int) -> None:
+        files = self.pane._files
+        if self._current is None or not 0 <= index < min(len(files), MAX_FILES):
+            return
+        self.pane.controller.open_file_diff(self._current.row.oid, files[index].path)
+
+    def _on_file_activated(self, evt: wx.ListEvent) -> None:
+        self._open(evt.GetIndex())
+
+    def _on_files_click(self, evt: wx.MouseEvent) -> None:
+        evt.Skip()
+        index, _flags = self.files.HitTest(evt.GetPosition())
+        if index >= 0:
+            post_alive(self.pane.frame.app.dispatcher, self, self._open, index)

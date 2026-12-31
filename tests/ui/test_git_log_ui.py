@@ -1,0 +1,332 @@
+"""The Git Log pane end to end in a real window (``gui``): a real temporary repository with
+fixed dates, real clicks and keys on the list, the tree and the changed files, the file
+tree's *Show History*, a commit made outside the editor, *Load more*, closing the pane."""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+import wx
+
+from tests.ui.conftest import pump, wait_project
+from tests.ui.test_git_ui import GIT, sh, write
+from tests.ui.test_git_ui import _git_isolation as _git_isolation
+from untitled3000.core.settings import parse_settings_object
+
+D = "2026-03-0{n}T12:00:00 +0000"
+
+
+def commit(root: Path, mp: pytest.MonkeyPatch, msg: str, day: int, *args: str) -> None:
+    when = D.format(n=day)
+    mp.setenv("GIT_AUTHOR_DATE", when)
+    mp.setenv("GIT_COMMITTER_DATE", when)
+    sh(root, "add", "-A")
+    sh(root, "commit", "-q", "-m", msg, *args)
+
+
+@pytest.fixture
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    root = tmp_path / "repo"
+    root.mkdir()
+    sh(root, "init", "-q", "-b", "main")
+    for k, v in (("user.name", "Test User"), ("user.email", "t@example.com")):
+        sh(root, "config", k, v)
+    sh(root, "config", "commit.gpgsign", "false")
+    write(root / "a.txt", "one\n")
+    write(root / "src" / "b.txt", "bee\n")
+    commit(root, monkeypatch, "first commit", 1)
+    write(root / "a.txt", "one\ntwo\n")
+    write(root / "src" / "c.txt", "sea\n")
+    commit(root, monkeypatch, "second commit", 2)
+    sh(root, "tag", "v1")
+    sh(root, "switch", "-q", "-c", "feature/x")
+    write(root / "src" / "f.txt", "eff\n")
+    commit(root, monkeypatch, "feature work", 3)
+    sh(root, "switch", "-q", "main")
+    write(root / "a.txt", "one\ntwo\nthree\n")
+    commit(root, monkeypatch, "main work", 4)
+    commit_merge = ("merge", "--no-ff", "-q", "-m", "Merge feature/x", "feature/x")
+    monkeypatch.setenv("GIT_AUTHOR_DATE", D.format(n=5))
+    monkeypatch.setenv("GIT_COMMITTER_DATE", D.format(n=5))
+    sh(root, *commit_merge)
+    return root.resolve()
+
+
+def settings(frame: Any, **extra: Any) -> None:
+    data: dict[str, Any] = {"diff": {"web_view": False}, "git": {"status_debounce_ms": 20}}
+    data["git"].update(extra)
+    frame.app.settings.set_layer("user", parse_settings_object(data))
+
+
+def open_log(u3k: Any, root: Path, **extra: Any) -> Any:
+    settings(u3k, **extra)
+    u3k.SetSize(1400, 1000)
+    u3k.open_folder(root, restore=False)
+    wait_project(u3k)
+    assert pump(lambda: u3k.git.started, timeout=10)
+    assert u3k.run_command("git.show_log")
+    pane = u3k.ext.get("git_log").pane
+    ctl = pane.controller
+    assert pump(lambda: pane.built and ctl.model is not None and ctl.model.complete, timeout=15)
+    return pane
+
+
+def subjects(pane: Any) -> list[str]:
+    return [r.subject for r in pane.controller.model.rows]
+
+
+def click_row(lst: Any, index: int) -> None:
+    down = wx.MouseEvent(wx.wxEVT_LEFT_DOWN)
+    down.SetPosition(wx.Point(300, (index - lst.GetVisibleRowsBegin()) * lst.row_height + 3))
+    lst.GetEventHandler().ProcessEvent(down)
+
+
+def press(win: Any, code: int) -> None:
+    evt = wx.KeyEvent(wx.wxEVT_KEY_DOWN)
+    evt.SetKeyCode(code)
+    win.GetEventHandler().ProcessEvent(evt)
+
+
+def test_pane_fills_and_a_click_shows_the_details(u3k: Any, repo: Path) -> None:
+    pane = open_log(u3k, repo)
+    assert u3k.panes.is_shown("git_log")
+    rows = pane.controller.model.rows
+    assert subjects(pane)[0] == "Merge feature/x"
+    assert {"first commit", "second commit", "feature work", "main work"} <= set(subjects(pane))
+    assert len(rows[0].parents) == 2
+    merge_labels = [r.name for r in rows[0].refs]
+    assert "main" in merge_labels
+    assert pane.status.GetLabel().endswith("5 commits")
+    # click the "second commit" row
+    index = subjects(pane).index("second commit")
+    click_row(pane.list, index)
+    oid = rows[index].oid
+    assert pane.list.selected_oid() == oid
+    assert pump(lambda: pane.details._current and pane.details._current.files is not None)
+    assert pane.details.hash.GetValue() == oid
+    assert "second commit" in pane.details.message.GetValue()
+    names = [pane.details.files.GetItemText(i, 1) for i in range(pane.details.files.GetItemCount())]
+    assert sorted(names) == ["a.txt", "src/c.txt"]
+    assert (
+        "Test User" in pane.details.meta.GetLabel() and "2026-03-02" in pane.details.meta.GetLabel()
+    )
+    assert "v1" in pane.details.refs.GetLabel()
+
+
+def test_clicking_a_file_opens_the_diff_of_that_commit(u3k: Any, repo: Path) -> None:
+    pane = open_log(u3k, repo)
+    index = subjects(pane).index("second commit")
+    click_row(pane.list, index)
+    files = pane.details.files
+    assert pump(lambda: files.GetItemCount() == 2)
+    row = next(i for i in range(2) if files.GetItemText(i, 1) == "src/c.txt")
+    rect = files.GetItemRect(row)
+    up = wx.MouseEvent(wx.wxEVT_LEFT_UP)
+    up.SetPosition(wx.Point(rect.x + 40, rect.y + 3))
+    files.GetEventHandler().ProcessEvent(up)
+    assert pump(lambda: u3k.active_view() is not None and "+sea" in u3k.active_view().GetText())
+    view = u3k.active_view()
+    assert "src/c.txt" in view.GetText()  # the diff header names the file
+    assert "+two" not in view.GetText()  # only this file's change
+    assert "c.txt (" in u3k.notebook.GetPageText(u3k.notebook.GetSelection())
+
+
+def test_enter_in_the_list_moves_to_the_files(u3k: Any, repo: Path) -> None:
+    pane = open_log(u3k, repo)
+    pane.list.SetFocus()
+    press(pane.list, wx.WXK_DOWN)
+    assert pump(lambda: pane.details._current and pane.details._current.files is not None)
+    press(pane.list, wx.WXK_RETURN)
+    assert pane.details.files.GetFirstSelected() == 0
+
+
+def test_ref_selection_filters_the_list(u3k: Any, repo: Path) -> None:
+    pane = open_log(u3k, repo)
+    ctl = pane.controller
+    tree = pane.tree
+    assert pump(lambda: ctl.refs is not None and len(pane._walk()) > 3)
+    leaf = next(
+        i
+        for i, d in pane._walk()
+        if d != "HEAD" and d.ref is not None and d.ref.name == "feature/x"
+    )
+    tree.UnselectAll()
+    tree.SelectItem(leaf)
+    assert pump(lambda: ctl.filters.refs == ("refs/heads/feature/x",), timeout=5)
+    assert pump(lambda: ctl.model.complete and len(ctl.model) == 3)
+    assert subjects(pane) == ["feature work", "second commit", "first commit"]
+    # "All branches" shows everything again, whatever is selected
+    pane.all_branches.SetValue(True)
+    pane._apply_filters()
+    assert pump(lambda: ctl.model.complete and len(ctl.model) == 5)
+    # a tag leaf
+    tag = next(
+        i for i, d in pane._walk() if d != "HEAD" and d.ref is not None and d.ref.name == "v1"
+    )
+    pane.all_branches.SetValue(False)
+    tree.UnselectAll()
+    tree.SelectItem(tag)
+    assert pump(lambda: ctl.filters.refs == ("refs/tags/v1",), timeout=5)
+    assert pump(lambda: ctl.model.complete and subjects(pane) == ["second commit", "first commit"])
+
+
+def test_text_author_regex_and_bad_date(u3k: Any, repo: Path) -> None:
+    pane = open_log(u3k, repo)
+    ctl = pane.controller
+    pane.text.SetValue("work")
+    assert pump(
+        lambda: ctl.model.complete and sorted(subjects(pane)) == ["feature work", "main work"]
+    )
+    # without match-case "MAIN" finds it, with match-case nothing
+    pane.text.SetValue("MAIN")
+    assert pump(lambda: ctl.model.complete and subjects(pane) == ["main work"], timeout=5)
+    pane.match_case.SetValue(True)
+    pane._apply_filters()
+    assert pump(lambda: ctl.model.complete and subjects(pane) == [], timeout=5)
+    assert pane.list.message == "No commits match"
+    pane.match_case.SetValue(False)
+    pane.regex.SetValue(True)
+    pane.text.SetValue("^(first|second)")
+    pane._apply_filters()
+    assert pump(
+        lambda: ctl.model.complete and subjects(pane) == ["second commit", "first commit"],
+        timeout=5,
+    )
+    pane.text.SetValue("")
+    pane.author.SetValue("nobody")
+    pane._apply_filters()
+    assert pump(lambda: ctl.model.complete and subjects(pane) == [], timeout=5)
+    pane.author.SetValue("")
+    pane._apply_filters()
+    assert pump(lambda: ctl.model.complete and len(subjects(pane)) == 5, timeout=5)
+
+
+def test_a_broken_regex_is_shown_inline(u3k: Any, repo: Path) -> None:
+    pane = open_log(u3k, repo)
+    ctl = pane.controller
+    pane.regex.SetValue(True)
+    pane.text.SetValue("(")
+    pane._apply_filters()
+    assert pump(lambda: bool(ctl.error) and pane.error.IsShown(), timeout=5)
+    assert pane.error.GetLabel()  # git's own words, next to the filter, not in a dialog
+    pane.text.SetValue("first")
+    pane._apply_filters()
+    assert pump(lambda: not ctl.error and ctl.model.complete and subjects(pane) == ["first commit"])
+    assert not pane.error.IsShown()
+
+
+def test_hash_text_jumps_to_the_commit(u3k: Any, repo: Path) -> None:
+    pane = open_log(u3k, repo)
+    ctl = pane.controller
+    oid = sh(repo, "rev-parse", "v1").strip()
+    pane.text.SetValue(oid[:8])
+    pane._apply_filters()
+    assert pump(lambda: pane.list.selected_oid() == oid, timeout=8)
+    assert len(ctl.model) >= 3  # the hash is not used as a message filter
+
+
+def test_show_history_of_a_file_and_a_folder(u3k: Any, repo: Path) -> None:
+    pane = open_log(u3k, repo)
+    ctl = pane.controller
+    assert u3k.run_command("git.show_history", {"path": str(repo / "src" / "c.txt")})
+    assert pump(lambda: ctl.filters.paths == ("src/c.txt",) and ctl.model.complete, timeout=8)
+    assert ctl.filters.follow
+    assert subjects(pane) == ["second commit"]
+    assert pump(lambda: pane.chips.GetItemCount() == 1)
+    # the chip removes the filter
+    chip = pane.chips.GetItem(0).GetWindow()
+    chip.Command(wx.CommandEvent(wx.wxEVT_BUTTON, chip.GetId()))
+    assert pump(
+        lambda: ctl.filters.paths == () and ctl.model.complete and len(ctl.model) >= 3, timeout=8
+    )
+    assert u3k.run_command("git.show_history", {"path": str(repo / "src")})
+    assert pump(lambda: ctl.filters.paths == ("src",) and ctl.model.complete, timeout=8)
+    assert not ctl.filters.follow
+    assert {"first commit", "second commit", "feature work"} <= set(subjects(pane))
+    assert "main work" not in subjects(pane)
+
+
+def test_the_tree_and_tab_menus_offer_show_history(u3k: Any, repo: Path) -> None:
+    from untitled3000.ui.tab_ops import MENU
+
+    open_log(u3k, repo)
+    assert ("git.show_history", "history") in MENU
+    entries = u3k.sidebar.menu_entries(repo / "a.txt", False)
+    assert ("Git: Show History", "git.show_history") in entries
+    assert ("Git: Show History", "git.show_history") in u3k.sidebar.menu_entries(repo / "src", True)
+
+
+def test_a_commit_made_outside_the_editor_refreshes_the_list(
+    u3k: Any, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pane = open_log(u3k, repo)
+    ctl = pane.controller
+    index = subjects(pane).index("second commit")
+    click_row(pane.list, index)
+    oid = pane.list.selected_oid()
+    write(repo / "z.txt", "zed\n")
+    commit(repo, monkeypatch, "outside commit", 6)
+    u3k.app.git.refresh(ctl.state, delay=0)
+    assert pump(lambda: subjects(pane)[:1] == ["outside commit"], timeout=15)
+    assert pump(lambda: ctl.model.complete)
+    assert pane.list.selected_oid() == oid  # the selection stays on the same commit
+    assert ctl.selected == oid
+
+
+def test_load_more_continues_a_cut_list(
+    u3k: Any, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lines: list[str] = []
+    for i in range(130):
+        msg = f"bulk {i}"
+        lines += [
+            "commit refs/heads/main",
+            f"committer T <t@example.com> {1_800_000_000 + i} +0000",
+            f"data {len(msg)}",
+            msg,
+        ]
+        if i == 0:
+            lines.append("from refs/heads/main^0")
+        lines.append("")
+    assert GIT is not None
+    subprocess.run(
+        [GIT, "fast-import", "--quiet"], cwd=repo, input="\n".join(lines).encode(), check=True
+    )
+    pane = open_log(u3k, repo, **{"log": {"max_commits": 100}})
+    ctl = pane.controller
+    assert len(ctl.model) == 100 and ctl.model.truncated
+    assert pane.list.row_total() == 101
+    assert "limit reached" in pane.status.GetLabel()
+    press_end(pane)
+    assert pump(
+        lambda: ctl.model.complete and not ctl.loading and len(ctl.model) == 135, timeout=15
+    )
+    assert not ctl.model.truncated and pane.list.row_total() == 135
+
+
+def press_end(pane: Any) -> None:
+    pane.list.SetFocus()
+    press(pane.list, wx.WXK_END)
+
+
+def test_closing_the_pane_stops_git(u3k: Any, repo: Path) -> None:
+    pane = open_log(u3k, repo)
+    ctl = pane.controller
+    assert u3k.run_command("view.toggle_git_log")  # hides it
+    assert not u3k.panes.is_shown("git_log")
+    assert ctl.stale and not ctl.loading
+    assert ctl._load is None
+    # shown again: read again, the list is back
+    assert u3k.run_command("view.toggle_git_log")
+    assert pump(lambda: not ctl.stale and ctl.model is not None and ctl.model.complete, timeout=15)
+    assert subjects(pane)[0] == "Merge feature/x"
+
+
+def test_nothing_runs_at_startup(u3k: Any) -> None:
+    pane = u3k.ext.get("git_log").pane
+    assert not pane.built
+    assert not u3k.panes.is_shown("git_log")
+    assert u3k.ext.get("git_log").state is None

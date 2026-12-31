@@ -658,8 +658,10 @@ class Sidebar(wx.Panel):
             else:
                 out.append(("Refresh Folder", "sidebar.refresh_folder"))
             out.append(None)
+        out.append(("Git: Show History", "git.show_history"))
         if not is_dir:
-            out += [("Local History: Show File History", "history.show_file"), None]
+            out.append(("Local History: Show File History", "history.show_file"))
+        out.append(None)
         out += [("Copy Path", "sidebar.copy_path"), ("Reveal in Explorer", "sidebar.reveal")]
         return out
 

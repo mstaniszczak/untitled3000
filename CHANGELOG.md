@@ -9,6 +9,13 @@ minor versions may still change settings, commands and the plugin API.
 ## [Unreleased]
 
 ### Added
+- **MicroPython: mount the project folder on the board** (`micropython.mount` / `micropython.unmount`,
+  like `mpremote mount`): the board imports files straight from your computer over the
+  connection, no sync. The active target's sync root appears as `/remote`; Run Current File uses
+  it; a soft reset keeps the mount. Read-only unless the new machine setting
+  `micropython.mount_writable` is on (then only inside the folder; `..` and links out are
+  refused). Status bar marker `mounted: <folder>`, new context key `micropython_mounted`.
+  Serial and socket connections only.
 - **Git Log** (*Git: Show Log*, `git.show_log`; *View: Toggle Git Log Pane*): a dockable pane with
   the commit graph (lanes, merges, branch colours), the ref tree (HEAD, local, remote, tags), a
   filter row (message or hash, regex, match case, author, all branches), the details of the

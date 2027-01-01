@@ -24,7 +24,7 @@ frozen into the installers.
 | linkify-it-py | 2.2.0 | MIT | https://github.com/tsutsu3/linkify-it-py |
 | Pygments | 2.21.0 | BSD-2-Clause | https://pygments.org |
 | debugpy | 1.8.22 | MIT | https://github.com/microsoft/debugpy |
-| mpremote | 1.29.0 | MIT | https://github.com/micropython/micropython |
+| mpremote (its filesystem hook is sent to the board by *Mount Project Folder on Board*; read from the installed package, not copied) | 1.29.0 | MIT | https://github.com/micropython/micropython |
 | pyserial (required by mpremote) | 3.5 | BSD-3-Clause | https://github.com/pyserial/pyserial |
 | Send2Trash | 2.2.0 | BSD-3-Clause | https://github.com/arsenetar/send2trash |
 | pywinpty (Windows only; bundles `conpty.dll` / `OpenConsole.exe` from Microsoft's Windows Terminal, MIT, and winpty, MIT) | 3.1.2 | MIT | https://github.com/andfoy/pywinpty |

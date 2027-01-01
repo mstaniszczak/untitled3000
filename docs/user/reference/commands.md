@@ -310,7 +310,7 @@ Every feature is a named command. Run it from the command palette (**Ctrl+Shift+
 | `git.discard_file` | Git: Discard File Changes… |  |  | window | Throw away the unstaged changes of the active tab's file (back to the staged version; asks first; an untracked file is deleted only after an explicit confirmation). |
 | `git.discard_hunk` | Git: Discard Hunk at Caret… | `Ctrl+K, Ctrl+Z` |  | window | Revert the unstaged change (hunk) under the caret in the file (asks first). |
 | `git.fetch` | Git: Fetch |  |  | window | Fetch every remote (`git fetch --all --prune`), progress in the status bar. |
-| `git.log_open_diff` | Git Log: Open Diff of Commit | `Enter` |  | window | Open the DIFF tab of the first changed file of the selected commit of the Git Log (a merge against its first parent). Bound to Enter while the list has the focus; the other files are in the details, a click on one opens it. |
+| `git.log_open_diff` | Git Log: Open Diff of Commit | `Enter` |  | window | Open the DIFF tab of the first changed file of the selected commit of the Git Log (a merge against its first parent). Bound to Enter while the list has the focus; the other files are in the details, a click on one opens it. On the "Load more" row it reads on instead. |
 | `git.log_select_next` | Git Log: Next Commit | `J` |  | window | Select the next (older) commit in the Git Log list, like the Down key. Bound to `j` while the list has the focus. |
 | `git.log_select_previous` | Git Log: Previous Commit | `K` |  | window | Select the previous (newer) commit in the Git Log list, like the Up key. Bound to `k` while the list has the focus. |
 | `git.next_change` | Git: Next Change | `Alt+F5` |  | window | Move the caret to the next changed block marked in the gutter (wraps around). |

@@ -167,8 +167,6 @@
     { "command": "git.reset_to_commit", "args": { "mode": "hard" }, "caption": "Git: Reset Here (Hard)…" },
     { "command": "git.compare_with_local" },
     { "command": "git.log_open_diff" },
-    { "command": "git.log_select_next" },
-    { "command": "git.log_select_previous" },
     "-",
     { "command": "git.stage_file" },
     { "command": "git.unstage_file" },

@@ -127,8 +127,9 @@ def log_select_previous(ctx: CommandContext) -> None:
 def log_open_diff(ctx: CommandContext) -> None:
     """Open the DIFF tab of the first changed file of the selected commit of the Git Log (a
     merge against its first parent). Bound to Enter while the list has the focus; the other
-    files are in the details, a click on one opens it."""
-    _log(ctx).open_commit_diff()
+    files are in the details, a click on one opens it. On the "Load more" row it reads on
+    instead."""
+    _log(ctx).pane.activate_selected()
 
 
 def _operation(ctx: CommandContext) -> str | None:

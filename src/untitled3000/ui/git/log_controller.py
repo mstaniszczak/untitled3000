@@ -15,6 +15,7 @@ import asyncio
 import concurrent.futures
 import dataclasses
 import logging
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,6 +24,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from untitled3000.core.async_bridge import Cancellable, run_async
 from untitled3000.core.jsonstore import atomic_write_json, load_json
 from untitled3000.core.paths import path_key
+from untitled3000.services.git import log_views
 from untitled3000.ui.git.log_actions import CommitActions
 
 if TYPE_CHECKING:
@@ -48,6 +50,8 @@ class ViewFilters:
     regex: bool = False
     match_case: bool = False
     author: str = ""
+    since: str = ""  # free text git's --since reads ("2026-12-01", "2 weeks ago")
+    until: str = ""
     paths: tuple[str, ...] = ()  # repository-relative or absolute
     follow: bool = False
     refs: tuple[str, ...] = ("HEAD",)  # selected refs (full names / "HEAD")
@@ -98,6 +102,8 @@ class GitLogController:
         self._details_gen = 0
         self._details_timer: Cancellable | None = None
         self._details_future: concurrent.futures.Future[Any] | None = None
+        self._current: CommitDetails | None = None  # the selected commit's details
+        self._open_when_ready: str | None = None  # Enter before the files arrived
         self._open_token = 0  # a show() whose repository arrives after this changed is dropped
         self._refs_key: Any = None
         self._timer: Cancellable | None = None
@@ -108,6 +114,15 @@ class GitLogController:
         self._widths: dict[str, Any] | None = None
         self._pending_save: tuple[Path, str, dict[str, int], bool] | None = None
         self._saving = False
+        #: favourite refs (full names) and the remembered filters of the shown project
+        self.favorites: list[str] = []
+        self._prefs: dict[str, Any] = {}
+        self._prefs_key: str | None = None  # the project ``_prefs`` was read for
+        self._prefs_token = 0
+        self._restored = False  # the filters came from the file and nothing changed them yet
+        self._views_dirty: dict[str, dict[str, Any]] = {}  # project key -> parts not written yet
+        self._views_lock = threading.Lock()
+        self._views_saving = False
         self.hub = frame.app.git
         self.actions = CommitActions(self)
         self.hub.history_listeners.append(self._repo_changed)
@@ -143,10 +158,28 @@ class GitLogController:
         the text, author and ref filters (a Show History starts from the whole history of
         that path)."""
         same = state is self.state
+        key = self._project_key()
+        if not same and self._prefs_key != key:
+            # what this project remembers (filters, favourites) is read first, off the GUI thread
+            self._prefs_token += 1
+            token = self._prefs_token
+            self.stop()
+
+            def loaded(entry: dict[str, Any]) -> None:
+                if token != self._prefs_token or self.closed:
+                    return  # another open, another project or a closed window
+                self._prefs, self._prefs_key = entry, key
+                self.open(state, paths, follow=follow)
+
+            self._read_views(key, loaded)
+            return
         self.stale = False
         self.state = state
         if not same:
-            self.filters = ViewFilters()
+            self.favorites = list(self._prefs.get("favorites", []))
+            saved = self._prefs.get("filters")
+            self.filters = _filters_from(saved) if saved else ViewFilters()
+            self._restored = bool(saved)  # its refs are checked against the repository
             self.selected = None
             self._want = None
             self._refs_key = None
@@ -164,6 +197,10 @@ class GitLogController:
         """Another project is shown (or none): stop everything and forget the repository."""
         self.stop()
         self._open_token += 1  # a repository still being looked up belongs to the old project
+        self._prefs_token += 1  # ... and so does a read of what the old project remembers
+        self._prefs_key = None
+        self._prefs = {}
+        self.favorites = []
         self.opening = False
         self.state = None
         self.model = None
@@ -214,6 +251,7 @@ class GitLogController:
         self.opening = False
         self.stop()
         self.flush_widths()
+        self.flush_views()
         if self._repo_changed in self.hub.history_listeners:
             self.hub.history_listeners.remove(self._repo_changed)
         if self._status_changed in self.hub.listeners:
@@ -316,6 +354,8 @@ class GitLogController:
         except ValueError as e:
             return str(e)
         self.filters = filters
+        self._restored = False
+        self._save_views(filters=_filters_json(filters))
         self.reload()
         return None
 
@@ -328,6 +368,8 @@ class GitLogController:
             regex=f.regex,
             match_case=f.match_case,
             author=f.author,
+            since=f.since,
+            until=f.until,
             refs=refs,
             paths=f.paths,
             follow=f.follow and len(f.paths) == 1,
@@ -398,6 +440,7 @@ class GitLogController:
             dispatcher.post(lambda: self._portion(load, rows, graphs))
 
         async def run() -> int:
+            stream_lf = lf
             if skip == 0:
                 # the refs first: the key of this snapshot is what the list is compared
                 # with later (a ref that moves after the stream began must trigger a reload)
@@ -407,9 +450,10 @@ class GitLogController:
                     log.warning("git log: refs failed: %s", e)
                 else:
                     dispatcher.post(lambda: self._refs_loaded(load, snap))
+                    stream_lf = self._without_missing(lf, snap, load)
             return await stream_history(
                 repo,
-                lf,
+                stream_lf,
                 load.layout,
                 deliver,
                 order=self.order,
@@ -424,6 +468,30 @@ class GitLogController:
             on_done=lambda n: self._finished(load, n),
             on_error=lambda e: self._failed(load, e),
         )
+
+    def _without_missing(self, lf: Any, snap: RefSnapshot, load: _Load) -> Any:
+        """Refs remembered from an earlier session that this repository no longer has are left
+        out of the first stream (only those; ``HEAD`` when none is left) instead of failing
+        it. The view and the stream follow; nothing is saved until the user changes a filter.
+        Runs on the loop's thread; reads only what ``_restored`` says."""
+        if not self._restored or not lf.refs:
+            return lf
+        have = {r.full for r in snap.refs}
+        keep = tuple(r for r in lf.refs if r == "HEAD" or r in have)
+        if keep == lf.refs:
+            return lf
+        keep = keep or ("HEAD",)
+        lf = dataclasses.replace(lf, refs=keep)
+        load.filters = lf
+        self.dispatcher.post(lambda: self._refs_pruned(load, keep))
+        return lf
+
+    def _refs_pruned(self, load: _Load, refs: tuple[str, ...]) -> None:
+        if load.gen != self._gen or self.closed:
+            return
+        self._restored = False
+        self.filters = dataclasses.replace(self.filters, refs=refs)
+        self.pane.filters_changed()
 
     def _portion(self, load: _Load, rows: list[LogRow], graphs: list[RowGraph]) -> None:
         if load.gen != self._gen or self.closed:
@@ -577,6 +645,8 @@ class GitLogController:
         changed files (two git processes) are read when the selection rests for
         ``DETAILS_DELAY`` (holding an arrow key must not start a process per row)."""
         self.selected = oid
+        self._current = None
+        self._open_when_ready = None
         self._cancel_details()
         st = self.state
         model = self.model
@@ -585,6 +655,7 @@ class GitLogController:
             self.pane.show_details(None)
             return
         details = CommitDetails(row)
+        self._current = details
         self.pane.show_details(details)
         gen = self._details_gen
         repo = st.repo
@@ -597,6 +668,9 @@ class GitLogController:
                 return
             details.message, details.files = res
             self.pane.show_details(details, fresh=False)
+            if self._open_when_ready == row.oid:
+                self._open_when_ready = None
+                self._open_first_file(details)
 
         def failed(exc: BaseException) -> None:
             if gen != self._details_gen or self.closed:
@@ -604,6 +678,7 @@ class GitLogController:
             details.error = _error_text(exc)
             details.message = details.message or ""
             details.files = details.files or []
+            self._open_when_ready = None
             self.pane.show_details(details, fresh=False)
 
         def start() -> None:
@@ -615,6 +690,24 @@ class GitLogController:
             )
 
         self._details_timer = self.dispatcher.call_later(DETAILS_DELAY, start)
+
+    def open_commit_diff(self) -> None:
+        """Enter on a commit: the DIFF tab of the first changed file of the selected commit
+        (there is no combined diff of a whole commit). The files are read a moment after the
+        selection; an Enter before they arrived opens the diff as soon as they do."""
+        d = self._current
+        if d is None:
+            self.frame.set_status_message("Git Log: no commit selected")
+        elif d.files is None:
+            self._open_when_ready = d.row.oid
+        else:
+            self._open_first_file(d)
+
+    def _open_first_file(self, d: CommitDetails) -> None:
+        if d.files:
+            self.open_file_diff(d.row.oid, d.files[0].path)
+        else:
+            self.frame.set_status_message("Git Log: this commit changes no files")
 
     def open_file_diff(self, oid: str, path: str) -> None:
         """The DIFF tab of ``path`` in commit ``oid``."""
@@ -631,6 +724,98 @@ class GitLogController:
 
         copy_text(oid[:7] if short else oid)
         self.frame.set_status_message(f"Copied {oid[:7] if short else oid}")
+
+    # -- favourites and remembered filters ------------------------------------------------
+    def is_favorite(self, full: str) -> bool:
+        return full in self.favorites
+
+    def toggle_favorite(self, full: str | None = None) -> bool | None:
+        """Star or unstar a branch / tag (``full``: its full name; None: the one ref selected
+        in the tree). Returns whether it is a favourite now, None when there was no ref."""
+        if full is None:
+            full = self.pane.single_selected_ref()
+        if not full or not full.startswith(log_views.REF_PREFIXES):
+            self.frame.set_status_message("Git Log: select a branch or a tag first")
+            return None
+        if full in self.favorites:
+            self.favorites.remove(full)
+        else:
+            self.favorites.append(full)
+        self._save_views(favorites=list(self.favorites))
+        self.pane.refs_changed()
+        return full in self.favorites
+
+    def _read_views(self, key: str, done: Callable[[dict[str, Any]], None]) -> None:
+        path = self._views_file()
+        if not self.app.runtime.running:
+            done({})
+            return
+
+        def failed(e: BaseException) -> None:
+            log.warning("git log: reading the remembered filters failed: %s", e)
+            done({})
+
+        run_async(
+            self.app.runtime,
+            self.dispatcher,
+            asyncio.to_thread(log_views.read_entry, path, key),
+            on_done=done,
+            on_error=failed,
+        )
+
+    def _views_file(self) -> Path:
+        return self.app.paths.data_dir / log_views.FILE_NAME
+
+    def _save_views(self, **parts: Any) -> None:
+        """Remember ``filters`` and / or ``favorites`` of this project (also in ``_prefs``, so
+        the next repository of the project opens with them). The newest state of every project
+        waits in ``_views_dirty``; one write runs at a time and writes whatever is newest when
+        it gets the lock."""
+        key = self._prefs_key
+        if not key or len(key) > log_views.MAX_KEY:  # no project folder: nothing to attach to
+            return
+        self._prefs.update(parts)
+        with self._views_lock:
+            self._views_dirty.setdefault(key, {}).update(parts)
+        if not self._views_saving:
+            self._start_views_save()
+
+    def _write_dirty(self) -> None:
+        """Write the newest state (worker thread, or the GUI thread on close). The lock is held
+        while writing, so a write that started earlier can never land after a newer one."""
+        with self._views_lock:
+            dirty, self._views_dirty = self._views_dirty, {}
+            path = self._views_file()
+            for key, parts in dirty.items():
+                log_views.write_entry(path, key, parts)
+
+    def _start_views_save(self) -> None:
+        if not self._views_dirty or not self.app.runtime.running:
+            self._views_saving = False
+            return
+        self._views_saving = True
+
+        def finished(*_a: object) -> None:
+            self._start_views_save()
+
+        def failed(e: BaseException) -> None:
+            log.warning("git log: saving the filters failed: %s", e)
+            finished()
+
+        run_async(
+            self.app.runtime,
+            self.dispatcher,
+            asyncio.to_thread(self._write_dirty),
+            on_done=finished,
+            on_error=failed,
+        )
+
+    def flush_views(self) -> None:
+        """Write what is still waiting (the window closes)."""
+        try:
+            self._write_dirty()
+        except OSError as e:
+            log.warning("git log: saving the filters failed: %s", e)
 
     # -- remembered columns -----------------------------------------------------------------
     def _columns_file(self) -> Path:
@@ -730,6 +915,33 @@ def _write_widths(path: Path, key: str, widths: dict[str, int], subject_auto: bo
         for k in list(projects)[: len(projects) - 200]:
             del projects[k]
     atomic_write_json(path, {"projects": projects})
+
+
+def _filters_json(f: ViewFilters) -> dict[str, Any]:
+    """What is remembered of the filters (no paths: Show History starts from its own)."""
+    return {
+        "text": f.text,
+        "regex": f.regex,
+        "match_case": f.match_case,
+        "author": f.author,
+        "since": f.since,
+        "until": f.until,
+        "refs": list(f.refs),
+        "all_branches": f.all_branches,
+    }
+
+
+def _filters_from(data: dict[str, Any]) -> ViewFilters:
+    return ViewFilters(
+        text=data.get("text", ""),
+        regex=data.get("regex", False),
+        match_case=data.get("match_case", False),
+        author=data.get("author", ""),
+        since=data.get("since", ""),
+        until=data.get("until", ""),
+        refs=tuple(data.get("refs") or ("HEAD",)),
+        all_branches=data.get("all_branches", False),
+    )
 
 
 def _refs_key(snap: RefSnapshot) -> tuple[Any, ...]:

@@ -256,16 +256,33 @@ until you open the pane, and nothing keeps running while it is closed.
 - **Refs** (left): `HEAD`, *Local*, *Remote* (one folder per remote) and *Tags*, grouped by
   the `/` in their names (`feature/…`, `release/…`). The log shows the selected refs
   (several: their union); `HEAD` is selected at first. *All branches* in the filter row shows
-  every branch whatever is selected.
+  every branch whatever is selected. The box above the tree narrows it to refs whose name
+  contains your text (any case; matches keep their folders; **Esc** clears it). A search
+  lists at most 200 refs (then "N more — refine the search") and opens its folders only when
+  there are about 100 matches or fewer; the ref selection of the log is not changed by it. Right-click
+  a branch or tag, or run *Git: Toggle Favourite Branch or Tag* (`git.toggle_favorite_ref`)
+  on the selected one, to star it: starred refs get a star and are also listed in a
+  **Favourites** group on top. Favourites are remembered per project.
 - **List** (middle): a lane graph (a circle is a commit, a hollow square a merge, each branch
   has a colour), the message with badges for `HEAD`, local and remote branches and tags (at
   most three and "+N"), the author and the date (relative; the exact time is in the
-  tooltip). Up / Down / PageUp / PageDown / Home / End move; **Enter** moves to the changed
-  files; the right-click menu copies the hash and runs the commit actions (see below). Drag the column borders in the header; the
-  widths are remembered per project. When a line has no room (more than `git.log.max_lanes`
-  branches at once) it ends in a small arrow at the right edge of the graph.
+  tooltip). Up / Down / PageUp / PageDown / Home / End move, and so do **j** (down) and **k**
+  (up) while the list has the focus; **Enter** opens the DIFF of the first changed file of
+  the selected commit (a commit has no combined diff; the other files are in the details);
+  **Ctrl+C** copies the hash and **Ctrl+Shift+C** the short hash. The keys work only in the
+  list, never in a filter box (context key `git_log_list_focus`; rebind them in your
+  keymap). The right-click menu copies the hash and runs the commit actions (see below).
+  Drag the column borders in the header; the widths are remembered per project. Branch
+  colours come from the theme (light and dark alike; a theme may define `git_lane_0` ..
+  `git_lane_7`). When a line has no room (more than `git.log.max_lanes` branches at once) it
+  ends in a small arrow at the right edge of the graph: hover it to see how far away the
+  other end of the lane is, click it to jump there.
 - **Filters** (above): text in the message, with *Aa* (match case) and *.\** (regular
-  expression, also for the author), an author, and path chips. A text that looks like a hash
+  expression, also for the author), an author, **Since** and **Until** dates (`2026-12-01`,
+  `2 weeks ago`, `yesterday`; other text is refused with a red hint and git does not run),
+  and path chips. The filters of a project (not its path chips) are remembered: they come
+  back when you open the pane again or restart the editor (the file
+  `git-log-views.json` in the user data folder). A text that looks like a hash
   (4 to 40 hex digits) jumps to that commit instead of searching the messages. A mistake
   (a broken regular expression) is shown under the filter row.
 - **Details** (right): the hash (*Copy*), author, committer when different, parents (a
@@ -331,7 +348,6 @@ The diff view: `diff.web_view`, `diff.layout`, `diff.ignore_whitespace`, `diff.w
 
 ## Not yet (later milestones)
 
-Stash, tag management, rebase and a 3-way merge view are not part of the editor yet. The
-Git Log shows and filters history but does not change it: checkout, branch / tag here,
-cherry-pick, revert, reset and compare with local (from the commit menu), favourite
-branches, a ref search box and a date filter come later. Submodules are shown but not managed.
+Stash, tag management (deleting and pushing tags), rebase and a 3-way merge view are not part
+of the editor yet. The Git Log changes history only through the commit actions above.
+Submodules are shown but not managed.

@@ -18,6 +18,8 @@ __all__ = ["COMMANDS", "CONTEXT_KEYS", "install"]
 
 CONTEXT_KEYS: dict[str, str] = {
     "git_log_focus": "true when the keyboard focus is in the Git Log pane",
+    "git_log_list_focus": "true when the keyboard focus is in the Git Log's commit list (not "
+    "in a filter box): the keys `j`, `k`, Enter and Ctrl+C act on the selected commit",
 }
 
 
@@ -49,7 +51,10 @@ def install(frame: MainFrame) -> None:
                 inside = True
                 break
             w = w.GetParent()
-        return {"git_log_focus": inside}
+        return {
+            "git_log_focus": inside,
+            "git_log_list_focus": inside and pane.list is focus,
+        }
 
     frame.ext.add_context_keys(keys)
 

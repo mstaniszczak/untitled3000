@@ -39,6 +39,8 @@ from untitled3000.services.git.logview import (
     ref_badges,
     relative_date,
     row_name,
+    stub_partner,
+    theme_lane_palette,
 )
 from untitled3000.ui.editor.styling import colour
 
@@ -89,7 +91,7 @@ class _Style:
         self.pad = win.FromDIP(6)
         self.radius = win.FromDIP(4)
         self.pen_w = max(2, win.FromDIP(2))
-        self.palette = lane_palette(dark)
+        self.palette = theme_lane_palette(theme) if theme is not None else lane_palette(dark)
         self.pens = [wx.Pen(wx.Colour(c), self.pen_w) for c in self.palette]
         self.brushes = [wx.Brush(wx.Colour(c)) for c in self.palette]
         self.dim_pen = wx.Pen(self.dim, self.pen_w)
@@ -136,6 +138,7 @@ class CommitList(wx.ScrolledWindow):
         self._fit: dict[tuple[str, int, int], str] = {}
         self._extent: dict[tuple[int, str], int] = {}
         self._tip_key: tuple[int, str] | None = None
+        self._partners: dict[tuple[int, int, bool], int] = {}  # stub arrow -> its other end
         self.Bind(wx.EVT_PAINT, self._on_paint)
         self.Bind(wx.EVT_SIZE, self._on_size)
         self.Bind(wx.EVT_LEFT_DOWN, self._on_left_down)
@@ -209,6 +212,7 @@ class CommitList(wx.ScrolledWindow):
     def set_model(self, model: LogModel | None, *, keep_oid: str | None = None) -> None:
         """Show ``model``; ``keep_oid`` stays selected when the new list has it."""
         self.model = model
+        self._partners.clear()
         self._now = time.time()
         self._sel = -1
         self.set_row_count(self.row_total())
@@ -222,6 +226,7 @@ class CommitList(wx.ScrolledWindow):
     def rows_added(self) -> None:
         """The model grew (or got its "load more" row): keep the scroll position."""
         first = self.first_row()
+        self._partners.clear()  # the other end may have been loaded now
         self._now = time.time()
         self.set_row_count(self.row_total())
         self.fit_graph()
@@ -285,6 +290,13 @@ class CommitList(wx.ScrolledWindow):
             self.SetName(row_name(row, self._now) if row is not None else "Commits")
             if notify:
                 self.on_select(row)
+
+    def move(self, delta: int) -> None:
+        """Select the row ``delta`` rows further (the keys Down / Up and ``j`` / ``k``)."""
+        total = self.row_total()
+        if total:
+            cur = self._sel
+            self._choose(0 if cur < 0 else max(0, min(cur + delta, total - 1)))
 
     def clear_selection(self) -> None:
         self._sel = -1
@@ -613,8 +625,64 @@ class CommitList(wx.ScrolledWindow):
             return
         self.select_index(index)
 
+    def stub_at(self, x: int, y: int) -> tuple[int, int, bool] | None:
+        """The stub arrow under window point ``(x, y)``: ``(row, lane colour, leaves)``
+        with ``leaves`` true for an arrow where the lane goes into the collapsed lanes
+        (pointing right), false for the one where a commit arrives from them. None when no
+        arrow is there. The geometry is the paint's."""
+        m = self.model
+        i = self.hit_row(y)
+        if m is None or i < 0 or i >= len(m.rows) or x >= self._widths["graph"]:
+            return None
+        st = self.style
+        g = m.graphs[i]
+        h, r, a = st.row_h, st.radius, st.arrow
+        ym = (i - self.first_row()) * h + h // 2
+        base = st.pad + st.lane_w // 2
+        cx = base + g.col * st.lane_w
+        near = a + 2
+        if g.stub_in and abs(x - cx) <= near and abs(y - (ym - r - 2)) <= near:
+            return i, g.color, False
+        stubs = 0
+        for seg in g.own:
+            if seg.kind != STUB:
+                continue
+            ax = base + seg.from_col * st.lane_w + r + 3 + stubs * (a + 2)
+            stubs += 1
+            if abs(x - ax) <= near and abs(y - ym) <= near:
+                return i, seg.color, True
+        return None
+
+    def stub_other(self, row: int, color: int, leaves: bool) -> int:
+        """The row at the other end of the lane of an arrow, -1 when it is not loaded. The
+        search reads rows, so it runs once per arrow (a click, a new tooltip) and is kept until
+        the list changes."""
+        key = (row, color, leaves)
+        hit = self._partners.get(key)
+        if hit is None:
+            m = self.model
+            found = stub_partner(m.graphs, row, color, forward=leaves) if m is not None else None
+            hit = self._partners[key] = -1 if found is None else found
+        return hit
+
+    @staticmethod
+    def stub_tip(row: int, other: int, leaves: bool) -> str:
+        where = (
+            "" if other < 0 else f"; {abs(other - row)} rows {'away' if other > row else 'above'}"
+        )
+        if leaves:
+            return f"Branch continues \u2014 lane collapsed{where}"
+        return f"Branch comes from a collapsed lane{where}"
+
     def _on_left_down(self, evt: wx.MouseEvent) -> None:
         self.SetFocus()
+        stub = self.stub_at(evt.GetX(), evt.GetY())
+        if stub is not None:
+            other = self.stub_other(*stub)
+            if other >= 0:
+                self.select_index(other)  # the other end of the collapsed lane
+                evt.Skip(False)
+                return
         i = self.hit_row(evt.GetY())
         if i >= 0:
             self._choose(i)
@@ -665,8 +733,6 @@ class CommitList(wx.ScrolledWindow):
             row = self.selected_row()
             if row is not None:
                 self.on_activate(row)
-            elif self.model is not None and cur == len(self.model.rows):
-                self.on_load_more()
         else:
             evt.Skip()
 
@@ -676,7 +742,7 @@ class CommitList(wx.ScrolledWindow):
         i = self.hit_row(evt.GetY())
         if m is None or i < 0 or i >= len(m.rows):
             key = None
-            tip = ""
+            tip: str | None = ""
         else:
             row = m.rows[i]
             x = evt.GetX()
@@ -688,9 +754,16 @@ class CommitList(wx.ScrolledWindow):
                 tip = f"{row.short_oid}  {row.subject}"
                 key = (i, "subject")
             else:
-                tip, key = "", (i, "graph")
+                stub = self.stub_at(x, evt.GetY())
+                if stub is not None:
+                    tip, key = None, (i, f"stub{stub[2]}{stub[1]}")  # the text is made below
+                else:
+                    tip, key = "", (i, "graph")
         if key != self._tip_key:
             self._tip_key = key
+            if tip is None:
+                stub = self.stub_at(evt.GetX(), evt.GetY())
+                tip = self.stub_tip(stub[0], self.stub_other(*stub), stub[2]) if stub else ""
             self.SetToolTip(tip)
 
 

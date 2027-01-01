@@ -117,11 +117,11 @@ def test_the_menu_has_the_commit_actions(u3k: Any, repo: Path) -> None:
         "-",
         "Cherry-Pick",
         "Revert",
-        "Reset Current Branch Here",
+        "Reset Here",
         "-",
         "Compare with Local\u2026",
     ]
-    _, hard = menu_item(menu, "Reset Current Branch Here", "Hard\u2026")
+    _, hard = menu_item(menu, "Reset Here", "Hard\u2026")
     assert hard.IsEnabled()
     menu.Destroy()
 
@@ -260,12 +260,12 @@ def test_reset_soft_and_mixed_ask_and_cancel_does_nothing(
     row = select(pane, "second commit")
     before = head(repo)
     ask.confirm = False
-    click_menu(pane, row, "Reset Current Branch Here", "Soft")
+    click_menu(pane, row, "Reset Here", "Soft")
     pump(lambda: False, timeout=0.5)
     assert head(repo) == before
     assert "main" in ask.asked[0][1] and row.oid[:7] in ask.asked[0][1]
     ask.confirm = True
-    click_menu(pane, row, "Reset Current Branch Here", "Mixed")
+    click_menu(pane, row, "Reset Here", "Mixed")
     assert pump(lambda: head(repo) == row.oid, timeout=10)
     assert sh(repo, "diff", "--cached", "--name-only").strip() == ""  # index reset
     assert "three" in (repo / "a.txt").read_text()  # files kept
@@ -287,10 +287,14 @@ def test_reset_hard_lists_the_files_and_keeps_a_copy_in_local_history(
     write(repo / "untracked.txt", "stays\n")
     pane = open_log(u3k, repo)
     row = select(pane, "second commit")
-    click_menu(pane, row, "Reset Current Branch Here", "Hard\u2026")
+    click_menu(pane, row, "Reset Here", "Hard\u2026")
     assert pump(lambda: head(repo) == row.oid, timeout=10)
     question = ask.asked[0][1]
-    assert "a.txt" in question and "1 untracked" in question and "Local History" in question
+    assert (
+        "a.txt" in question
+        and "Other untracked and ignored" in question
+        and "Local History" in question
+    )
     assert (repo / "a.txt").read_text() == "one\ntwo\n"
     assert (repo / "untracked.txt").exists()
     kept = file_versions(u3k, repo / "a.txt")
@@ -311,7 +315,7 @@ def test_reset_hard_does_not_reset_when_the_copy_fails(
         raise CheckpointError("disk full")
 
     monkeypatch.setattr(u3k.app.history_recorder, "checkpoint_files", broken)
-    click_menu(pane, row, "Reset Current Branch Here", "Hard\u2026")
+    click_menu(pane, row, "Reset Here", "Hard\u2026")
     assert pump(lambda: bool(errors), timeout=10)
     assert "Reset not done" in errors[0]
     assert head(repo) == before and (repo / "a.txt").read_text() == "precious local work\n"
@@ -351,3 +355,110 @@ def test_commands_are_disabled_without_a_selected_commit(u3k: Any, repo: Path) -
     assert u3k.app.registry.is_available(info, u3k.command_context("test"))
     abort = u3k.app.registry.get("git.cherry_pick_abort")
     assert not u3k.app.registry.is_available(abort, u3k.command_context("test"))
+
+
+def test_reset_hard_names_and_keeps_untracked_files_in_the_way(
+    u3k: Any, repo: Path, ask: Dialogs
+) -> None:
+    pane = open_log(u3k, repo)
+    # src/b.txt is tracked at the target but untracked on disk now
+    sh(repo, "rm", "-q", "--cached", "src/b.txt")  # untracked on disk, tracked in the target
+    write(repo / "src" / "b.txt", "my own b\n")
+    sh(repo, "commit", "-qm", "untrack b")
+    click_menu(pane, select(pane, "first commit"), "Reset Here", "Hard\u2026")
+    assert pump(lambda: (repo / "src" / "b.txt").read_text() == "bee\n", timeout=10)
+    question = ask.asked[0][1]
+    assert "untracked or ignored" in question and "src/b.txt" in question
+    assert ("revert", b"my own b\n") in file_versions(u3k, repo / "src" / "b.txt")
+
+
+def test_reset_hard_with_local_history_off_still_resets_after_the_question(
+    u3k: Any, repo: Path, ask: Dialogs
+) -> None:
+    from untitled3000.core.settings import parse_settings_object
+
+    write(repo / "a.txt", "precious local work\n")
+    pane = open_log(u3k, repo)
+    u3k.app.settings.set_layer(
+        "user",
+        parse_settings_object({"history": {"enabled": False}, "diff": {"web_view": False}}),
+    )
+    row = select(pane, "second commit")
+    click_menu(pane, row, "Reset Here", "Hard\u2026")
+    assert pump(lambda: head(repo) == row.oid, timeout=10)
+    assert "WARNING: LOCAL HISTORY IS OFF" in ask.asked[0][1]
+    assert (repo / "a.txt").read_text() == "one\ntwo\n"
+    res = u3k.app.runtime.submit(
+        u3k.app.history_recorder.checkpoint_files([repo / "a.txt"])
+    ).result(5)
+    assert not res.enabled and res.saved == ()
+
+
+def test_reset_hard_names_a_file_local_history_cannot_keep(
+    u3k: Any, repo: Path, ask: Dialogs
+) -> None:
+    (repo / "blob.bin").write_bytes(b"\x00\x01\x02 binary")
+    sh(repo, "add", "blob.bin")
+    sh(repo, "commit", "-qm", "add blob")
+    (repo / "blob.bin").write_bytes(b"\x00\x09\x09 changed")
+    write(repo / "a.txt", "text work\n")
+    pane = open_log(u3k, repo)
+    row = select(pane, "second commit")
+    click_menu(pane, row, "Reset Here", "Hard\u2026")
+    assert pump(lambda: head(repo) == row.oid, timeout=10)
+    q = ask.asked[0][1]
+    assert "no copy can be kept of 1 file(s)" in q and "blob.bin" in q and "binary" in q
+    assert ("revert", b"text work\n") in file_versions(u3k, repo / "a.txt")
+
+
+def test_the_banner_follows_an_abort_made_outside_the_editor(
+    u3k: Any, repo: Path, ask: Dialogs
+) -> None:
+    start_other(repo)
+    write(repo / "a.txt", "one\nconflict\n")
+    sh(repo, "commit", "-qam", "other edit")
+    pane = open_log(u3k, repo)
+    all_branches(pane)
+    click_menu(pane, select(pane, "second commit"), "Cherry-Pick")
+    st = u3k.git.current_state()
+    assert pump(lambda: pane.banner.IsShown(), timeout=10)
+    sh(repo, "cherry-pick", "--abort")
+    u3k.app.watcher.poll_all_now()
+    u3k.app.git.refresh(st, delay=0)
+    assert pump(lambda: not pane.banner.IsShown(), timeout=10)
+
+
+def test_the_banners_continue_button_finishes_the_cherry_pick(
+    u3k: Any, repo: Path, ask: Dialogs
+) -> None:
+    start_other(repo)
+    write(repo / "a.txt", "one\nconflict\n")
+    sh(repo, "commit", "-qam", "other edit")
+    pane = open_log(u3k, repo)
+    all_branches(pane)
+    click_menu(pane, select(pane, "second commit"), "Cherry-Pick")
+    st = u3k.git.current_state()
+    assert pump(lambda: pane.banner.IsShown(), timeout=10)
+    write(repo / "a.txt", "one\nresolved\n")
+    sh(repo, "add", "a.txt")
+    pane.banner_continue.Command(wx.CommandEvent(wx.wxEVT_BUTTON, pane.banner_continue.GetId()))
+    assert pump(lambda: st.merge is not None and st.merge.operation is None, timeout=10)
+    assert pump(lambda: not pane.banner.IsShown(), timeout=10)
+    assert sh(repo, "log", "-1", "--format=%s").strip() == "second commit"
+
+
+def test_continue_with_unresolved_conflicts_shows_gits_message(
+    u3k: Any, repo: Path, ask: Dialogs, errors: list[str]
+) -> None:
+    start_other(repo)
+    write(repo / "a.txt", "one\nconflict\n")
+    sh(repo, "commit", "-qam", "other edit")
+    pane = open_log(u3k, repo)
+    all_branches(pane)
+    click_menu(pane, select(pane, "second commit"), "Cherry-Pick")
+    st = u3k.git.current_state()
+    assert pump(lambda: pane.banner.IsShown(), timeout=10)
+    assert u3k.run_command("git.cherry_pick_continue")
+    assert pump(lambda: bool(errors), timeout=10)
+    assert st.merge is not None and st.merge.operation == "cherry_pick"
+    assert pane.banner.IsShown()

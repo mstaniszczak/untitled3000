@@ -304,13 +304,18 @@ is left alone.
   Log shows a banner "Cherry-pick in progress": resolve the files in the Changes pane, stage
   them, then **Continue** (`git.cherry_pick_continue`, `git.revert_continue`) or **Abort**
   (`git.cherry_pick_abort`, `git.revert_abort`; asks, the resolutions so far are lost).
-- **Reset Current Branch Here ▸ Soft / Mixed / Hard…** (`git.reset_to_commit`, argument
+- **Reset Here ▸ Soft / Mixed / Hard…** (`git.reset_to_commit`, argument
   `mode`): each asks, naming the branch and the target. *Soft* keeps the index and the files,
   *Mixed* resets the index, *Hard* resets the files too. Hard lists the files that lose their
-  changes (staged, unstaged; untracked files are not touched and only counted) and, before it
-  resets, keeps a copy of them in **Local History** (reason "Before discard") so you can
-  restore them from there. If that copy cannot be made, nothing is reset. With Local History
-  off the question says the changes cannot be restored.
+  changes (staged, unstaged) and the untracked or ignored files that files of the target
+  commit would overwrite (git does that without asking; other untracked and ignored files are
+  not touched). Before it resets it keeps a copy of them in **Local History** (reason "Before
+  discard") so you can restore them from there. If a file cannot be read or written, nothing
+  is reset. Files Local History does not keep by its rules (too big: `history.max_file_kb`,
+  binary, excluded by `history.exclude`) are named in the question with the reason and a
+  warning: there is no other backup for them. With Local History off the question says in
+  capitals that the changes cannot be restored. After the reset the status bar says how many
+  files were kept and how many were not.
 - **Compare with Local…** (`git.compare_with_local`): a list of the files that differ between
   the commit and the working tree (tracked files); choosing one opens a diff tab, the commit's
   version against the file on disk.

@@ -19,8 +19,9 @@ minor versions may still change settings, commands and the plugin API.
   command `git.copy_commit_hash`. **Commit actions** in the commit's right-click menu: *Checkout…*
   (a branch at that commit, or a detached HEAD), *New Branch Here…*, *New Tag Here…* (light or
   annotated), *Cherry-Pick*, *Revert* (merge commits against the first parent, asked first),
-  *Reset Current Branch Here* (Soft / Mixed / Hard; Hard lists the files that lose changes and
-  keeps a copy in Local History first, and does not reset if that fails) and *Compare with
+  *Reset Here* (Soft / Mixed / Hard; Hard lists the files that lose changes, also untracked
+  ones in the way, warns about files Local History cannot keep, and keeps a copy in Local
+  History first; it does not reset if that fails) and *Compare with
   Local…*. A cherry-pick or revert stopped by conflicts shows a banner with Continue / Abort.
   New commands `git.checkout_commit`, `git.create_branch_at`, `git.create_tag_at`,
   `git.cherry_pick`, `git.revert_commit`, `git.reset_to_commit`, `git.compare_with_local`,

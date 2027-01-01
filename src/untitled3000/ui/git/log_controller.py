@@ -148,6 +148,7 @@ class GitLogController:
         if not same:
             self.filters = ViewFilters()
             self.selected = None
+            self._want = None
             self._refs_key = None
             self.refs = None
             self._widths = None
@@ -168,6 +169,7 @@ class GitLogController:
         self.model = None
         self.refs = None
         self.selected = None
+        self._want = None
         self.filters = ViewFilters()
         self.pane.reset()
         self.pane.operation_changed()

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
 from untitled3000.core.diffview import short_oid
@@ -39,10 +40,6 @@ def files_losing_changes(status: Status) -> list[str]:
     return [e.path for e in status.entries if e.kind not in ("untracked", "ignored")]
 
 
-def untracked_count(status: Status) -> int:
-    return sum(1 for e in status.entries if e.kind == "untracked")
-
-
 def branches_at(snap: RefSnapshot | None, oid: str) -> list[str]:
     """Local branches (not the checked-out one) that point at ``oid``, by name."""
     if snap is None:
@@ -52,11 +49,43 @@ def branches_at(snap: RefSnapshot | None, oid: str) -> list[str]:
     )
 
 
+@dataclass(frozen=True)
+class ResetPlan:
+    """What a hard reset costs, looked at before asking: ``lost`` tracked files with changes,
+    ``in_the_way`` untracked / ignored files of the working tree that files of the target
+    commit overwrite, ``not_kept`` ``(path, reason)`` of those Local History will not keep,
+    ``history_on`` Local History is on."""
+
+    lost: list[str] = field(default_factory=list)
+    in_the_way: list[str] = field(default_factory=list)
+    not_kept: list[tuple[str, str]] = field(default_factory=list)
+    history_on: bool = True
+
+
+NOT_KEPT_WHY = {
+    "too_big": "too big for Local History (history.max_file_kb)",
+    "binary": "binary",
+    "excluded": "excluded from Local History (history.exclude)",
+    "unreadable": "cannot be read",
+}
+
+
+def _listed(paths: list[str]) -> list[str]:
+    lines = [f"  {p}" for p in paths[:MAX_LISTED]]
+    if len(paths) > MAX_LISTED:
+        lines.append(f"  … and {len(paths) - MAX_LISTED} more")
+    return lines
+
+
 def reset_question(
-    mode: ResetMode, target: str, subject: str, branch: str | None, lost: list[str], untracked: int,
-    history_on: bool,
-) -> str:  # fmt: skip
-    """The text of the confirmation of a reset (``target``: the short hash)."""
+    mode: ResetMode,
+    target: str,
+    subject: str,
+    branch: str | None,
+    plan: ResetPlan | None = None,
+) -> str:
+    """The text of the confirmation of a reset (``target``: the short hash; ``plan``: for
+    ``hard``)."""
     where = f"branch {branch}" if branch else "the detached HEAD"
     head = f"Reset {where} to {target}" + (f" ({subject})" if subject else "") + "?"
     if mode == "soft":
@@ -69,25 +98,40 @@ def reset_question(
             f"{head}\n\nMixed: the commits after it are undone and the index is reset; "
             "the files keep their content (their changes show as unstaged)."
         )
+    plan = plan or ResetPlan()
     lines = [head, "", "Hard: the index and the files become exactly that commit."]
-    if lost:
-        shown = lost[:MAX_LISTED]
-        lines += ["", f"These {len(lost)} file(s) lose their changes:"]
-        lines += [f"  {p}" for p in shown]
-        if len(lost) > len(shown):
-            lines.append(f"  … and {len(lost) - len(shown)} more")
+    if plan.lost:
+        lines += ["", f"These {len(plan.lost)} file(s) lose their changes:", *_listed(plan.lost)]
     else:
         lines += ["", "There are no uncommitted changes to lose."]
-    if untracked:
-        lines += ["", f"{untracked} untracked file(s) are not touched."]
-    if lost:
-        lines.append("")
-        lines.append(
-            "Before the reset a copy of them is kept in Local History (reason: Before discard), "
-            "so you can restore them."
-            if history_on
-            else "Local History is off: these changes cannot be restored."
-        )
+    if plan.in_the_way:
+        lines += [
+            "",
+            f"These {len(plan.in_the_way)} untracked or ignored file(s) are in the way of "
+            "files of that commit and are overwritten:",
+            *_listed(plan.in_the_way),
+        ]
+    lines += ["", "Other untracked and ignored files are not touched."]
+    if not (plan.lost or plan.in_the_way):
+        return "\n".join(lines)
+    if not plan.history_on:
+        lines += [
+            "",
+            "WARNING: LOCAL HISTORY IS OFF \u2014 these changes CANNOT be restored.",
+        ]
+        return "\n".join(lines)
+    if plan.not_kept:
+        lines += [
+            "",
+            f"WARNING: no copy can be kept of {len(plan.not_kept)} file(s); their changes "
+            "CANNOT be restored:",
+            *_listed([f"{p} \u2014 {NOT_KEPT_WHY.get(why, why)}" for p, why in plan.not_kept]),
+        ]
+    lines += [
+        "",
+        "Before the reset a copy of the other files is kept in Local History (reason: Before "
+        "discard), so you can restore them.",
+    ]
     return "\n".join(lines)
 
 
@@ -138,10 +182,13 @@ class CommitActions:
 
         def finished(result: Any) -> None:
             c.app.watcher.poll_all_now()  # the files on disk changed
-            done(result)
-            if select is not None:
-                c.select_after_reload(select(result))
-            c.reload(keep=True)
+            try:
+                done(result)
+            finally:  # the list is read again whatever the message code did
+                if st is c.state and not c.closed:  # not when another project is shown now
+                    if select is not None:
+                        c.select_after_reload(select(result))
+                    c.reload(keep=True)
 
         c.hub.run(st, coro, label=label, on_done=finished, on_error=on_error)
 
@@ -222,16 +269,24 @@ class CommitActions:
 
     # -- cherry-pick / revert ----------------------------------------------------------------
     def pick(self, operation: Pick, oid: str | None) -> None:
-        from untitled3000.ui.git import dialogs
-
+        """Cherry-pick / revert. Whether the commit is a merge is asked of git (the list's
+        rows may have rewritten parents when it is filtered by a path)."""
         st, target = self._state(), self._target(oid)
         if st is None or target is None:
             return
+        self.c.hub.run(
+            st,
+            st.repo.is_merge_commit(target),
+            on_done=lambda merge: self._pick_go(operation, st, target, merge),
+            refresh=False,
+        )
+
+    def _pick_go(self, operation: Pick, st: RepoState, target: str, merge: bool) -> None:
+        from untitled3000.ui.git import dialogs
+
         name = PICK_NAMES[operation]
         short = short_oid(target)
-        model = self.c.model
-        row = model.row_for(target) if model is not None else None
-        if row is not None and len(row.parents) > 1:
+        if merge:
             what = "cherry-picked" if operation == "cherry_pick" else "reverted"
             question = (
                 f"{short} is a merge commit. It is {what} relative to its first parent "
@@ -245,7 +300,7 @@ class CommitActions:
         self._run(
             st,
             coro,
-            f"{name}… {short}",
+            f"{name}\u2026 {short}",
             lambda r: self._picked(st, r, short),
             select=lambda r: r.head,
         )
@@ -267,9 +322,10 @@ class CommitActions:
                 f"{name} stopped: {len(res.conflicted)} file(s) in conflict. Resolve them, "
                 "stage them, then Continue (or Abort) in the Git Log"
             )
-            w = self.frame
-            w.panes.show("git", True)
-            w.after_layout_change()
+            if st is self.c.state:  # not when another project is shown now
+                w = self.frame
+                w.panes.show("git", True)
+                w.after_layout_change()
         else:
             msg = f"{name} stopped: nothing left to commit (already in HEAD). Abort to leave it"
         self.frame.set_status_message(msg, 10.0)
@@ -288,6 +344,7 @@ class CommitActions:
         )
 
     def _continued(self, st: RepoState, res: PickResult) -> None:
+        # no "merge commit" note here: the mainline is not known after a restart of the pick
         name = PICK_NAMES[res.operation]
         if res.state == "done":
             self.frame.set_status_message(
@@ -325,34 +382,38 @@ class CommitActions:
         st, target = self._state(), self._target(oid)
         if st is None or target is None:
             return
-        if mode == "hard":
-            # the question lists the files that lose their changes: ask git first
-            self.c.hub.run(
-                st,
-                st.repo.status(),
-                on_done=lambda status: self._ask_reset(st, target, mode, status),
-                refresh=False,
-            )
-        else:
+        if mode != "hard":
             self._ask_reset(st, target, mode, None)
+            return
+        repo = st.repo
+        recorder = self.c.app.history_recorder
+
+        async def look() -> tuple[ResetPlan, str | None]:
+            # the question lists what the reset costs and what cannot be kept: ask first
+            status = await repo.status()
+            lost = files_losing_changes(status)
+            way = await repo.untracked_in_the_way(target)
+            cp = await recorder.plan_checkpoint([repo.abspath(r) for r in [*lost, *way]])
+            return ResetPlan(lost, way, list(cp.not_kept), cp.enabled), status.branch.head
+
+        self.c.hub.run(
+            st,
+            look(),
+            on_done=lambda r: self._ask_reset(st, target, mode, r),
+            refresh=False,
+        )
 
     def _ask_reset(
-        self, st: RepoState, target: str, mode: ResetMode, status: Status | None
+        self,
+        st: RepoState,
+        target: str,
+        mode: ResetMode,
+        looked: tuple[ResetPlan, str | None] | None,
     ) -> None:
         from untitled3000.ui.git import dialogs
 
-        lost = files_losing_changes(status) if status is not None else []
-        untracked = untracked_count(status) if status is not None else 0
-        recorder = self.c.app.history_recorder
-        question = reset_question(
-            mode,
-            short_oid(target),
-            self._subject(target),
-            status.branch.head if status is not None else self._branch(st),
-            lost,
-            untracked,
-            recorder.enabled,
-        )
+        plan, branch = looked if looked is not None else (None, self._branch(st))
+        question = reset_question(mode, short_oid(target), self._subject(target), branch, plan)
         if not dialogs.confirm(self.frame, question, action=f"Reset {mode}"):
             return
         self.run_reset(st, target, mode)
@@ -363,28 +424,35 @@ class CommitActions:
 
     def run_reset(self, st: RepoState, target: str, mode: ResetMode) -> None:
         """Reset without asking (the question was answered). ``hard`` first keeps the files
-        it would overwrite in Local History and does not reset when that fails."""
+        it would overwrite (changed tracked files, untracked / ignored files in the way) in
+        Local History and does not reset when that fails. Files Local History does not keep
+        (too big, binary, excluded) were named in the question; there is no other backup."""
         from untitled3000.services.local_history.recorder import CheckpointError
 
         repo = st.repo
         recorder = self.c.app.history_recorder
         short = short_oid(target)
 
-        async def op() -> int:
-            saved = 0
+        async def op() -> tuple[int, int]:
+            saved = not_kept = 0
             if mode == "hard":
                 lost = files_losing_changes(await repo.status())
-                if lost:
-                    cp = await recorder.checkpoint_files([repo.abspath(r) for r in lost])
-                    saved = len(cp.saved)
+                way = await repo.untracked_in_the_way(target)
+                paths = [repo.abspath(r) for r in [*lost, *way]]
+                if paths:
+                    cp = await recorder.checkpoint_files(paths)
+                    saved, not_kept = len(cp.saved), len(cp.not_kept)
             await repo.reset(target, mode)
-            return saved
+            return saved, not_kept
 
-        def done(saved: int) -> None:
+        def done(res: tuple[int, int]) -> None:
+            saved, not_kept = res
             tail = ""
-            if saved:
-                tail = f"; {saved} changed file(s) kept in Local History"
-            self.frame.set_status_message(f"Reset to {short} ({mode}){tail}", 8.0 if saved else 4.0)
+            if saved or not_kept:
+                tail = f"; {saved} kept in Local History, {not_kept} not kept"
+            self.frame.set_status_message(
+                f"Reset to {short} ({mode}){tail}", 8.0 if saved or not_kept else 4.0
+            )
 
         def failed(exc: BaseException) -> None:
             if isinstance(exc, CheckpointError):

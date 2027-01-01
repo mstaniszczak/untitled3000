@@ -540,7 +540,7 @@ class GitLogPane(wx.Panel):
             ("Hard\u2026", "hard"),
         ):
             self._menu_item(reset, label, "git.reset_to_commit", {**oid, "mode": mode})
-        menu.AppendSubMenu(reset, "Reset Current Branch Here")
+        menu.AppendSubMenu(reset, "Reset Here")
         menu.AppendSeparator()
         self._menu_item(menu, "Compare with Local\u2026", "git.compare_with_local", oid)
         return menu

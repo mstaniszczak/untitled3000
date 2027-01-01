@@ -301,7 +301,7 @@ Every feature is a named command. Run it from the command palette (**Ctrl+Shift+
 | `git.cherry_pick_continue` | Git: Continue Cherry-Pick |  |  | window | Finish a cherry-pick that stopped on conflicts, after they are resolved and staged. |
 | `git.commit` | Git: Commit… |  | `message`: str | None = `None`<br>`amend`: bool = `False` | window | Commit the staged changes: shows the Changes pane with the cursor in the message box (Ctrl+Enter commits). With `message` it commits right away. |
 | `git.compare_with_local` | Git: Compare Commit with Working Tree… |  | `oid`: str | None = `None` | window | List the files that differ between a commit of the Git Log (the selected one; `oid` names one) and the working tree; choosing one opens its diff (the commit's version against the file). |
-| `git.copy_commit_hash` | Git: Copy Commit Hash |  | `oid`: str | None = `None`<br>`short`: bool = `False` | window | Copy the hash of a commit of the Git Log (the selected one when run from the menu or palette; `oid` names one; `short: true` copies the first 7 characters). |
+| `git.copy_commit_hash` | Git: Copy Commit Hash | `Ctrl+C`<br>`Ctrl+Shift+C` | `oid`: str | None = `None`<br>`short`: bool = `False` | window | Copy the hash of a commit of the Git Log (the selected one when run from the menu or palette; `oid` names one; `short: true` copies the first 7 characters). |
 | `git.create_branch` | Git: Create Branch… |  | `name`: str | None = `None` | window | Create a branch at the current commit and switch to it (asks for the name). |
 | `git.create_branch_at` | Git: New Branch at Commit… |  | `oid`: str | None = `None` | window | Create a branch at a commit of the Git Log (the selected one; `oid` names one); asks for the name. It is not checked out: Checkout… switches to it. |
 | `git.create_tag_at` | Git: New Tag at Commit… |  | `oid`: str | None = `None` | window | Tag a commit of the Git Log (the selected one; `oid` names one): asks for the name (checked like git does) and an optional message, which makes the tag annotated. |
@@ -310,6 +310,9 @@ Every feature is a named command. Run it from the command palette (**Ctrl+Shift+
 | `git.discard_file` | Git: Discard File Changes… |  |  | window | Throw away the unstaged changes of the active tab's file (back to the staged version; asks first; an untracked file is deleted only after an explicit confirmation). |
 | `git.discard_hunk` | Git: Discard Hunk at Caret… | `Ctrl+K, Ctrl+Z` |  | window | Revert the unstaged change (hunk) under the caret in the file (asks first). |
 | `git.fetch` | Git: Fetch |  |  | window | Fetch every remote (`git fetch --all --prune`), progress in the status bar. |
+| `git.log_open_diff` | Git Log: Open Diff of Commit | `Enter` |  | window | Open the DIFF tab of the first changed file of the selected commit of the Git Log (a merge against its first parent). Bound to Enter while the list has the focus; the other files are in the details, a click on one opens it. |
+| `git.log_select_next` | Git Log: Next Commit | `J` |  | window | Select the next (older) commit in the Git Log list, like the Down key. Bound to `j` while the list has the focus. |
+| `git.log_select_previous` | Git Log: Previous Commit | `K` |  | window | Select the previous (newer) commit in the Git Log list, like the Up key. Bound to `k` while the list has the focus. |
 | `git.next_change` | Git: Next Change | `Alt+F5` |  | window | Move the caret to the next changed block marked in the gutter (wraps around). |
 | `git.next_conflict` | Git: Next Merge Conflict | `Ctrl+K, Ctrl+N` |  | window | Move to the next `<<<<<<<` conflict block in this file (wraps around). |
 | `git.prev_change` | Git: Previous Change | `Alt+Shift+F5` |  | window | Move the caret to the previous changed block marked in the gutter (wraps around). |
@@ -326,6 +329,7 @@ Every feature is a named command. Run it from the command palette (**Ctrl+Shift+
 | `git.show_log` | Git: Show Log |  |  | window | Open the Git Log pane: the commit graph of the repository of the active tab (else of the project) with the ref tree on the left, filters above the list and the details of the selected commit with its changed files on the right. |
 | `git.stage_file` | Git: Stage File |  |  | window | Stage the active tab's file as saved on disk (`git add`; also marks a conflicted file resolved). |
 | `git.stage_hunk` | Git: Stage Hunk at Caret | `Ctrl+K, Ctrl+S` |  | window | Stage the change (hunk) under the caret — the saved file's version of it. |
+| `git.toggle_favorite_ref` | Git: Toggle Favourite Branch or Tag |  | `ref`: str | None = `None` | window | Star or unstar a branch or tag of the Git Log's ref tree (the one selected there; `ref` names one by its full name, e.g. `refs/heads/main`). Favourites are listed in a group at the top of the ref tree and remembered per project (in the user data folder, never in the project's files). |
 | `git.unstage_file` | Git: Unstage File |  |  | window | Take the active tab's file out of the index (back to the committed version; the file itself is not touched). |
 | `git.unstage_hunk` | Git: Unstage Hunk at Caret | `Ctrl+K, Ctrl+Shift+S` |  | window | Unstage the staged change (hunk) at the caret's line. |
 

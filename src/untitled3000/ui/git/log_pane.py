@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, cast
 import wx
 
 from untitled3000.core.theme import Theme
+from untitled3000.services.git.history import FAVORITES_PATH
 from untitled3000.services.git.logview import absolute_date, ref_badges, selected_refs
 from untitled3000.ui.deferred import later_alive, post_alive
 from untitled3000.ui.editor.styling import colour
@@ -178,13 +179,14 @@ class GitLogPane(wx.Panel):
         for b in (self.match_case, self.regex, self.all_branches):
             b.Bind(wx.EVT_TOGGLEBUTTON, lambda e: self._apply_filters())
         self.tree.Bind(wx.EVT_TREE_SEL_CHANGED, self._on_ref_selection)
+        self.tree.Bind(wx.EVT_TREE_ITEM_MENU, self._on_tree_menu)
         self.ref_search.Bind(wx.EVT_TEXT, self._on_ref_search)
         self.ref_search.Bind(wx.EVT_SEARCH_CANCEL, lambda e: self.clear_ref_search())
         self.ref_search.Bind(wx.EVT_CHAR_HOOK, self._on_ref_search_key)
         self.banner_continue.Bind(wx.EVT_BUTTON, lambda e: self._banner_command("continue"))
         self.banner_abort.Bind(wx.EVT_BUTTON, lambda e: self._banner_command("abort"))
         self.list.on_select = self._on_select
-        self.list.on_activate = lambda row: self.details.focus_files()
+        self.list.on_activate = lambda row: self.controller.open_commit_diff()
         self.list.on_context = self._on_context
         self.list.on_load_more = self.controller.load_more
         self.list_panel.on_widths_changed = self.controller.save_widths
@@ -388,7 +390,7 @@ class GitLogPane(wx.Panel):
         position), new refs are inserted, vanished ones deleted."""
         if not self._built:
             return
-        from untitled3000.services.git.history import filter_refs, group_refs
+        from untitled3000.services.git.history import favorites_node, filter_refs, group_refs
 
         snap = self.controller.refs
         want = set(self.controller.filters.refs)
@@ -405,6 +407,10 @@ class GitLogPane(wx.Panel):
             elif snap is not None and snap.detached:
                 head_label = "HEAD (detached)"
             nodes = group_refs(snap.refs) if snap is not None else []
+            if snap is not None:
+                fav = favorites_node(snap.refs, self.controller.favorites)
+                if fav is not None:
+                    nodes.insert(0, fav)  # the starred refs on top
             if self._ref_query:
                 nodes = filter_refs(nodes, self._ref_query)
             paths = _node_paths(nodes)
@@ -451,11 +457,14 @@ class GitLogPane(wx.Panel):
         prev = after
         for node in nodes:
             item = existing.get(node.path)
+            label = self._ref_label(node)
             if item is None:
-                item = tree.InsertItem(parent, prev, node.name, data=node)
+                item = tree.InsertItem(parent, prev, label, data=node)
                 new = True
             else:
                 tree.SetItemData(item, node)
+                if tree.GetItemText(item) != label:
+                    tree.SetItemText(item, label)
                 new = False
             if node.ref is not None and node.ref.kind == "branch":
                 tree.SetItemBold(item, node.ref.name == current)
@@ -464,6 +473,39 @@ class GitLogPane(wx.Panel):
                 if self._ref_query or (new and top):
                     tree.Expand(item)  # a search shows what it found
             prev = item
+
+    def _ref_label(self, node: RefNode) -> str:
+        """The text of a ref item: a starred ref (outside the Favourites group) has a star."""
+        ref = node.ref
+        if (
+            ref is not None
+            and not node.path.startswith(FAVORITES_PATH + "/")
+            and self.controller.is_favorite(ref.full)
+        ):
+            return f"\u2605 {node.name}"
+        return node.name
+
+    def single_selected_ref(self) -> str | None:
+        """The full name of the one ref selected in the tree (None: none, or several)."""
+        names = [n for n in self._selected_ref_names() if n != "HEAD"]
+        nodes = [d for i in self.tree.GetSelections() if (d := self.tree.GetItemData(i)) != "HEAD"]
+        if len(names) == 1 and len(nodes) == 1 and nodes[0].ref is not None:
+            return nodes[0].ref.full
+        return None
+
+    def _on_tree_menu(self, evt: wx.TreeEvent) -> None:
+        item = evt.GetItem()
+        data = self.tree.GetItemData(item) if item.IsOk() else None
+        if data is None or data == "HEAD" or data.ref is None:
+            return
+        full = data.ref.full
+        menu = wx.Menu()
+        label = (
+            "Remove from Favourites" if self.controller.is_favorite(full) else "Add to Favourites"
+        )
+        self._menu_item(menu, label, "git.toggle_favorite_ref", {"ref": full})
+        self.tree.PopupMenu(menu)
+        menu.Destroy()
 
     def _walk(self) -> list[tuple[Any, Any]]:
         out: list[tuple[Any, Any]] = []

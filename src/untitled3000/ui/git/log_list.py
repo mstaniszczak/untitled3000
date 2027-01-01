@@ -286,6 +286,13 @@ class CommitList(wx.ScrolledWindow):
             if notify:
                 self.on_select(row)
 
+    def move(self, delta: int) -> None:
+        """Select the row ``delta`` rows further (the keys Down / Up and ``j`` / ``k``)."""
+        total = self.row_total()
+        if total:
+            cur = self._sel
+            self._choose(0 if cur < 0 else max(0, min(cur + delta, total - 1)))
+
     def clear_selection(self) -> None:
         self._sel = -1
         self.Refresh()

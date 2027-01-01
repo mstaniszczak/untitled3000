@@ -133,6 +133,13 @@
   { "keys": ["ctrl+k", "ctrl+shift+s"], "command": "git.unstage_hunk", "when": "editor_focus" },
   { "keys": ["ctrl+k", "ctrl+z"], "command": "git.discard_hunk", "when": "editor_focus" },
   { "keys": ["ctrl+k", "ctrl+n"], "command": "git.next_conflict", "when": "editor_focus" },
+  // git log (the commit list has the focus, not a filter box)
+  { "keys": ["j"], "command": "git.log_select_next", "when": "git_log_list_focus" },
+  { "keys": ["k"], "command": "git.log_select_previous", "when": "git_log_list_focus" },
+  { "keys": ["enter"], "command": "git.log_open_diff", "when": "git_log_list_focus" },
+  { "keys": ["ctrl+c"], "command": "git.copy_commit_hash", "when": "git_log_list_focus" },
+  { "keys": ["ctrl+shift+c"], "command": "git.copy_commit_hash", "args": { "short": true },
+    "when": "git_log_list_focus" },
   // diff view (while a diff tab's page has the keyboard focus; its own single-letter keys
   // [ ] s u x n p c v are listed in the git guide)
   { "keys": ["alt+f5"], "command": "diff.next_change", "when": "diff_focus" },

@@ -84,11 +84,51 @@ def copy_commit_hash(ctx: CommandContext, oid: str | None = None, short: bool = 
     log.copy_hash(target, short=short)
 
 
+@COMMANDS.command("git.toggle_favorite_ref", title="Git: Toggle Favourite Branch or Tag")
+def toggle_favorite_ref(ctx: CommandContext, ref: str | None = None) -> None:
+    """Star or unstar a branch or tag of the Git Log's ref tree (the one selected there; `ref`
+    names one by its full name, e.g. `refs/heads/main`). Favourites are listed in a group at
+    the top of the ref tree and remembered per project (in the user data folder, never in
+    the project's files)."""
+    _log(ctx).toggle_favorite(ref)
+
+
 # -- commit actions (the Git Log's context menu) ------------------------------------------------
 def _has_commit(ctx: CommandContext) -> bool:
     """A commit is selected in the Git Log (the commit actions' default target)."""
     w = ctx.window
     return w.ext.has("git_log") and w.ext.get("git_log").selected is not None
+
+
+def _list_has_rows(ctx: CommandContext) -> bool:
+    w = ctx.window
+    return w.ext.has("git_log") and w.ext.get("git_log").pane.built
+
+
+@COMMANDS.command(
+    "git.log_select_next", title="Git Log: Next Commit", is_enabled=_list_has_rows
+)  # fmt: skip
+def log_select_next(ctx: CommandContext) -> None:
+    """Select the next (older) commit in the Git Log list, like the Down key. Bound to `j`
+    while the list has the focus."""
+    _log(ctx).pane.list.move(1)
+
+
+@COMMANDS.command(
+    "git.log_select_previous", title="Git Log: Previous Commit", is_enabled=_list_has_rows
+)  # fmt: skip
+def log_select_previous(ctx: CommandContext) -> None:
+    """Select the previous (newer) commit in the Git Log list, like the Up key. Bound to `k`
+    while the list has the focus."""
+    _log(ctx).pane.list.move(-1)
+
+
+@COMMANDS.command("git.log_open_diff", title="Git Log: Open Diff of Commit", is_enabled=_has_commit)
+def log_open_diff(ctx: CommandContext) -> None:
+    """Open the DIFF tab of the first changed file of the selected commit of the Git Log (a
+    merge against its first parent). Bound to Enter while the list has the focus; the other
+    files are in the details, a click on one opens it."""
+    _log(ctx).open_commit_diff()
 
 
 def _operation(ctx: CommandContext) -> str | None:

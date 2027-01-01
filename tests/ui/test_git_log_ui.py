@@ -703,56 +703,116 @@ def test_date_filter_runs_git_with_since_and_until_and_refuses_bad_text(
     assert not pane.error.IsShown()
 
 
-def test_ref_search_narrows_the_tree_in_place_and_escape_clears_it(u3k: Any, repo: Path) -> None:
+def _with_tags(pane: Any, count: int = 3000) -> None:
     import dataclasses
-    import time
 
     from untitled3000.services.git import RefInfo
 
-    pane = open_log(u3k, repo)
     ctl = pane.controller
     assert pump(lambda: ctl.refs is not None and len(pane._walk()) > 3)
-    base = ctl.refs
     tags = tuple(
         RefInfo(f"refs/tags/rel/{i // 100}/v{i}", f"rel/{i // 100}/v{i}", "tag", "a" * 40)
-        for i in range(3000)
+        for i in range(count)
     )
-    ctl.refs = dataclasses.replace(base, refs=base.refs + tags)
+    ctl.refs = dataclasses.replace(ctl.refs, refs=ctl.refs.refs + tags)
     pane.refs_changed()
-    assert len(pane._walk()) > 3000
 
-    def leaves() -> list[str]:
-        return sorted(d.ref.name for _i, d in pane._walk() if d != "HEAD" and d.ref is not None)
 
-    # typed: the tree follows after the debounce, matches keep their folders, case is ignored
+def _found(pane: Any) -> list[str]:
+    return sorted(d.ref.name for _i, d in pane._walk(pane.found) if d is not None and d.ref)
+
+
+def test_ref_search_lists_a_capped_result_in_its_own_tree_and_escape_clears_it(
+    u3k: Any, repo: Path
+) -> None:
+    import time
+
+    pane = open_log(u3k, repo)
+    ctl = pane.controller
+    _with_tags(pane)
+    full = len(pane._walk())
+    assert full > 3000 and not pane.found.IsShown() and pane.tree.IsShown()
+    # typed: the result tree follows after the debounce; matches keep their folders, any case
     pane.ref_search.SetValue("FEATURE")
-    assert pump(lambda: leaves() == ["feature/x"], timeout=5)
-    names = [pane.tree.GetItemText(i) for i, _d in pane._walk()]
+    assert pump(lambda: _found(pane) == ["feature/x"], timeout=5)
+    assert pane.found.IsShown() and not pane.tree.IsShown()
+    names = [pane.found.GetItemText(i) for i, _d in pane._walk(pane.found)]
     assert "Local" in names and "feature" in names and "Tags" not in names
-    local = next(i for i, d in pane._walk() if d != "HEAD" and d.name == "Local")
-    assert pane.tree.IsExpanded(local)
-    # every key of a burst costs the difference, not a rebuild
+    # a burst of keys on 3000 tags: each is a small rebuild; a huge result is capped
     timings = []
-    for text in ("v", "v1", "v12", "v123", "v12345"):
+    for text in ("v", "v1", "v12", "v123", "v12345", "v29"):
         pane.ref_search.ChangeValue(text)
         t0 = time.perf_counter()
         pane.apply_ref_search()
         timings.append((time.perf_counter() - t0) * 1000)
-    assert leaves() == []  # no tag is called v12345 (0..2999)
-    pane.ref_search.ChangeValue("v29")
-    pane.apply_ref_search()
-    assert len(leaves()) == sum("v29" in f"v{i}" for i in range(3000))
     print("ref search per key (ms):", [round(t) for t in timings])
-    assert max(timings) < 3000, timings  # 3000 tags: a key never freezes the window for seconds
-    # the filters of the log did not move while searching
+    assert max(timings) < 500, timings
+    assert len(_found(pane)) == 111  # v29, v290-v299, v2900-v2999
+    pane.ref_search.ChangeValue("v")
+    pane.apply_ref_search()
+    shown = _found(pane)
+    assert len(shown) == 200  # the cap
+    last = [pane.found.GetItemText(i) for i, _d in pane._walk(pane.found)][-1]
+    assert "more" in last and "refine" in last
+    assert not pane.found.IsExpanded(pane.found.GetFirstChild(pane.found.GetRootItem())[0])
+    # the log's own filters did not move while searching
     assert ctl.filters.refs == ("HEAD",)
-    # Esc in the box clears it and brings every ref back
+    # Esc clears it: the full tree is back at once, untouched
     esc = wx.KeyEvent(wx.wxEVT_CHAR_HOOK)
     esc.SetKeyCode(wx.WXK_ESCAPE)
     esc.SetEventObject(pane.ref_search)
+    t0 = time.perf_counter()
     pane.ref_search.GetEventHandler().ProcessEvent(esc)
+    assert (time.perf_counter() - t0) * 1000 < 500
     assert pane.ref_search.GetValue() == ""
-    assert len(leaves()) > 3000
+    assert pane.tree.IsShown() and not pane.found.IsShown() and len(pane._walk()) == full
+
+
+def test_a_small_search_opens_its_folders_and_the_users_closing_stays(u3k: Any, repo: Path) -> None:
+    pane = open_log(u3k, repo)
+    _with_tags(pane, 300)
+    pane.ref_search.ChangeValue("v29")
+    pane.apply_ref_search()
+    tags = next(i for i, d in pane._walk(pane.found) if d.path == "tags")
+    assert pane.found.IsExpanded(tags)  # few matches: opened
+    pane.found.Collapse(tags)
+    pane.controller.refs = pane.controller.refs  # a refresh of the refs under the same query
+    pane.refs_changed()
+    tags = next(i for i, d in pane._walk(pane.found) if d.path == "tags")
+    assert not pane.found.IsExpanded(tags)  # the user closed it: it stays closed
+
+
+def test_hidden_refs_stay_selected_while_searching_and_editing_filters(
+    u3k: Any, repo: Path
+) -> None:
+    pane = open_log(u3k, repo)
+    ctl = pane.controller
+    leaf = next(i for i, d in pane._walk() if d != "HEAD" and d.path == "local/feature/x")
+    pane.tree.UnselectAll()
+    pane.tree.SelectItem(leaf)
+    assert pump(lambda: ctl.filters.refs == ("refs/heads/feature/x",), timeout=5)
+    assert pump(lambda: ctl.model.complete)
+    # a search that hides it, then an edit of the text filter: the refs are not rewritten
+    pane.ref_search.ChangeValue("v1")
+    pane.apply_ref_search()
+    assert _found(pane) == ["v1"]
+    pane.text.SetValue("work")
+    pane._apply_filters()
+    assert ctl.filters.text == "work" and ctl.filters.refs == ("refs/heads/feature/x",)
+    assert pump(lambda: _saved(u3k, ctl).get("filters", {}).get("text") == "work", timeout=5)
+    assert _saved(u3k, ctl)["filters"]["refs"] == ["refs/heads/feature/x"]
+    # selecting a visible ref adds to / replaces only what is visible: v1 joins, the hidden one
+    # stays; clicking it away drops only it
+    item = next(i for i, d in pane._walk(pane.found) if d.ref is not None)
+    pane.found.SelectItem(item)
+    pane._apply_filters()
+    assert set(ctl.filters.refs) == {"refs/heads/feature/x", "refs/tags/v1"}
+    pane.found.UnselectAll()
+    pane._apply_filters()
+    assert ctl.filters.refs == ("refs/heads/feature/x",)
+    # the search is cleared: the full tree shows the hidden selection again
+    pane.clear_ref_search()
+    assert [pane.tree.GetItemData(i).path for i in pane.tree.GetSelections()] == ["local/feature/x"]
 
 
 def _views_file(u3k: Any) -> Path:
@@ -836,7 +896,7 @@ def test_show_history_does_not_touch_the_remembered_filters(u3k: Any, repo: Path
     assert ctl.filters.text == "work" and ctl.filters.paths == ()  # ... but forgets nothing
 
 
-def test_remembered_refs_that_no_longer_exist_fall_back_to_head(u3k: Any, repo: Path) -> None:
+def test_remembered_refs_that_no_longer_exist_are_dropped_one_by_one(u3k: Any, repo: Path) -> None:
     from untitled3000.services.git import log_views
     from untitled3000.ui.git.log_controller import _filters_json
 
@@ -844,11 +904,71 @@ def test_remembered_refs_that_no_longer_exist_fall_back_to_head(u3k: Any, repo: 
     ctl = pane.controller
     key = ctl._project_key()
     ctl.workspace_left()
-    bad = dataclasses_replace(ctl.filters, refs=("refs/heads/gone",))
-    log_views.write_entry(_views_file(u3k), key, {"filters": _filters_json(bad)})
+    both = dataclasses_replace(ctl.filters, refs=("refs/heads/gone", "refs/tags/v1"))
+    log_views.write_entry(_views_file(u3k), key, {"filters": _filters_json(both)})
+    assert u3k.run_command("git.show_log")
+    assert pump(lambda: ctl.filters.refs == ("refs/tags/v1",) and ctl.model.complete, timeout=8)
+    assert sorted(subjects(pane)) == ["first commit", "second commit"] and not pane.error.IsShown()
+    # nothing is written for the repair: the file still has what it had
+    assert _saved(u3k, ctl)["filters"]["refs"] == ["refs/heads/gone", "refs/tags/v1"]
+    # none left: HEAD
+    only = dataclasses_replace(ctl.filters, refs=("refs/heads/gone",))
+    ctl.workspace_left()
+    log_views.write_entry(_views_file(u3k), key, {"filters": _filters_json(only)})
     assert u3k.run_command("git.show_log")
     assert pump(lambda: ctl.filters.refs == ("HEAD",) and ctl.model.complete, timeout=8)
-    assert len(subjects(pane)) == 5 and not pane.error.IsShown()
+    assert len(subjects(pane)) == 5
+
+
+def test_a_second_repository_of_the_project_opens_with_what_was_just_saved(
+    u3k: Any, repo: Path
+) -> None:
+    pane = open_log(u3k, repo)
+    ctl = pane.controller
+    state = ctl.state
+    assert u3k.run_command("git.toggle_favorite_ref", {"ref": "refs/heads/feature/x"})
+    # another repository of the same project is opened: memory, not the old file content
+    ctl.state = None
+    ctl.open(state)
+    assert pump(lambda: ctl.state is state)
+    assert ctl.favorites == ["refs/heads/feature/x"]
+    assert u3k.run_command("git.toggle_favorite_ref", {"ref": "refs/tags/v1"})
+    assert pump(
+        lambda: _saved(u3k, ctl).get("favorites") == ["refs/heads/feature/x", "refs/tags/v1"],
+        timeout=5,
+    )
+
+
+def test_enter_on_the_load_more_row_reads_on_and_opens_no_diff(u3k: Any, repo: Path) -> None:
+    bulk_commits(repo, 130)
+    pane = open_log(u3k, repo, **{"log": {"max_commits": 100}})
+    ctl = pane.controller
+    click_row(pane.list, 0)
+    assert pump(lambda: ctl.selected is not None)
+    pane.list._sel = len(ctl.model)  # the "Load more" row has the selection (no load started)
+    tabs = u3k.notebook.GetPageCount()
+    assert u3k.run_command("git.log_open_diff")
+    assert pump(lambda: len(ctl.model) > 100 and ctl.model.complete, timeout=15)
+    assert u3k.notebook.GetPageCount() == tabs
+
+
+def test_no_save_without_a_project_folder_and_a_full_file_fits_the_read_limit() -> None:
+    from untitled3000.services.git import log_views as lv
+
+    worst = {
+        "filters": {
+            "text": "x" * lv.MAX_TEXT,
+            "author": "x" * lv.MAX_TEXT,
+            "since": "2" * lv.MAX_DATE,
+            "until": "2" * lv.MAX_DATE,
+            "refs": ["refs/heads/" + "x" * (lv.MAX_REF - 11)] * lv.MAX_REFS,
+        },
+        "favorites": ["refs/tags/" + "y" * (lv.MAX_REF - 10)] * lv.MAX_FAVORITES,
+    }
+    import json
+
+    size = len(json.dumps({"k" * lv.MAX_KEY: worst}))
+    assert size * lv.MAX_PROJECTS < lv.READ_LIMIT / 2, size
 
 
 def dataclasses_replace(obj: Any, **kw: Any) -> Any:

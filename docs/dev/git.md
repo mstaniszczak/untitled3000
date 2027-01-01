@@ -514,9 +514,13 @@ projects): the controller reads the entry before the first open of a project (`o
 deferred until it arrived), writes after every accepted `set_filters` / favourite toggle (one
 write at a time, merged requests), never the path chips; remembered refs that the repository
 lacks make the first load fail once and fall back to `HEAD`. Ref search:
-`history.filter_refs` (pure) + `GitLogPane.apply_ref_search`; the tree is synced in place, but
-rebuilt from scratch when more than `REBUILD_ABOVE` nodes change at once (measured: wx tree
-delete / insert ~0.1-0.5 ms per item, a fresh build is cheaper). Favourites group:
+`history.filter_refs` / `cap_refs` (pure) + `GitLogPane.apply_ref_search`; the result goes into
+a second, small tree (`pane.found`, at most `SEARCH_SHOW_MAX` refs) shown instead of the full
+tree, which is left alone (measured: one wx tree delete / insert costs ~0.1-0.5 ms, so
+filtering the 3000-tag tree itself took seconds; the capped rebuild takes < 50 ms). The ref
+selection is controller state: `_merged_refs` changes only the refs the visible tree shows, so
+a search never rewrites `filters.refs`. The full tree is rebuilt from scratch only when more
+than `REBUILD_ABOVE` nodes change at once. Favourites group:
 `history.favorites_node`, paths `favorites/<full ref>`. List keys are keymap entries under
 context key `git_log_list_focus` (commands `git.log_select_next` / `_previous`,
 `git.log_open_diff`, `git.copy_commit_hash`), not handlers in the list. Lane colours:

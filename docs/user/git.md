@@ -257,7 +257,9 @@ until you open the pane, and nothing keeps running while it is closed.
   the `/` in their names (`feature/…`, `release/…`). The log shows the selected refs
   (several: their union); `HEAD` is selected at first. *All branches* in the filter row shows
   every branch whatever is selected. The box above the tree narrows it to refs whose name
-  contains your text (any case; matches keep their folders; **Esc** clears it). Right-click
+  contains your text (any case; matches keep their folders; **Esc** clears it). A search
+  lists at most 200 refs (then "N more — refine the search") and opens its folders only when
+  there are about 100 matches or fewer; the ref selection of the log is not changed by it. Right-click
   a branch or tag, or run *Git: Toggle Favourite Branch or Tag* (`git.toggle_favorite_ref`)
   on the selected one, to star it: starred refs get a star and are also listed in a
   **Favourites** group on top. Favourites are remembered per project.

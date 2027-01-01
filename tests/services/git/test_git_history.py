@@ -318,3 +318,19 @@ def test_favorites_node_lists_existing_refs_in_the_order_given() -> None:
     assert [c.ref.full for c in node.children if c.ref] == ["refs/tags/v1", "refs/heads/main"]
     assert node.children[0].path == "favorites/refs/tags/v1"  # never the path of the real node
     assert favorites_node(refs, []) is None and favorites_node(refs, ["refs/heads/gone"]) is None
+
+
+def test_cap_refs_keeps_the_first_refs_in_tree_order_and_counts_the_rest() -> None:
+    from untitled3000.services.git.history import cap_refs, count_leaves
+
+    refs = [ref(f"refs/heads/b{i:02}") for i in range(5)] + [
+        ref(f"refs/tags/t{i}") for i in range(4)
+    ]
+    tree = group_refs(refs)
+    assert count_leaves(tree) == 9
+    capped, more = cap_refs(tree, 6)
+    assert more == 3 and _leaves(capped)[:5] == [f"refs/heads/b{i:02}" for i in range(5)]
+    assert _leaves(capped)[5] == "refs/tags/t0" and count_leaves(capped) == 6
+    capped, more = cap_refs(tree, 5)  # the Tags folder would be empty: it goes
+    assert more == 4 and [n.name for n in capped] == ["Local"]
+    assert cap_refs(tree, 100)[1] == 0 and count_leaves(tree) == 9  # the input is not changed

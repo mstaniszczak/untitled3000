@@ -23,10 +23,13 @@ import concurrent.futures
 import logging
 import os
 import threading
-from collections.abc import Callable, Coroutine, Mapping
+import time
+from collections.abc import Callable, Coroutine, Iterable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from untitled3000.core import agent_changes as ac
 from untitled3000.core import history_ui
 from untitled3000.core.textfile import TextFormat, encode_text
 from untitled3000.services.local_history.service import LocalHistory
@@ -46,6 +49,23 @@ def _read_limited(path: Path, max_bytes: int) -> bytes | None:
         return path.read_bytes()
     except OSError:
         return None
+
+
+@dataclass(frozen=True, slots=True)
+class CheckpointResult:
+    """What :meth:`HistoryRecorder.checkpoint_files` kept: ``saved`` paths are restorable
+    from local history (entries of ``checkpoint_id``); ``skipped`` ones have no version to
+    keep (missing, empty, binary, over ``history.max_file_kb``, excluded by
+    ``history.exclude``); ``enabled`` False: history is off and nothing was kept."""
+
+    checkpoint_id: str
+    saved: tuple[str, ...] = ()
+    skipped: tuple[str, ...] = ()
+    enabled: bool = True
+
+
+class CheckpointError(Exception):
+    """A file that should have been kept could not be written to local history."""
 
 
 class HistoryRecorder:
@@ -168,6 +188,48 @@ class HistoryRecorder:
             return
         if data is not None:
             self.record(path, data, history_ui.REVERT)
+
+    async def checkpoint_files(
+        self, paths: Iterable[str | os.PathLike[str]], reason: str = history_ui.REVERT
+    ) -> CheckpointResult:
+        """Keep the content on disk of every file of ``paths`` as one checkpoint (for a
+        ``git reset --hard``: the files about to be overwritten) and wait until the store has
+        it. Files with nothing to keep are ``skipped``; a file that should be kept but could
+        not be written raises :class:`CheckpointError` (the caller must not go on)."""
+        cid = ac.new_checkpoint_id(int(time.time() * 1000))
+        try:
+            limits = self.history._limits()
+        except Exception as e:
+            raise CheckpointError(f"local history is not available: {e}") from e
+        if not limits.enabled:
+            return CheckpointResult(cid, enabled=False)
+        saved: list[str] = []
+        skipped: list[str] = []
+        for path in paths:
+            name = os.fspath(path)
+            data = await asyncio.to_thread(_read_limited, Path(path), limits.max_file_bytes)
+            if data is None:
+                skipped.append(name)
+                continue
+            try:
+                sid = await self.history.snapshot(path, data, reason, checkpoint_id=cid)
+                why = (
+                    None
+                    if sid is not None
+                    else self.history.store_for(path).skip_reason(
+                        path, data, limits, self.history._spec_for(limits)
+                    )
+                )
+            except Exception as e:
+                log.exception("local history: the checkpoint of %s failed", name)
+                raise CheckpointError(f"{name}: {e}") from e
+            if sid is not None:
+                saved.append(name)
+            elif why is not None:
+                skipped.append(name)
+            else:
+                raise CheckpointError(f"{name}: local history could not write it")
+        return CheckpointResult(cid, tuple(saved), tuple(skipped))
 
     def record_disk(
         self,

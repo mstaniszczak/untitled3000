@@ -164,7 +164,7 @@ def _open_as_text(frame: MainFrame, source: DiffSource, state: RepoState | None)
     suffix = source.suffix()
     title = f"{name} ({suffix or 'diff'})"
     empty = "(no staged changes)\n" if source.kind == "staged" else "(no unstaged changes)\n"
-    if source.kind in ("commit", "compare"):
+    if source.kind in ("commit", "compare", "local"):
         empty = "(no changes)\n"
 
     def show(text: str) -> None:

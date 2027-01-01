@@ -1,0 +1,65 @@
+"""The pure parts of the Git Log's commit actions (no window): which files a hard reset
+costs, the texts of the questions, the branches offered by Checkout."""
+
+from __future__ import annotations
+
+from untitled3000.services.git import RefInfo, RefSnapshot, Status, StatusEntry
+from untitled3000.services.git.models import BranchStatus
+from untitled3000.ui.git.log_actions import (
+    branches_at,
+    files_losing_changes,
+    reset_question,
+    untracked_count,
+)
+
+
+def status(*entries: StatusEntry) -> Status:
+    return Status(BranchStatus(head="main"), tuple(entries))
+
+
+def entry(path: str, kind: str = "ordinary", index: str = ".", worktree: str = "M") -> StatusEntry:
+    return StatusEntry(path, kind, index, worktree)  # type: ignore[arg-type]
+
+
+def test_hard_reset_costs_tracked_changes_only() -> None:
+    st = status(
+        entry("a.txt"),
+        entry("b.txt", index="M", worktree="."),
+        entry("c.txt", "unmerged"),
+        entry("new.txt", "untracked", "?", "?"),
+        entry("x.log", "ignored", "!", "!"),
+    )
+    assert files_losing_changes(st) == ["a.txt", "b.txt", "c.txt"]
+    assert untracked_count(st) == 1
+
+
+def test_reset_questions_name_the_branch_and_the_target() -> None:
+    soft = reset_question("soft", "abc1234", "a subject", "main", [], 0, True)
+    assert "main" in soft and "abc1234" in soft and "a subject" in soft and "Soft" in soft
+    assert "Mixed" in reset_question("mixed", "abc1234", "", None, [], 0, True)
+    assert "detached HEAD" in reset_question("mixed", "abc1234", "", None, [], 0, True)
+
+
+def test_hard_reset_question_lists_files_and_says_where_the_copy_goes() -> None:
+    lost = [f"f{i}.txt" for i in range(20)]
+    q = reset_question("hard", "abc1234", "s", "main", lost, 3, True)
+    assert "These 20 file(s) lose their changes" in q and "f0.txt" in q
+    assert "f19.txt" not in q and "and 8 more" in q
+    assert "3 untracked" in q and "kept in Local History" in q
+    off = reset_question("hard", "abc1234", "s", "main", lost[:1], 0, False)
+    assert "Local History is off" in off
+    assert "no uncommitted changes" in reset_question("hard", "abc1234", "s", "main", [], 0, True)
+
+
+def test_checkout_offers_the_other_branches_at_the_commit() -> None:
+    def ref(name: str, oid: str, kind: str = "branch", current: bool = False) -> RefInfo:
+        return RefInfo(f"refs/heads/{name}", name, kind, oid, current=current)  # type: ignore[arg-type]
+
+    snap = RefSnapshot(
+        (ref("main", "a", current=True), ref("zed", "a"), ref("dev", "a"), ref("v1", "a", "tag")),
+        "a",
+        "main",
+        False,
+    )
+    assert branches_at(snap, "a") == ["dev", "zed"]
+    assert branches_at(snap, "b") == [] and branches_at(None, "a") == []

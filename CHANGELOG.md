@@ -16,7 +16,15 @@ minor versions may still change settings, commands and the plugin API.
   Hash*. The history is read in portions off the GUI thread (`git.log.max_commits`,
   `git.log.order`, `git.log.max_lanes`) and re-read when a ref moves. *Git: Show History*
   (`git.show_history`, in the file tree and tab menus) narrows it to a file or folder; new
-  command `git.copy_commit_hash`.
+  command `git.copy_commit_hash`. **Commit actions** in the commit's right-click menu: *Checkout…*
+  (a branch at that commit, or a detached HEAD), *New Branch Here…*, *New Tag Here…* (light or
+  annotated), *Cherry-Pick*, *Revert* (merge commits against the first parent, asked first),
+  *Reset Current Branch Here* (Soft / Mixed / Hard; Hard lists the files that lose changes and
+  keeps a copy in Local History first, and does not reset if that fails) and *Compare with
+  Local…*. A cherry-pick or revert stopped by conflicts shows a banner with Continue / Abort.
+  New commands `git.checkout_commit`, `git.create_branch_at`, `git.create_tag_at`,
+  `git.cherry_pick`, `git.revert_commit`, `git.reset_to_commit`, `git.compare_with_local`,
+  `git.cherry_pick_continue`, `git.cherry_pick_abort`, `git.revert_continue`, `git.revert_abort`.
 - **MicroPython tests without a board.** *MicroPython: Run Tests (No Board)*
   (`micropython.run_tests`), *Run Current Test File (No Board)* (`micropython.run_test_file`)
   and *Cancel Tests* (`micropython.cancel_tests`) run your `unittest` tests on the unix port

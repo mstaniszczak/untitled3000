@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from untitled3000.core.async_bridge import Cancellable, run_async
 from untitled3000.core.jsonstore import atomic_write_json, load_json
 from untitled3000.core.paths import path_key
+from untitled3000.ui.git.log_actions import CommitActions
 
 if TYPE_CHECKING:
     from untitled3000.services.git import ChangedFile, GraphLayout, LogRow, RefSnapshot, RowGraph
@@ -101,13 +102,16 @@ class GitLogController:
         self._refs_key: Any = None
         self._timer: Cancellable | None = None
         self._jump: str | None = None
+        self._want: str | None = None  # select this commit when the next list is complete
         self.opening = False  # ``show`` is waiting for the repository
         self.stale = False  # the pane was hidden: the list is read again when it is shown
         self._widths: dict[str, Any] | None = None
         self._pending_save: tuple[Path, str, dict[str, int], bool] | None = None
         self._saving = False
         self.hub = frame.app.git
+        self.actions = CommitActions(self)
         self.hub.history_listeners.append(self._repo_changed)
+        self.hub.listeners.append(self._status_changed)
 
     # -- settings -----------------------------------------------------------------------
     def setting(self, key: str, default: Any) -> Any:
@@ -152,6 +156,7 @@ class GitLogController:
         elif not same:
             self.filters = dataclasses.replace(self.filters, paths=(), follow=False)
         self.pane.filters_changed()
+        self.pane.operation_changed()
         self.reload()
 
     def workspace_left(self) -> None:
@@ -165,6 +170,7 @@ class GitLogController:
         self.selected = None
         self.filters = ViewFilters()
         self.pane.reset()
+        self.pane.operation_changed()
 
     def stop(self) -> None:
         """Cancel the running ``git log`` and the pending refresh."""
@@ -208,6 +214,8 @@ class GitLogController:
         self.flush_widths()
         if self._repo_changed in self.hub.history_listeners:
             self.hub.history_listeners.remove(self._repo_changed)
+        if self._status_changed in self.hub.listeners:
+            self.hub.listeners.remove(self._status_changed)
 
     # -- showing it ---------------------------------------------------------------------
     def show(self, path: Path | None = None) -> None:
@@ -423,6 +431,7 @@ class GitLogController:
         if load.progressive:
             self.pane.rows_added()
             self._try_jump(load.model)
+            self._try_want(load.model)
         self.pane.status_changed()
 
     def _finished(self, load: _Load, n: int) -> None:
@@ -440,6 +449,7 @@ class GitLogController:
             self.pane.rows_added()
         if self._jump is not None:
             self._try_jump(load.model, final=True)
+        self._try_want(load.model, final=True)
         self.pane.status_changed()
 
     def _failed(self, load: _Load, exc: BaseException) -> None:
@@ -496,6 +506,21 @@ class GitLogController:
                     f"Commit {oid[:7]} is not in the list (a filter or ref selection hides it)"
                 )
 
+    def select_after_reload(self, oid: str | None) -> None:
+        """Select commit ``oid`` (a new one a commit action made) once the list read after
+        the action has it; the wish dies with that list."""
+        self._want = oid
+
+    def _try_want(self, model: LogModel, *, final: bool = False) -> None:
+        oid = self._want
+        if oid is None:
+            return
+        if model.index_of(oid) is not None:
+            self._want = None
+            self.pane.select_commit(oid)
+        elif final:
+            self._want = None
+
     # -- refs -----------------------------------------------------------------------------
     def _refs_loaded(self, load: _Load, snap: RefSnapshot) -> None:
         """The snapshot taken just before ``load``'s stream: the tree and the key."""
@@ -514,6 +539,12 @@ class GitLogController:
             return
         if self._timer is None:
             self._timer = self.dispatcher.call_later(REFRESH_DEBOUNCE, self.refresh_now)
+
+    def _status_changed(self, st: RepoState) -> None:
+        """The status of a repository changed: the banner of a cherry-pick / revert in
+        progress follows."""
+        if st is self.state and not self.closed:
+            self.pane.operation_changed()
 
     def refresh_now(self) -> None:
         """Reload when HEAD or a ref moved (cheap check first: ``for-each-ref``)."""

@@ -1,5 +1,8 @@
 """Git Log commands (``git.show_log``, ``git.show_history``, ``git.copy_commit_hash``,
-``view.toggle_git_log``); they act on ``frame.ext.get("git_log")``
+``view.toggle_git_log``, the commit actions: ``git.checkout_commit``, ``git.create_branch_at``,
+``git.create_tag_at``, ``git.cherry_pick``, ``git.revert_commit``, ``git.reset_to_commit``,
+``git.compare_with_local`` and ``git.cherry_pick_continue`` / ``_abort``,
+``git.revert_continue`` / ``_abort``); they act on ``frame.ext.get("git_log")``
 (:class:`~untitled3000.ui.git.log_controller.GitLogController`)."""
 
 from __future__ import annotations
@@ -79,3 +82,123 @@ def copy_commit_hash(ctx: CommandContext, oid: str | None = None, short: bool = 
         ctx.window.set_status_message("Git Log: no commit selected")
         return
     log.copy_hash(target, short=short)
+
+
+# -- commit actions (the Git Log's context menu) ------------------------------------------------
+def _has_commit(ctx: CommandContext) -> bool:
+    """A commit is selected in the Git Log (the commit actions' default target)."""
+    w = ctx.window
+    return w.ext.has("git_log") and w.ext.get("git_log").selected is not None
+
+
+def _operation(ctx: CommandContext) -> str | None:
+    from untitled3000.ui.git.log_actions import operation_of
+
+    if not ctx.window.ext.has("git_log"):
+        return None
+    return operation_of(_log(ctx).state)
+
+
+@COMMANDS.command("git.checkout_commit", title="Git: Checkout Commit\u2026", is_enabled=_has_commit)
+def checkout_commit(ctx: CommandContext, oid: str | None = None) -> None:
+    """Check out a commit of the Git Log (the selected one; `oid` names one). When a branch
+    points at it you choose between switching to that branch and a detached HEAD. A working
+    tree that git cannot switch with is left alone and git's message is shown."""
+    _log(ctx).actions.checkout(oid)
+
+
+@COMMANDS.command(
+    "git.create_branch_at", title="Git: New Branch at Commit\u2026", is_enabled=_has_commit
+)
+def create_branch_at(ctx: CommandContext, oid: str | None = None) -> None:
+    """Create a branch at a commit of the Git Log (the selected one; `oid` names one); asks
+    for the name. It is not checked out: Checkout\u2026 switches to it."""
+    _log(ctx).actions.new_branch(oid)
+
+
+@COMMANDS.command("git.create_tag_at", title="Git: New Tag at Commit\u2026", is_enabled=_has_commit)
+def create_tag_at(ctx: CommandContext, oid: str | None = None) -> None:
+    """Tag a commit of the Git Log (the selected one; `oid` names one): asks for the name
+    (checked like git does) and an optional message, which makes the tag annotated."""
+    _log(ctx).actions.new_tag(oid)
+
+
+@COMMANDS.command("git.cherry_pick", title="Git: Cherry-Pick Commit", is_enabled=_has_commit)
+def cherry_pick(ctx: CommandContext, oid: str | None = None) -> None:
+    """Apply the change of a commit of the Git Log (the selected one; `oid` names one) on the
+    current branch as a new commit. A merge commit is taken against its first parent (asks
+    first). Conflicts stop it: resolve them in the Changes pane, then Continue or Abort
+    (banner in the Git Log, `git.cherry_pick_continue` / `git.cherry_pick_abort`). A dirty
+    tree git refuses to work in is left alone and git's message is shown."""
+    _log(ctx).actions.pick("cherry_pick", oid)
+
+
+@COMMANDS.command("git.revert_commit", title="Git: Revert Commit", is_enabled=_has_commit)
+def revert_commit(ctx: CommandContext, oid: str | None = None) -> None:
+    """Make a new commit that undoes a commit of the Git Log (the selected one; `oid` names
+    one). Merge commits, conflicts and dirty trees as `git.cherry_pick`."""
+    _log(ctx).actions.pick("revert", oid)
+
+
+@COMMANDS.command(
+    "git.reset_to_commit", title="Git: Reset Current Branch to Commit\u2026", is_enabled=_has_commit
+)
+def reset_to_commit(ctx: CommandContext, oid: str | None = None, mode: str = "mixed") -> None:
+    """Move the current branch to a commit of the Git Log (the selected one; `oid` names
+    one). `mode`: `soft` keeps the index and the files, `mixed` (default) resets the index,
+    `hard` resets the files too: it lists the files that lose their changes and first keeps a
+    copy of them in Local History (no reset when that fails). Always asks first."""
+    _log(ctx).actions.reset(oid, mode)  # type: ignore[arg-type]
+
+
+@COMMANDS.command(
+    "git.compare_with_local", title="Git: Compare Commit with Working Tree\u2026",
+    is_enabled=_has_commit,
+)  # fmt: skip
+def compare_with_local(ctx: CommandContext, oid: str | None = None) -> None:
+    """List the files that differ between a commit of the Git Log (the selected one; `oid`
+    names one) and the working tree; choosing one opens its diff (the commit's version
+    against the file)."""
+    _log(ctx).actions.compare_with_local(oid)
+
+
+@COMMANDS.command(
+    "git.cherry_pick_continue",
+    title="Git: Continue Cherry-Pick",
+    is_enabled=lambda c: _operation(c) == "cherry_pick",
+)
+def cherry_pick_continue(ctx: CommandContext) -> None:
+    """Finish a cherry-pick that stopped on conflicts, after they are resolved and staged."""
+    _log(ctx).actions.continue_operation("cherry_pick")
+
+
+@COMMANDS.command(
+    "git.cherry_pick_abort",
+    title="Git: Abort Cherry-Pick\u2026",
+    is_enabled=lambda c: _operation(c) == "cherry_pick",
+)
+def cherry_pick_abort(ctx: CommandContext) -> None:
+    """Give up a cherry-pick that stopped: back to before it (asks first; the conflict
+    resolutions so far are lost)."""
+    _log(ctx).actions.abort_operation("cherry_pick")
+
+
+@COMMANDS.command(
+    "git.revert_continue",
+    title="Git: Continue Revert",
+    is_enabled=lambda c: _operation(c) == "revert",
+)
+def revert_continue(ctx: CommandContext) -> None:
+    """Finish a revert that stopped on conflicts, after they are resolved and staged."""
+    _log(ctx).actions.continue_operation("revert")
+
+
+@COMMANDS.command(
+    "git.revert_abort",
+    title="Git: Abort Revert\u2026",
+    is_enabled=lambda c: _operation(c) == "revert",
+)
+def revert_abort(ctx: CommandContext) -> None:
+    """Give up a revert that stopped: back to before it (asks first; the conflict
+    resolutions so far are lost)."""
+    _log(ctx).actions.abort_operation("revert")

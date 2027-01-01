@@ -255,6 +255,13 @@ repo.watch() -> RepoWatch(files, dirs)        # index, HEAD, refs/, packed-refs,
 | `branches(*, remotes=True) -> list[Branch]` | `for-each-ref` (`%00` separated): upstream, ahead/behind, gone, subject, date, worktree |
 | `checkout(name, *, detach=False, track=False)` | `switch`; `track` for `origin/x` → local `x` |
 | `create_branch(name, start=None, *, checkout=True)`, `delete_branch(name, *, force=False)` | |
+| `checkout_commit(oid)` | `switch --detach`; a dirty tree git refuses → GitError with its message |
+| `create_tag(name, oid, message=None)` | name checked with `check-ref-format` (GitError "not a valid tag name"); a message → annotated (`-a -F -`) |
+| `is_merge_commit(oid)` | more than one parent |
+| `cherry_pick(oid)`, `revert(oid) -> PickResult` | `--no-edit`, merge commits `-m 1` (`PickResult.mainline`); a conflict is a result (`state="conflict"`, `conflicted`; the operation stays in progress), not an error; other failures (dirty tree, unknown commit) raise GitError |
+| `continue_operation(op)`, `abort_operation(op)` | `op` = `"cherry_pick"` / `"revert"`: `--continue` (returns a `PickResult`) / `--abort` |
+| `reset(oid, mode)` | `soft` / `mixed` / `hard` (`ValueError` otherwise); the caller keeps a copy of what `hard` overwrites |
+| `files_changed_since(oid) -> list[ChangedFile]` | `diff --name-status -z -M <oid>`: commit ↔ working tree (tracked files); `A` = only in the tree |
 | `remotes() -> list[Remote]` | `remote -v` |
 | `fetch(remote=None, *, prune=True, all_remotes=False, progress=None) -> str` | returns git's messages |
 | `pull(*, rebase=None, ff_only=False, progress=None) -> str` | `rebase=None` = git config; `--no-edit` |
@@ -488,7 +495,8 @@ GitHub checkout through git. Deselect with `-m "not wsl_integration"`.
 | `ui/git/log_controller.py` | `GitLogController` (`frame.ext.get("git_log")`): the repository and filters the Git Log shows, the load (a generation number per load; the future of an older one is cancelled, which kills its `git log`), the details of the selected commit (`commit_message` + `commit_files`), `jump_to`, refresh on `RepoHub.history_listeners` (debounced; `repo.refs()` first, the log is read again only when HEAD or a ref moved; `reload(keep=True)` swaps the new list in at the end keeping selection and scroll), remembered column widths (`<data>/git-log-columns.json`) |
 | `ui/git/log_pane.py` | `GitLogPane`: filter row, ref tree, `_Details`; built on first show |
 | `ui/git/log_list.py` | `CommitList` / `CommitListPanel`: the own-paint list and its header (below) |
-| `ui/git/log_commands.py`, `log_subsystem.py` | `git.show_log`, `git.show_history`, `git.copy_commit_hash`, `view.toggle_git_log`; the subsystem installs the pane (bottom, hidden) |
+| `ui/git/log_commands.py`, `log_subsystem.py` | `git.show_log`, `git.show_history`, `git.copy_commit_hash`, `view.toggle_git_log` and the commit actions (`git.checkout_commit`, `create_branch_at`, `create_tag_at`, `cherry_pick`, `revert_commit`, `reset_to_commit`, `compare_with_local`, `cherry_pick_continue/_abort`, `revert_continue/_abort`; enabled when a commit is selected / the operation is in progress); the subsystem installs the pane (bottom, hidden) |
+| `ui/git/log_actions.py` | `CommitActions` (`controller.actions`): asks (`ui/git/dialogs.py`: `confirm`, `choose`, `ask_text`, `ask_tag`), runs the git call through `RepoHub.run` (command log, git's message on error), then `poll_all_now` + `reload(keep=True)`; `controller.select_after_reload(oid)` selects the new commit of a cherry-pick / revert once the new list has it. Reset Hard: `HistoryRecorder.checkpoint_files` (one checkpoint id, reason `revert`) **before** `repo.reset`; `CheckpointError` → no reset. Pure helpers (`files_losing_changes`, `reset_question`, `branches_at`) are tested without a window. The banner of a stopped cherry-pick / revert is in `GitLogPane` (`operation_changed`, fed by the hub's status listeners). Compare with Local lists the files in the quick panel (no room needed in the details) and opens `diffview.sources.CommitVsWorking` |
 | `services/git/logview.py` | wx-free: `LogModel`, `stream_history` (reads `log_stream` and lays the lanes out on the loop's thread), dates, badges, lane palettes, ref selection → log refs |
 | `core/hub_ops.py` | shared by the git and the forge hub: `ReloadGate` (one reload at a time, one more if asked meanwhile) and `run_operation` (finish once, then the callbacks) |
 | `ui/git/pane.py` | `GitPane` — the dockable `git` pane ("Changes"), built on first show |
@@ -601,12 +609,14 @@ the same isolation as the service tests (`GIT_CONFIG_GLOBAL` = empty file,
 
 ## Gaps / later
 
-- No submodule operations (status shows their flags); no stash / tag / cherry-pick / rebase
-  wrappers yet (use `repo.git(...)`).
+- No submodule operations (status shows their flags); no stash / rebase wrappers yet (use
+  `repo.git(...)`). Cherry-pick takes one commit (no ranges); an empty cherry-pick (already in
+  HEAD) stops like a conflict with no files: Abort leaves it.
 - Hunk patches do not carry renames or mode changes (whole-file staging does).
 - `blame` of a file not in HEAD returns [] (the UI shows nothing / "not committed").
 - `log` is minimal (the history list uses `log_stream`, see "History").
-- The Git Log (G2) has no commit actions, favourites, ref search or date filter yet (G3 / G4);
+- The Git Log has no favourites, ref search or date filter yet (G4); Compare with Local lists
+  tracked files only (untracked files are not in `git diff <commit>`);
   a renamed file's DIFF tab shows the new path only.
 - A history with more commits than git's `--topo-order` can order without reading everything
   (the Linux kernel: ~1.3M commits) is read to the end unless the caller sets `limit`.

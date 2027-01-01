@@ -22,6 +22,7 @@ import asyncio
 import concurrent.futures
 import logging
 import os
+import stat
 import threading
 import time
 from collections.abc import Callable, Coroutine, Iterable, Mapping
@@ -53,19 +54,44 @@ def _read_limited(path: Path, max_bytes: int) -> bytes | None:
 
 @dataclass(frozen=True, slots=True)
 class CheckpointResult:
-    """What :meth:`HistoryRecorder.checkpoint_files` kept: ``saved`` paths are restorable
-    from local history (entries of ``checkpoint_id``); ``skipped`` ones have no version to
-    keep (missing, empty, binary, over ``history.max_file_kb``, excluded by
-    ``history.exclude``); ``enabled`` False: history is off and nothing was kept."""
+    """What :meth:`HistoryRecorder.checkpoint_files` kept (or, from :meth:`plan_checkpoint`,
+    would keep): ``saved`` paths are restorable from local history (entries of
+    ``checkpoint_id``); ``skipped`` ones have nothing to keep (missing, empty); ``not_kept``
+    are ``(path, reason)`` of files that exist but local history does not keep: ``too_big``
+    (``history.max_file_kb``), ``binary``, ``excluded`` (``history.exclude``) or
+    ``unreadable`` (a plan only: the checkpoint itself raises); ``enabled`` False: history
+    is off and nothing was kept."""
 
     checkpoint_id: str
     saved: tuple[str, ...] = ()
     skipped: tuple[str, ...] = ()
     enabled: bool = True
+    not_kept: tuple[tuple[str, str], ...] = ()
 
 
 class CheckpointError(Exception):
-    """A file that should have been kept could not be written to local history."""
+    """A file that should have been kept could not be read or written to local history."""
+
+
+def _probe(path: Path, max_bytes: int) -> tuple[bytes | None, str]:
+    """(blocking) ``(data, "read")``; ``(None, why)`` with why ``"nothing"`` (missing, a
+    folder, empty), ``"too_big"`` or ``"unreadable"`` (any other error: locked, denied)."""
+    try:
+        st = path.stat()
+    except FileNotFoundError, NotADirectoryError:
+        return None, "nothing"
+    except OSError:
+        return None, "unreadable"
+    if not stat.S_ISREG(st.st_mode) or st.st_size == 0:
+        return None, "nothing"
+    if st.st_size > max_bytes:
+        return None, "too_big"
+    try:
+        return path.read_bytes(), "read"
+    except FileNotFoundError:
+        return None, "nothing"
+    except OSError:
+        return None, "unreadable"
 
 
 class HistoryRecorder:
@@ -189,13 +215,57 @@ class HistoryRecorder:
         if data is not None:
             self.record(path, data, history_ui.REVERT)
 
+    async def _classify(
+        self, paths: Iterable[str | os.PathLike[str]], limits: Any
+    ) -> list[tuple[str, bytes | None, str]]:
+        """``(name, data, verdict)`` per path: ``keep`` (data set), ``nothing``, ``too_big``,
+        ``binary``, ``excluded`` or ``unreadable``."""
+        out: list[tuple[str, bytes | None, str]] = []
+        spec = self.history._spec_for(limits)
+        for path in paths:
+            name = os.fspath(path)
+            data, verdict = await asyncio.to_thread(_probe, Path(path), limits.max_file_bytes)
+            if data is not None:
+                why = self.history.store_for(path).skip_reason(path, data, limits, spec)
+                if why is None:
+                    out.append((name, data, "keep"))
+                else:
+                    out.append((name, None, why))
+            else:
+                out.append((name, None, verdict))
+        return out
+
+    async def plan_checkpoint(self, paths: Iterable[str | os.PathLike[str]]) -> CheckpointResult:
+        """A dry run of :meth:`checkpoint_files`: which files would be kept (``saved``), need
+        nothing (``skipped``) and which exist but would **not** be kept (``not_kept``, with
+        the reason). Writes nothing."""
+        cid = ac.new_checkpoint_id(int(time.time() * 1000))
+        try:
+            limits = self.history._limits()
+        except Exception as e:
+            raise CheckpointError(f"local history is not available: {e}") from e
+        if not limits.enabled:
+            return CheckpointResult(cid, enabled=False)
+        saved, skipped = [], []
+        not_kept: list[tuple[str, str]] = []
+        for name, _data, verdict in await self._classify(paths, limits):
+            if verdict == "keep":
+                saved.append(name)
+            elif verdict == "nothing":
+                skipped.append(name)
+            else:
+                not_kept.append((name, verdict))
+        return CheckpointResult(cid, tuple(saved), tuple(skipped), True, tuple(not_kept))
+
     async def checkpoint_files(
         self, paths: Iterable[str | os.PathLike[str]], reason: str = history_ui.REVERT
     ) -> CheckpointResult:
         """Keep the content on disk of every file of ``paths`` as one checkpoint (for a
         ``git reset --hard``: the files about to be overwritten) and wait until the store has
-        it. Files with nothing to keep are ``skipped``; a file that should be kept but could
-        not be written raises :class:`CheckpointError` (the caller must not go on)."""
+        it. Files with nothing to keep (missing, empty) are ``skipped``; files local history
+        does not keep by its rules (too big, binary, excluded) are ``not_kept`` with the
+        reason; a file that cannot be read, or that should be kept but could not be written,
+        raises :class:`CheckpointError` (the caller must not go on)."""
         cid = ac.new_checkpoint_id(int(time.time() * 1000))
         try:
             limits = self.history._limits()
@@ -205,31 +275,24 @@ class HistoryRecorder:
             return CheckpointResult(cid, enabled=False)
         saved: list[str] = []
         skipped: list[str] = []
-        for path in paths:
-            name = os.fspath(path)
-            data = await asyncio.to_thread(_read_limited, Path(path), limits.max_file_bytes)
-            if data is None:
+        not_kept: list[tuple[str, str]] = []
+        for name, data, verdict in await self._classify(paths, limits):
+            if verdict == "unreadable":
+                raise CheckpointError(f"{name}: cannot be read (locked or access denied?)")
+            if verdict == "nothing":
                 skipped.append(name)
-                continue
-            try:
-                sid = await self.history.snapshot(path, data, reason, checkpoint_id=cid)
-                why = (
-                    None
-                    if sid is not None
-                    else self.history.store_for(path).skip_reason(
-                        path, data, limits, self.history._spec_for(limits)
-                    )
-                )
-            except Exception as e:
-                log.exception("local history: the checkpoint of %s failed", name)
-                raise CheckpointError(f"{name}: {e}") from e
-            if sid is not None:
-                saved.append(name)
-            elif why is not None:
-                skipped.append(name)
+            elif data is None:
+                not_kept.append((name, verdict))
             else:
-                raise CheckpointError(f"{name}: local history could not write it")
-        return CheckpointResult(cid, tuple(saved), tuple(skipped))
+                try:
+                    sid = await self.history.snapshot(name, data, reason, checkpoint_id=cid)
+                except Exception as e:
+                    log.exception("local history: the checkpoint of %s failed", name)
+                    raise CheckpointError(f"{name}: {e}") from e
+                if sid is None:
+                    raise CheckpointError(f"{name}: local history could not write it")
+                saved.append(name)
+        return CheckpointResult(cid, tuple(saved), tuple(skipped), True, tuple(not_kept))
 
     def record_disk(
         self,

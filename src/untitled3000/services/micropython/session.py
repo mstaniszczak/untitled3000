@@ -49,6 +49,7 @@ from untitled3000.core import mpy_budget, mpy_paths, mpy_sync
 from untitled3000.core.mpy_paths import DevicePathMapper
 from untitled3000.core.mpy_sync import RemoteFile, SyncPlan
 from untitled3000.core.mpy_traceback import map_traceback, parse_traceback
+from untitled3000.services.micropython import mount as mountlib
 from untitled3000.services.micropython import ops, ports
 from untitled3000.services.micropython.errors import (
     DeviceDisconnected,
@@ -65,6 +66,7 @@ from untitled3000.services.micropython.events import (
     BusyEvent,
     ConnectionState,
     ConnectionStateEvent,
+    MountStateEvent,
     MpyEvent,
     OutputEvent,
     OutputStream,
@@ -94,6 +96,18 @@ type Sink = Callable[[MpyEvent], None]
 
 
 @dataclass(eq=False)
+class _Mount:
+    """The folder mounted on the board (see :meth:`DeviceSession.mount`)."""
+
+    root: Path
+    writable: bool
+    point: str  # the board path the hook mounts at
+    secrets: tuple[str, ...] = ()  # root-relative files never shown to the board
+    excluded: Callable[[str, bool], bool] | None = None  # the sync's ignore rules
+    server: mountlib.MountServer | None = None
+
+
+@dataclass(eq=False)
 class _Op:
     name: str
     fn: Callable[[], Any]
@@ -101,6 +115,7 @@ class _Op:
     cancel: threading.Event = field(default_factory=threading.Event)
 
 
+_UMOUNT = "import os\ntry:\n os.chdir('/')\n os.umount(%r)\nexcept OSError:\n pass\n"
 _PROMPT_NOISE = ("\r\n", "\n", ">>> ", "... ", "=== ", ">")
 
 
@@ -169,6 +184,10 @@ class DeviceSession:
         self._repl_dirty = True
         self._show_banner = False
         self._at_line_start = True
+        self._mount: _Mount | None = None
+        self._intr_until = 0.0  # the interrupt flag of the mount server stays up until then
+        self._reset_seen: tuple[float, bool] | None = None  # (when, soft) a reset we did not do
+        self._tail = ""  # the last REPL output (is the board at a prompt?)
 
     # ------------------------------------------------------------------ properties
 
@@ -195,6 +214,23 @@ class DeviceSession:
     def resolved_port(self) -> str:
         """The port actually opened (``"auto"`` resolved)."""
         return self._resolved_port
+
+    @property
+    def mount_root(self) -> Path | None:
+        """The local folder mounted on the board, None when nothing is mounted."""
+        m = self._mount
+        return m.root if m is not None else None
+
+    @property
+    def mount_writable(self) -> bool:
+        m = self._mount
+        return m is not None and m.writable
+
+    @property
+    def mount_point(self) -> str:
+        """The board path of the mounted folder (``""`` when nothing is mounted)."""
+        m = self._mount
+        return m.point if m is not None else ""
 
     # ------------------------------------------------------------------ events
 
@@ -317,6 +353,10 @@ class DeviceSession:
         if self._run_active and raw == b"\x03":
             self._stop_run.set()
             return
+        if b"\x03" in raw and self._mount is not None and self._mount.server is not None:
+            # a board in a loop of file requests ignores Ctrl+C: see MountServer.interrupting
+            self._mount.server.interrupting = True
+            self._intr_until = time.monotonic() + 2.0
         with self._lock:
             self._input.append(raw)
 
@@ -355,6 +395,7 @@ class DeviceSession:
                     op = self._ops.get_nowait()
                 except queue.Empty:
                     self._pump()
+                    self._check_reset()
                     continue
                 self._run_op(op)
             self._shutdown_board()
@@ -369,6 +410,15 @@ class DeviceSession:
     def _pump(self) -> None:
         repl = self._repl
         assert repl is not None
+        m = self._mount
+        if (
+            m is not None
+            and m.server is not None
+            and m.server.interrupting
+            and not self._run_active
+            and time.monotonic() > self._intr_until
+        ):
+            m.server.interrupting = False
         data = self._take_input()
         if data:
             repl.write(data)
@@ -381,6 +431,12 @@ class DeviceSession:
         if text:
             self._repl_dirty = True
             self._output(text, "repl")
+            if self._mount is not None:
+                self._tail = (self._tail + text)[-16:]
+                if "soft reboot" in text:
+                    self._reset_seen = (time.monotonic(), True)
+                elif "MicroPython v" in text:
+                    self._reset_seen = (time.monotonic(), False)
 
     def _run_op(self, op: _Op) -> None:
         if not op.fut.set_running_or_notify_cancel():
@@ -453,6 +509,7 @@ class DeviceSession:
             return
         if repl.in_raw:
             repl.soft_reset_raw()
+            self._remount()
             return
         # bytes already read but not yet shown belong to the REPL
         if repl.buf:
@@ -463,6 +520,8 @@ class DeviceSession:
         if text:
             self._repl_dirty = True
             self._output(text, "repl")
+        if soft_reset:
+            self._remount()
 
     def _leave_raw(self) -> None:
         repl = self._repl
@@ -481,6 +540,11 @@ class DeviceSession:
     def _shutdown_board(self) -> None:
         """Leave the board in its friendly REPL on disconnect."""
         repl = self._repl
+        if repl is not None and self._mount is not None:
+            # the board would keep a dead mount (and a current directory in it)
+            with contextlib.suppress(MpyError):
+                self._enter_raw()
+                repl.exec(_UMOUNT % self._mount.point, context="unmount")
         if repl is not None and repl.in_raw:
             with contextlib.suppress(MpyError):
                 repl.exit()
@@ -502,6 +566,7 @@ class DeviceSession:
                 op.fut.set_exception(err if unexpected else NotConnected())
         tail = self._repl_decoder.decode(b"", final=True)
         self._output(tail, "repl")
+        self._drop_mount("the board was disconnected")
         self._current = None
         self._run_active = False
         self._set_state("disconnected", message=reason, unexpected=unexpected)
@@ -672,7 +737,9 @@ class DeviceSession:
 
         def op() -> list[RemoteEntry]:
             self._enter_raw()
-            return ops.listdir(self._r(), path)
+            entries = ops.listdir(self._r(), path)
+            point = mountlib.mount_point()
+            return [e for e in entries if e.path != point]
 
         return await self._submit(f"ls {path}", op)
 
@@ -681,7 +748,7 @@ class DeviceSession:
 
         def op() -> list[RemoteEntry]:
             self._enter_raw()
-            return ops.walk(self._r(), path)
+            return ops.walk(self._r(), path, skip=mountlib.mount_point())
 
         return await self._submit(f"walk {path}", op)
 
@@ -786,7 +853,7 @@ class DeviceSession:
 
         def op() -> None:
             self._enter_raw()
-            ops.remove(self._r(), path, recursive=recursive)
+            ops.remove(self._r(), path, recursive=recursive, skip=mountlib.mount_point())
 
         await self._submit(f"rm {path}", op)
 
@@ -890,7 +957,7 @@ class DeviceSession:
                 self.info = ops.probe(repl)
             root_exists = True
             try:
-                entries = ops.walk(repl, dev_root)
+                entries = ops.walk(repl, dev_root, skip=mountlib.mount_point())
             except RemoteOSError as e:
                 if not e.not_found:
                     raise
@@ -1031,6 +1098,186 @@ class DeviceSession:
 
         return await self._submit("sync", op)
 
+    # mounted folder ----------------------------------------------------------------------
+
+    async def mount(
+        self,
+        root: str | os.PathLike[str],
+        *,
+        writable: bool = False,
+        secrets: Sequence[str] = (),
+        excludes: Sequence[str] = (),
+    ) -> str:
+        """Mount the local folder ``root`` on the board (like ``mpremote mount``): its files
+        appear at the returned board path (``/remote``), which becomes the current directory,
+        so ``import`` finds the project's modules on the PC. Read-only unless ``writable``
+        (then the board may change files inside ``root`` only). Stays mounted over soft
+        resets (re-attached); a hard reset or a disconnect ends it (:class:`MountStateEvent`).
+        Mounting again replaces the folder. The board never sees version-control and project
+        settings folders, ``.env``, the ``secrets`` files (root-relative) or what the sync's
+        ignore rules (``excludes``, ``.gitignore``) exclude. Not possible over a link that
+        cannot carry the protocol (WebREPL): :class:`MpyError`."""
+        folder = Path(root)
+        if self.port.startswith(("ws://", "wss://")) or not getattr(
+            self._link, "supports_mount", True
+        ):
+            raise MpyError(
+                "mounting a folder needs a serial or socket connection, not WebREPL (Wi-Fi)"
+            )
+        if not await asyncio.to_thread(folder.is_dir):
+            raise MpyError(f"cannot mount {folder}: it is not a folder")
+
+        rules = await asyncio.to_thread(mpy_sync.make_rules, folder, list(excludes))
+
+        def op() -> str:
+            self._enter_raw()
+            if self._mount is not None:
+                self._unmount_now()
+            point = mountlib.mount_point()
+            self._mount = _Mount(folder, writable, point, tuple(secrets), rules.is_ignored)
+            try:
+                self._install_mount()
+            except BaseException:
+                self._mount = None
+                raise
+            self._emit(MountStateEvent(self.port, True, str(folder), writable, point))
+            return point
+
+        return await self._submit("mount", op)
+
+    async def unmount(self) -> None:
+        """End the mount: the board's ``/remote`` is gone and its current directory is ``/``
+        again. Does nothing when nothing is mounted."""
+
+        def op() -> None:
+            if self._mount is None:
+                return
+            self._enter_raw()
+            self._unmount_now()
+
+        await self._submit("unmount", op)
+
+    def _install_mount(self) -> None:
+        """Put the hook on the board, mount it and start answering its requests (raw REPL)."""
+        m = self._mount
+        repl = self._r()
+        link = self._link
+        assert m is not None and link is not None
+        proto = mountlib.hook_protocol()
+        # a mount left by an earlier connection (no reset in between) would make os.mount fail
+        with contextlib.suppress(RemoteError):
+            repl.exec(_UMOUNT % m.point, context="mount")
+        if not repl.eval('"RemoteFS" in globals()', context="mount"):
+            repl.exec(proto.code, context="mount", timeout=20.0)
+        m.server = mountlib.MountServer(
+            m.root,
+            writable=m.writable,
+            pull=link.read_some,
+            send=repl.write,
+            notify=self._mount_note,
+            stopped=lambda: self._closing,
+            secrets=m.secrets,
+            excluded=m.excluded,
+        )
+        try:
+            repl.mount = m.server
+            repl.exec("__mount()", context="mount")
+        except BaseException:
+            repl.mount = None
+            m.server.close()
+            m.server = None
+            raise
+
+    def _remount(self, *, announce: bool = False) -> None:
+        """After a soft reset (the board forgot the hook): mount again. Raw REPL, fresh
+        interpreter. ``announce``: say so in the REPL."""
+        m = self._mount
+        if m is None:
+            return
+        repl = self._r()
+        repl.mount = None
+        if m.server is not None:
+            m.server.close()
+            m.server = None
+        try:
+            self._install_mount()
+        except (MpyError, OSError) as e:
+            self._drop_mount(f"could not mount it again after the reset ({e})")
+            return
+        if announce:
+            self._mount_note(f"{m.root} is mounted at {m.point} again")
+
+    def _check_reset(self) -> None:
+        """The board rebooted without us asking (``machine.soft_reset()`` / ``machine.reset()``
+        typed in the REPL, a watchdog): once it shows its prompt, mount again after a soft
+        reset, forget the mount after anything else. A banner alone (Ctrl+B) changes nothing:
+        the hook is still there."""
+        seen = self._reset_seen
+        if seen is None:
+            return
+        at, soft = seen
+        if self._mount is None:
+            self._reset_seen = None
+            return
+        if not self._tail.endswith(">>> ") and time.monotonic() - at < 3.0:
+            return
+        self._reset_seen = None
+        self._tail = ""
+        repl = self._r()
+        try:
+            self._enter_raw()
+            if not repl.eval('"RemoteFS" in globals()', context="mount"):
+                if soft:
+                    self._remount(announce=True)
+                else:
+                    self._drop_mount("the board was reset")
+                self._repl_dirty = True
+        except DeviceDisconnected:
+            raise
+        except MpyError as e:
+            log.debug("mount check after a reset failed: %s", e)
+        with contextlib.suppress(MpyError):
+            self._leave_raw()
+
+    def _remount_after_reboot(self) -> None:
+        """Ctrl+D in the friendly REPL rebooted the board (``boot.py`` / ``main.py`` ran
+        without the mount): wait for its prompt, then stop whatever still runs and mount
+        again."""
+        repl = self._r()
+        with contextlib.suppress(DeviceTimeout):
+            text = self._repl_decoder.decode(repl.read_until(b">>> ", timeout=3.0))
+            self._output(text, "repl")
+        self._enter_raw()
+        self._remount(announce=True)
+        self._repl_dirty = True
+
+    def _unmount_now(self) -> None:
+        m = self._mount
+        repl = self._r()
+        assert m is not None
+        try:
+            repl.exec(f"import os\nos.chdir('/')\nos.umount({m.point!r})", context="unmount")
+        finally:
+            self._drop_mount("")
+
+    def _drop_mount(self, why: str) -> None:
+        """Forget the mount (it is gone on the board, or we are leaving)."""
+        m = self._mount
+        if m is None:
+            return
+        self._mount = None
+        repl = self._repl
+        if repl is not None:
+            repl.mount = None
+        if m.server is not None:
+            m.server.close()
+        self._emit(MountStateEvent(self.port, False, str(m.root), m.writable, m.point, why))
+
+    def _mount_note(self, text: str) -> None:
+        lead = "" if self._at_line_start else "\r\n"
+        self._repl_dirty = True
+        self._output(f"{lead}[mount] {text}\r\n", "repl")
+
     # resets ------------------------------------------------------------------------------
 
     async def soft_reset(self, *, run_main: bool = True) -> None:
@@ -1055,6 +1302,8 @@ class DeviceSession:
                     self._output(text, "repl")
             repl.write(b"\x04")
             self._repl_dirty = False
+            if self._mount is not None:
+                self._remount_after_reboot()
 
         await self._submit("soft reset", op)
 
@@ -1068,6 +1317,7 @@ class DeviceSession:
             self._enter_raw()
             repl.exec_no_follow(ops.HARD_RESET)
             repl.in_raw = False
+            self._drop_mount("the board was reset")
             old = self._link
             self._set_state("resetting", info=self.info)
             time.sleep(0.15)

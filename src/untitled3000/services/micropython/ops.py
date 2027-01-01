@@ -119,17 +119,20 @@ def listdir(repl: RawRepl, path: str = "/") -> list[RemoteEntry]:
     return entries
 
 
-def walk(repl: RawRepl, root: str = "/") -> list[RemoteEntry]:
-    """Every file and directory below ``root`` (not ``root`` itself), one exec."""
+def walk(repl: RawRepl, root: str = "/", *, skip: str | None = None) -> list[RemoteEntry]:
+    """Every file and directory below ``root`` (not ``root`` itself), one exec. ``skip``: a
+    board path that is neither listed nor entered (the mount point of a mounted folder)."""
     r = mpy_paths.normpath(root)
     code = (
         _OS
-        + f"_u3k_st=[{r!r}]\n"
+        + f"_u3k_st=[{r!r}]\n_u3k_skip={skip!r}\n"
         + """while _u3k_st:
  _u3k_d=_u3k_st.pop()
  _u3k_p=_u3k_d.rstrip('/')+'/'
  for _u3k_f in _u3k_os.ilistdir(_u3k_d):
   _u3k_n=_u3k_p+_u3k_f[0]
+  if _u3k_n==_u3k_skip:
+   continue
   if _u3k_f[1]&0x4000:
    _u3k_st.append(_u3k_n)
    print(repr((_u3k_n,1,0)))
@@ -304,15 +307,19 @@ def mkdir(repl: RawRepl, path: str, *, parents: bool = False) -> None:
     repl.exec(code, context=f"mkdir {p}")
 
 
-def remove(repl: RawRepl, path: str, *, recursive: bool = False) -> None:
-    """Delete a file or (empty, or with ``recursive``) directory."""
+def remove(repl: RawRepl, path: str, *, recursive: bool = False, skip: str | None = None) -> None:
+    """Delete a file or (empty, or with ``recursive``) directory. ``skip``: a board path a
+    recursive delete never enters (the mount point of a mounted folder)."""
     p = mpy_paths.normpath(path)
     if p == "/":
         raise RemoteError("OSError: refusing to delete the root directory", context="rm /")
     if recursive:
         code = (
             _OS
+            + f"_u3k_skip={skip!r}\n"
             + """def _u3k_rm(p):
+ if p==_u3k_skip:
+  return
  if _u3k_os.stat(p)[0]&0x4000:
   for _u3k_f in list(_u3k_os.ilistdir(p)):
    _u3k_rm(p.rstrip('/')+'/'+_u3k_f[0])

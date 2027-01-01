@@ -85,6 +85,7 @@ class MicroPythonSettings:
     unix_command: str = DEFAULT_COMMAND  # the micropython binary of the command runner
     test_glob: str = DEFAULT_TEST_GLOB  # test files, relative to the project
     test_timeout_s: int = 120  # stop a test run after this long (0 = no limit)
+    mount_writable: bool = False  # the mounted folder may be changed by the board
 
     @property
     def run_timeout(self) -> float | None:
@@ -94,7 +95,7 @@ class MicroPythonSettings:
 #: Keys the project.json ``micropython`` object cannot set: they name a program or an image
 #: (machine scope, ``core/settings_scope.py``); a trusted folder sets them in its ``settings``.
 _NOT_FROM_PROJECT_OBJECT = frozenset(
-    {"unix_runner", "unix_image", "unix_command", "test_timeout_s"}
+    {"unix_runner", "unix_image", "unix_command", "test_timeout_s", "mount_writable"}
 )
 
 _DEFAULT_EXCLUDES: tuple[str, ...] = (

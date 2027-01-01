@@ -324,6 +324,32 @@ def sync(ctx: CommandContext) -> None:
     _mpy(ctx).sync()
 
 
+@commands.command(
+    "micropython.mount",
+    title="MicroPython: Mount Project Folder on Board",
+    is_enabled=lambda c: _connected(c) and not _mpy(c).mounted,
+)
+def mount(ctx: CommandContext) -> None:
+    """Let the connected board use the files of `micropython.sync_root` (of the active target)
+    straight from this computer, without copying them: the folder appears on the board as
+    `/remote`, which is its current directory, so `import` finds your modules there and Run
+    Current File uses them. Read-only unless `micropython.mount_writable`; stays mounted over
+    soft resets; ends with Hard Reset, Disconnect or Unmount. Needs a serial or socket
+    connection (not WebREPL) and is slow over serial: each file is read over the cable."""
+    _mpy(ctx).mount()
+
+
+@commands.command(
+    "micropython.unmount",
+    title="MicroPython: Unmount Project Folder",
+    is_enabled=lambda c: bool(_mpy(c).mounted),
+)
+def unmount(ctx: CommandContext) -> None:
+    """End the mount: `/remote` disappears from the board and its current directory is `/`
+    again. The board's own files were never touched."""
+    _mpy(ctx).unmount()
+
+
 @commands.command("micropython.edit_secrets", title="MicroPython: Edit Secrets…")
 def edit_secrets(ctx: CommandContext) -> None:
     """Add, replace or delete the secrets of this project and target (Wi-Fi password, API

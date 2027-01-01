@@ -1043,6 +1043,59 @@ MicroPython or the network. **Not verified against a real interpreter / image**:
 `setUp` / `tearDown` / `setUpClass` / `tearDownClass` and the `__unittest_expecting_failure__`
 attribute) and the image's entrypoint (`--entrypoint micropython` is passed explicitly).
 
+## Mount a folder (`services/micropython/mount.py`; wx-free)
+
+The board side is **mpremote's own hook** (`mpremote.transport_serial.fs_hook_code`, command
+numbers `fs_hook_cmds`, mount point `SerialTransport.fs_hook_mount` = `/remote`), read from the
+installed package at runtime by `hook_protocol()`; nothing is copied into our tree (mpremote is
+MIT, already a dependency, listed in `THIRD-PARTY-NOTICES.md`). `tests/services/micropython/
+test_mpy_mount.py::test_pin_the_protocol_we_rely_on` fails when a newer mpremote changes the
+numbers, the mount point or the shape of the hook. What is ours is the host side,
+`MountServer`: the board writes `0x18` + a command byte into stdout, the host answers `0x18`,
+then parameters and replies follow (all little endian).
+
+**Reader demultiplexing.** `RawRepl.mount` holds the server; `RawRepl.fill` (the one byte-level
+read) passes every chunk through `MountServer.filter`, which answers requests on the spot
+(blocking on the device thread, the board waits; a request split over reads is completed with
+`link.read_some`, a silent board is abandoned after 2 s) and returns the rest: program output for
+the REPL, Run and the taps. The filter is off inside `RawRepl.send` (the raw-paste window bytes
+are not requests) and the buffer is filtered once afterwards (a program may already have asked
+for a file). Because answering happens on the device thread, a Ctrl+C write never lands in the
+middle of a request. The hook switches interrupts off during a request, so a board that only
+reads never sees Ctrl+C: while the host interrupts (`follow`, `enter`) the server answers new
+requests with EIO (`interrupting`; fd requests get no answer, so the board's own 1 s timeout
+raises) until the program is gone. `repl_write` of a Ctrl+C sets it for the REPL too.
+Resets the session did not perform are found in the REPL output (`_check_reset`): "soft reboot"
+→ mount again, a bare banner → look for `RemoteFS` and drop the mount when it is gone. A clean
+disconnect unmounts; `_install_mount` unmounts first; `ops.walk` / `listdir` / `remove` always skip
+the mount point.
+
+**Session.** `DeviceSession.mount(root, writable)` (raw REPL): installs the hook unless
+`RemoteFS` is already in the globals, sets `repl.mount`, runs `__mount()` (mounts at `/remote` and
+`chdir`s into it). `unmount()` does `chdir('/')` + `os.umount`. A soft reset forgets the hook:
+`_enter_raw(soft_reset=True)` and the Ctrl+D path of `soft_reset` call `_remount`; a hard reset
+or teardown calls `_drop_mount`. `MountStateEvent` reports every change; `ops.walk(skip=)` and
+`listdir` hide the mount point. Refused for `ws://` ports and links with `supports_mount=False`
+(the WebREPL link of MP6 must set it).
+
+**Safety.** Paths with `..` are refused; Windows device names and `:` in a name are refused;
+the deny list (`DENY_NAMES` at any depth, the secrets file, the sync's `IgnoreRules`) answers ENOENT
+(read) / EPERM (write) and is left out of listings; only regular files are opened (checked with
+`stat` before and `fstat` after `open`); text-mode reads end on a character boundary
+(`complete_prefix`); listing types come from `lstat`; a writable mount takes 64 MiB in total; ignore files (`IGNORE_FILES`) are read-only and folders
+cannot be renamed (path-based denies would be bypassed); listings judge entries by the realpath too; the resolved path (`realpath`: symlinks, junctions) must
+stay inside the resolved root; read-only refuses open-for-write, remove, rename, mkdir, rmdir with
+EROFS; the root itself cannot be removed or renamed; caps: 16 MiB per file, 1024 path characters,
+32 open files. The UI side (`bridge.mount` / `unmount`, status field `mount`, context key
+`micropython_mounted`) mounts the active target's `local_root`; `micropython.mount_writable` is a
+machine-scope setting.
+
+**Tests.** `tests/mount_device.py` plays the board in protocol unit tests; the session tests
+(`test_mpy_mount_session.py`) run the real hook on the fake board (CPython executes it; the fake
+gained `os.mount`, `select.poll`, `stdin.buffer.readinto` and imports through mounts), GUI:
+`tests/ui/test_micropython_mount_ui.py`. Only a real board can show the timing over a UART, the
+USB CDC buffering and the real `os.mount` of each port.
+
 ## Board secrets (`core/mpy_secrets.py`, `core/mpy_secret_scan.py`, `services/micropython/secrets.py`)
 
 **Pure.** `core/mpy_secrets.py`: `check_name` (Python identifier, ASCII, not a keyword),

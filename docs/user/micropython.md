@@ -276,6 +276,53 @@ A Wi-Fi password in `config.py` ends up in git. **MicroPython: Edit Secrets…**
   refused with a pointer to *Edit Secrets…*, so the plaintext never reaches the editor cache,
   a tab or the undo history. Both guards know only the **active target's** secrets file.
 
+## Mount the project folder
+
+*MicroPython: Mount Project Folder on Board* (`micropython.mount`) lets the connected board use
+the files of the active target's sync root straight from your computer, without copying them
+(like `mpremote mount`). The folder appears on the board as `/remote`, which becomes its current
+directory, so `import` finds your modules there; *Run Current File* uses them too, and tracebacks
+point at your local files. The status bar shows `⛓ mounted: <folder>` (with the target name when
+the project has 2 or more targets); click it, or use *MicroPython: Unmount Project Folder*
+(`micropython.unmount`), to end the mount.
+
+- **Read-only by default.** The board can read, list and import files but not change them. Set
+  `micropython.mount_writable` to let it create, change, rename and delete files **inside the
+  mounted folder**; it can never reach outside (`..` and links that lead out are refused, the
+  first refusal of each path is shown in the REPL). A project cannot switch this on by itself
+  (machine setting).
+- **Slow over serial.** Every file is read over the cable on demand (an import of a large module
+  takes noticeable time); it is meant for development, not for running the finished program.
+  Typing in the REPL while an import is in progress can lose keystrokes. Files over 16 MiB are
+  not served.
+- **Serial and socket connections only.** Not over Wi-Fi (WebREPL) yet: the command says so.
+- **Soft reset keeps the mount.** After *Soft Reset*, and after *Run* with
+  `micropython.soft_reset_before_run`, the folder is mounted again. After Ctrl+D the editor
+  waits up to 3 s for `boot.py` / `main.py` and then stops a `main.py` that is still running to
+  attach the mount again; `main.py` itself starts without the mount (it is not there yet).
+  *Hard Reset* and *Disconnect* end the mount.
+- **Ctrl+C** stops a program as usual. The board ignores Ctrl+C in the middle of a file
+  request, so a program that does nothing but read mounted files may end with `OSError: 5` or
+  `Exception: timeout waiting for remote` (after about a second) instead of
+  `KeyboardInterrupt`.
+- **Program output with the byte `0x18`** (Ctrl+X) while a folder is mounted may be taken for a
+  file request (the same as `mpremote mount`).
+- **Resets you did not ask for** (`machine.soft_reset()` typed in the REPL) mount the folder
+  again; a hard reset (`machine.reset()`, a watchdog) ends the mount and removes the marker.
+- Device Files and Sync never enter `/remote`, so a sync cannot delete your local files through
+  the mount.
+- **What the board cannot see or write**, even when `mount_writable` is on: `.git`, `.hg`,
+  `.svn`, `.githooks`, `.untitled`, `.vscode`, `.idea` and `.env` (at any depth), the
+  generated secrets file (`micropython.secrets_file`), and everything the sync excludes
+  (`sync_exclude`, the project's `exclude`, `.gitignore`). They are missing from listings and
+  reading them fails with "no such file"; changing them fails with a permission error.
+  The board can read `.gitignore` / `.ignore` / `.rgignore` but never change, delete or
+  replace them (they decide what is hidden), and it cannot rename folders (files only; a renamed
+  folder would escape the list above). Device names on Windows (`CON`, `NUL`, `COM1` …) and files that are not regular files
+  (pipes, devices) are not served either. Text files are read by whole characters (a Polish
+  letter is never split). A writable mount accepts at most 64 MiB of written data until you
+  unmount and mount again.
+
 ## Resets
 
 - **Soft reset** (Ctrl+D in the REPL, the header button, MicroPython: Soft Reset): restarts
@@ -669,6 +716,7 @@ override the connection / run / sync keys in `.untitled/project.json`:
 `soft_reset_before_run`, `board`, `targets`, `pin_checks`, `check_imports`, `sync_root`, `device_root`, `sync_exclude`, `sync_delete_remote`, `secrets_file`;
 editor UI: `repl_max_lines`, `open_repl_on_connect`, `reconnect_auto_s`, `chart_max_points`;
 packages: `mip_index` (machine scope);
+mount: `mount_writable` (machine scope);
 tests without a board: `test_glob`, `test_timeout_s`, and the machine settings `unix_runner`, `unix_image`, `unix_command`.
 
 ## Pin checks

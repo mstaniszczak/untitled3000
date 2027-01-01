@@ -286,6 +286,8 @@
     "mpy_exclude": ["main.py", "boot.py"], // globs (relative to the sync root) that are never compiled; the board runs main.py and boot.py as .py
     "mpy_opt_level": -1, // mpy-cross optimisation level 0-3 (-O<n>: 3 drops asserts and __debug__ code); -1 = mpy-cross's default
     "secrets_file": "secrets.py", // board file (relative to device_root) that sync writes from "MicroPython: Edit Secrets…" (NAME = 'value' lines, built in memory, never a file in the project); a local file of this name is replaced by it; nothing is written when no secrets are defined
+    // --- mount ---
+    "mount_writable": false, // "MicroPython: Mount Project Folder on Board" is read-only: the board imports and reads files from the sync root but cannot change them; true lets the board create, change, rename and delete files inside the mounted folder (never outside it); machine setting: a project cannot change it unless the folder is trusted
     // --- packages (mip) ---
     "mip_index": "https://micropython.org/pi/v2", // package index "MicroPython: Install Package (mip)…" downloads from (https only; the official micropython-lib index); a project cannot change it unless the folder is trusted. Packages are installed into lib/ of the sync root and recorded in the project's .untitled/project.json
     // --- tests without a board (MicroPython: Run Tests) ---

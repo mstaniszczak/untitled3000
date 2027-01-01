@@ -33,6 +33,14 @@ minor versions may still change settings, commands and the plugin API.
   New commands `git.checkout_commit`, `git.create_branch_at`, `git.create_tag_at`,
   `git.cherry_pick`, `git.revert_commit`, `git.reset_to_commit`, `git.compare_with_local`,
   `git.cherry_pick_continue`, `git.cherry_pick_abort`, `git.revert_continue`, `git.revert_abort`.
+  **Git Log polish**: *Since* / *Until* date filters; a search box over the ref tree; starred
+  *Favourites* (`git.toggle_favorite_ref`, right-click a ref); the filters and favourites are
+  remembered per project (`git-log-views.json` in the user data folder); keys in the list
+  (`j` / `k`, Enter = DIFF of the first changed file, Ctrl+C / Ctrl+Shift+C = hash / short
+  hash; new commands `git.log_select_next`, `git.log_select_previous`, `git.log_open_diff`,
+  context key `git_log_list_focus`; Enter no longer moves to the file list); branch colours
+  follow the theme (3:1 contrast; optional `git_lane_0`..`git_lane_7` theme colours); a
+  collapsed-lane arrow has a tooltip and a click jumps to the other end of the lane.
 - **MicroPython tests without a board.** *MicroPython: Run Tests (No Board)*
   (`micropython.run_tests`), *Run Current Test File (No Board)* (`micropython.run_test_file`)
   and *Cancel Tests* (`micropython.cancel_tests`) run your `unittest` tests on the unix port

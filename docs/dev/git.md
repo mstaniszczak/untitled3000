@@ -508,6 +508,25 @@ GitHub checkout through git. Deselect with `-m "not wsl_integration"`.
 | `ui/commands/diff_cmds.py` | the `diff.*` commands |
 | `ui/editor/git_decor.py` | painting only: change bars (markers 14–16, margin `MARGIN_GIT`), blame EOL annotation (style 200), conflict line backgrounds (markers 17–19, 21) |
 
+**G4 polish.** Remembered per project (`services/git/log_views.py`, `<data>/git-log-views.json`,
+`{"projects": {<project key>: {"filters", "favorites"}}}`, validated on read, newest 200
+projects): the controller reads the entry before the first open of a project (`open()` is
+deferred until it arrived), writes after every accepted `set_filters` / favourite toggle (one
+write at a time, merged requests), never the path chips; remembered refs that the repository
+lacks make the first load fail once and fall back to `HEAD`. Ref search:
+`history.filter_refs` (pure) + `GitLogPane.apply_ref_search`; the tree is synced in place, but
+rebuilt from scratch when more than `REBUILD_ABOVE` nodes change at once (measured: wx tree
+delete / insert ~0.1-0.5 ms per item, a fresh build is cheaper). Favourites group:
+`history.favorites_node`, paths `favorites/<full ref>`. List keys are keymap entries under
+context key `git_log_list_focus` (commands `git.log_select_next` / `_previous`,
+`git.log_open_diff`, `git.copy_commit_hash`), not handlers in the list. Lane colours:
+`logview.theme_lane_palette(theme)` (optional `git_lane_0..7` ui colours, else git /
+diagnostic / syntax colours, each moved towards black or white to reach 3:1 contrast with the
+list background); `CommitList.stub_at` finds the arrow under the mouse (same geometry as the
+paint) and `logview.stub_partner` the other end of the lane (same colour, forward to the
+`stub_in` row / backward to the stub row; None when not loaded or a merged line of another
+colour).
+
 **Git Log list (`log_list.py`).** The list paints itself (`EVT_PAINT`, `AutoBufferedPaintDC`) and
 draws only the rows of the update region. The G0 spike (git/git, 87k rows) measured a stock
 `VListBox` at 26 ms per page with rows that draw nothing, an own-paint list at ~6 ms (p95
@@ -616,7 +635,7 @@ the same isolation as the service tests (`GIT_CONFIG_GLOBAL` = empty file,
 - Hunk patches do not carry renames or mode changes (whole-file staging does).
 - `blame` of a file not in HEAD returns [] (the UI shows nothing / "not committed").
 - `log` is minimal (the history list uses `log_stream`, see "History").
-- The Git Log has no favourites, ref search or date filter yet (G4); Compare with Local lists
+- Compare with Local lists
   tracked files only (untracked files are not in `git diff <commit>`);
   a renamed file's DIFF tab shows the new path only.
 - A history with more commits than git's `--topo-order` can order without reading everything

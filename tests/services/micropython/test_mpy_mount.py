@@ -378,3 +378,197 @@ def test_requests_are_refused_while_the_board_is_interrupted(root: Path) -> None
     assert dev.open("/main.py") == -5
     dev.server.interrupting = False
     assert dev.open("/main.py") == 0
+
+
+# ---------------------------------------------------------------------------- device names
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "CON",
+        "nul.txt",
+        "AUX.",
+        "COM3",
+        "com1.log",
+        "LPT9",
+        "conin$",
+        "CONOUT$",
+        "a:b",
+        "C:x",
+        "prn ",
+    ],
+)
+def test_windows_device_names_are_refused(
+    root: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    assert mount.reserved_name(name)
+    monkeypatch.setattr(mount, "_WINDOWS", True)
+    dev = Device(root, writable=True)
+    assert dev.open("/" + name) == -22
+    assert dev.open("/lib/" + name, "w") == -22
+    assert dev.stat("/" + name) == -22
+    assert dev.listdir("/" + name) == -22
+    assert dev.mkdir("/" + name) == -22
+
+
+def test_ordinary_names_are_not_device_names() -> None:
+    for name in ("console.py", "com.py", "COM10", "lpt", "a.b.c", "nul_x", "aux2"):
+        assert not mount.reserved_name(name), name
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes here")
+def test_a_pipe_is_not_a_file(root: Path) -> None:
+    os.mkfifo(root / "pipe")  # type: ignore[attr-defined]
+    dev = Device(root, writable=True)
+    assert dev.open("/pipe") == -1  # refused before open() could block
+    assert dev.stat("/pipe") == -2
+    assert ("pipe", 0x8000) not in dev.listdir("/")  # type: ignore[operator]
+
+
+# ---------------------------------------------------------------------------- deny list
+
+
+@pytest.fixture
+def proj_with_secrets(root: Path) -> Path:
+    for d in (".git", ".hg", ".svn", ".githooks", ".untitled", ".vscode", ".idea", "lib/.git"):
+        (root / d).mkdir(parents=True, exist_ok=True)
+        (root / d / "x").write_text("private")
+    (root / ".env").write_text("TOKEN=1")
+    (root / "secrets.py").write_text("WIFI = 'x'")
+    (root / "build").mkdir()
+    (root / "build" / "out.py").write_text("x = 1")
+    return root
+
+
+def test_the_deny_list_hides_and_protects(proj_with_secrets: Path) -> None:
+    root = proj_with_secrets
+    dev = Device(root, writable=True, secrets=["secrets.py"])
+    names = [n for n, _ in dev.listdir("/")]  # type: ignore[misc]
+    assert names == ["build", "data.bin", "lib", "main.py"]
+    assert [n for n, _ in dev.listdir("/lib")] == ["util.py"]  # type: ignore[misc]
+    for hidden in (
+        "/.git/x",
+        "/.GIT/x",
+        "/.git./x",
+        "/.Git /x",
+        "/.hg/x",
+        "/.svn/x",
+        "/.githooks/x",
+        "/.untitled/x",
+        "/.vscode/x",
+        "/.idea/x",
+        "/lib/.git/x",
+        "/.env",
+        "/.ENV",
+        "/secrets.py",
+        "/Secrets.py",
+    ):
+        assert dev.stat(hidden) == -2, hidden
+        assert dev.open(hidden) == -2, hidden
+        assert dev.open(hidden, "w") == -1, hidden
+        assert dev.remove(hidden) == -1, hidden
+        assert dev.rename(hidden, "/free.txt") == -1, hidden
+        assert dev.rename("/main.py", hidden) == -1, hidden
+    assert dev.listdir("/.git") == -2
+    assert dev.mkdir("/.vscode2/../.idea") in (-1,)  # '..' first
+    assert dev.mkdir("/.git") == -1
+    assert (root / ".git" / "x").read_text() == "private" and (root / "main.py").exists()
+    assert not (root / "free.txt").exists()
+
+
+def test_a_link_to_a_denied_file_is_refused(proj_with_secrets: Path) -> None:
+    root = proj_with_secrets
+    _symlink(root / "looks_fine", root / ".git")
+    dev = Device(root)
+    assert dev.open("/looks_fine/x") in (-1, -2)
+
+
+def test_the_syncs_ignore_rules_apply_to_listings_and_opens(root: Path) -> None:
+    from untitled3000.core import mpy_sync
+
+    (root / "build").mkdir()
+    (root / "build" / "out.py").write_text("x")
+    (root / "debug.log").write_text("log")
+    rules = mpy_sync.make_rules(root, ["build/", "*.log"])
+    dev = Device(root, excluded=rules.is_ignored)
+    assert [n for n, _ in dev.listdir("/")] == ["data.bin", "lib", "main.py"]  # type: ignore[misc]
+    assert dev.open("/build/out.py") == -2 and dev.open("/debug.log") == -2
+    assert dev.stat("/build") == -2
+    assert dev.read_all("/lib/util.py")
+
+
+# ---------------------------------------------------------------------------- text mode
+
+
+def test_text_reads_never_split_a_character(root: Path) -> None:
+    text = "zażółć gęślą jaźń — łódź\n" * 3
+    (root / "pl.txt").write_bytes(text.encode("utf-8"))
+    dev = Device(root)
+    for step in (1, 2, 3, 5, 100):
+        fd = dev.open("/pl.txt", "r")
+        out = bytearray()
+        while True:
+            part = dev.read(fd, step)
+            if not part:
+                break
+            part.decode("utf-8")  # a split character would raise
+            assert len(part.decode("utf-8")) <= step
+            out += part
+        dev.close(fd)
+        assert bytes(out) == text.encode("utf-8"), step
+    fd = dev.open("/pl.txt", "r")
+    assert dev.readline(fd).decode() == "zażółć gęślą jaźń — łódź\n"
+    assert dev.read(fd, 1).decode() == "z"
+    assert dev.read(fd, -1).decode() == text[25 + 1 :]
+    dev.close(fd)
+    # binary mode keeps the byte semantics
+    fd = dev.open("/pl.txt", "rb")
+    assert dev.read(fd, 3) == text.encode()[:3]
+
+
+def test_complete_prefix() -> None:
+    raw = "aż".encode()  # a, 0xC5 0xBC
+    assert mount.complete_prefix(raw) == 3 and mount.complete_prefix(raw[:2]) == 1
+    assert mount.complete_prefix("—".encode()[:2]) == 0
+    assert mount.complete_prefix(b"ok\xff") == 3  # invalid bytes are not waited for
+
+
+# ---------------------------------------------------------------------------- interrupting, caps
+
+
+def test_interrupting_leaves_fd_requests_unanswered(root: Path) -> None:
+    """No reply: the board's request times out after a second and raises, so even a loop that
+    only reads one open file stops (an empty answer would let it spin forever)."""
+    dev = Device(root, writable=True)
+    fd = dev.open("/data.bin")
+    dev.server.interrupting = True
+    for name, params in (
+        ("CMD_READ", struct.pack("<b", fd) + struct.pack("<i", 10)),
+        ("CMD_READLINE", struct.pack("<b", fd)),
+        ("CMD_WRITE", struct.pack("<b", fd) + struct.pack("<i", 1) + b"x"),
+    ):
+        dev.request(name, params)
+        dev.ack()
+        assert not dev.wire.back, name
+    dev.server.interrupting = False
+    assert dev.read(fd, 4) == (root / "data.bin").read_bytes()[:4]  # the stream stayed in step
+
+
+def test_total_bytes_written_are_capped(root: Path) -> None:
+    dev = Device(root, writable=True, max_write_bytes=10)
+    fd = dev.open("/a.txt", "w")
+    assert dev.write(fd, b"123456") == 6
+    assert dev.write(fd, b"123456") == 0
+    assert dev.write(fd, b"1234") == 4
+    assert any("MiB" in n or "wrote more" in n for n in dev.notes)
+
+
+def test_listing_types_come_from_lstat(root: Path) -> None:
+    if sys.platform == "win32":
+        pytest.skip("lstat of a junction is not a link type")
+    outside = root.parent / "elsewhere"
+    outside.mkdir()
+    _symlink(root / "out_dir", outside)
+    dev = Device(root)
+    assert ("out_dir", 0x8000) in dev.listdir("/")  # type: ignore[operator]

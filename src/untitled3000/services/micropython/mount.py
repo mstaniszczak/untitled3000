@@ -26,9 +26,11 @@ import contextlib
 import errno as _errno
 import logging
 import os
+import stat as statlib
 import struct
+import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -42,7 +44,45 @@ MAX_OPEN_FILES = 32
 MAX_NAME_BYTES = 4096  # a string parameter longer than this is a broken stream
 READ_TIMEOUT = 2.0  # s without a byte from the board in the middle of a request
 REPLY_CHUNK = 4096
+MAX_WRITE_TOTAL = 64 * 1024 * 1024  # bytes the board may write per mount (writable mode)
 MAX_NOTES = 20  # distinct refusals reported per server
+
+#: Names the board never sees or changes, at any depth (case-insensitive, trailing dots and
+#: spaces ignored): version control, editor and project settings, local secrets.
+DENY_NAMES = frozenset(
+    {".git", ".hg", ".svn", ".githooks", ".untitled", ".vscode", ".idea", ".env"}
+)
+_RESERVED = frozenset(
+    {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
+    | {f"COM{i}" for i in range(10)}
+    | {f"LPT{i}" for i in range(10)}
+)
+_WINDOWS = sys.platform == "win32"  # (tests switch it to check the names anywhere)
+
+
+def reserved_name(component: str) -> bool:
+    """A Windows device name (``CON``, ``nul.txt``, ``COM3``, ``AUX.``) or a name with ``:``
+    (a drive or an alternate data stream): never a file of the mounted folder."""
+    if ":" in component:
+        return True
+    return component.split(".", 1)[0].rstrip(" ").upper() in _RESERVED
+
+
+def complete_prefix(data: bytes) -> int:
+    """How many leading bytes of ``data`` end on a UTF-8 character boundary (an incomplete
+    sequence at the end is left out; invalid bytes are not waited for)."""
+    n = len(data)
+    for back in range(1, min(4, n) + 1):
+        b = data[n - back]
+        if b < 0x80:
+            return n
+        if b >= 0xC0:  # a lead byte: how long is its sequence
+            if b >= 0xF8:
+                return n  # not UTF-8
+            need = 2 if b < 0xE0 else 3 if b < 0xF0 else 4
+            return n if back >= need else n - back
+    return n
+
 
 # The board's errno values (MicroPython uses the Linux numbers; the host's differ on Windows).
 _BOARD_ERRNO = {
@@ -65,6 +105,7 @@ EPERM, EIO, EINVAL, EMFILE, EFBIG, EROFS, ENAMETOOLONG = (
     _BOARD_ERRNO[n] for n in ("EPERM", "EIO", "EINVAL", "EMFILE", "EFBIG", "EROFS", "ENAMETOOLONG")
 )
 ENOENT = _BOARD_ERRNO["ENOENT"]
+EISDIR = _BOARD_ERRNO["EISDIR"]
 _HOST_TO_BOARD = {
     getattr(_errno, name): num for name, num in _BOARD_ERRNO.items() if hasattr(_errno, name)
 }
@@ -115,7 +156,7 @@ class _Abort(Exception):
 @dataclass(slots=True)
 class _Open:
     f: Any
-    size_cap_hit: bool = False
+    text: bool = False  # opened without "b": replies end on a character boundary
 
 
 class MountServer:
@@ -137,7 +178,10 @@ class MountServer:
         notify: Callable[[str], None] | None = None,
         stopped: Callable[[], bool] | None = None,
         max_file_bytes: int = MAX_FILE_BYTES,
+        max_write_bytes: int = MAX_WRITE_TOTAL,
         read_timeout: float = READ_TIMEOUT,
+        secrets: Iterable[str] = (),
+        excluded: Callable[[str, bool], bool] | None = None,
     ) -> None:
         self.root = Path(root)
         self.writable = writable
@@ -146,6 +190,12 @@ class MountServer:
         self._notify = notify
         self._stopped = stopped
         self.max_file_bytes = max_file_bytes
+        self.max_write_bytes = max_write_bytes
+        self.bytes_written = 0
+        # root-relative files that are never served (the board secrets file); ``excluded``:
+        # the sync's ignore rules, ``(relative path, is_dir) -> bool``
+        self._secrets = {x.strip("/").casefold() for x in secrets}
+        self._excluded = excluded
         self.read_timeout = read_timeout
         self._real_root = Path(os.path.realpath(self.root))
         self._in = bytearray()  # bytes of the board not consumed yet
@@ -306,7 +356,13 @@ class MountServer:
         if ".." in parts:
             self._refuse(board_path, "outside the mounted folder ('..')")
             return -EPERM
+        if _WINDOWS and any(reserved_name(p) for p in parts):
+            self._refuse(board_path, "not a valid file name here (a device name or ':')")
+            return -EINVAL
         local = self.root.joinpath(*parts)
+        if self._denied(parts):
+            self._refuse(board_path, "this file is not shared with the board", quiet=True)
+            return -EPERM if for_write else -ENOENT
         try:
             real = Path(os.path.realpath(local))
         except OSError, ValueError:
@@ -314,11 +370,50 @@ class MountServer:
         if real != self._real_root and not real.is_relative_to(self._real_root):
             self._refuse(board_path, "outside the mounted folder (a link leads out of it)")
             return -EPERM
+        if real != self._real_root and self._denied(real.relative_to(self._real_root).parts):
+            return -EPERM if for_write else -ENOENT
         return local
 
-    def _refuse(self, board_path: str, why: str) -> None:
+    def _denied(self, parts: Iterable[str]) -> bool:
+        """Never shared: :data:`DENY_NAMES` at any depth, the secrets file, what the sync's
+        ignore rules exclude."""
+        parts = list(parts)
+        if any(c.rstrip(". ").casefold() in DENY_NAMES for c in parts):
+            return True
+        rel = "/".join(parts)
+        if not rel:
+            return False
+        if rel.casefold() in self._secrets:
+            return True
+        if self._excluded is not None:
+            return self._excluded(rel, self.root.joinpath(*parts).is_dir())
+        return False
+
+    def _listable(self, parent: Path, name: str) -> int | None:
+        """The type bits of a directory entry (``lstat``, like mpremote: the type of a link
+        is never taken from its target), or None when the board must not see it."""
+        try:
+            parts = parent.relative_to(self.root).parts
+        except ValueError:
+            return None
+        if _WINDOWS and reserved_name(name):
+            return None
+        if self._denied((*parts, name)):
+            return None
+        try:
+            mode = os.lstat(parent / name).st_mode
+        except OSError:
+            return None
+        if not (statlib.S_ISREG(mode) or statlib.S_ISDIR(mode) or statlib.S_ISLNK(mode)):
+            return None  # a device, a pipe, a socket
+        return mode & 0xC000
+
+    def _refuse(self, board_path: str, why: str, *, quiet: bool = False) -> None:
         if len(self.denied) < MAX_NOTES:
             self.denied.append(board_path)
+        if quiet:  # a hidden file asked for by name: not worth a line in the REPL
+            log.info("mount: refused %r: %s", board_path, why)
+            return
         self._say(f"refused {board_path!r}: {why}", key=board_path)
 
     # ------------------------------------------------------------------ requests
@@ -332,6 +427,9 @@ class MountServer:
             st = os.stat(p)
         except OSError as e:
             self._w_s8(-board_errno(e))
+            return
+        if not (statlib.S_ISREG(st.st_mode) or statlib.S_ISDIR(st.st_mode)):
+            self._w_s8(-ENOENT)  # a device, a pipe: not a file of the folder
             return
         self._w_s8(0)
         self._w_u32(st.st_mode)
@@ -350,7 +448,7 @@ class MountServer:
         except OSError as e:
             self._w_s8(-board_errno(e))
             return
-        self._listing = (p, names)
+        self._listing = (p, [n for n in names if self._listable(p, n) is not None])
         self._w_s8(0)
 
     def _do_ilistdir_next(self) -> None:
@@ -359,12 +457,8 @@ class MountServer:
             return
         base, names = self._listing
         name = names.pop(0)
-        try:
-            mode = os.stat(base / name).st_mode & 0xC000
-        except OSError:
-            mode = 0
         self._w_str(name)
-        self._w_u32(mode)
+        self._w_u32(self._listable(base, name) or 0)
 
     def _slot(self, of: _Open) -> int:
         for i, cur in enumerate(self._files):
@@ -398,11 +492,22 @@ class MountServer:
                 )
                 self._w_s8(-EFBIG)
                 return
+            try:
+                st = os.stat(p)  # before open(): a pipe would block it
+            except FileNotFoundError:
+                st = None
+            if st is not None and not statlib.S_ISREG(st.st_mode):
+                self._w_s8(-EISDIR if statlib.S_ISDIR(st.st_mode) else -EPERM)
+                return
             f = open(p, mode.replace("t", "").replace("b", "") + "b")  # noqa: SIM115
+            if not statlib.S_ISREG(os.fstat(f.fileno()).st_mode):
+                f.close()
+                self._w_s8(-EPERM)
+                return
         except OSError as e:
             self._w_s8(-board_errno(e))
             return
-        self._w_s8(self._slot(_Open(f)))
+        self._w_s8(self._slot(_Open(f, "b" not in mode)))
 
     def _file(self, fd: int) -> _Open | None:
         if 0 <= fd < len(self._files):
@@ -420,6 +525,8 @@ class MountServer:
     def _do_read(self) -> None:
         fd = self._s8()
         n = self._s32()
+        if self.interrupting:
+            return  # no answer: the board's request times out and raises (see ``interrupting``)
         of = self._file(fd)
         if of is None:
             self._w_bytes(b"")
@@ -428,12 +535,32 @@ class MountServer:
             n = self.max_file_bytes
         try:
             data = of.f.read(n)
+            if of.text and data:
+                data = self._whole_characters(of, data)
         except OSError:
             data = b""
         self._w_bytes(data)
 
+    @staticmethod
+    def _whole_characters(of: _Open, data: bytes) -> bytes:
+        """A reply to a text-mode read ends on a character boundary: the incomplete tail
+        goes back to the file; when that leaves nothing (``read(1)`` on a 2-byte letter) the
+        rest of the first character is read."""
+        keep = complete_prefix(data)
+        if keep == len(data):
+            return data
+        if keep == 0:  # less than one character was asked for: hand out exactly one
+            lead = data[0]
+            need = 2 if lead < 0xE0 else 3 if lead < 0xF0 else 4
+            data += of.f.read(need - len(data))
+            keep = min(need, len(data))
+        of.f.seek(keep - len(data), 1)
+        return data[:keep]
+
     def _do_readline(self) -> None:
         fd = self._s8()
+        if self.interrupting:
+            return
         of = self._file(fd)
         try:
             data = of.f.readline(self.max_file_bytes) if of is not None else b""
@@ -457,6 +584,8 @@ class MountServer:
     def _do_write(self) -> None:
         fd = self._s8()
         data = self._bytes()
+        if self.interrupting:
+            return
         of = self._file(fd)
         if of is None or not self.writable:
             self._w_s32(0)
@@ -467,7 +596,16 @@ class MountServer:
                 self._say("a write beyond the size cap of the mount was refused")
                 self._w_s32(0)
                 return
-            self._w_s32(of.f.write(data))
+            if self.bytes_written + len(data) > self.max_write_bytes:
+                self._say(
+                    f"the board wrote more than {self.max_write_bytes // (1024 * 1024)} MiB "
+                    "to the mount: further writes are refused (unmount and mount again)"
+                )
+                self._w_s32(0)
+                return
+            n = of.f.write(data)
+            self.bytes_written += n
+            self._w_s32(n)
         except OSError:
             self._w_s32(0)
 

@@ -167,12 +167,12 @@ def test_ref_selection_filters_the_list(u3k: Any, repo: Path) -> None:
     tree.UnselectAll()
     tree.SelectItem(leaf)
     assert pump(lambda: ctl.filters.refs == ("refs/heads/feature/x",), timeout=5)
-    assert pump(lambda: ctl.model.complete and len(ctl.model) == 3)
+    assert pump(lambda: ctl.model is not None and ctl.model.complete and len(ctl.model) == 3)
     assert subjects(pane) == ["feature work", "second commit", "first commit"]
     # "All branches" shows everything again, whatever is selected
     pane.all_branches.SetValue(True)
     pane._apply_filters()
-    assert pump(lambda: ctl.model.complete and len(ctl.model) == 5)
+    assert pump(lambda: ctl.model is not None and ctl.model.complete and len(ctl.model) == 5)
     # a tag leaf
     tag = next(
         i for i, d in pane._walk() if d != "HEAD" and d.ref is not None and d.ref.name == "v1"
@@ -181,7 +181,13 @@ def test_ref_selection_filters_the_list(u3k: Any, repo: Path) -> None:
     tree.UnselectAll()
     tree.SelectItem(tag)
     assert pump(lambda: ctl.filters.refs == ("refs/tags/v1",), timeout=5)
-    assert pump(lambda: ctl.model.complete and subjects(pane) == ["second commit", "first commit"])
+    assert pump(
+        lambda: (
+            ctl.model is not None
+            and ctl.model.complete
+            and subjects(pane) == ["second commit", "first commit"]
+        )
+    )
 
 
 def test_text_author_regex_and_bad_date(u3k: Any, repo: Path) -> None:
@@ -189,30 +195,47 @@ def test_text_author_regex_and_bad_date(u3k: Any, repo: Path) -> None:
     ctl = pane.controller
     pane.text.SetValue("work")
     assert pump(
-        lambda: ctl.model.complete and sorted(subjects(pane)) == ["feature work", "main work"]
+        lambda: (
+            ctl.model is not None
+            and ctl.model.complete
+            and sorted(subjects(pane)) == ["feature work", "main work"]
+        )
     )
     # without match-case "MAIN" finds it, with match-case nothing
     pane.text.SetValue("MAIN")
-    assert pump(lambda: ctl.model.complete and subjects(pane) == ["main work"], timeout=5)
+    assert pump(
+        lambda: ctl.model is not None and ctl.model.complete and subjects(pane) == ["main work"],
+        timeout=5,
+    )
     pane.match_case.SetValue(True)
     pane._apply_filters()
-    assert pump(lambda: ctl.model.complete and subjects(pane) == [], timeout=5)
+    assert pump(
+        lambda: ctl.model is not None and ctl.model.complete and subjects(pane) == [], timeout=5
+    )
     assert pane.list.message == "No commits match"
     pane.match_case.SetValue(False)
     pane.regex.SetValue(True)
     pane.text.SetValue("^(first|second)")
     pane._apply_filters()
     assert pump(
-        lambda: ctl.model.complete and subjects(pane) == ["second commit", "first commit"],
+        lambda: (
+            ctl.model is not None
+            and ctl.model.complete
+            and subjects(pane) == ["second commit", "first commit"]
+        ),
         timeout=5,
     )
     pane.text.SetValue("")
     pane.author.SetValue("nobody")
     pane._apply_filters()
-    assert pump(lambda: ctl.model.complete and subjects(pane) == [], timeout=5)
+    assert pump(
+        lambda: ctl.model is not None and ctl.model.complete and subjects(pane) == [], timeout=5
+    )
     pane.author.SetValue("")
     pane._apply_filters()
-    assert pump(lambda: ctl.model.complete and len(subjects(pane)) == 5, timeout=5)
+    assert pump(
+        lambda: ctl.model is not None and ctl.model.complete and len(subjects(pane)) == 5, timeout=5
+    )
 
 
 def test_a_broken_regex_is_shown_inline(u3k: Any, repo: Path) -> None:
@@ -225,7 +248,14 @@ def test_a_broken_regex_is_shown_inline(u3k: Any, repo: Path) -> None:
     assert pane.error.GetLabel()  # git's own words, next to the filter, not in a dialog
     pane.text.SetValue("first")
     pane._apply_filters()
-    assert pump(lambda: not ctl.error and ctl.model.complete and subjects(pane) == ["first commit"])
+    assert pump(
+        lambda: (
+            not ctl.error
+            and ctl.model is not None
+            and ctl.model.complete
+            and subjects(pane) == ["first commit"]
+        )
+    )
     assert not pane.error.IsShown()
 
 
@@ -243,7 +273,12 @@ def test_show_history_of_a_file_and_a_folder(u3k: Any, repo: Path) -> None:
     pane = open_log(u3k, repo)
     ctl = pane.controller
     assert u3k.run_command("git.show_history", {"path": str(repo / "src" / "c.txt")})
-    assert pump(lambda: ctl.filters.paths == ("src/c.txt",) and ctl.model.complete, timeout=8)
+    assert pump(
+        lambda: (
+            ctl.filters.paths == ("src/c.txt",) and ctl.model is not None and ctl.model.complete
+        ),
+        timeout=8,
+    )
     assert ctl.filters.follow
     assert subjects(pane) == ["second commit"]
     assert pump(lambda: pane.chips.GetItemCount() == 1)
@@ -251,10 +286,19 @@ def test_show_history_of_a_file_and_a_folder(u3k: Any, repo: Path) -> None:
     chip = pane.chips.GetItem(0).GetWindow()
     chip.Command(wx.CommandEvent(wx.wxEVT_BUTTON, chip.GetId()))
     assert pump(
-        lambda: ctl.filters.paths == () and ctl.model.complete and len(ctl.model) >= 3, timeout=8
+        lambda: (
+            ctl.filters.paths == ()
+            and ctl.model is not None
+            and ctl.model.complete
+            and len(ctl.model) >= 3
+        ),
+        timeout=8,
     )
     assert u3k.run_command("git.show_history", {"path": str(repo / "src")})
-    assert pump(lambda: ctl.filters.paths == ("src",) and ctl.model.complete, timeout=8)
+    assert pump(
+        lambda: ctl.filters.paths == ("src",) and ctl.model is not None and ctl.model.complete,
+        timeout=8,
+    )
     assert not ctl.filters.follow
     assert {"first commit", "second commit", "feature work"} <= set(subjects(pane))
     assert "main work" not in subjects(pane)
@@ -282,7 +326,7 @@ def test_a_commit_made_outside_the_editor_refreshes_the_list(
     commit(repo, monkeypatch, "outside commit", 6)
     u3k.app.git.refresh(ctl.state, delay=0)
     assert pump(lambda: subjects(pane)[:1] == ["outside commit"], timeout=15)
-    assert pump(lambda: ctl.model.complete)
+    assert pump(lambda: ctl.model is not None and ctl.model.complete)
     assert pane.list.selected_oid() == oid  # the selection stays on the same commit
     assert ctl.selected == oid
 
@@ -298,7 +342,13 @@ def test_load_more_continues_a_cut_list(
     assert "limit reached" in pane.status.GetLabel()
     press_end(pane)
     assert pump(
-        lambda: ctl.model.complete and not ctl.loading and len(ctl.model) == 135, timeout=15
+        lambda: (
+            ctl.model is not None
+            and ctl.model.complete
+            and not ctl.loading
+            and len(ctl.model) == 135
+        ),
+        timeout=15,
     )
     assert not ctl.model.truncated and pane.list.row_total() == 135
 
@@ -415,13 +465,18 @@ def test_the_refs_key_is_the_snapshot_taken_before_the_stream(
 
     monkeypatch.setattr(repo_obj, "refs", racing)
     ctl.reload()
-    assert pump(lambda: ctl.model.complete and not ctl.loading, timeout=15)
+    assert pump(
+        lambda: ctl.model is not None and ctl.model.complete and not ctl.loading, timeout=15
+    )
     assert taken and ctl._refs_key == _refs_key(taken[0])  # not the key of the newer state
     monkeypatch.setattr(repo_obj, "refs", real)
     head = sh(repo, "rev-parse", "HEAD").strip()
     assert ctl._refs_key[0] != head
     ctl.refresh_now()  # sees the difference and reads the list again
-    assert pump(lambda: ctl._refs_key[0] == head and ctl.model.complete, timeout=15)
+    assert pump(
+        lambda: ctl._refs_key[0] == head and ctl.model is not None and ctl.model.complete,
+        timeout=15,
+    )
     assert subjects(pane)[0] == "raced commit"
 
 
@@ -496,7 +551,7 @@ def test_the_ref_tree_is_updated_in_place(u3k: Any, repo: Path) -> None:
     tree.UnselectAll()
     tree.SelectItem(leaf)
     assert pump(lambda: ctl.filters.refs == ("refs/heads/feature/x",), timeout=5)
-    pump(lambda: ctl.model.complete, timeout=10)
+    pump(lambda: ctl.model is not None and ctl.model.complete, timeout=10)
     # a tag appears and one vanishes
     changed = tags[:10] + tags[11:] + (RefInfo("refs/tags/new", "new", "tag", "b" * 40),)
     ctl.refs = dataclasses.replace(base, refs=base.refs + changed)
@@ -522,9 +577,17 @@ def test_show_history_clears_the_earlier_text_author_and_ref_filters(u3k: Any, r
     pane.author.SetValue("Test")
     pane.all_branches.SetValue(True)
     pane._apply_filters()
-    assert pump(lambda: ctl.filters.text == "work" and ctl.model.complete, timeout=5)
+    assert pump(
+        lambda: ctl.filters.text == "work" and ctl.model is not None and ctl.model.complete,
+        timeout=5,
+    )
     assert u3k.run_command("git.show_history", {"path": str(repo / "src" / "c.txt")})
-    assert pump(lambda: ctl.filters.paths == ("src/c.txt",) and ctl.model.complete, timeout=8)
+    assert pump(
+        lambda: (
+            ctl.filters.paths == ("src/c.txt",) and ctl.model is not None and ctl.model.complete
+        ),
+        timeout=8,
+    )
     f = ctl.filters
     assert (f.text, f.author, f.all_branches, f.refs) == ("", "", False, ("HEAD",))
     assert pane.text.GetValue() == "" and pane.author.GetValue() == ""
@@ -628,7 +691,9 @@ def test_a_stale_portion_is_ignored_and_a_refresh_restarts_a_running_load(
     assert ctl.loading
     monkeypatch.setattr(runner, "stream", probe.real)
     ctl.reload()
-    assert pump(lambda: ctl.model.complete and not ctl.loading, timeout=10)
+    assert pump(
+        lambda: ctl.model is not None and ctl.model.complete and not ctl.loading, timeout=10
+    )
     assert probe.alive == 0
 
 
@@ -678,18 +743,30 @@ def test_date_filter_runs_git_with_since_and_until_and_refuses_bad_text(
 
     monkeypatch.setattr(GitRepo, "log_stream", spy)
     pane.since.SetValue("2026-03-03 13:00 +0000")  # typed: runs after the debounce
-    assert pump(lambda: ctl.model.complete and subjects(pane) == ["Merge feature/x", "main work"])
+    assert pump(
+        lambda: (
+            ctl.model is not None
+            and ctl.model.complete
+            and subjects(pane) == ["Merge feature/x", "main work"]
+        )
+    )
     assert streams[-1].since == "2026-03-03 13:00 +0000"
     pane.since.SetValue("")
     pane.until.SetValue("2026-03-02 13:00 +0000")
     pane._apply_filters()
-    assert pump(lambda: ctl.model.complete and subjects(pane) == ["second commit", "first commit"])
+    assert pump(
+        lambda: (
+            ctl.model is not None
+            and ctl.model.complete
+            and subjects(pane) == ["second commit", "first commit"]
+        )
+    )
     assert streams[-1].until == "2026-03-02 13:00 +0000"
     # free text git can read: no error, the list is just empty (every commit is older)
     pane.until.SetValue("")
     pane.since.SetValue("2 weeks ago")
     pane._apply_filters()
-    assert pump(lambda: ctl.model.complete and subjects(pane) == [])
+    assert pump(lambda: ctl.model is not None and ctl.model.complete and subjects(pane) == [])
     assert not pane.error.IsShown()
     # bad text: a red hint, git does not run, the list stays
     runs = len(streams)
@@ -791,7 +868,7 @@ def test_hidden_refs_stay_selected_while_searching_and_editing_filters(
     pane.tree.UnselectAll()
     pane.tree.SelectItem(leaf)
     assert pump(lambda: ctl.filters.refs == ("refs/heads/feature/x",), timeout=5)
-    assert pump(lambda: ctl.model.complete)
+    assert pump(lambda: ctl.model is not None and ctl.model.complete)
     # a search that hides it, then an edit of the text filter: the refs are not rewritten
     pane.ref_search.ChangeValue("v1")
     pane.apply_ref_search()
@@ -851,7 +928,11 @@ def test_filters_are_remembered_per_project_and_restored(
     pane.all_branches.SetValue(True)
     pane._apply_filters()
     assert pump(
-        lambda: ctl.model.complete and sorted(subjects(pane)) == ["feature work", "main work"]
+        lambda: (
+            ctl.model is not None
+            and ctl.model.complete
+            and sorted(subjects(pane)) == ["feature work", "main work"]
+        )
     )
     assert pump(lambda: _views_file(u3k).exists() and "work" in _views_file(u3k).read_text("utf-8"))
     _restart_pane(u3k, pane)
@@ -861,7 +942,11 @@ def test_filters_are_remembered_per_project_and_restored(
     )
     assert pane.regex.GetValue() and pane.match_case.GetValue() and pane.all_branches.GetValue()
     assert pump(
-        lambda: ctl.model.complete and sorted(subjects(pane)) == ["feature work", "main work"]
+        lambda: (
+            ctl.model is not None
+            and ctl.model.complete
+            and sorted(subjects(pane)) == ["feature work", "main work"]
+        )
     )
     # a ref selection is restored too (and selected in the tree)
     leaf = next(i for i, d in pane._walk() if d != "HEAD" and d.path == "local/feature/x")
@@ -887,10 +972,15 @@ def test_show_history_does_not_touch_the_remembered_filters(u3k: Any, repo: Path
     ctl = pane.controller
     pane.text.SetValue("work")
     pane._apply_filters()
-    assert pump(lambda: ctl.model.complete and _views_file(u3k).exists())
+    assert pump(lambda: ctl.model is not None and ctl.model.complete and _views_file(u3k).exists())
     assert pump(lambda: "work" in _views_file(u3k).read_text("utf-8"))
     assert u3k.run_command("git.show_history", {"path": str(repo / "src" / "c.txt")})
-    assert pump(lambda: ctl.filters.paths == ("src/c.txt",) and ctl.model.complete, timeout=8)
+    assert pump(
+        lambda: (
+            ctl.filters.paths == ("src/c.txt",) and ctl.model is not None and ctl.model.complete
+        ),
+        timeout=8,
+    )
     assert ctl.filters.text == ""  # G2: Show History starts clean ...
     _restart_pane(u3k, pane)
     assert ctl.filters.text == "work" and ctl.filters.paths == ()  # ... but forgets nothing
@@ -907,7 +997,12 @@ def test_remembered_refs_that_no_longer_exist_are_dropped_one_by_one(u3k: Any, r
     both = dataclasses_replace(ctl.filters, refs=("refs/heads/gone", "refs/tags/v1"))
     log_views.write_entry(_views_file(u3k), key, {"filters": _filters_json(both)})
     assert u3k.run_command("git.show_log")
-    assert pump(lambda: ctl.filters.refs == ("refs/tags/v1",) and ctl.model.complete, timeout=8)
+    assert pump(
+        lambda: (
+            ctl.filters.refs == ("refs/tags/v1",) and ctl.model is not None and ctl.model.complete
+        ),
+        timeout=8,
+    )
     assert sorted(subjects(pane)) == ["first commit", "second commit"] and not pane.error.IsShown()
     # nothing is written for the repair: the file still has what it had
     assert _saved(u3k, ctl)["filters"]["refs"] == ["refs/heads/gone", "refs/tags/v1"]
@@ -916,7 +1011,10 @@ def test_remembered_refs_that_no_longer_exist_are_dropped_one_by_one(u3k: Any, r
     ctl.workspace_left()
     log_views.write_entry(_views_file(u3k), key, {"filters": _filters_json(only)})
     assert u3k.run_command("git.show_log")
-    assert pump(lambda: ctl.filters.refs == ("HEAD",) and ctl.model.complete, timeout=8)
+    assert pump(
+        lambda: ctl.filters.refs == ("HEAD",) and ctl.model is not None and ctl.model.complete,
+        timeout=8,
+    )
     assert len(subjects(pane)) == 5
 
 
@@ -948,7 +1046,9 @@ def test_enter_on_the_load_more_row_reads_on_and_opens_no_diff(u3k: Any, repo: P
     pane.list._sel = len(ctl.model)  # the "Load more" row has the selection (no load started)
     tabs = u3k.notebook.GetPageCount()
     assert u3k.run_command("git.log_open_diff")
-    assert pump(lambda: len(ctl.model) > 100 and ctl.model.complete, timeout=15)
+    assert pump(
+        lambda: ctl.model is not None and len(ctl.model) > 100 and ctl.model.complete, timeout=15
+    )
     assert u3k.notebook.GetPageCount() == tabs
 
 

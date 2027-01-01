@@ -15,6 +15,7 @@ import asyncio
 import concurrent.futures
 import dataclasses
 import logging
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -119,7 +120,8 @@ class GitLogController:
         self._prefs_key: str | None = None  # the project ``_prefs`` was read for
         self._prefs_token = 0
         self._restored = False  # the filters came from the file and nothing changed them yet
-        self._views_pending: tuple[Path, str, dict[str, Any]] | None = None
+        self._views_dirty: dict[str, dict[str, Any]] = {}  # project key -> parts not written yet
+        self._views_lock = threading.Lock()
         self._views_saving = False
         self.hub = frame.app.git
         self.actions = CommitActions(self)
@@ -177,7 +179,7 @@ class GitLogController:
             self.favorites = list(self._prefs.get("favorites", []))
             saved = self._prefs.get("filters")
             self.filters = _filters_from(saved) if saved else ViewFilters()
-            self._restored = bool(saved) and self.filters.refs != ("HEAD",)
+            self._restored = bool(saved)  # its refs are checked against the repository
             self.selected = None
             self._want = None
             self._refs_key = None
@@ -438,6 +440,7 @@ class GitLogController:
             dispatcher.post(lambda: self._portion(load, rows, graphs))
 
         async def run() -> int:
+            stream_lf = lf
             if skip == 0:
                 # the refs first: the key of this snapshot is what the list is compared
                 # with later (a ref that moves after the stream began must trigger a reload)
@@ -447,9 +450,10 @@ class GitLogController:
                     log.warning("git log: refs failed: %s", e)
                 else:
                     dispatcher.post(lambda: self._refs_loaded(load, snap))
+                    stream_lf = self._without_missing(lf, snap, load)
             return await stream_history(
                 repo,
-                lf,
+                stream_lf,
                 load.layout,
                 deliver,
                 order=self.order,
@@ -464,6 +468,30 @@ class GitLogController:
             on_done=lambda n: self._finished(load, n),
             on_error=lambda e: self._failed(load, e),
         )
+
+    def _without_missing(self, lf: Any, snap: RefSnapshot, load: _Load) -> Any:
+        """Refs remembered from an earlier session that this repository no longer has are left
+        out of the first stream (only those; ``HEAD`` when none is left) instead of failing
+        it. The view and the stream follow; nothing is saved until the user changes a filter.
+        Runs on the loop's thread; reads only what ``_restored`` says."""
+        if not self._restored or not lf.refs:
+            return lf
+        have = {r.full for r in snap.refs}
+        keep = tuple(r for r in lf.refs if r == "HEAD" or r in have)
+        if keep == lf.refs:
+            return lf
+        keep = keep or ("HEAD",)
+        lf = dataclasses.replace(lf, refs=keep)
+        load.filters = lf
+        self.dispatcher.post(lambda: self._refs_pruned(load, keep))
+        return lf
+
+    def _refs_pruned(self, load: _Load, refs: tuple[str, ...]) -> None:
+        if load.gen != self._gen or self.closed:
+            return
+        self._restored = False
+        self.filters = dataclasses.replace(self.filters, refs=refs)
+        self.pane.filters_changed()
 
     def _portion(self, load: _Load, rows: list[LogRow], graphs: list[RowGraph]) -> None:
         if load.gen != self._gen or self.closed:
@@ -496,14 +524,6 @@ class GitLogController:
 
     def _failed(self, load: _Load, exc: BaseException) -> None:
         if load.gen != self._gen or self.closed:
-            return
-        if self._restored:
-            # remembered refs that this repository does not have (another repository of the
-            # project, a deleted branch): start again from HEAD instead of showing git's error
-            self._restored = False
-            self.filters = dataclasses.replace(self.filters, refs=("HEAD",))
-            self.pane.filters_changed()
-            self.reload()
             return
         self.loading = False
         self.error = _error_text(exc)
@@ -747,20 +767,30 @@ class GitLogController:
         return self.app.paths.data_dir / log_views.FILE_NAME
 
     def _save_views(self, **parts: Any) -> None:
-        """Remember ``filters`` and / or ``favorites`` of this project. One write runs at a
-        time; requests that arrive meanwhile are merged (the last value of each wins)."""
+        """Remember ``filters`` and / or ``favorites`` of this project (also in ``_prefs``, so
+        the next repository of the project opens with them). The newest state of every project
+        waits in ``_views_dirty``; one write runs at a time and writes whatever is newest when
+        it gets the lock."""
         key = self._prefs_key
-        if key is None:
+        if not key or len(key) > log_views.MAX_KEY:  # no project folder: nothing to attach to
             return
-        old = self._views_pending
-        merged = {**old[2], **parts} if old is not None and old[1] == key else parts
-        self._views_pending = (self._views_file(), key, merged)
+        self._prefs.update(parts)
+        with self._views_lock:
+            self._views_dirty.setdefault(key, {}).update(parts)
         if not self._views_saving:
             self._start_views_save()
 
+    def _write_dirty(self) -> None:
+        """Write the newest state (worker thread, or the GUI thread on close). The lock is held
+        while writing, so a write that started earlier can never land after a newer one."""
+        with self._views_lock:
+            dirty, self._views_dirty = self._views_dirty, {}
+            path = self._views_file()
+            for key, parts in dirty.items():
+                log_views.write_entry(path, key, parts)
+
     def _start_views_save(self) -> None:
-        pending, self._views_pending = self._views_pending, None
-        if pending is None or not self.app.runtime.running:
+        if not self._views_dirty or not self.app.runtime.running:
             self._views_saving = False
             return
         self._views_saving = True
@@ -775,19 +805,17 @@ class GitLogController:
         run_async(
             self.app.runtime,
             self.dispatcher,
-            asyncio.to_thread(log_views.write_entry, *pending),
+            asyncio.to_thread(self._write_dirty),
             on_done=finished,
             on_error=failed,
         )
 
     def flush_views(self) -> None:
-        """Write a request that is still waiting (the window closes)."""
-        pending, self._views_pending = self._views_pending, None
-        if pending is not None:
-            try:
-                log_views.write_entry(*pending)
-            except OSError as e:
-                log.warning("git log: saving the filters failed: %s", e)
+        """Write what is still waiting (the window closes)."""
+        try:
+            self._write_dirty()
+        except OSError as e:
+            log.warning("git log: saving the filters failed: %s", e)
 
     # -- remembered columns -----------------------------------------------------------------
     def _columns_file(self) -> Path:

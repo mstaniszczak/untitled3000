@@ -22,10 +22,17 @@ from untitled3000.core.jsonstore import atomic_write_json, load_json
 from untitled3000.services.git.history import check_date
 
 FILE_NAME = "git-log-views.json"
-MAX_PROJECTS = 200
-MAX_TEXT = 500
-MAX_REFS = 200
-MAX_FAVORITES = 500
+# Caps chosen so a full file always fits the read limit: one project's entry is at most about
+# 300 + 300 + 2 * 100 (texts, dates) + 50 * 204 (refs) + 100 * 204 (favourites) = ~31.5 kB plus
+# its key (at most MAX_KEY); 100 projects are < 3.5 MB, against READ_LIMIT (8 MB).
+READ_LIMIT = 8_000_000
+MAX_PROJECTS = 100
+MAX_KEY = 1024
+MAX_TEXT = 300
+MAX_DATE = 100
+MAX_REF = 200
+MAX_REFS = 50
+MAX_FAVORITES = 100
 REF_PREFIXES = ("refs/heads/", "refs/remotes/", "refs/tags/")
 
 
@@ -35,6 +42,8 @@ def _text(v: Any) -> str:
 
 def _date(v: Any) -> str:
     text = _text(v).strip()
+    if len(text) > MAX_DATE:
+        return ""
     try:
         check_date(text)
     except ValueError:
@@ -47,7 +56,7 @@ def _refs(v: Any) -> list[str]:
     if isinstance(v, list):
         for r in v:
             ok = isinstance(r, str) and (r == "HEAD" or r.startswith(REF_PREFIXES))
-            if ok and len(r) <= 300 and r not in out:
+            if ok and len(r) <= MAX_REF and r not in out:
                 out.append(r)
             if len(out) >= MAX_REFS:
                 break
@@ -60,7 +69,12 @@ def favorite_refs(v: Any) -> list[str]:
     out: list[str] = []
     if isinstance(v, list):
         for r in v:
-            if isinstance(r, str) and r.startswith(REF_PREFIXES) and len(r) <= 300 and r not in out:
+            if (
+                isinstance(r, str)
+                and r.startswith(REF_PREFIXES)
+                and len(r) <= MAX_REF
+                and r not in out
+            ):
                 out.append(r)
             if len(out) >= MAX_FAVORITES:
                 break
@@ -99,7 +113,7 @@ def clean_entry(v: Any) -> dict[str, Any]:
 
 def read_entry(path: Path, key: str) -> dict[str, Any]:
     """The remembered entry of project ``key`` (``{}`` when there is none)."""
-    data = load_json(path, max_bytes=2_000_000, max_depth=6)
+    data = load_json(path, max_bytes=READ_LIMIT, max_depth=6)
     projects = data.get("projects") if isinstance(data, dict) else None
     if not isinstance(projects, dict):
         return {}
@@ -109,7 +123,9 @@ def read_entry(path: Path, key: str) -> dict[str, Any]:
 def write_entry(path: Path, key: str, update: dict[str, Any]) -> None:
     """Merge ``update`` (``filters`` and / or ``favorites``) into project ``key``'s entry; the
     newest entry goes last and the file keeps at most :data:`MAX_PROJECTS` projects."""
-    data = load_json(path, max_bytes=2_000_000, max_depth=6)
+    if len(key) > MAX_KEY:
+        return
+    data = load_json(path, max_bytes=READ_LIMIT, max_depth=6)
     projects = data.get("projects") if isinstance(data, dict) else None
     projects = dict(projects) if isinstance(projects, dict) else {}
     entry = clean_entry(projects.pop(key, None))

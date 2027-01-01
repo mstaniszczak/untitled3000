@@ -154,15 +154,6 @@ def test_clicking_a_file_opens_the_diff_of_that_commit(u3k: Any, repo: Path) -> 
     assert "c.txt (" in u3k.notebook.GetPageText(u3k.notebook.GetSelection())
 
 
-def test_enter_in_the_list_moves_to_the_files(u3k: Any, repo: Path) -> None:
-    pane = open_log(u3k, repo)
-    pane.list.SetFocus()
-    press(pane.list, wx.WXK_DOWN)
-    assert pump(lambda: pane.details._current and pane.details._current.files is not None)
-    press(pane.list, wx.WXK_RETURN)
-    assert pane.details.files.GetFirstSelected() == 0
-
-
 def test_ref_selection_filters_the_list(u3k: Any, repo: Path) -> None:
     pane = open_log(u3k, repo)
     ctl = pane.controller
@@ -400,7 +391,8 @@ def test_a_show_that_arrives_after_the_project_changed_is_dropped(
     pending[1](state)
     assert ctl.opening and ctl.state is None
     pending[2](state)
-    assert not ctl.opening and ctl.state is state
+    assert not ctl.opening
+    assert pump(lambda: ctl.state is state)  # what the project remembers is read first
 
 
 def test_the_refs_key_is_the_snapshot_taken_before_the_stream(
@@ -761,3 +753,288 @@ def test_ref_search_narrows_the_tree_in_place_and_escape_clears_it(u3k: Any, rep
     pane.ref_search.GetEventHandler().ProcessEvent(esc)
     assert pane.ref_search.GetValue() == ""
     assert len(leaves()) > 3000
+
+
+def _views_file(u3k: Any) -> Path:
+    from untitled3000.services.git import log_views
+
+    return u3k.app.paths.data_dir / log_views.FILE_NAME
+
+
+def _saved(u3k: Any, ctl: Any) -> dict[str, Any]:
+    from untitled3000.services.git import log_views
+
+    return log_views.read_entry(_views_file(u3k), ctl._project_key())
+
+
+def _restart_pane(u3k: Any, pane: Any) -> None:
+    """What closing the project and opening it again does to the Git Log: everything it holds
+    is forgotten; the next open reads the file."""
+    ctl = pane.controller
+    ctl.workspace_left()
+    assert ctl.state is None and ctl.filters.text == "" and ctl.favorites == []
+    assert u3k.run_command("git.show_log")
+    assert pump(lambda: ctl.model is not None and ctl.model.complete and ctl.state is not None)
+
+
+def test_filters_are_remembered_per_project_and_restored(
+    u3k: Any, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pane = open_log(u3k, repo)
+    ctl = pane.controller
+    pane.text.SetValue("work")
+    pane.author.SetValue("Test")
+    pane.since.SetValue("2026-03-01 00:00 +0000")
+    pane.until.SetValue("2026-03-31")
+    pane.regex.SetValue(True)
+    pane.match_case.SetValue(True)
+    pane.all_branches.SetValue(True)
+    pane._apply_filters()
+    assert pump(
+        lambda: ctl.model.complete and sorted(subjects(pane)) == ["feature work", "main work"]
+    )
+    assert pump(lambda: _views_file(u3k).exists() and "work" in _views_file(u3k).read_text("utf-8"))
+    _restart_pane(u3k, pane)
+    assert pane.text.GetValue() == "work" and pane.author.GetValue() == "Test"
+    assert (
+        pane.since.GetValue() == "2026-03-01 00:00 +0000" and pane.until.GetValue() == "2026-03-31"
+    )
+    assert pane.regex.GetValue() and pane.match_case.GetValue() and pane.all_branches.GetValue()
+    assert pump(
+        lambda: ctl.model.complete and sorted(subjects(pane)) == ["feature work", "main work"]
+    )
+    # a ref selection is restored too (and selected in the tree)
+    leaf = next(i for i, d in pane._walk() if d != "HEAD" and d.path == "local/feature/x")
+    pane.all_branches.SetValue(False)
+    pane.tree.UnselectAll()
+    pane.tree.SelectItem(leaf)
+    assert pump(lambda: ctl.filters.refs == ("refs/heads/feature/x",), timeout=5)
+    assert pump(lambda: "feature/x" in _views_file(u3k).read_text("utf-8"))
+    _restart_pane(u3k, pane)
+    assert ctl.filters.refs == ("refs/heads/feature/x",)
+    assert [pane.tree.GetItemData(i).path for i in pane.tree.GetSelections()] == ["local/feature/x"]
+    # another project has an entry of its own: this one's filters do not leak into it
+    ctl.workspace_left()
+    monkeypatch.setattr(ctl, "_project_key", lambda: "another-project")
+    assert u3k.run_command("git.show_log")
+    assert pump(lambda: ctl.state is not None and ctl.model is not None and ctl.model.complete)
+    assert ctl.filters.text == "" and ctl.filters.refs == ("HEAD",) and ctl.favorites == []
+    assert len(subjects(pane)) == 5
+
+
+def test_show_history_does_not_touch_the_remembered_filters(u3k: Any, repo: Path) -> None:
+    pane = open_log(u3k, repo)
+    ctl = pane.controller
+    pane.text.SetValue("work")
+    pane._apply_filters()
+    assert pump(lambda: ctl.model.complete and _views_file(u3k).exists())
+    assert pump(lambda: "work" in _views_file(u3k).read_text("utf-8"))
+    assert u3k.run_command("git.show_history", {"path": str(repo / "src" / "c.txt")})
+    assert pump(lambda: ctl.filters.paths == ("src/c.txt",) and ctl.model.complete, timeout=8)
+    assert ctl.filters.text == ""  # G2: Show History starts clean ...
+    _restart_pane(u3k, pane)
+    assert ctl.filters.text == "work" and ctl.filters.paths == ()  # ... but forgets nothing
+
+
+def test_remembered_refs_that_no_longer_exist_fall_back_to_head(u3k: Any, repo: Path) -> None:
+    from untitled3000.services.git import log_views
+    from untitled3000.ui.git.log_controller import _filters_json
+
+    pane = open_log(u3k, repo)
+    ctl = pane.controller
+    key = ctl._project_key()
+    ctl.workspace_left()
+    bad = dataclasses_replace(ctl.filters, refs=("refs/heads/gone",))
+    log_views.write_entry(_views_file(u3k), key, {"filters": _filters_json(bad)})
+    assert u3k.run_command("git.show_log")
+    assert pump(lambda: ctl.filters.refs == ("HEAD",) and ctl.model.complete, timeout=8)
+    assert len(subjects(pane)) == 5 and not pane.error.IsShown()
+
+
+def dataclasses_replace(obj: Any, **kw: Any) -> Any:
+    import dataclasses
+
+    return dataclasses.replace(obj, **kw)
+
+
+def test_favourite_refs_are_starred_grouped_on_top_and_remembered(u3k: Any, repo: Path) -> None:
+    pane = open_log(u3k, repo)
+    ctl = pane.controller
+    tree = pane.tree
+    top = [tree.GetItemText(c) for c in _children(tree, tree.GetRootItem())]
+    assert top == ["HEAD (main)", "Local", "Tags"]
+    # the right-click menu of a branch offers the star; choosing it runs the command
+    item = next(i for i, d in pane._walk() if d != "HEAD" and d.path == "local/feature/x")
+    menu_labels: list[str] = []
+    real_popup = wx.Window.PopupMenu
+
+    def capture(self: Any, menu: wx.Menu, *a: Any) -> bool:
+        menu_labels.extend(m.GetItemLabelText() for m in menu.GetMenuItems())
+        wx.CallAfter(lambda: None)
+        first = menu.GetMenuItems()[0]
+        menu.ProcessEvent(wx.CommandEvent(wx.wxEVT_MENU, first.GetId()))
+        return True
+
+    wx.Window.PopupMenu = capture  # type: ignore[method-assign,assignment]
+    try:
+        evt = wx.TreeEvent(wx.wxEVT_TREE_ITEM_MENU, tree, item)
+        tree.GetEventHandler().ProcessEvent(evt)
+    finally:
+        wx.Window.PopupMenu = real_popup  # type: ignore[method-assign]
+    assert menu_labels == ["Add to Favourites"]
+    assert pump(lambda: ctl.favorites == ["refs/heads/feature/x"], timeout=5)
+    top = [tree.GetItemText(c) for c in _children(tree, tree.GetRootItem())]
+    assert top == ["HEAD (main)", "Favourites", "Local", "Tags"]
+    fav = _children(tree, tree.GetRootItem())[1]
+    assert [tree.GetItemText(c) for c in _children(tree, fav)] == ["feature/x"]
+    assert tree.IsExpanded(fav)
+    starred = next(i for i, d in pane._walk() if d != "HEAD" and d.path == "local/feature/x")
+    assert tree.GetItemText(starred) == "\u2605 x"
+    # a tag through the command on the selection
+    tag = next(i for i, d in pane._walk() if d != "HEAD" and d.path == "tags/v1")
+    tree.UnselectAll()
+    tree.SelectItem(tag)
+    assert pump(lambda: ctl.filters.refs == ("refs/tags/v1",), timeout=5)
+    assert u3k.run_command("git.toggle_favorite_ref")
+    assert pump(lambda: ctl.favorites == ["refs/heads/feature/x", "refs/tags/v1"], timeout=5)
+    assert pump(lambda: _saved(u3k, ctl).get("favorites") == ctl.favorites, timeout=5)
+    # the pane is opened again later: the favourites are back
+    _restart_pane(u3k, pane)
+    assert ctl.favorites == ["refs/heads/feature/x", "refs/tags/v1"]
+    fav = _children(tree, tree.GetRootItem())[1]
+    assert [tree.GetItemText(c) for c in _children(tree, fav)] == ["feature/x", "v1"]
+    # the star is taken off again, the group goes
+    assert u3k.run_command("git.toggle_favorite_ref", {"ref": "refs/heads/feature/x"})
+    assert u3k.run_command("git.toggle_favorite_ref", {"ref": "refs/tags/v1"})
+    assert pump(lambda: ctl.favorites == [], timeout=5)
+    assert [tree.GetItemText(c) for c in _children(tree, tree.GetRootItem())][1] == "Local"
+
+
+def _children(tree: Any, item: Any) -> list[Any]:
+    out = []
+    child, cookie = tree.GetFirstChild(item)
+    while child.IsOk():
+        out.append(child)
+        child, cookie = tree.GetNextChild(item, cookie)
+    return out
+
+
+def key(u3k: Any, pane: Any, code: int, *, ctrl: bool = False, shift: bool = False) -> None:
+    """A key pressed in the commit list, as the window's key hook gets it."""
+    evt = wx.KeyEvent(wx.wxEVT_CHAR_HOOK)
+    evt.SetKeyCode(code)
+    evt.SetControlDown(ctrl)
+    evt.SetShiftDown(shift)
+    evt.SetEventObject(pane.list)
+    u3k.GetEventHandler().ProcessEvent(evt)
+
+
+def test_j_k_enter_and_ctrl_c_in_the_list(
+    u3k: Any, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pane = open_log(u3k, repo)
+    ctl = pane.controller
+    focus: list[Any] = [pane.list]
+    monkeypatch.setattr(wx.Window, "FindFocus", staticmethod(lambda: focus[0]))
+    assert u3k.context_keys()["git_log_list_focus"] is True
+    key(u3k, pane, ord("J"))
+    assert pump(lambda: pane.list.selection == 0)
+    key(u3k, pane, ord("J"))
+    assert pump(lambda: pane.list.selection == 1)
+    key(u3k, pane, ord("K"))
+    assert pump(lambda: pane.list.selection == 0)
+    oid = ctl.selected
+    assert oid == ctl.model.rows[0].oid
+    # Ctrl+C copies the hash, Ctrl+Shift+C the short one
+    copied: list[str] = []
+    monkeypatch.setattr("untitled3000.ui.sidebar.copy_text", copied.append)
+    key(u3k, pane, ord("C"), ctrl=True)
+    assert pump(lambda: copied == [oid])
+    key(u3k, pane, ord("C"), ctrl=True, shift=True)
+    assert pump(lambda: copied == [oid, oid[:7]])
+    # Enter opens the DIFF of the first changed file (before or after the files arrived)
+    before = u3k.notebook.GetPageCount()
+    key(u3k, pane, wx.WXK_RETURN)
+    assert pump(lambda: u3k.notebook.GetPageCount() == before + 1, timeout=8)
+    # in a filter box the same keys are typing: nothing happens
+    focus[0] = pane.text
+    assert u3k.context_keys()["git_log_list_focus"] is False
+    assert u3k.context_keys()["git_log_focus"] is True
+    key(u3k, pane, ord("J"))
+    pump(lambda: False, timeout=0.3)
+    assert pane.list.selection == 0
+
+
+def test_a_collapsed_lane_arrow_has_a_tooltip_and_a_click_jumps_to_its_other_end(
+    u3k: Any, repo: Path
+) -> None:
+    from untitled3000.services.git.graph import STUB
+
+    pane = open_log(u3k, repo, log={"max_lanes": 1})
+    lst = pane.list
+    graphs = pane.controller.model.graphs
+    out = next(n for n, g in enumerate(graphs) if any(s.kind == STUB for s in g.own))
+    back = next(n for n, g in enumerate(graphs) if g.stub_in)
+    assert back > out
+    st = lst.style
+    arrow_x = st.pad + st.lane_w // 2 + graphs[out].col * st.lane_w + st.radius + 3
+    y_out = (out - lst.first_row()) * st.row_h + st.row_h // 2
+
+    def hover(x: int, y: int) -> None:
+        evt = wx.MouseEvent(wx.wxEVT_MOTION)
+        evt.SetPosition(wx.Point(x, y))
+        lst.GetEventHandler().ProcessEvent(evt)
+
+    hover(arrow_x, y_out)
+    tip = lst.GetToolTipText()
+    assert "lane collapsed" in tip and f"{back - out} rows away" in tip
+    # the arrow above the commit where the lane comes back shows the other end too
+    cx = st.pad + st.lane_w // 2 + graphs[back].col * st.lane_w
+    y_in = (back - lst.first_row()) * st.row_h + st.row_h // 2 - st.radius - 2
+    hover(cx, y_in)
+    assert f"{back - out} rows above" in lst.GetToolTipText()
+    hover(1, y_out)  # no arrow there
+    assert lst.GetToolTipText() == ""
+    # a click on the arrow selects the row where the lane resumes; beside it, its own row
+    down = wx.MouseEvent(wx.wxEVT_LEFT_DOWN)
+    down.SetPosition(wx.Point(arrow_x, y_out))
+    lst.GetEventHandler().ProcessEvent(down)
+    assert lst.selection == back
+    down.SetPosition(wx.Point(cx, y_in))
+    lst.GetEventHandler().ProcessEvent(down)
+    assert lst.selection == out
+
+
+def test_a_theme_change_repaints_the_graph_with_the_new_lane_colours(u3k: Any, repo: Path) -> None:
+    from pathlib import Path as P
+
+    import untitled3000
+    from untitled3000.core.theme import load_theme
+    from untitled3000.services.git.logview import contrast_ratio
+
+    pane = open_log(u3k, repo)
+    lst = pane.list
+    model = pane.controller.model
+    n = next(i for i, r in enumerate(model.rows) if len(r.parents) == 1)
+    seen: dict[str, tuple[str, ...]] = {}
+    for name in ("untitled-dark", "untitled-light"):
+        theme = load_theme(P(untitled3000.__file__).parent / "data" / "themes" / f"{name}.jsonc")
+        pane.apply_theme(theme)
+        st = lst.style
+        assert st.palette != ()
+        bg = theme.color("background")
+        assert all(contrast_ratio(c, bg) >= 3.0 for c in st.palette)  # readable on this theme
+        bmp = wx.Bitmap(
+            max(lst.GetClientSize().width, 400), max(lst.GetClientSize().height, 200), 24
+        )
+        dc = wx.MemoryDC(bmp)
+        lst.render(dc)
+        dc.SelectObject(wx.NullBitmap)
+        g = model.graphs[n]
+        x = st.pad + st.lane_w // 2 + g.col * st.lane_w
+        y = (n - lst.first_row()) * st.row_h + st.row_h // 2
+        img = bmp.ConvertToImage()
+        got = (img.GetRed(x, y), img.GetGreen(x, y), img.GetBlue(x, y))
+        assert got == wx.Colour(st.palette[g.color % len(st.palette)]).Get(False), name
+        seen[name] = st.palette
+    assert seen["untitled-dark"] != seen["untitled-light"]

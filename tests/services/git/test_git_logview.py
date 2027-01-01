@@ -224,3 +224,50 @@ def test_model_tracks_the_widest_column_and_stubs() -> None:
     ]
     assert evicted and all(n > 0 for n, _ in evicted)
     assert not is_evicted_stub(cut.graphs, 0, cut.graphs[0].own[0])
+
+
+def _themes() -> list:  # type: ignore[type-arg]
+    from pathlib import Path
+
+    import untitled3000
+    from untitled3000.core.theme import load_theme
+
+    d = Path(untitled3000.__file__).parent / "data" / "themes"
+    return [load_theme(p) for p in sorted(d.glob("*.jsonc"))]
+
+
+def test_lane_colours_of_every_builtin_theme_contrast_with_its_background() -> None:
+    from untitled3000.services.git.logview import (
+        LANE_COUNT,
+        LANE_MIN_CONTRAST,
+        contrast_ratio,
+        theme_lane_palette,
+    )
+
+    themes = _themes()
+    assert {t.dark for t in themes} == {True, False}
+    for t in themes:
+        pal = theme_lane_palette(t)
+        assert len(pal) == LANE_COUNT and len(set(pal)) == LANE_COUNT
+        for c in pal:
+            assert contrast_ratio(c, t.ui["background"]) >= LANE_MIN_CONTRAST, (t.name, c)
+    dark, light = (theme_lane_palette(t) for t in sorted(themes, key=lambda t: t.dark))
+    assert dark != light
+
+
+def test_a_theme_can_give_its_own_lane_colours_and_a_poor_one_is_fixed() -> None:
+    from untitled3000.core.theme import Theme
+    from untitled3000.services.git.logview import (
+        contrast_ratio,
+        theme_lane_palette,
+        with_contrast,
+    )
+
+    ui = {"background": "#ffffff", "git_lane_0": "#ffff00", "git_lane_1": "#123456"}
+    pal = theme_lane_palette(Theme("t", False, ui))
+    assert pal[1] == "#123456"  # good enough: kept
+    assert pal[0] != "#ffff00" and contrast_ratio(pal[0], "#ffffff") >= 3.0  # yellow on white
+    # a mid grey background: whichever of black / white contrasts more is used
+    fixed = with_contrast("#808080", "#808080")
+    assert contrast_ratio(fixed, "#808080") >= 3.0
+    assert with_contrast("#1f6fd0", "#ffffff") == "#1f6fd0"  # already fine: untouched

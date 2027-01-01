@@ -39,6 +39,8 @@ from untitled3000.services.git.logview import (
     ref_badges,
     relative_date,
     row_name,
+    stub_partner,
+    theme_lane_palette,
 )
 from untitled3000.ui.editor.styling import colour
 
@@ -89,7 +91,7 @@ class _Style:
         self.pad = win.FromDIP(6)
         self.radius = win.FromDIP(4)
         self.pen_w = max(2, win.FromDIP(2))
-        self.palette = lane_palette(dark)
+        self.palette = theme_lane_palette(theme) if theme is not None else lane_palette(dark)
         self.pens = [wx.Pen(wx.Colour(c), self.pen_w) for c in self.palette]
         self.brushes = [wx.Brush(wx.Colour(c)) for c in self.palette]
         self.dim_pen = wx.Pen(self.dim, self.pen_w)
@@ -620,8 +622,50 @@ class CommitList(wx.ScrolledWindow):
             return
         self.select_index(index)
 
+    def stub_at(self, x: int, y: int) -> tuple[int, int, bool] | None:
+        """The stub arrow under window point ``(x, y)``: ``(row, other row or -1, leaves)``
+        with ``leaves`` true for an arrow where the lane goes into the collapsed lanes
+        (pointing right), false for the one where a commit arrives from them. None when no
+        arrow is there. The geometry is the paint's."""
+        m = self.model
+        i = self.hit_row(y)
+        if m is None or i < 0 or i >= len(m.rows) or x >= self._widths["graph"]:
+            return None
+        st = self.style
+        g = m.graphs[i]
+        h, r, a = st.row_h, st.radius, st.arrow
+        ym = (i - self.first_row()) * h + h // 2
+        base = st.pad + st.lane_w // 2
+        cx = base + g.col * st.lane_w
+        near = a + 2
+        if g.stub_in and abs(x - cx) <= near and abs(y - (ym - r - 2)) <= near:
+            return i, _or_none(stub_partner(m.graphs, i, g.color, forward=False)), False
+        stubs = 0
+        for seg in g.own:
+            if seg.kind != STUB:
+                continue
+            ax = base + seg.from_col * st.lane_w + r + 3 + stubs * (a + 2)
+            stubs += 1
+            if abs(x - ax) <= near and abs(y - ym) <= near:
+                return i, _or_none(stub_partner(m.graphs, i, seg.color, forward=True)), True
+        return None
+
+    @staticmethod
+    def stub_tip(row: int, other: int, leaves: bool) -> str:
+        where = (
+            "" if other < 0 else f"; {abs(other - row)} rows {'away' if other > row else 'above'}"
+        )
+        if leaves:
+            return f"Branch continues \u2014 lane collapsed{where}"
+        return f"Branch comes from a collapsed lane{where}"
+
     def _on_left_down(self, evt: wx.MouseEvent) -> None:
         self.SetFocus()
+        stub = self.stub_at(evt.GetX(), evt.GetY())
+        if stub is not None and stub[1] >= 0:
+            self.select_index(stub[1])  # the other end of the collapsed lane
+            evt.Skip(False)
+            return
         i = self.hit_row(evt.GetY())
         if i >= 0:
             self._choose(i)
@@ -695,10 +739,19 @@ class CommitList(wx.ScrolledWindow):
                 tip = f"{row.short_oid}  {row.subject}"
                 key = (i, "subject")
             else:
-                tip, key = "", (i, "graph")
+                stub = self.stub_at(x, evt.GetY())
+                if stub is not None:
+                    tip, key = self.stub_tip(*stub), (i, f"stub{stub[2]}")
+                else:
+                    tip, key = "", (i, "graph")
         if key != self._tip_key:
             self._tip_key = key
             self.SetToolTip(tip)
+
+
+def _or_none(n: int | None) -> int:
+    """A row index, or -1 for none (0 is a row)."""
+    return -1 if n is None else n
 
 
 def _kind(ref: RefLabel) -> str:

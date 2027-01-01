@@ -27,10 +27,22 @@ if TYPE_CHECKING:
     from untitled3000.ui.main_frame import MainFrame
 
 FILTER_DELAY = 0.35  # s after the last key in a filter box
+SEARCH_DELAY = 0.15  # s after the last key in the ref search box
+REBUILD_ABOVE = 150  # ref nodes added + removed at once from which the tree is built anew
 REF_DELAY = 0.2  # s after the last change of the ref selection
 _STATUS_TEXT = {"A": "A", "M": "M", "D": "D", "R": "R", "C": "C", "T": "T"}
 STATUS_EVERY = 0.25  # s between status label updates while loading
 MAX_FILES = 3000  # changed files listed (a huge commit): the rest is summarised
+
+
+def _node_paths(nodes: list[RefNode]) -> set[str]:
+    out: set[str] = set()
+    stack = list(nodes)
+    while stack:
+        n = stack.pop()
+        out.add(n.path)
+        stack.extend(n.children)
+    return out
 
 
 class GitLogPane(wx.Panel):
@@ -42,6 +54,9 @@ class GitLogPane(wx.Panel):
         self._theme: Theme | None = None
         self._timer: Cancellable | None = None
         self._ref_timer: Cancellable | None = None
+        self._search_timer: Cancellable | None = None
+        self._shown_paths: set[str] = set()  # the ref nodes the tree shows (their paths)
+        self._ref_query = ""  # the text of the ref search box that the tree shows
         self._status_time = 0.0
         self._syncing = False  # widgets are being set from the controller: no events
         self._details: CommitDetails | None = None
@@ -103,8 +118,13 @@ class GitLogPane(wx.Panel):
         self.main_split = wx.SplitterWindow(self, style=wx.SP_LIVE_UPDATE | wx.SP_3DSASH)
         self.main_split.SetMinimumPaneSize(sc(80))
         self.main_split.SetSashGravity(0.0)
+        self.left = wx.Panel(self.main_split)
+        self.ref_search = wx.SearchCtrl(self.left, style=wx.TE_PROCESS_ENTER)
+        self.ref_search.SetDescriptiveText("Find a branch or tag")
+        self.ref_search.ShowCancelButton(True)
+        self.ref_search.SetToolTip("Narrow the ref tree to names containing this text (Esc clears)")
         self.tree = wx.TreeCtrl(
-            self.main_split,
+            self.left,
             style=wx.TR_HIDE_ROOT
             | wx.TR_HAS_BUTTONS
             | wx.TR_MULTIPLE
@@ -121,7 +141,11 @@ class GitLogPane(wx.Panel):
         self.list.max_lanes = self.controller.max_lanes
         self.details = _Details(self.right_split, self)
         self.right_split.SplitVertically(self.list_panel, self.details, -sc(340))
-        self.main_split.SplitVertically(self.tree, self.right_split, sc(200))
+        left_sizer = wx.BoxSizer(wx.VERTICAL)
+        left_sizer.Add(self.ref_search, 0, wx.EXPAND | wx.BOTTOM, sc(2))
+        left_sizer.Add(self.tree, 1, wx.EXPAND)
+        self.left.SetSizer(left_sizer)
+        self.main_split.SplitVertically(self.left, self.right_split, sc(200))
         self.status = wx.StaticText(self, label="")
         # a cherry-pick / revert that stopped (conflicts): the way on, shown only then
         self.banner = wx.Panel(self)
@@ -154,6 +178,9 @@ class GitLogPane(wx.Panel):
         for b in (self.match_case, self.regex, self.all_branches):
             b.Bind(wx.EVT_TOGGLEBUTTON, lambda e: self._apply_filters())
         self.tree.Bind(wx.EVT_TREE_SEL_CHANGED, self._on_ref_selection)
+        self.ref_search.Bind(wx.EVT_TEXT, self._on_ref_search)
+        self.ref_search.Bind(wx.EVT_SEARCH_CANCEL, lambda e: self.clear_ref_search())
+        self.ref_search.Bind(wx.EVT_CHAR_HOOK, self._on_ref_search_key)
         self.banner_continue.Bind(wx.EVT_BUTTON, lambda e: self._banner_command("continue"))
         self.banner_abort.Bind(wx.EVT_BUTTON, lambda e: self._banner_command("abort"))
         self.list.on_select = self._on_select
@@ -185,6 +212,7 @@ class GitLogPane(wx.Panel):
         for w in (self.status,):
             w.SetBackgroundColour(bg)
             w.SetForegroundColour(fg)
+        self.left.SetBackgroundColour(tree_bg)
         self.tree.SetBackgroundColour(tree_bg)
         self.tree.SetForegroundColour(
             colour(theme.color("sidebar_foreground", theme.color("foreground")))
@@ -360,7 +388,7 @@ class GitLogPane(wx.Panel):
         position), new refs are inserted, vanished ones deleted."""
         if not self._built:
             return
-        from untitled3000.services.git.history import group_refs
+        from untitled3000.services.git.history import filter_refs, group_refs
 
         snap = self.controller.refs
         want = set(self.controller.filters.refs)
@@ -376,13 +404,24 @@ class GitLogPane(wx.Panel):
                 head_label = f"HEAD ({snap.head_branch})"
             elif snap is not None and snap.detached:
                 head_label = "HEAD (detached)"
+            nodes = group_refs(snap.refs) if snap is not None else []
+            if self._ref_query:
+                nodes = filter_refs(nodes, self._ref_query)
+            paths = _node_paths(nodes)
+            if len(paths ^ self._shown_paths) > REBUILD_ABOVE:
+                # a big change (a search that drops or brings back thousands of tags): deleting
+                # and inserting item by item costs ~0.5 ms each, a tree built from scratch only
+                # what it shows
+                tree.DeleteAllItems()
+                root = tree.AddRoot("")
+                head = self._head_item = None
+            self._shown_paths = paths
             head = self._head_item
             if head is None or not head.IsOk():
                 head = self._head_item = tree.InsertItem(root, 0, head_label, data="HEAD")
                 tree.SetItemBold(head, True)
             elif tree.GetItemText(head) != head_label:
                 tree.SetItemText(head, head_label)
-            nodes = group_refs(snap.refs) if snap is not None else []
             current = snap.head_branch if snap is not None else None
             self._sync_nodes(root, head, nodes, current, top=True)
         finally:
@@ -422,8 +461,8 @@ class GitLogPane(wx.Panel):
                 tree.SetItemBold(item, node.ref.name == current)
             if node.children:
                 self._sync_nodes(item, 0, node.children, current, top=False)
-                if new and top:
-                    tree.Expand(item)
+                if self._ref_query or (new and top):
+                    tree.Expand(item)  # a search shows what it found
             prev = item
 
     def _walk(self) -> list[tuple[Any, Any]]:
@@ -478,6 +517,43 @@ class GitLogPane(wx.Panel):
         self._ref_timer = later_alive(
             self.frame.app.dispatcher, REF_DELAY, self, self._apply_filters
         )
+
+    # -- ref search -----------------------------------------------------------------------
+    def _on_ref_search(self, evt: wx.CommandEvent) -> None:
+        evt.Skip()
+        if self._syncing:
+            return
+        if self._search_timer is not None:
+            self._search_timer.cancel()
+        self._search_timer = later_alive(
+            self.frame.app.dispatcher, SEARCH_DELAY, self, self.apply_ref_search
+        )
+
+    def apply_ref_search(self) -> None:
+        """Show only the refs matching the search box: the tree is brought up to date in place
+        (no rebuild), so a key costs the difference, not the whole tree."""
+        if self._search_timer is not None:
+            self._search_timer.cancel()
+            self._search_timer = None
+        if not self._built:
+            return
+        query = self.ref_search.GetValue().strip()
+        if query == self._ref_query:
+            return
+        self._ref_query = query
+        self.refs_changed()
+
+    def clear_ref_search(self) -> None:
+        if not self._built:
+            return
+        self.ref_search.ChangeValue("")
+        self.apply_ref_search()
+
+    def _on_ref_search_key(self, evt: wx.KeyEvent) -> None:
+        if evt.GetKeyCode() == wx.WXK_ESCAPE and self.ref_search.GetValue():
+            self.clear_ref_search()
+            return
+        evt.Skip()
 
     # -- filters ------------------------------------------------------------------------
     def _on_filter_text(self, evt: wx.CommandEvent) -> None:

@@ -709,3 +709,55 @@ def test_date_filter_runs_git_with_since_and_until_and_refuses_bad_text(
     pane.since.SetValue("2 weeks ago")
     pane._apply_filters()
     assert not pane.error.IsShown()
+
+
+def test_ref_search_narrows_the_tree_in_place_and_escape_clears_it(u3k: Any, repo: Path) -> None:
+    import dataclasses
+    import time
+
+    from untitled3000.services.git import RefInfo
+
+    pane = open_log(u3k, repo)
+    ctl = pane.controller
+    assert pump(lambda: ctl.refs is not None and len(pane._walk()) > 3)
+    base = ctl.refs
+    tags = tuple(
+        RefInfo(f"refs/tags/rel/{i // 100}/v{i}", f"rel/{i // 100}/v{i}", "tag", "a" * 40)
+        for i in range(3000)
+    )
+    ctl.refs = dataclasses.replace(base, refs=base.refs + tags)
+    pane.refs_changed()
+    assert len(pane._walk()) > 3000
+
+    def leaves() -> list[str]:
+        return sorted(d.ref.name for _i, d in pane._walk() if d != "HEAD" and d.ref is not None)
+
+    # typed: the tree follows after the debounce, matches keep their folders, case is ignored
+    pane.ref_search.SetValue("FEATURE")
+    assert pump(lambda: leaves() == ["feature/x"], timeout=5)
+    names = [pane.tree.GetItemText(i) for i, _d in pane._walk()]
+    assert "Local" in names and "feature" in names and "Tags" not in names
+    local = next(i for i, d in pane._walk() if d != "HEAD" and d.name == "Local")
+    assert pane.tree.IsExpanded(local)
+    # every key of a burst costs the difference, not a rebuild
+    timings = []
+    for text in ("v", "v1", "v12", "v123", "v12345"):
+        pane.ref_search.ChangeValue(text)
+        t0 = time.perf_counter()
+        pane.apply_ref_search()
+        timings.append((time.perf_counter() - t0) * 1000)
+    assert leaves() == []  # no tag is called v12345 (0..2999)
+    pane.ref_search.ChangeValue("v29")
+    pane.apply_ref_search()
+    assert len(leaves()) == sum("v29" in f"v{i}" for i in range(3000))
+    print("ref search per key (ms):", [round(t) for t in timings])
+    assert max(timings) < 3000, timings  # 3000 tags: a key never freezes the window for seconds
+    # the filters of the log did not move while searching
+    assert ctl.filters.refs == ("HEAD",)
+    # Esc in the box clears it and brings every ref back
+    esc = wx.KeyEvent(wx.wxEVT_CHAR_HOOK)
+    esc.SetKeyCode(wx.WXK_ESCAPE)
+    esc.SetEventObject(pane.ref_search)
+    pane.ref_search.GetEventHandler().ProcessEvent(esc)
+    assert pane.ref_search.GetValue() == ""
+    assert len(leaves()) > 3000

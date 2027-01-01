@@ -276,3 +276,45 @@ def test_parse_name_status() -> None:
         ("T", "t", None, None),
     ]
     assert parse_name_status(b"") == [] and parse_name_status(b"R100\0only\0") == []
+
+
+def _leaves(nodes) -> list[str]:  # type: ignore[no-untyped-def]
+    out: list[str] = []
+    for n in nodes:
+        if n.ref is not None:
+            out.append(n.ref.full)
+        out += _leaves(n.children)
+    return out
+
+
+def test_filter_refs_keeps_matches_and_their_folders() -> None:
+    from untitled3000.services.git.history import filter_refs
+
+    refs = [
+        ref("refs/heads/main"),
+        ref("refs/heads/feature/Login"),
+        ref("refs/heads/feature/other"),
+        ref("refs/remotes/origin/feature/login-2"),
+        ref("refs/tags/v1"),
+    ]
+    tree = group_refs(refs)
+    assert filter_refs(tree, "") is not tree and _leaves(filter_refs(tree, "  ")) == _leaves(tree)
+    got = filter_refs(tree, "LOGIN")  # case-insensitive substring
+    assert _leaves(got) == ["refs/heads/feature/Login", "refs/remotes/origin/feature/login-2"]
+    assert [n.name for n in got] == ["Local", "Remote"]  # Tags has no match: gone
+    assert [c.name for c in got[0].children] == ["feature"]  # the folder above the match stays
+    assert [c.name for c in got[0].children[0].children] == ["Login"]  # `other` is dropped
+    assert filter_refs(tree, "zzz") == []
+    assert len(_leaves(tree)) == 5  # the input is not changed
+    assert got[0].path == "local" and got[0].children[0].path == "local/feature"
+
+
+def test_favorites_node_lists_existing_refs_in_the_order_given() -> None:
+    from untitled3000.services.git.history import favorites_node
+
+    refs = [ref("refs/heads/main"), ref("refs/tags/v1"), ref("refs/heads/x/y")]
+    node = favorites_node(refs, ["refs/tags/v1", "refs/heads/gone", "refs/heads/main"])
+    assert node is not None and node.name == "Favourites"
+    assert [c.ref.full for c in node.children if c.ref] == ["refs/tags/v1", "refs/heads/main"]
+    assert node.children[0].path == "favorites/refs/tags/v1"  # never the path of the real node
+    assert favorites_node(refs, []) is None and favorites_node(refs, ["refs/heads/gone"]) is None

@@ -329,6 +329,39 @@ def group_refs(refs: Sequence[RefInfo]) -> list[RefNode]:
     return out
 
 
+def filter_refs(nodes: Sequence[RefNode], query: str) -> list[RefNode]:
+    """The ref tree narrowed to the refs whose name contains ``query`` (case-insensitive
+    substring; blank = everything). A match keeps the folders above it; a folder is kept only
+    for what matches below it. New nodes are returned (the input is not changed); ``path`` keys
+    stay, so a tree showing the result can be brought up to date in place."""
+    q = query.strip().casefold()
+    if not q:
+        return list(nodes)
+    out: list[RefNode] = []
+    for n in nodes:
+        kids = filter_refs(n.children, q) if n.children else []
+        own = n.ref is not None and q in n.ref.name.casefold()
+        if own or kids:
+            out.append(RefNode(n.name, n.path, n.ref, kids))
+    return out
+
+
+FAVORITES_PATH = "favorites"
+
+
+def favorites_node(refs: Sequence[RefInfo], favorites: Sequence[str]) -> RefNode | None:
+    """The "Favourites" group: the refs of ``favorites`` (full names, in that order) that still
+    exist, as leaves; None when there are none. Every leaf's ``path`` starts with
+    :data:`FAVORITES_PATH`, so it never collides with the same ref in its own section."""
+    by_full = {r.full: r for r in refs}
+    kids = [
+        RefNode(by_full[f].name, f"{FAVORITES_PATH}/{f}", by_full[f])
+        for f in favorites
+        if f in by_full
+    ]
+    return RefNode("Favourites", FAVORITES_PATH, None, kids) if kids else None
+
+
 # ---------------------------------------------------------------------------- changed files
 
 

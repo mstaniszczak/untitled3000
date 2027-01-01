@@ -1063,7 +1063,12 @@ are not requests) and the buffer is filtered once afterwards (a program may alre
 for a file). Because answering happens on the device thread, a Ctrl+C write never lands in the
 middle of a request. The hook switches interrupts off during a request, so a board that only
 reads never sees Ctrl+C: while the host interrupts (`follow`, `enter`) the server answers new
-requests with EIO (`interrupting`) until the program is gone.
+requests with EIO (`interrupting`; fd requests get no answer, so the board's own 1 s timeout
+raises) until the program is gone. `repl_write` of a Ctrl+C sets it for the REPL too.
+Resets the session did not perform are found in the REPL output (`_check_reset`): "soft reboot"
+→ mount again, a bare banner → look for `RemoteFS` and drop the mount when it is gone. A clean
+disconnect unmounts; `_install_mount` unmounts first; `ops.walk` / `listdir` / `remove` always skip
+the mount point.
 
 **Session.** `DeviceSession.mount(root, writable)` (raw REPL): installs the hook unless
 `RemoteFS` is already in the globals, sets `repl.mount`, runs `__mount()` (mounts at `/remote` and
@@ -1073,7 +1078,11 @@ or teardown calls `_drop_mount`. `MountStateEvent` reports every change; `ops.wa
 `listdir` hide the mount point. Refused for `ws://` ports and links with `supports_mount=False`
 (the WebREPL link of MP6 must set it).
 
-**Safety.** Paths with `..` are refused; the resolved path (`realpath`: symlinks, junctions) must
+**Safety.** Paths with `..` are refused; Windows device names and `:` in a name are refused;
+the deny list (`DENY_NAMES` at any depth, the secrets file, the sync's `IgnoreRules`) answers ENOENT
+(read) / EPERM (write) and is left out of listings; only regular files are opened (checked with
+`stat` before and `fstat` after `open`); text-mode reads end on a character boundary
+(`complete_prefix`); listing types come from `lstat`; a writable mount takes 64 MiB in total; the resolved path (`realpath`: symlinks, junctions) must
 stay inside the resolved root; read-only refuses open-for-write, remove, rename, mkdir, rmdir with
 EROFS; the root itself cannot be removed or renamed; caps: 16 MiB per file, 1024 path characters,
 32 open files. The UI side (`bridge.mount` / `unmount`, status field `mount`, context key

@@ -282,7 +282,7 @@ A Wi-Fi password in `config.py` ends up in git. **MicroPython: Edit Secrets…**
 the files of the active target's sync root straight from your computer, without copying them
 (like `mpremote mount`). The folder appears on the board as `/remote`, which becomes its current
 directory, so `import` finds your modules there; *Run Current File* uses them too, and tracebacks
-point at your local files. The status bar shows `mounted: <folder>` (with the target name when
+point at your local files. The status bar shows `⛓ mounted: <folder>` (with the target name when
 the project has 2 or more targets); click it, or use *MicroPython: Unmount Project Folder*
 (`micropython.unmount`), to end the mount.
 
@@ -301,11 +301,25 @@ the project has 2 or more targets); click it, or use *MicroPython: Unmount Proje
   waits up to 3 s for `boot.py` / `main.py` and then stops a `main.py` that is still running to
   attach the mount again; `main.py` itself starts without the mount (it is not there yet).
   *Hard Reset* and *Disconnect* end the mount.
-- **Ctrl+C** stops a program as usual; a program that does nothing but read files may end with
-  `OSError: 5` instead of `KeyboardInterrupt`.
+- **Ctrl+C** stops a program as usual. The board ignores Ctrl+C in the middle of a file
+  request, so a program that does nothing but read mounted files may end with `OSError: 5` or
+  `Exception: timeout waiting for remote` (after about a second) instead of
+  `KeyboardInterrupt`.
+- **Program output with the byte `0x18`** (Ctrl+X) while a folder is mounted may be taken for a
+  file request (the same as `mpremote mount`).
+- **Resets you did not ask for** (`machine.soft_reset()` typed in the REPL) mount the folder
+  again; a hard reset (`machine.reset()`, a watchdog) ends the mount and removes the marker.
 - Device Files and Sync never enter `/remote`, so a sync cannot delete your local files through
-  the mount. Everything in the folder (also `.git`, secrets files) is readable by the board while
-  it is mounted.
+  the mount.
+- **What the board cannot see or write**, even when `mount_writable` is on: `.git`, `.hg`,
+  `.svn`, `.githooks`, `.untitled`, `.vscode`, `.idea` and `.env` (at any depth), the
+  generated secrets file (`micropython.secrets_file`), and everything the sync excludes
+  (`sync_exclude`, the project's `exclude`, `.gitignore`). They are missing from listings and
+  reading them fails with "no such file"; changing them fails with a permission error.
+  Device names on Windows (`CON`, `NUL`, `COM1` …) and files that are not regular files
+  (pipes, devices) are not served either. Text files are read by whole characters (a Polish
+  letter is never split). A writable mount accepts at most 64 MiB of written data until you
+  unmount and mount again.
 
 ## Resets
 

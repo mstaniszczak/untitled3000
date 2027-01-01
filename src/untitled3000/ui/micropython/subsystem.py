@@ -18,6 +18,8 @@ CONTEXT_KEYS: dict[str, str] = {
     "repl_focus": "true when the focus is in the MicroPython REPL pane (it keeps typing, "
     "arrows, Tab, Ctrl+C / Ctrl+D / Ctrl+E …; other shortcuts stay global)",
     "micropython_connected": "true while this window is connected to a MicroPython board",
+    "micropython_mounted": "true while a local folder is mounted on the board "
+    "(MicroPython: Mount Project Folder on Board)",
     "micropython_flashing": "true while this window is flashing firmware to a board "
     "(MicroPython: Flash Firmware…; other board operations wait, Cancel Firmware Flashing "
     "is available)",
@@ -26,6 +28,7 @@ CONTEXT_KEYS: dict[str, str] = {
 STATUS_FIELD = "device"  # the connection field of the status bar
 BOARD_FIELD = "board"  # the board of the active file (ui/micropython/bridge.py)
 TARGET_FIELD = "target"  # the active target, only with 2+ targets (ui/micropython/bridge.py)
+MOUNT_FIELD = "mount"  # "mounted: <folder>" while a folder is mounted on the board
 
 
 def install(frame: MainFrame) -> None:
@@ -80,6 +83,14 @@ def install(frame: MainFrame) -> None:
     ext.add_status_field(
         StatusField(TARGET_FIELD, 140, order=12, collapse_when_empty=True, on_click=pick_target)
     )
+
+    # a folder mounted on the board; a click unmounts it
+    def unmount(_pos: Any) -> None:
+        frame.run_command("micropython.unmount", None, "menu")
+
+    ext.add_status_field(
+        StatusField(MOUNT_FIELD, 170, order=13, collapse_when_empty=True, on_click=unmount)
+    )
     # the board session is created on first use (connect / run / sync)
     bridge = DeviceBridge(frame, repl, files)
     ext.provide("micropython", bridge)
@@ -92,6 +103,7 @@ def install(frame: MainFrame) -> None:
         return {
             "repl_focus": bridge.repl_has_focus(focus),
             "micropython_connected": bridge.connected,
+            "micropython_mounted": bridge.mounted,
             "micropython_flashing": bridge.flashing,
         }
 

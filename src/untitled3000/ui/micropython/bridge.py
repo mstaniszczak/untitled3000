@@ -81,6 +81,7 @@ SECRETS_SERVER = "micropython-secrets"  # the server key of the password warning
 RECONNECT_DELAYS = (0.5, 1.0, 2.0, 3.0, 5.0)  # s between automatic reconnect attempts
 BOARD_FIELD = "board"  # the status field (ui/micropython/subsystem.py)
 TARGET_FIELD = "target"  # the active target, shown with 2+ targets (same place)
+MOUNT_FIELD = "mount"  # "mounted: <folder>" while a folder is mounted on the board
 ACTIVE_KEY = "\0active_target"  # in an operation's settings snapshot: the active target name
 BOARD_POLL_S = 0.6  # the active Python file is checked for edits this often
 
@@ -125,6 +126,8 @@ class DeviceBridge:
         self.lost_reason = ""
         self.running: Any = None  # concurrent future of micropython.run_current_file
         self.running_name = ""
+        self.mount_event: Any = None  # the MountStateEvent of the folder mounted on the board
+        self._mount_label = ""  # the target the mount was made for (2+ targets only)
         self.closed = False
         # listeners of the board's output, ``tap(text, stream)`` (the Live chart while shown);
         # the REPL is fed independently of them
@@ -179,6 +182,11 @@ class DeviceBridge:
     def connected(self) -> bool:
         s = self.session
         return s is not None and s.connected and self.state in ("connected", "resetting")
+
+    @property
+    def mounted(self) -> bool:
+        """A local folder is mounted on the connected board."""
+        return self.mount_event is not None
 
     @property
     def reconnecting(self) -> bool:
@@ -400,6 +408,7 @@ class DeviceBridge:
         from untitled3000.services.micropython import (
             BusyEvent,
             ConnectionStateEvent,
+            MountStateEvent,
             OutputEvent,
             TransferProgressEvent,
         )
@@ -434,6 +443,8 @@ class DeviceBridge:
             elif isinstance(ev, TransferProgressEvent):
                 self.progress = model.progress_text(ev)
                 self.files.set_progress(ev)
+            elif isinstance(ev, MountStateEvent):
+                self._on_mount(ev)
         flush()
         self.update_status()
 
@@ -480,6 +491,32 @@ class DeviceBridge:
             self.refresh_board()  # the device is a source of the board
         if ev.state == "connected":
             self._load_cached_modules()
+
+    def _on_mount(self, ev: Any) -> None:
+        if ev.mounted:
+            self.mount_event = ev
+        else:
+            self.mount_event = None
+            self._mount_label = ""
+            if ev.message:
+                self.repl.info(f"The mounted folder is no longer mounted: {ev.message}.")
+        self._update_mount_field()
+
+    def _update_mount_field(self) -> None:
+        ev = self.mount_event
+        status = self.frame.ext.status
+        if ev is None:
+            status.set(MOUNT_FIELD, "")
+            status.set_tip(MOUNT_FIELD, "")
+            return
+        name = Path(ev.root).name or ev.root
+        label = f" · {self._mount_label}" if self._mount_label else ""
+        status.set(MOUNT_FIELD, f"⛓ mounted: {name}{label}")
+        mode = "writable" if ev.writable else "read-only"
+        status.set_tip(
+            MOUNT_FIELD,
+            f"{ev.root} is mounted on the board at {ev.mount_point} ({mode}); click to unmount",
+        )
 
     def header_text(self) -> str:
         if self._reconnect is not None:
@@ -1386,6 +1423,8 @@ class DeviceBridge:
             tg = r.target
             base = root if root is not None else (path.parent if path is not None else None)
             mapper = tg.mapper(base) if base is not None else DevicePathMapper()
+            if s.mount_root is not None:  # imports come from the PC: its files are at /remote
+                mapper = DevicePathMapper(s.mount_root, s.mount_point, device_cwd=s.mount_point)
             return await s.run(
                 source,
                 local_path=path,
@@ -1427,6 +1466,69 @@ class DeviceBridge:
 
     def stop(self) -> None:
         self.interrupt()
+
+    # ------------------------------------------------------------------ mount
+
+    def mount(self) -> None:
+        """Mount the active target's sync root on the connected board (``/remote``)."""
+        if self._refuse_while_flashing():
+            return
+        if not self.connected:
+            self.frame.set_status_message("MicroPython: not connected")
+            return
+        if self.mounted:
+            self.frame.set_status_message("MicroPython: a folder is already mounted")
+            return
+        if self.running is not None:
+            self.frame.set_status_message(
+                f"MicroPython: {self.running_name} is still running — stop it first"
+            )
+            return
+        _snap, root = self._snapshot()
+        if root is None:
+            self.frame.show_error(
+                "MicroPython: open the project folder first (the mount serves its sync_root)"
+            )
+            return
+        self._mount_label = self.target_label()  # the target it was started for
+
+        async def go(r: Resolved, s: DeviceSession) -> tuple[Path, str, bool]:
+            local = r.target.local_root(root)
+            if not await asyncio.to_thread(local.is_dir):
+                raise UiError(f"the sync root {local} does not exist (micropython.sync_root)")
+            writable = r.settings.mount_writable
+            return local, await s.mount(local, writable=writable), writable
+
+        def done(res: tuple[Path, str, bool]) -> None:
+            local, point, writable = res
+            mode = "writable" if writable else "read-only"
+            self.repl.info(f"Mounted {local} at {point} ({mode}).")
+            self.frame.set_status_message(
+                self._tagged(f"MicroPython: {local.name} mounted at {point} ({mode})")
+            )
+
+        def failed(exc: BaseException) -> None:
+            self._mount_label = ""
+            self.report("MicroPython: mount", exc)
+
+        self._with_session("MicroPython: mount", go, done, failed)
+
+    def unmount(self) -> None:
+        s = self.session
+        if s is None or not s.connected or not self.mounted:
+            self.frame.set_status_message("MicroPython: nothing is mounted")
+            return
+        if self.running is not None:
+            self.frame.set_status_message(
+                f"MicroPython: {self.running_name} is still running — stop it first"
+            )
+            return
+
+        def done(_: None) -> None:
+            self.repl.info("Unmounted.")
+            self.frame.set_status_message("MicroPython: folder unmounted")
+
+        self._submit(s.unmount(), "MicroPython: unmount", done)
 
     # ------------------------------------------------------------------ resets
 

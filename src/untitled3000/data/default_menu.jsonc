@@ -266,6 +266,8 @@
     { "command": "micropython.sync" },
     { "command": "micropython.upload_current_file" },
     { "command": "micropython.download_file" },
+    { "command": "micropython.mount" },
+    { "command": "micropython.unmount" },
     "-",
     { "command": "micropython.soft_reset" },
     { "command": "micropython.hard_reset" },

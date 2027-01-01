@@ -166,12 +166,14 @@ only**; Intel Macs are not supported.
 
 ### Installing with Homebrew
 
+**Coming soon**: the tap is not published yet; until it is, use the `.dmg` below. Once it is:
+
 ```
 brew install --cask mstaniszczak/untitled3000/untitled3000
 ```
 
 The command adds the third-party tap `mstaniszczak/untitled3000` and installs the same
-signed and notarised package as the `.dmg` (Apple silicon, from 0.11.1 on). Write the name in
+signed and notarised package as the `.dmg` (Apple silicon). Write the name in
 full: Homebrew 6 loads code from a third-party tap only after you trust it, and installing by
 the full name trusts exactly this cask. A short `brew install --cask untitled3000` after
 `brew tap` is refused with *"Refusing to load cask ... from untrusted tap"*; run

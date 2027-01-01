@@ -25,9 +25,10 @@ minor versions may still change settings, commands and the plugin API.
   (new setting, default `secrets.py`), never as a file in the project. Sync also warns about
   string literals that look like passwords in the sources (`# mpy: allow-secret` accepts a
   line), and saving the secrets file from the board into the project asks first.
-- **Homebrew**: on macOS, `brew install --cask mstaniszczak/untitled3000/untitled3000` installs
-  the signed package from the project's own tap and `brew upgrade --cask untitled3000` updates it;
-  the release pipeline keeps the tap in step with every final release.
+- **Homebrew (coming soon)**: the release pipeline can keep a Homebrew tap of the signed macOS
+  package in step with every final release; `brew install --cask
+  mstaniszczak/untitled3000/untitled3000` will work once the tap is published (not yet for
+  0.11.1 — download the `.dmg` meanwhile).
 - Commands for a breakpoint by id, used by the Breakpoints pane's row menu (no change for the
   user): `debug.edit_breakpoint_by_id`, `debug.set_breakpoint_enabled_by_id`,
   `debug.remove_breakpoint_by_id`, `debug.go_to_breakpoint_by_id`.

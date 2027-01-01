@@ -332,3 +332,49 @@ def test_close_releases_open_files(root: Path) -> None:
     dev.write(fd, b"x")
     dev.server.close()
     (root / "held.txt").unlink()  # impossible on Windows while the handle is open
+
+
+# ---------------------------------------------------------------------------- the reader
+
+
+class _ScriptLink:
+    def __init__(self, chunks: list[bytes]) -> None:
+        self.chunks = chunks
+        self.written = bytearray()
+
+    def read_some(self, timeout: float) -> bytes:
+        return self.chunks.pop(0) if self.chunks else b""
+
+    def write(self, data: bytes, /) -> None:
+        self.written += data
+
+    def close(self) -> None:
+        pass
+
+
+def test_the_reader_takes_requests_out_of_the_output(root: Path) -> None:
+    from untitled3000.services.micropython.mount import MountServer
+    from untitled3000.services.micropython.rawrepl import RawRepl
+
+    dev = Device(root)
+    request = bytes([SYNC, dev.cmd["CMD_STAT"]]) + dev.s("/main.py")
+    # program output, a request split over two reads, more output
+    link = _ScriptLink([b"one\r\n" + request[:5], request[5:] + b"two\r\n", b"three\r\n"])
+    repl = RawRepl(link)
+    repl.mount = MountServer(root, pull=link.read_some, send=repl.write)
+    while link.chunks:
+        repl.fill(0)
+    assert bytes(repl.buf) == b"one\r\ntwo\r\nthree\r\n"
+    assert bytes(link.written[:1]) == bytes([SYNC]) and len(link.written) == 1 + 1 + 20
+    # without a mount the same bytes are plain output
+    plain = RawRepl(_ScriptLink([b"a" + bytes([SYNC]) + b"b"]))
+    plain.fill(0)
+    assert bytes(plain.buf) == b"a\x18b"
+
+
+def test_requests_are_refused_while_the_board_is_interrupted(root: Path) -> None:
+    dev = Device(root)
+    dev.server.interrupting = True
+    assert dev.open("/main.py") == -5
+    dev.server.interrupting = False
+    assert dev.open("/main.py") == 0

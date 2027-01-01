@@ -26,7 +26,7 @@ import struct
 import threading
 import time
 from collections.abc import Callable
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from untitled3000.services.micropython.errors import (
     DeviceDisconnected,
@@ -36,6 +36,9 @@ from untitled3000.services.micropython.errors import (
     remote_error,
 )
 from untitled3000.services.micropython.models import ExecResult
+
+if TYPE_CHECKING:
+    from untitled3000.services.micropython.mount import MountServer
 
 RAW_BANNER = b"raw REPL; CTRL-B to exit\r\n"
 SOFT_REBOOT = b"soft reboot\r\n"
@@ -87,6 +90,11 @@ class RawRepl:
         self.cancel: threading.Event | None = None
         self.bytes_in = 0
         self.bytes_out = 0
+        # a mounted folder (mount.py): its requests are taken out of everything read from the
+        # board and answered on the spot; ``intercept`` is off while code is being sent (the
+        # raw-paste window bytes are not requests)
+        self.mount: MountServer | None = None
+        self.intercept = True
 
     # ---------------------------------------------------------------- byte level
 
@@ -104,8 +112,10 @@ class RawRepl:
         except OSError as e:
             raise DeviceDisconnected(f"connection lost: {e}") from e
         if data:
-            self.buf += data
             self.bytes_in += len(data)
+            if self.mount is not None and self.intercept:
+                data = self.mount.filter(data)
+            self.buf += data
             return True
         return False
 
@@ -172,6 +182,15 @@ class RawRepl:
         if timeout is None:
             timeout = ENTER_TIMEOUT
         skipped = bytearray()
+        if self.mount is not None:
+            self.mount.interrupting = True
+        try:
+            return self._enter(soft_reset, timeout, skipped)
+        finally:
+            if self.mount is not None:
+                self.mount.interrupting = False
+
+    def _enter(self, soft_reset: bool, timeout: float, skipped: bytearray) -> bytes:
         for attempt in range(2):
             self.write(b"\x03" if attempt == 0 else b"\x03\x03")
             self.write(b"\r\x01")
@@ -220,10 +239,17 @@ class RawRepl:
         half-way would leave the board waiting for the rest (timeouts still apply)."""
         self.read_until(b">", timeout=timeout)
         saved, self.cancel = self.cancel, None
+        self.intercept = False
         try:
             self._send(code, timeout)
         finally:
             self.cancel = saved
+            self.intercept = True
+        if self.mount is not None and self.buf:
+            # the program may already have started and asked for a file
+            rest = self.mount.filter(bytes(self.buf))
+            self.buf.clear()
+            self.buf += rest
 
     def _send(self, code: bytes, timeout: float) -> None:
         if self.use_raw_paste:
@@ -296,6 +322,24 @@ class RawRepl:
         :class:`DeviceTimeout`. ``stdin()`` returns bytes to forward to the program.
         ``keep_stdout`` caps the stdout kept in the result (the tail).
         """
+        try:
+            return self._follow(
+                on_stdout, on_stderr, idle_timeout, deadline, stop, stdin, keep_stdout
+            )
+        finally:
+            if self.mount is not None:
+                self.mount.interrupting = False
+
+    def _follow(
+        self,
+        on_stdout: Callable[[bytes], None] | None,
+        on_stderr: Callable[[bytes], None] | None,
+        idle_timeout: float | None,
+        deadline: float | None,
+        stop: Callable[[], bool] | None,
+        stdin: Callable[[], bytes] | None,
+        keep_stdout: int | None,
+    ) -> ExecResult:
         out = bytearray()
         err = bytearray()
         phase = 0
@@ -336,13 +380,13 @@ class RawRepl:
                 if want_stop or (deadline is not None and now >= deadline):
                     timed_out = not want_stop
                     interrupted = True
-                    self.write(b"\x03")
+                    self._interrupt()
                     grace_until = now + STOP_GRACE
             elif now >= grace_until:
                 if second:
                     raise DeviceTimeout("the program did not stop after Ctrl+C")
                 second = True
-                self.write(b"\x03")
+                self._interrupt()
                 grace_until = now + STOP_GRACE
             if idle_timeout is not None and not interrupted and now - last_data > idle_timeout:
                 raise DeviceTimeout(f"no output from the board within {idle_timeout:g} s")
@@ -352,6 +396,13 @@ class RawRepl:
                     self.write(data)
             if self.fill(POLL):
                 last_data = time.monotonic()
+
+    def _interrupt(self) -> None:
+        """Ctrl+C. With a mounted folder the board ignores it in the middle of a request, so
+        the server refuses requests until the interrupted program is gone."""
+        if self.mount is not None:
+            self.mount.interrupting = True
+        self.write(b"\x03")
 
     def exec_raw(self, code: bytes | str, **follow_kw: Any) -> ExecResult:
         data = code.encode("utf-8") if isinstance(code, str) else code

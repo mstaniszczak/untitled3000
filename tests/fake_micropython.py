@@ -135,6 +135,15 @@ class FakeFS:
         self.files: dict[str, bytes] = {}
         self.dirs: set[str] = {"/"}
         self.lock = threading.RLock()
+        # ``os.mount(vfs, path)``: mount point -> the VFS object (mpremote's hook class, run
+        # for real by the fake); calls below a mount point go to it (and block on the host)
+        self.mounts: dict[str, Any] = {}
+
+    def _mounted(self, p: str) -> tuple[Any, str] | None:
+        for mp, vfs in list(self.mounts.items()):
+            if p == mp or p.startswith(mp + "/"):
+                return vfs, p[len(mp) :] or "/"
+        return None
 
     @staticmethod
     def abspath(path: str, cwd: str = "/") -> str:
@@ -157,8 +166,24 @@ class FakeFS:
             self.files[p] = data.encode() if isinstance(data, str) else bytes(data)
 
     def get(self, path: str) -> bytes | None:
+        p = self.abspath(path)
+        m = self._mounted(p)
+        if m is not None:  # an import through a mount: the VFS reader's 249-byte reads
+            try:
+                f = m[0].open(m[1], "rb")
+            except OSError:
+                return None
+            out = bytearray()
+            buf = bytearray(249)
+            while True:
+                n = f.readinto(buf)
+                if not n:
+                    break
+                out += buf[:n]
+            f.close()
+            return bytes(out)
         with self.lock:
-            return self.files.get(self.abspath(path))
+            return self.files.get(p)
 
     def snapshot(self) -> dict[str, bytes]:
         with self.lock:
@@ -174,9 +199,18 @@ class FakeFS:
     # os-like API -------------------------------------------------------------------------
 
     def is_dir(self, p: str) -> bool:
+        m = self._mounted(p)
+        if m is not None:
+            try:
+                return bool(m[0].stat(m[1])[0] & S_IFDIR)
+            except OSError:
+                return False
         return p in self.dirs
 
     def listdir(self, p: str) -> list[str]:
+        m = self._mounted(p)
+        if m is not None:
+            return sorted(str(e[0]) for e in m[0].ilistdir(m[1]))
         with self.lock:
             if p in self.files:
                 raise _oserror(ENOTDIR)
@@ -188,9 +222,17 @@ class FakeFS:
                 for x in itertools.chain(self.files, self.dirs)
                 if x.startswith(prefix) and x != p
             }
+            names |= {
+                mp[len(prefix) :]
+                for mp in self.mounts
+                if mp.startswith(prefix) and "/" not in mp[len(prefix) :]
+            }
             return sorted(names)
 
     def stat(self, p: str) -> tuple[int, ...]:
+        m = self._mounted(p)
+        if m is not None:
+            return tuple(m[0].stat(m[1]))
         with self.lock:
             if p in self.dirs:
                 return (S_IFDIR, 0, 0, 0, 0, 0, 0, 0, 0, 0)
@@ -200,6 +242,10 @@ class FakeFS:
             raise _oserror(ENOENT)
 
     def mkdir(self, p: str) -> None:
+        m = self._mounted(p)
+        if m is not None:
+            m[0].mkdir(m[1])
+            return
         with self.lock:
             if p in self.dirs or p in self.files:
                 raise _oserror(EEXIST)
@@ -208,6 +254,10 @@ class FakeFS:
             self.dirs.add(p)
 
     def rmdir(self, p: str) -> None:
+        m = self._mounted(p)
+        if m is not None:
+            m[0].rmdir(m[1])
+            return
         with self.lock:
             if p == "/":
                 raise _oserror(EACCES)
@@ -220,6 +270,10 @@ class FakeFS:
             self.dirs.discard(p)
 
     def remove(self, p: str) -> None:
+        m = self._mounted(p)
+        if m is not None:
+            m[0].remove(m[1])
+            return
         with self.lock:
             if p in self.dirs:
                 raise _oserror(EISDIR)
@@ -228,6 +282,12 @@ class FakeFS:
             del self.files[p]
 
     def rename(self, a: str, b: str) -> None:
+        ma, mb = self._mounted(a), self._mounted(b)
+        if ma is not None and mb is not None and ma[0] is mb[0]:
+            ma[0].rename(ma[1], mb[1])
+            return
+        if ma is not None or mb is not None:
+            raise _oserror(EINVAL)
         with self.lock:
             if posixpath.dirname(b) not in self.dirs:
                 raise _oserror(ENOENT)
@@ -250,6 +310,9 @@ class FakeFS:
                 self.files[b + f[len(a) :]] = self.files.pop(f)
 
     def open(self, p: str, mode: str) -> io.IOBase:
+        mounted = self._mounted(p)
+        if mounted is not None:
+            return mounted[0].open(mounted[1], mode)  # type: ignore[no-any-return]
         m = mode.replace("t", "")
         binary = "b" in m
         m = m.replace("b", "")
@@ -457,6 +520,10 @@ class _Stdin:
     def readline(self) -> str:
         return self._board._input_line(echo=False) + "\n"  # pyright: ignore[reportPrivateUsage]
 
+    def readinto(self, buf: Any, n: int | None = None) -> int:
+        """``sys.stdin.buffer.readinto``: waits for a byte, then takes what is there."""
+        return self._board._stdin_readinto(buf, len(buf) if n is None else n)  # pyright: ignore[reportPrivateUsage]
+
 
 class _Sha:
     """MicroPython's hashlib objects have only update() and digest()."""
@@ -652,6 +719,31 @@ class FakeBoard:
             self._check_power()
             return self._stdin.popleft()
 
+    def _stdin_wait(self, timeout: float) -> bool:
+        """True when a byte is waiting (``select.poll`` on stdin)."""
+        end = time.monotonic() + timeout
+        with self._cond:
+            while not self._stdin:
+                self._check_power()
+                left = end - time.monotonic()
+                if left <= 0:
+                    return False
+                self._cond.wait(min(left, 0.5))
+            return True
+
+    def _stdin_readinto(self, buf: Any, n: int) -> int:
+        view = memoryview(buf)
+        got = 0
+        with self._cond:
+            while not self._stdin:
+                self._check_power()
+                self._cond.wait(0.5)
+            self._check_power()
+            while self._stdin and got < n:
+                view[got] = self._stdin.popleft()
+                got += 1
+        return got
+
     def _sleep(self, seconds: float) -> None:
         end = time.monotonic() + max(0.0, seconds)
         while True:
@@ -725,6 +817,7 @@ class FakeBoard:
                 return
 
     def _reset_state(self) -> None:
+        self.fs.mounts.clear()  # a soft reset unmounts everything (the hook is gone too)
         with self._cond:
             self._stdin.clear()
         self._intr.clear()
@@ -1133,9 +1226,30 @@ class FakeBoard:
 
         def chdir(path: str) -> None:
             p = ap(path)
+            m = fs._mounted(p)  # pyright: ignore[reportPrivateUsage]
+            if m is not None:
+                m[0].chdir(m[1])  # the VFS checks it (mpremote's hook does)
+                board.cwd = p
+                return
             if not fs.is_dir(p):
                 raise _oserror(ENOENT)
             board.cwd = p
+
+        def mount(vfs: Any, path: str, *, readonly: bool = False, mkfs: bool = False) -> None:
+            mp = ap(path)
+            if mp in fs.mounts:
+                raise _oserror(EEXIST)
+            vfs.mount(readonly, mkfs)
+            fs.mounts[mp] = vfs
+
+        def umount(path: str) -> None:
+            mp = ap(path)
+            vfs = fs.mounts.pop(mp, None)
+            if vfs is None:
+                raise _oserror(EINVAL)
+            vfs.umount()
+            if board.cwd == mp or board.cwd.startswith(mp + "/"):
+                board.cwd = "/"
 
         osmod = module(
             "os",
@@ -1149,6 +1263,8 @@ class FakeBoard:
             rename=lambda a, b: fs.rename(ap(a), ap(b)),
             getcwd=lambda: board.cwd,
             chdir=chdir,
+            mount=mount,
+            umount=umount,
             uname=lambda: uname_t(
                 self.platform, self.platform, v, f"v{v} on {self.build_date}", self.machine
             ),
@@ -1219,6 +1335,20 @@ class FakeBoard:
             mktime=lambda t: int(time.mktime((*tuple(t)[:8], -1))),
         )
         mods["utime"] = timemod
+
+        class Poller:
+            """``select.poll()`` for stdin only (what mpremote's hook uses)."""
+
+            def register(self, stream: Any, flags: int = 1) -> None:
+                pass
+
+            def poll(self, ms: int = -1) -> list[tuple[Any, int]]:
+                return [(None, 1)] if board._stdin_wait(ms / 1000) else []  # pyright: ignore[reportPrivateUsage]
+
+            def ipoll(self, ms: int = -1) -> Iterator[tuple[Any, int]]:
+                return iter(self.poll(ms))
+
+        module("select", poll=Poller, POLLIN=1, POLLOUT=4)
 
         class Pin:
             IN, OUT, PULL_UP, PULL_DOWN, OPEN_DRAIN = 0, 1, 1, 2, 2

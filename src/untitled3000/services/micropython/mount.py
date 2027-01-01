@@ -152,6 +152,10 @@ class MountServer:
         self._files: list[_Open | None] = []
         self._listing: tuple[Path, list[str]] | None = None
         self._said: set[str] = set()
+        # True while the host interrupts the board (Ctrl+C): a board that sits in a loop of
+        # requests never sees the interrupt (it is off during a request), so new requests are
+        # answered with an error until the program has stopped
+        self.interrupting = False
         self.requests = 0  # answered requests (tests, diagnostics)
         self.bytes_served = 0
         self.denied: list[str] = []  # refused paths (first MAX_NOTES)
@@ -289,6 +293,8 @@ class MountServer:
     def _resolve(self, board_path: str, *, for_write: bool = False) -> Path | int:
         """The local path for ``board_path`` (relative to the mount, ``/`` separated) or the
         negative errno to answer."""
+        if self.interrupting:
+            return -EIO
         if for_write and not self.writable:
             self._refuse(board_path, "the mount is read-only (micropython.mount_writable)")
             return -EROFS

@@ -668,3 +668,44 @@ def test_copy_hash_runs_through_the_context_menu_command_path(u3k: Any, repo: Pa
         menu.Destroy()
     finally:
         wx.TheClipboard = real
+
+
+def test_date_filter_runs_git_with_since_and_until_and_refuses_bad_text(
+    u3k: Any, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from untitled3000.services.git.repo import GitRepo
+
+    pane = open_log(u3k, repo)
+    ctl = pane.controller
+    streams: list[Any] = []
+    real = GitRepo.log_stream
+
+    def spy(self: Any, *a: Any, **kw: Any) -> Any:
+        streams.append(kw.get("filters"))
+        return real(self, *a, **kw)
+
+    monkeypatch.setattr(GitRepo, "log_stream", spy)
+    pane.since.SetValue("2026-03-03 13:00 +0000")  # typed: runs after the debounce
+    assert pump(lambda: ctl.model.complete and subjects(pane) == ["Merge feature/x", "main work"])
+    assert streams[-1].since == "2026-03-03 13:00 +0000"
+    pane.since.SetValue("")
+    pane.until.SetValue("2026-03-02 13:00 +0000")
+    pane._apply_filters()
+    assert pump(lambda: ctl.model.complete and subjects(pane) == ["second commit", "first commit"])
+    assert streams[-1].until == "2026-03-02 13:00 +0000"
+    # free text git can read: no error, the list is just empty (every commit is older)
+    pane.until.SetValue("")
+    pane.since.SetValue("2 weeks ago")
+    pane._apply_filters()
+    assert pump(lambda: ctl.model.complete and subjects(pane) == [])
+    assert not pane.error.IsShown()
+    # bad text: a red hint, git does not run, the list stays
+    runs = len(streams)
+    pane.since.SetValue("banana")
+    pane._apply_filters()
+    assert pane.error.IsShown() and "banana" in pane.error.GetLabel()
+    assert len(streams) == runs and ctl.filters.since == "2 weeks ago"
+    # the text is fixed back to what runs: the hint goes
+    pane.since.SetValue("2 weeks ago")
+    pane._apply_filters()
+    assert not pane.error.IsShown()

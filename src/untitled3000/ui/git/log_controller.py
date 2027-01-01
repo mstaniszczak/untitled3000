@@ -48,6 +48,8 @@ class ViewFilters:
     regex: bool = False
     match_case: bool = False
     author: str = ""
+    since: str = ""  # free text git's --since reads ("2026-12-01", "2 weeks ago")
+    until: str = ""
     paths: tuple[str, ...] = ()  # repository-relative or absolute
     follow: bool = False
     refs: tuple[str, ...] = ("HEAD",)  # selected refs (full names / "HEAD")
@@ -328,6 +330,8 @@ class GitLogController:
             regex=f.regex,
             match_case=f.match_case,
             author=f.author,
+            since=f.since,
+            until=f.until,
             refs=refs,
             paths=f.paths,
             follow=f.follow and len(f.paths) == 1,

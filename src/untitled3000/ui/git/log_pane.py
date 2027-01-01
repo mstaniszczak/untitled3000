@@ -76,6 +76,14 @@ class GitLogPane(wx.Panel):
         self.author = wx.SearchCtrl(self, size=sc(wx.Size(140, -1)), style=wx.TE_PROCESS_ENTER)
         self.author.SetDescriptiveText("Author")
         self.author.ShowCancelButton(True)
+        self.since = wx.SearchCtrl(self, size=sc(wx.Size(170, -1)), style=wx.TE_PROCESS_ENTER)
+        self.since.SetDescriptiveText("Since (2026-12-01, 2 weeks ago)")
+        self.since.ShowCancelButton(True)
+        self.since.SetToolTip("Only commits after this date: 2026-12-01, '2 weeks ago', yesterday")
+        self.until = wx.SearchCtrl(self, size=sc(wx.Size(170, -1)), style=wx.TE_PROCESS_ENTER)
+        self.until.SetDescriptiveText("Until (2026-12-31, yesterday)")
+        self.until.ShowCancelButton(True)
+        self.until.SetToolTip("Only commits before this date: 2026-12-31, '1 month ago', yesterday")
         self.all_branches = wx.ToggleButton(self, label="All branches")
         self.all_branches.SetToolTip("Show every branch, not only the selected refs")
         row = wx.BoxSizer(wx.HORIZONTAL)
@@ -84,6 +92,9 @@ class GitLogPane(wx.Panel):
         row.Add(self.regex, 0, wx.RIGHT, sc(6))
         row.Add(self.author, 1, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, sc(6))
         row.Add(self.all_branches, 0)
+        dates = wx.BoxSizer(wx.HORIZONTAL)
+        dates.Add(self.since, 1, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, sc(6))
+        dates.Add(self.until, 1, wx.ALIGN_CENTER_VERTICAL)
         self.chips = wx.WrapSizer(wx.HORIZONTAL)
         self.error = wx.StaticText(self, label="")
         self.error.SetForegroundColour(wx.Colour(215, 58, 73))
@@ -127,6 +138,7 @@ class GitLogPane(wx.Panel):
         self.banner.Hide()
         top = wx.BoxSizer(wx.VERTICAL)
         top.Add(row, 0, wx.EXPAND | wx.ALL, sc(4))
+        top.Add(dates, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, sc(4))
         top.Add(self.chips, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, sc(4))
         top.Add(self.error, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, sc(6))
         top.Add(self.banner, 0, wx.EXPAND)
@@ -135,10 +147,9 @@ class GitLogPane(wx.Panel):
         self.SetSizer(top)
         # events
         self.text.Bind(wx.EVT_TEXT, self._on_filter_text)
-        self.author.Bind(wx.EVT_TEXT, self._on_filter_text)
-        self.text.Bind(wx.EVT_TEXT_ENTER, lambda e: self._apply_filters())
-        self.author.Bind(wx.EVT_TEXT_ENTER, lambda e: self._apply_filters())
-        for ctrl in (self.text, self.author):
+        for ctrl in (self.text, self.author, self.since, self.until):
+            ctrl.Bind(wx.EVT_TEXT, self._on_filter_text)
+            ctrl.Bind(wx.EVT_TEXT_ENTER, lambda e: self._apply_filters())
             ctrl.Bind(wx.EVT_SEARCH_CANCEL, self._on_cancel_search)
         for b in (self.match_case, self.regex, self.all_branches):
             b.Bind(wx.EVT_TOGGLEBUTTON, lambda e: self._apply_filters())
@@ -203,6 +214,8 @@ class GitLogPane(wx.Panel):
         try:
             self.text.ChangeValue(f.text)
             self.author.ChangeValue(f.author)
+            self.since.ChangeValue(f.since)
+            self.until.ChangeValue(f.until)
             self.match_case.SetValue(f.match_case)
             self.regex.SetValue(f.regex)
             self.all_branches.SetValue(f.all_branches)
@@ -494,12 +507,16 @@ class GitLogPane(wx.Panel):
             regex=self.regex.GetValue(),
             match_case=self.match_case.GetValue(),
             author=self.author.GetValue(),
+            since=self.since.GetValue().strip(),
+            until=self.until.GetValue().strip(),
             paths=old.paths,
             follow=old.follow,
             refs=self._selected_ref_names(),
             all_branches=self.all_branches.GetValue(),
         )
         if new == old:
+            if self.error.IsShown() and not self.controller.error:
+                self.show_filter_error("")  # back to the filters that run: the hint goes
             return
         err = self.controller.set_filters(new)
         self.show_filter_error(err or "")

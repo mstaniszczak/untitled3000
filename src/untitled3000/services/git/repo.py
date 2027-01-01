@@ -866,6 +866,24 @@ class GitRepo:
             raise ValueError(f"unknown reset mode {mode!r}")
         await self.git("reset", f"--{mode}", "-q", EOO, oid, write=True)
 
+    async def untracked_in_the_way(self, oid: str) -> list[str]:
+        """Untracked **and ignored** files of the working tree that a ``reset --hard`` /
+        checkout of ``oid`` would overwrite: paths of ``oid``'s tree that are not in the index
+        but exist on disk. Repository-relative, sorted."""
+        tree, index = await asyncio.gather(
+            self.git("ls-tree", "-r", "--name-only", "-z", EOO, oid),
+            self.git("ls-files", "-z"),
+        )
+        split = lambda b: set(b.decode("utf-8", "surrogateescape").split("\0")) - {""}  # noqa: E731
+        candidates = sorted(split(tree.stdout) - split(index.stdout))
+        if not candidates:
+            return []
+
+        def exists() -> list[str]:
+            return [p for p in candidates if os.path.lexists(self.abspath(p))]
+
+        return await asyncio.to_thread(exists)
+
     async def files_changed_since(self, oid: str) -> list[ChangedFile]:
         """Files that differ between commit ``oid`` and the working tree (tracked files, the
         index's and the work tree's changes together; renames detected). ``A`` = in the tree

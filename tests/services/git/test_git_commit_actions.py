@@ -220,3 +220,43 @@ def test_actions_work_in_an_untrusted_folder_without_running_hooks(
     hook.chmod(0o755)
     assert run(untrusted.cherry_pick(pick)).state == "done"
     assert not marker.exists()
+
+
+def test_untracked_and_ignored_files_in_the_way_of_a_reset(repo: GitRepo, repo_path: Path) -> None:
+    write(repo_path / ".gitignore", "*.cache\n")
+    sh(repo_path, "add", ".gitignore")
+    write(repo_path / "later.txt", "tracked later\n")
+    write(repo_path / "kept.cache", "ignored, tracked later\n")
+    write(repo_path / "x.txt", "x\n")
+    sh(repo_path, "add", "-f", "later.txt", "kept.cache")
+    sh(repo_path, "commit", "-q", "-m", "add later")
+    target = head(repo_path)
+    sh(repo_path, "reset", "-q", "--hard", "HEAD~1")  # later.txt / kept.cache are gone again
+    write(repo_path / "later.txt", "my untracked work\n")
+    write(repo_path / "kept.cache", "my ignored work\n")
+    assert run(repo.untracked_in_the_way(target)) == ["kept.cache", "later.txt"]
+    run(repo.reset(target, "hard"))  # git overwrites them without asking
+    assert (repo_path / "later.txt").read_text() == "tracked later\n"
+    assert run(repo.untracked_in_the_way(target)) == []
+
+
+def test_continue_with_unresolved_conflicts_is_an_error(repo: GitRepo, repo_path: Path) -> None:
+    pick = branch_with_commit(repo_path, "side", "a.txt", "side version\n")
+    write(repo_path / "a.txt", "main version\n")
+    commit_all(repo_path, "main edit")
+    assert run(repo.cherry_pick(pick)).state == "conflict"
+    with pytest.raises(GitError):
+        run(repo.continue_operation("cherry_pick"))
+    assert run(repo.merge_state()).operation == "cherry_pick"  # still stopped
+
+
+def test_an_empty_cherry_pick_stops_without_conflicted_files(
+    repo: GitRepo, repo_path: Path
+) -> None:
+    pick = branch_with_commit(repo_path, "side", "new.txt", "hello\n")
+    run(repo.cherry_pick(pick))  # now the same change is in HEAD
+    res = run(repo.cherry_pick(pick))
+    assert res.state == "conflict" and res.conflicted == ()
+    assert run(repo.merge_state()).operation == "cherry_pick"
+    run(repo.abort_operation("cherry_pick"))
+    assert run(repo.merge_state()).operation is None

@@ -661,8 +661,8 @@ def test_copy_hash_runs_through_the_context_menu_command_path(u3k: Any, repo: Pa
     try:
         menu = pane.context_menu(row)
         labels = [i.GetItemLabelText() for i in menu.GetMenuItems()]
-        assert labels == ["Copy Hash", "Copy Short Hash"]
-        for item, want in zip(menu.GetMenuItems(), (row.oid, row.oid[:7]), strict=True):
+        assert labels[:2] == ["Copy Hash", "Copy Short Hash"]
+        for item, want in zip(list(menu.GetMenuItems())[:2], (row.oid, row.oid[:7]), strict=True):
             menu.ProcessEvent(wx.CommandEvent(wx.wxEVT_MENU, item.GetId()))
             assert pump(lambda w=want: copied[-1:] == [w], timeout=5)  # type: ignore[misc]
         menu.Destroy()

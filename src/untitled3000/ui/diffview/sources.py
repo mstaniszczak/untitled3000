@@ -10,7 +10,9 @@ file facts, the page's ``caps``). Git sources:
 * :class:`Untracked` — empty ↔ the file; stage / delete the whole file (once it is
   tracked it shows its working changes, i.e. usually "No changes");
 * :class:`CommitFile` — ``sha^`` ↔ ``sha`` (a root commit: empty old side); read-only;
-* :class:`Compare` — ``merge-base(base, head)`` ↔ ``head`` (three dots); read-only.
+* :class:`Compare` — ``merge-base(base, head)`` ↔ ``head`` (three dots); read-only;
+* :class:`CommitVsWorking` — a commit's version of a file ↔ the file in the working tree
+  (the Git Log's *Compare with Local*); read-only.
 
 A change request's file (W4) is one more class with the same members. Texts are decoded
 like the editor reads files (``core.textfile``: BOM → UTF-8 → the fallback encoding), or
@@ -109,7 +111,7 @@ class Loaded:
 class DiffSource(Protocol):
     """One file of one comparison (see the module docstring)."""
 
-    kind: str  # "working" | "staged" | "untracked" | "commit" | "compare" | …
+    kind: str  # "working" | "staged" | "untracked" | "commit" | "compare" | "local" | …
     path: str  # repository-relative path (``/``), the new side's
     live: bool  # follows the repository state and saves of the file (refresh)
 
@@ -535,6 +537,60 @@ class CommitFile(GitSource):
         here = self.repo.abspath(self.path).exists()
         return Loaded(
             old_text, new_text, fd, enc, facts, caps(openInEditor=here), detail=self.label()
+        )
+
+
+class CommitVsWorking(GitSource):
+    """A commit's version of a file ↔ the working tree's (what the tree changed since that
+    commit, the index's and the files' changes together). ``old_path``: where the commit had
+    the file when it was renamed since. Read-only."""
+
+    kind = "local"
+
+    def __init__(self, repo: GitRepo, oid: str, path: str, old_path: str | None = None) -> None:
+        super().__init__(repo, path)
+        self.oid = oid
+        self.old_path = old_path
+
+    @property
+    def key(self) -> tuple[str, ...]:
+        return (self.kind, str(self.repo.root), self.path, self.oid)
+
+    def suffix(self) -> str:
+        return f"{short_oid(self.oid)}\u2026local"
+
+    def label(self) -> str:
+        return f"Commit {short_oid(self.oid)} \u2194 working tree"
+
+    def _text_args(self) -> tuple[str, ...]:
+        return (self.oid,)
+
+    async def patch_text(self) -> str:
+        if self.old_path:
+            out = await self.repo.git(
+                "diff", *DIFF_ARGS, "--find-renames", self.oid, "--", self._spec(),
+                ":(literal)" + self.old_path,
+            )  # fmt: skip
+            return out.text
+        return await super().patch_text()
+
+    async def load(self, *, encoding: str | None, fallback: str) -> Loaded:
+        old = await self.repo.show(self.oid, self.old_path or self.path)
+        new = await _read(self.repo.abspath(self.path))
+        old_text, new_text, enc = decode_pair(old, new, encoding, fallback)
+        fd = None if self.old_path else await self._diff(self.oid)
+        facts = file_facts(fd, self.path)
+        if fd is not None and fd.binary:
+            _sizes(facts, old, new)
+        return Loaded(
+            old_text,
+            new_text,
+            fd,
+            enc,
+            facts,
+            caps(openInEditor=new is not None),
+            computed=fd is None,
+            detail=self.label(),
         )
 
 

@@ -11,7 +11,7 @@ from untitled3000.core.async_bridge import AsyncRuntime
 from untitled3000.core.history_policy import HistoryLimits
 from untitled3000.core.textfile import TextFormat
 from untitled3000.services.local_history import LocalHistory
-from untitled3000.services.local_history.recorder import HistoryRecorder
+from untitled3000.services.local_history.recorder import CheckpointError, HistoryRecorder
 
 
 @pytest.fixture
@@ -205,3 +205,115 @@ def test_reload_of_a_clean_buffer_keeps_its_text_when_the_history_lacks_it(
     wait_for(lambda: len(versions(rec, f)) == 3)
     time.sleep(0.2)
     assert [d for _r, d in versions(rec, f)] == [b"again\n", b"rewritten\n", b"as opened\n"]
+
+
+def test_checkpoint_files_keeps_every_file_under_one_id(
+    tmp_path: Path, runtime: AsyncRuntime
+) -> None:
+    rec = make(tmp_path, runtime)
+    a, b, gone = (tmp_path / "proj" / n for n in ("a.py", "b.py", "gone.py"))
+    a.write_bytes(b"alpha\n")
+    b.write_bytes(b"beta\n")
+    res = runtime.submit(rec.checkpoint_files([a, b, gone])).result(5)
+    assert res.enabled and res.saved == (str(a), str(b)) and res.skipped == (str(gone),)
+    entries = runtime.submit(rec.history.entries_for_checkpoint(res.checkpoint_id)).result(5)
+    assert len(entries) == 2 and {e.reason for e in entries} == {"revert"}
+    assert versions(rec, a) == [("revert", b"alpha\n")]
+
+
+def test_checkpoint_files_adds_a_row_even_for_unchanged_content(
+    tmp_path: Path, runtime: AsyncRuntime
+) -> None:
+    rec = make(tmp_path, runtime)
+    a = tmp_path / "proj" / "a.py"
+    a.write_bytes(b"same\n")
+    rec.record(a, b"same\n", "save")
+    wait_for(lambda: len(versions(rec, a)) == 1)
+    res = runtime.submit(rec.checkpoint_files([a])).result(5)
+    assert res.saved == (str(a),)
+    assert len(versions(rec, a)) == 2
+
+
+def test_checkpoint_files_skips_binary_and_reports_disabled(
+    tmp_path: Path, runtime: AsyncRuntime
+) -> None:
+    rec = make(tmp_path, runtime)
+    img = tmp_path / "proj" / "x.bin"
+    img.write_bytes(b"\x00\x01\x02binary")
+    res = runtime.submit(rec.checkpoint_files([img])).result(5)
+    assert res.saved == () and res.not_kept == ((str(img), "binary"),)
+    (tmp_path / "off").mkdir()
+    off = make(tmp_path / "off", runtime, enabled=False)
+    f = tmp_path / "off" / "proj" / "a.py"
+    f.write_bytes(b"x\n")
+    res = runtime.submit(off.checkpoint_files([f])).result(5)
+    assert not res.enabled and res.saved == ()
+
+
+def test_checkpoint_files_raises_when_the_store_cannot_write(
+    tmp_path: Path, runtime: AsyncRuntime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec = make(tmp_path, runtime)
+    a = tmp_path / "proj" / "a.py"
+    a.write_bytes(b"alpha\n")
+
+    async def broken(*_a: Any, **_k: Any) -> None:
+        return None  # what snapshot() gives when the write failed (it logs and returns None)
+
+    monkeypatch.setattr(rec.history, "snapshot", broken)
+    with pytest.raises(CheckpointError):
+        runtime.submit(rec.checkpoint_files([a])).result(5)
+
+
+def test_checkpoint_files_reports_why_a_file_is_not_kept(
+    tmp_path: Path, runtime: AsyncRuntime
+) -> None:
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    history = LocalHistory(
+        tmp_path / "history",
+        roots=lambda: [proj],
+        limits=lambda: HistoryLimits(max_file_bytes=10, exclude=("*.log",)),
+    )
+    rec = HistoryRecorder(history, runtime.submit)
+    small, big, log_, empty = (proj / n for n in ("a.py", "big.py", "x.log", "empty.py"))
+    small.write_bytes(b"ok\n")
+    big.write_bytes(b"x" * 50)
+    log_.write_bytes(b"log\n")
+    empty.write_bytes(b"")
+    plan = runtime.submit(rec.plan_checkpoint([small, big, log_, empty])).result(5)
+    assert plan.saved == (str(small),) and plan.skipped == (str(empty),)
+    assert dict(plan.not_kept) == {str(big): "too_big", str(log_): "excluded"}
+    assert versions(rec, small) == []  # a plan writes nothing
+    res = runtime.submit(rec.checkpoint_files([small, big, log_, empty])).result(5)
+    assert (res.saved, res.skipped, res.not_kept) == (plan.saved, plan.skipped, plan.not_kept)
+    assert versions(rec, small) == [("revert", b"ok\n")]
+
+
+def test_checkpoint_files_stops_on_a_file_that_cannot_be_read(
+    tmp_path: Path, runtime: AsyncRuntime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec = make(tmp_path, runtime)
+    a, locked = (tmp_path / "proj" / n for n in ("a.py", "locked.py"))
+    a.write_bytes(b"one\n")
+    locked.write_bytes(b"two\n")
+    real = Path.read_bytes
+
+    def read_bytes(self: Path) -> bytes:
+        if self.name == "locked.py":
+            raise PermissionError("locked")
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    plan = runtime.submit(rec.plan_checkpoint([a, locked])).result(5)
+    assert plan.not_kept == ((str(locked), "unreadable"),)
+    with pytest.raises(CheckpointError, match="cannot be read"):
+        runtime.submit(rec.checkpoint_files([a, locked])).result(5)
+
+
+def test_plan_checkpoint_with_history_off(tmp_path: Path, runtime: AsyncRuntime) -> None:
+    (tmp_path / "off").mkdir()
+    off = make(tmp_path / "off", runtime, enabled=False)
+    f = tmp_path / "off" / "proj" / "a.py"
+    f.write_bytes(b"x\n")
+    assert not runtime.submit(off.plan_checkpoint([f])).result(5).enabled

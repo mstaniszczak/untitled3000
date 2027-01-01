@@ -261,7 +261,7 @@ until you open the pane, and nothing keeps running while it is closed.
   has a colour), the message with badges for `HEAD`, local and remote branches and tags (at
   most three and "+N"), the author and the date (relative; the exact time is in the
   tooltip). Up / Down / PageUp / PageDown / Home / End move; **Enter** moves to the changed
-  files; the right-click menu copies the hash. Drag the column borders in the header; the
+  files; the right-click menu copies the hash and runs the commit actions (see below). Drag the column borders in the header; the
   widths are remembered per project. When a line has no room (more than `git.log.max_lanes`
   branches at once) it ends in a small arrow at the right edge of the graph.
 - **Filters** (above): text in the message, with *Aa* (match case) and *.\** (regular
@@ -283,6 +283,42 @@ until you open the pane, and nothing keeps running while it is closed.
 - **Limits**: the history is read in portions, so the list is usable at once. At
   `git.log.max_commits` (200000) it stops; the last row, *Load more commits…*, reads on.
   `git.log.order` chooses `"topo"` (default) or `"date"` order.
+
+### Commit actions
+
+Right-click a commit (or use the *Git* menu / palette on the selected one). Every action
+runs in the background, shows git's own message when git refuses, and reads the log again;
+nothing is stashed for you, so a working tree git cannot work in (local changes in the way)
+is left alone.
+
+- **Checkout…** (`git.checkout_commit`): when a branch points at the commit you choose
+  "Switch to branch X" or "Detached HEAD at abc1234"; otherwise HEAD is detached at once (the
+  status bar shows `(detached abc1234)`; commits made there belong to no branch).
+- **New Branch Here…** (`git.create_branch_at`): asks for a name; the branch is created at the
+  commit and not checked out (Checkout… switches to it).
+- **New Tag Here…** (`git.create_tag_at`): a name (checked like git does) and an optional
+  message; with a message the tag is annotated.
+- **Cherry-Pick** / **Revert** (`git.cherry_pick`, `git.revert_commit`): a new commit on the
+  current branch. A merge commit is taken against its first parent (`-m 1`); it asks first and
+  says so. The new commit is selected in the list afterwards. When conflicts stop it, the Git
+  Log shows a banner "Cherry-pick in progress": resolve the files in the Changes pane, stage
+  them, then **Continue** (`git.cherry_pick_continue`, `git.revert_continue`) or **Abort**
+  (`git.cherry_pick_abort`, `git.revert_abort`; asks, the resolutions so far are lost).
+- **Reset Here ▸ Soft / Mixed / Hard…** (`git.reset_to_commit`, argument
+  `mode`): each asks, naming the branch and the target. *Soft* keeps the index and the files,
+  *Mixed* resets the index, *Hard* resets the files too. Hard lists the files that lose their
+  changes (staged, unstaged) and the untracked or ignored files that files of the target
+  commit would overwrite (git does that without asking; other untracked and ignored files are
+  not touched). Before it resets it keeps a copy of them in **Local History** (reason "Before
+  discard") so you can restore them from there. If a file cannot be read or written, nothing
+  is reset. Files Local History does not keep by its rules (too big: `history.max_file_kb`,
+  binary, excluded by `history.exclude`) are named in the question with the reason and a
+  warning: there is no other backup for them. With Local History off the question says in
+  capitals that the changes cannot be restored. After the reset the status bar says how many
+  files were kept and how many were not.
+- **Compare with Local…** (`git.compare_with_local`): a list of the files that differ between
+  the commit and the working tree (tracked files); choosing one opens a diff tab, the commit's
+  version against the file on disk.
 
 ## Settings
 

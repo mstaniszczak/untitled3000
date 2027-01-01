@@ -17,6 +17,7 @@ from untitled3000.core.theme import Theme
 from untitled3000.services.git.logview import absolute_date, ref_badges, selected_refs
 from untitled3000.ui.deferred import later_alive, post_alive
 from untitled3000.ui.editor.styling import colour
+from untitled3000.ui.git.log_actions import PICK_NAMES, operation_of
 from untitled3000.ui.git.log_controller import PANE, CommitDetails, GitLogController, ViewFilters
 from untitled3000.ui.git.log_list import CommitListPanel
 
@@ -111,10 +112,24 @@ class GitLogPane(wx.Panel):
         self.right_split.SplitVertically(self.list_panel, self.details, -sc(340))
         self.main_split.SplitVertically(self.tree, self.right_split, sc(200))
         self.status = wx.StaticText(self, label="")
+        # a cherry-pick / revert that stopped (conflicts): the way on, shown only then
+        self.banner = wx.Panel(self)
+        self.banner_text = wx.StaticText(self.banner, label="")
+        self.banner_continue = wx.Button(self.banner, label="Continue", style=wx.BU_EXACTFIT)
+        self.banner_abort = wx.Button(self.banner, label="Abort", style=wx.BU_EXACTFIT)
+        banner_row = wx.BoxSizer(wx.HORIZONTAL)
+        banner_row.Add(self.banner_text, 1, wx.ALIGN_CENTER_VERTICAL | wx.ALL, sc(4))
+        banner_row.Add(self.banner_continue, 0, wx.ALL, sc(3))
+        banner_row.Add(self.banner_abort, 0, wx.ALL, sc(3))
+        self.banner.SetSizer(banner_row)
+        self.banner.SetBackgroundColour(wx.Colour(255, 244, 206))
+        self.banner.SetForegroundColour(wx.Colour(60, 45, 0))
+        self.banner.Hide()
         top = wx.BoxSizer(wx.VERTICAL)
         top.Add(row, 0, wx.EXPAND | wx.ALL, sc(4))
         top.Add(self.chips, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, sc(4))
         top.Add(self.error, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, sc(6))
+        top.Add(self.banner, 0, wx.EXPAND)
         top.Add(self.main_split, 1, wx.EXPAND)
         top.Add(self.status, 0, wx.EXPAND | wx.ALL, sc(3))
         self.SetSizer(top)
@@ -128,6 +143,8 @@ class GitLogPane(wx.Panel):
         for b in (self.match_case, self.regex, self.all_branches):
             b.Bind(wx.EVT_TOGGLEBUTTON, lambda e: self._apply_filters())
         self.tree.Bind(wx.EVT_TREE_SEL_CHANGED, self._on_ref_selection)
+        self.banner_continue.Bind(wx.EVT_BUTTON, lambda e: self._banner_command("continue"))
+        self.banner_abort.Bind(wx.EVT_BUTTON, lambda e: self._banner_command("abort"))
         self.list.on_select = self._on_select
         self.list.on_activate = lambda row: self.details.focus_files()
         self.list.on_context = self._on_context
@@ -141,6 +158,7 @@ class GitLogPane(wx.Panel):
         self.refs_changed()
         self.filters_changed()
         self.status_changed()
+        self.operation_changed()
 
     # -- theme ----------------------------------------------------------------------------
     def apply_theme(self, theme: Theme) -> None:
@@ -277,6 +295,36 @@ class GitLogPane(wx.Panel):
         elif self.error.IsShown():
             self.show_filter_error("")
         self._update_message()
+
+    def operation_changed(self) -> None:
+        """Show or hide the banner of a cherry-pick / revert in progress."""
+        if not self._built:
+            return
+        op = operation_of(self.controller.state)
+        if op not in PICK_NAMES:
+            if self.banner.IsShown():
+                self.banner.Hide()
+                self.Layout()
+            return
+        name = PICK_NAMES[str(op)]
+        self.banner_text.SetLabel(
+            f"{name} in progress \u2014 resolve the conflicts, then Continue or Abort"
+        )
+        if not self.banner.IsShown():
+            self.banner.Show()
+        self.Layout()
+
+    def _banner_command(self, what: str) -> None:
+        op = operation_of(self.controller.state)
+        if op in PICK_NAMES:
+            post_alive(
+                self.frame.app.dispatcher,
+                self,
+                self.frame.run_command,
+                f"git.{op}_{what}",
+                None,
+                "banner",
+            )
 
     def _update_message(self) -> None:
         c = self.controller
@@ -466,27 +514,51 @@ class GitLogPane(wx.Panel):
         menu.Destroy()
 
     def context_menu(self, row: LogRow) -> wx.Menu:
-        """The commit menu of ``row``; every entry runs a ``git.*`` command."""
+        """The commit menu of ``row``; every entry runs a ``git.*`` command on that commit."""
         menu = wx.Menu()
-        items = (
-            ("Copy Hash", {"oid": row.oid, "short": False}),
-            ("Copy Short Hash", {"oid": row.oid, "short": True}),
-        )
-        for label, args in items:
-            mi = menu.Append(wx.ID_ANY, label)
-            menu.Bind(
-                wx.EVT_MENU,
-                lambda e, a=args: post_alive(
-                    self.frame.app.dispatcher,
-                    self,
-                    self.frame.run_command,
-                    "git.copy_commit_hash",
-                    a,
-                    "context_menu",
-                ),
-                mi,
-            )
+        oid = {"oid": row.oid}
+        entries: list[tuple[str, str, dict[str, Any]] | None] = [
+            ("Copy Hash", "git.copy_commit_hash", {**oid, "short": False}),
+            ("Copy Short Hash", "git.copy_commit_hash", {**oid, "short": True}),
+            None,
+            ("Checkout\u2026", "git.checkout_commit", oid),
+            ("New Branch Here\u2026", "git.create_branch_at", oid),
+            ("New Tag Here\u2026", "git.create_tag_at", oid),
+            None,
+            ("Cherry-Pick", "git.cherry_pick", oid),
+            ("Revert", "git.revert_commit", oid),
+        ]
+        for entry in entries:
+            if entry is None:
+                menu.AppendSeparator()
+            else:
+                self._menu_item(menu, *entry)
+        reset = wx.Menu()
+        for label, mode in (
+            ("Soft", "soft"),
+            ("Mixed", "mixed"),
+            ("Hard\u2026", "hard"),
+        ):
+            self._menu_item(reset, label, "git.reset_to_commit", {**oid, "mode": mode})
+        menu.AppendSubMenu(reset, "Reset Here")
+        menu.AppendSeparator()
+        self._menu_item(menu, "Compare with Local\u2026", "git.compare_with_local", oid)
         return menu
+
+    def _menu_item(self, menu: wx.Menu, label: str, command: str, args: dict[str, Any]) -> None:
+        mi = menu.Append(wx.ID_ANY, label)
+        menu.Bind(
+            wx.EVT_MENU,
+            lambda e: post_alive(
+                self.frame.app.dispatcher,
+                self,
+                self.frame.run_command,
+                command,
+                args,
+                "context_menu",
+            ),
+            mi,
+        )
 
     def show_details(self, details: CommitDetails | None, fresh: bool = True) -> None:
         if self._built:

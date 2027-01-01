@@ -232,6 +232,22 @@ class PushResult:
 
 
 @dataclass(frozen=True, slots=True)
+class PickResult:
+    """What a cherry-pick / revert (or its continue / skip) ended in. ``state``: ``"done"``
+    (a commit was made), ``"conflict"`` (stopped: ``conflicted`` lists the paths; a
+    cherry-pick whose changes are in HEAD already stops with none) — the operation is in
+    progress then, ``continue`` / ``abort`` finish it. ``mainline``: ``-m 1`` was used (the
+    commit is a merge: the change against its first parent)."""
+
+    operation: Literal["cherry_pick", "revert"]
+    state: Literal["done", "conflict"]
+    conflicted: tuple[str, ...] = ()
+    head: str | None = None  # the new HEAD when done
+    mainline: bool = False
+    message: str = ""  # git's own words
+
+
+@dataclass(frozen=True, slots=True)
 class MergeState:
     operation: OperationKind | None  # None = no operation in progress
     conflicted: tuple[str, ...] = ()

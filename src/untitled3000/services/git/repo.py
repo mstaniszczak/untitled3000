@@ -46,6 +46,7 @@ from untitled3000.services.git.models import (
     LogRow,
     MergeState,
     OperationKind,
+    PickResult,
     PushResult,
     RefSnapshot,
     Remote,
@@ -782,6 +783,114 @@ class GitRepo:
 
     async def delete_branch(self, name: str, *, force: bool = False) -> None:
         await self.git("branch", "-D" if force else "-d", EOO, name, write=True)
+
+    # ------------------------------------------------------------------ commit actions
+
+    async def checkout_commit(self, oid: str) -> None:
+        """Check a commit out with a detached HEAD (``switch --detach``). A dirty tree that
+        the switch would overwrite makes git refuse: :class:`GitError` with its message."""
+        await self.checkout(oid, detach=True)
+
+    async def create_tag(self, name: str, oid: str, message: str | None = None) -> None:
+        """A tag ``name`` at commit ``oid``: light, or annotated with ``message``. The name is
+        checked with ``git check-ref-format`` first (:class:`GitError` saying so)."""
+        name = name.strip()
+        argv = ["git", "check-ref-format", f"refs/tags/{name}"]
+        if not name or name.startswith("-"):
+            raise GitError(argv, 1, b"", f"'{name}' is not a valid tag name".encode())
+        check = await self.git("check-ref-format", f"refs/tags/{name}", ok=(0, 1))
+        if check.returncode != 0:
+            raise GitError(argv, 1, b"", f"'{name}' is not a valid tag name".encode())
+        if message is None or not message.strip():
+            await self.git("tag", EOO, name, oid, write=True)
+        else:
+            await self.git(
+                "tag", "-a", "-F", "-", EOO, name, oid, input=message.encode("utf-8"), write=True
+            )
+
+    async def is_merge_commit(self, oid: str) -> bool:
+        out = await self.git("rev-list", "--parents", "-n", "1", EOO, oid)
+        return len(out.text.split()) > 2
+
+    async def cherry_pick(self, oid: str) -> PickResult:
+        """Apply the change of commit ``oid`` on HEAD as a new commit (a merge commit: against
+        its first parent, ``-m 1``). Conflicts are a result (``state == "conflict"``, the
+        operation stays in progress for the conflict UI: continue / abort), not an error;
+        a dirty tree git refuses, or an unknown commit, raises :class:`GitError`."""
+        return await self._pick("cherry_pick", "cherry-pick", oid)
+
+    async def revert(self, oid: str) -> PickResult:
+        """A new commit that undoes commit ``oid`` (a merge: relative to its first parent,
+        ``-m 1``). Conflicts and errors as :meth:`cherry_pick`."""
+        return await self._pick("revert", "revert", oid)
+
+    async def _pick(
+        self, operation: Literal["cherry_pick", "revert"], verb: str, oid: str
+    ) -> PickResult:
+        merge = await self.is_merge_commit(oid)
+        args = [verb, "--no-edit"]
+        if merge:
+            args += ["-m", "1"]
+        args += [EOO, oid]
+        out = await self.git(*args, write=True, ok=(0, 1))
+        return await self._pick_result(operation, out, merge)
+
+    async def _pick_result(
+        self, operation: Literal["cherry_pick", "revert"], out: GitOutput, merge: bool
+    ) -> PickResult:
+        text = (out.stdout + out.stderr).decode("utf-8", "replace").strip()
+        if out.returncode == 0:
+            head = (await self.git("rev-parse", "HEAD")).text.strip()
+            return PickResult(operation, "done", (), head, merge, text)
+        state = await self.merge_state()
+        if state.operation != operation:  # git stopped without starting the operation
+            raise GitError(out.argv, out.returncode, out.stdout, out.stderr)
+        return PickResult(operation, "conflict", state.conflicted, None, merge, text)
+
+    async def continue_operation(self, operation: Literal["cherry_pick", "revert"]) -> PickResult:
+        """``--continue`` of a cherry-pick / revert that stopped (after the conflicts were
+        resolved and staged). Another conflict (a range) comes back as a conflict result."""
+        verb = operation.replace("_", "-")
+        out = await self.git(verb, "--continue", write=True, ok=(0, 1))
+        return await self._pick_result(operation, out, False)
+
+    async def abort_operation(self, operation: Literal["cherry_pick", "revert"]) -> None:
+        """``--abort``: back to the state before the cherry-pick / revert began."""
+        await self.git(operation.replace("_", "-"), "--abort", write=True)
+
+    async def reset(self, oid: str, mode: Literal["soft", "mixed", "hard"]) -> None:
+        """Move the current branch (or a detached HEAD) to ``oid``: ``soft`` keeps the index
+        and the files, ``mixed`` resets the index, ``hard`` also the files (changes of tracked
+        files are lost: the caller keeps a copy)."""
+        if mode not in ("soft", "mixed", "hard"):
+            raise ValueError(f"unknown reset mode {mode!r}")
+        await self.git("reset", f"--{mode}", "-q", EOO, oid, write=True)
+
+    async def untracked_in_the_way(self, oid: str) -> list[str]:
+        """Untracked **and ignored** files of the working tree that a ``reset --hard`` /
+        checkout of ``oid`` would overwrite: paths of ``oid``'s tree that are not in the index
+        but exist on disk. Repository-relative, sorted."""
+        tree, index = await asyncio.gather(
+            self.git("ls-tree", "-r", "--name-only", "-z", EOO, oid),
+            self.git("ls-files", "-z"),
+        )
+        split = lambda b: set(b.decode("utf-8", "surrogateescape").split("\0")) - {""}  # noqa: E731
+        candidates = sorted(split(tree.stdout) - split(index.stdout))
+        if not candidates:
+            return []
+
+        def exists() -> list[str]:
+            return [p for p in candidates if os.path.lexists(self.abspath(p))]
+
+        return await asyncio.to_thread(exists)
+
+    async def files_changed_since(self, oid: str) -> list[ChangedFile]:
+        """Files that differ between commit ``oid`` and the working tree (tracked files, the
+        index's and the work tree's changes together; renames detected). ``A`` = in the tree
+        but not in the commit, ``D`` = gone from the tree, ``R`` = ``old_path`` is the
+        commit's."""
+        out = await self.git("diff", "--name-status", "-z", "-M", "--no-ext-diff", EOO, oid)
+        return parse_name_status(out.stdout)
 
     # ------------------------------------------------------------------ remotes
 

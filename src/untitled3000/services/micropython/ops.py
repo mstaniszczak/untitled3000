@@ -119,17 +119,20 @@ def listdir(repl: RawRepl, path: str = "/") -> list[RemoteEntry]:
     return entries
 
 
-def walk(repl: RawRepl, root: str = "/") -> list[RemoteEntry]:
-    """Every file and directory below ``root`` (not ``root`` itself), one exec."""
+def walk(repl: RawRepl, root: str = "/", *, skip: str | None = None) -> list[RemoteEntry]:
+    """Every file and directory below ``root`` (not ``root`` itself), one exec. ``skip``: a
+    board path that is neither listed nor entered (the mount point of a mounted folder)."""
     r = mpy_paths.normpath(root)
     code = (
         _OS
-        + f"_u3k_st=[{r!r}]\n"
+        + f"_u3k_st=[{r!r}]\n_u3k_skip={skip!r}\n"
         + """while _u3k_st:
  _u3k_d=_u3k_st.pop()
  _u3k_p=_u3k_d.rstrip('/')+'/'
  for _u3k_f in _u3k_os.ilistdir(_u3k_d):
   _u3k_n=_u3k_p+_u3k_f[0]
+  if _u3k_n==_u3k_skip:
+   continue
   if _u3k_f[1]&0x4000:
    _u3k_st.append(_u3k_n)
    print(repr((_u3k_n,1,0)))

@@ -75,4 +75,21 @@ class TransferProgressEvent:
     overall_total: int = 0
 
 
-type MpyEvent = ConnectionStateEvent | OutputEvent | BusyEvent | TransferProgressEvent
+@dataclass(frozen=True, slots=True)
+class MountStateEvent:
+    """A local folder is mounted on the board (``mounted``: ``root`` is the folder,
+    ``mount_point`` the board path it appears at, ``writable``) or the mount ended
+    (``mounted=False``; ``message`` says why when the user did not ask for it: the board was
+    reset, the connection closed)."""
+
+    port: str
+    mounted: bool
+    root: str = ""
+    writable: bool = False
+    mount_point: str = ""
+    message: str = ""
+
+
+type MpyEvent = (
+    ConnectionStateEvent | OutputEvent | BusyEvent | TransferProgressEvent | MountStateEvent
+)

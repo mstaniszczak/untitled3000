@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, cast
 import wx
 
 from untitled3000.core.theme import Theme
+from untitled3000.services.git import RefNode
 from untitled3000.services.git.history import FAVORITES_PATH
 from untitled3000.services.git.logview import absolute_date, ref_badges, selected_refs
 from untitled3000.ui.deferred import later_alive, post_alive
@@ -24,11 +25,13 @@ from untitled3000.ui.git.log_list import CommitListPanel
 
 if TYPE_CHECKING:
     from untitled3000.core.async_bridge import Cancellable
-    from untitled3000.services.git import ChangedFile, LogRow, RefNode
+    from untitled3000.services.git import ChangedFile, LogRow
     from untitled3000.ui.main_frame import MainFrame
 
 FILTER_DELAY = 0.35  # s after the last key in a filter box
 SEARCH_DELAY = 0.15  # s after the last key in the ref search box
+SEARCH_SHOW_MAX = 200  # refs a search lists; the rest is "N more"
+SEARCH_EXPAND_MAX = 100  # a search with more matches than this leaves its folders closed
 REBUILD_ABOVE = 150  # ref nodes added + removed at once from which the tree is built anew
 REF_DELAY = 0.2  # s after the last change of the ref selection
 _STATUS_TEXT = {"A": "A", "M": "M", "D": "D", "R": "R", "C": "C", "T": "T"}
@@ -56,6 +59,8 @@ class GitLogPane(wx.Panel):
         self._timer: Cancellable | None = None
         self._ref_timer: Cancellable | None = None
         self._search_timer: Cancellable | None = None
+        self._all_nodes: list[RefNode] = []
+        self._expand_found = True
         self._shown_paths: set[str] = set()  # the ref nodes the tree shows (their paths)
         self._ref_query = ""  # the text of the ref search box that the tree shows
         self._status_time = 0.0
@@ -144,7 +149,10 @@ class GitLogPane(wx.Panel):
         self.right_split.SplitVertically(self.list_panel, self.details, -sc(340))
         left_sizer = wx.BoxSizer(wx.VERTICAL)
         left_sizer.Add(self.ref_search, 0, wx.EXPAND | wx.BOTTOM, sc(2))
+        self.found = wx.TreeCtrl(self.left, style=self.tree.GetWindowStyle())
+        self.found.Hide()  # the result of a ref search; the full tree stays as it was
         left_sizer.Add(self.tree, 1, wx.EXPAND)
+        left_sizer.Add(self.found, 1, wx.EXPAND)
         self.left.SetSizer(left_sizer)
         self.main_split.SplitVertically(self.left, self.right_split, sc(200))
         self.status = wx.StaticText(self, label="")
@@ -178,15 +186,16 @@ class GitLogPane(wx.Panel):
             ctrl.Bind(wx.EVT_SEARCH_CANCEL, self._on_cancel_search)
         for b in (self.match_case, self.regex, self.all_branches):
             b.Bind(wx.EVT_TOGGLEBUTTON, lambda e: self._apply_filters())
-        self.tree.Bind(wx.EVT_TREE_SEL_CHANGED, self._on_ref_selection)
-        self.tree.Bind(wx.EVT_TREE_ITEM_MENU, self._on_tree_menu)
+        for t in (self.tree, self.found):
+            t.Bind(wx.EVT_TREE_SEL_CHANGED, self._on_ref_selection)
+            t.Bind(wx.EVT_TREE_ITEM_MENU, self._on_tree_menu)
         self.ref_search.Bind(wx.EVT_TEXT, self._on_ref_search)
         self.ref_search.Bind(wx.EVT_SEARCH_CANCEL, lambda e: self.clear_ref_search())
         self.ref_search.Bind(wx.EVT_CHAR_HOOK, self._on_ref_search_key)
         self.banner_continue.Bind(wx.EVT_BUTTON, lambda e: self._banner_command("continue"))
         self.banner_abort.Bind(wx.EVT_BUTTON, lambda e: self._banner_command("abort"))
         self.list.on_select = self._on_select
-        self.list.on_activate = lambda row: self.controller.open_commit_diff()
+        self.list.on_activate = lambda row: self.activate_selected()
         self.list.on_context = self._on_context
         self.list.on_load_more = self.controller.load_more
         self.list_panel.on_widths_changed = self.controller.save_widths
@@ -215,10 +224,11 @@ class GitLogPane(wx.Panel):
             w.SetBackgroundColour(bg)
             w.SetForegroundColour(fg)
         self.left.SetBackgroundColour(tree_bg)
-        self.tree.SetBackgroundColour(tree_bg)
-        self.tree.SetForegroundColour(
-            colour(theme.color("sidebar_foreground", theme.color("foreground")))
-        )
+        for t in (self.tree, self.found):
+            t.SetBackgroundColour(tree_bg)
+            t.SetForegroundColour(
+                colour(theme.color("sidebar_foreground", theme.color("foreground")))
+            )
         self.list.apply_theme(theme)
         self.details.apply_theme(theme, bg, fg)
         self.Refresh()
@@ -384,16 +394,22 @@ class GitLogPane(wx.Panel):
             self.list.set_message("No commits match")
 
     # -- ref tree -----------------------------------------------------------------------
+    @property
+    def active_tree(self) -> wx.TreeCtrl:
+        """The tree on screen: the full one, or the result of a ref search."""
+        return self.found if self._ref_query else self.tree
+
     def refs_changed(self) -> None:
-        """Bring the ref tree up to date with the controller's snapshot **in place**: items of
+        """Bring the ref trees up to date with the controller's snapshot **in place**: items of
         refs that are still there stay (so do the expansion, the selection and the scroll
-        position), new refs are inserted, vanished ones deleted."""
+        position), new refs are inserted, vanished ones deleted. The full tree always holds
+        every ref (a search only hides it, so clearing the search costs nothing); while a
+        search is on, the result tree follows too."""
         if not self._built:
             return
-        from untitled3000.services.git.history import favorites_node, filter_refs, group_refs
+        from untitled3000.services.git.history import favorites_node, group_refs
 
         snap = self.controller.refs
-        want = set(self.controller.filters.refs)
         self._syncing = True
         tree = self.tree
         tree.Freeze()
@@ -411,13 +427,11 @@ class GitLogPane(wx.Panel):
                 fav = favorites_node(snap.refs, self.controller.favorites)
                 if fav is not None:
                     nodes.insert(0, fav)  # the starred refs on top
-            if self._ref_query:
-                nodes = filter_refs(nodes, self._ref_query)
+            self._all_nodes = nodes
             paths = _node_paths(nodes)
             if len(paths ^ self._shown_paths) > REBUILD_ABOVE:
-                # a big change (a search that drops or brings back thousands of tags): deleting
-                # and inserting item by item costs ~0.5 ms each, a tree built from scratch only
-                # what it shows
+                # a big change (3000 tags arrive): deleting and inserting item by item costs
+                # ~0.5 ms each, a tree built from scratch only what it shows
                 tree.DeleteAllItems()
                 root = tree.AddRoot("")
                 head = self._head_item = None
@@ -429,20 +443,62 @@ class GitLogPane(wx.Panel):
             elif tree.GetItemText(head) != head_label:
                 tree.SetItemText(head, head_label)
             current = snap.head_branch if snap is not None else None
-            self._sync_nodes(root, head, nodes, current, top=True)
+            self._sync_nodes(tree, root, head, nodes, current, top=True)
+            if self._ref_query:
+                self._show_found(rebuild=False)
         finally:
             tree.Thaw()
             self._syncing = False
-        if not tree.GetSelections() or set(self._selected_ref_names()) != want:
-            # only touch the selection (and with it the scroll position) when it differs
+        self._restore_selection()
+
+    def _restore_selection(self) -> None:
+        """Select what the controller's filters say in the tree on screen (only when it
+        differs: touching the selection moves the scroll position)."""
+        want = set(self.controller.filters.refs)
+        tree = self.active_tree
+        if tree is self.tree:
+            if not tree.GetSelections() or set(self._selected_ref_names(tree)) != want:
+                self._select_refs(tuple(want))
+        elif not tree.GetSelections():
             self._select_refs(tuple(want))
 
+    def _show_found(self, *, rebuild: bool) -> None:
+        """Fill the result tree with the refs matching the search (at most
+        :data:`SEARCH_SHOW_MAX`, then a "N more" line). A new query builds it anew (a few
+        hundred items), a refresh of the refs under the same query syncs in place, so folders
+        the user closed stay closed."""
+        from untitled3000.services.git.history import cap_refs, count_leaves, filter_refs
+
+        found = self.found
+        matches = filter_refs(self._all_nodes, self._ref_query)
+        total = count_leaves(matches)
+        nodes, more = cap_refs(matches, SEARCH_SHOW_MAX)
+        if more:
+            nodes.append(RefNode(f"\u2026 {more} more \u2014 refine the search", "more"))
+        snap = self.controller.refs
+        current = snap.head_branch if snap is not None else None
+        found.Freeze()
+        try:
+            if rebuild or not found.GetRootItem().IsOk():
+                found.DeleteAllItems()
+                found.AddRoot("")
+                self._expand_found = total <= SEARCH_EXPAND_MAX
+            self._sync_nodes(found, found.GetRootItem(), 0, nodes, current, top=True)
+        finally:
+            found.Thaw()
+
     def _sync_nodes(
-        self, parent: Any, after: Any, nodes: list[RefNode], current: str | None, *, top: bool
+        self,
+        tree: wx.TreeCtrl,
+        parent: Any,
+        after: Any,
+        nodes: list[RefNode],
+        current: str | None,
+        *,
+        top: bool,
     ) -> None:
         """Make the children of ``parent`` match ``nodes`` (``after``: the item the first one
         goes behind). Items are found by the node's unique path."""
-        tree = self.tree
         existing: dict[str, Any] = {}
         child, cookie = tree.GetFirstChild(parent)
         while child.IsOk():
@@ -469,9 +525,9 @@ class GitLogPane(wx.Panel):
             if node.ref is not None and node.ref.kind == "branch":
                 tree.SetItemBold(item, node.ref.name == current)
             if node.children:
-                self._sync_nodes(item, 0, node.children, current, top=False)
-                if self._ref_query or (new and top):
-                    tree.Expand(item)  # a search shows what it found
+                self._sync_nodes(tree, item, 0, node.children, current, top=False)
+                if new and (top if tree is self.tree else self._expand_found):
+                    tree.Expand(item)
             prev = item
 
     def _ref_label(self, node: RefNode) -> str:
@@ -487,15 +543,16 @@ class GitLogPane(wx.Panel):
 
     def single_selected_ref(self) -> str | None:
         """The full name of the one ref selected in the tree (None: none, or several)."""
-        names = [n for n in self._selected_ref_names() if n != "HEAD"]
-        nodes = [d for i in self.tree.GetSelections() if (d := self.tree.GetItemData(i)) != "HEAD"]
-        if len(names) == 1 and len(nodes) == 1 and nodes[0].ref is not None:
+        tree = self.active_tree
+        nodes = [d for i in tree.GetSelections() if (d := tree.GetItemData(i)) != "HEAD"]
+        if len(nodes) == 1 and nodes[0] is not None and nodes[0].ref is not None:
             return nodes[0].ref.full
         return None
 
     def _on_tree_menu(self, evt: wx.TreeEvent) -> None:
+        tree = cast("wx.TreeCtrl", evt.GetEventObject())
         item = evt.GetItem()
-        data = self.tree.GetItemData(item) if item.IsOk() else None
+        data = tree.GetItemData(item) if item.IsOk() else None
         if data is None or data == "HEAD" or data.ref is None:
             return
         full = data.ref.full
@@ -504,51 +561,71 @@ class GitLogPane(wx.Panel):
             "Remove from Favourites" if self.controller.is_favorite(full) else "Add to Favourites"
         )
         self._menu_item(menu, label, "git.toggle_favorite_ref", {"ref": full})
-        self.tree.PopupMenu(menu)
+        tree.PopupMenu(menu)
         menu.Destroy()
 
-    def _walk(self) -> list[tuple[Any, Any]]:
+    def _walk(self, tree: wx.TreeCtrl | None = None) -> list[tuple[Any, Any]]:
+        tree = tree or self.tree
         out: list[tuple[Any, Any]] = []
 
         def visit(item: Any) -> None:
-            child, cookie = self.tree.GetFirstChild(item)
+            child, cookie = tree.GetFirstChild(item)
             while child.IsOk():
-                out.append((child, self.tree.GetItemData(child)))
+                out.append((child, tree.GetItemData(child)))
                 visit(child)
-                child, cookie = self.tree.GetNextChild(item, cookie)
+                child, cookie = tree.GetNextChild(item, cookie)
 
-        visit(self.tree.GetRootItem())
+        root = tree.GetRootItem()
+        if root.IsOk():
+            visit(root)
         return out
 
     def _select_refs(self, refs: tuple[str, ...]) -> None:
-        """Select the tree items of the refs (``HEAD`` / full names)."""
-        if not self._built or not self.tree.GetRootItem().IsOk():
+        """Select the items of the refs (``HEAD`` / full names) in the tree on screen; refs it
+        does not show (hidden by a search) stay selected in the controller's filters."""
+        tree = self.active_tree
+        if not self._built or not tree.GetRootItem().IsOk():
             return
         self._syncing = True
         try:
-            self.tree.UnselectAll()
+            tree.UnselectAll()
             want = set(refs)
-            for item, data in self._walk():
+            for item, data in self._walk(tree):
                 if data == "HEAD":
                     if "HEAD" in want:
-                        self.tree.SelectItem(item)
+                        tree.SelectItem(item)
                 elif data is not None and data.ref is not None and data.ref.full in want:
-                    self.tree.SelectItem(item)
-                    self.tree.EnsureVisible(item)
+                    tree.SelectItem(item)
+                    tree.EnsureVisible(item)
         finally:
             self._syncing = False
 
-    def _selected_ref_names(self) -> tuple[str, ...]:
+    def _selected_ref_names(self, tree: wx.TreeCtrl | None = None) -> tuple[str, ...]:
+        """The refs selected in ``tree`` (default: the one on screen); a folder stands for all
+        refs below it. Empty when nothing is selected."""
+        tree = tree or self.active_tree
         nodes: list[RefNode] = []
         head = False
-        for item in self.tree.GetSelections():
-            data = self.tree.GetItemData(item)
+        for item in tree.GetSelections():
+            data = tree.GetItemData(item)
             if data == "HEAD":
                 head = True
             elif data is not None:
                 nodes.append(data)
-        names = selected_refs(nodes, head=head)
-        return names or ("HEAD",)
+        return selected_refs(nodes, head=head)
+
+    def _merged_refs(self) -> tuple[str, ...]:
+        """The ref selection for the filters: what the controller has, changed only by what
+        the user can see. Refs hidden by a search stay selected; a ref shown and not selected
+        is dropped."""
+        old = self.controller.filters.refs
+        selected = self._selected_ref_names()
+        if not self._ref_query:
+            return selected or ("HEAD",)
+        shown = {d.ref.full for _i, d in self._walk(self.found) if d is not None and d.ref}
+        out = [r for r in old if r not in shown]
+        out += [r for r in selected if r not in out]
+        return tuple(out) or ("HEAD",)
 
     def _on_ref_selection(self, evt: wx.TreeEvent) -> None:
         evt.Skip()
@@ -572,8 +649,9 @@ class GitLogPane(wx.Panel):
         )
 
     def apply_ref_search(self) -> None:
-        """Show only the refs matching the search box: the tree is brought up to date in place
-        (no rebuild), so a key costs the difference, not the whole tree."""
+        """Show only the refs matching the search box. The matches (at most
+        :data:`SEARCH_SHOW_MAX`) go into a small tree of their own; the full tree is left
+        alone and comes back at once when the search is cleared."""
         if self._search_timer is not None:
             self._search_timer.cancel()
             self._search_timer = None
@@ -582,8 +660,19 @@ class GitLogPane(wx.Panel):
         query = self.ref_search.GetValue().strip()
         if query == self._ref_query:
             return
+        had = bool(self._ref_query)
         self._ref_query = query
-        self.refs_changed()
+        self._syncing = True
+        try:
+            if query:
+                self._show_found(rebuild=True)
+            self.found.Show(bool(query))
+            self.tree.Show(not query)
+            self.left.Layout()
+        finally:
+            self._syncing = False
+        if query != "" or had:
+            self._select_refs(self.controller.filters.refs)
 
     def clear_ref_search(self) -> None:
         if not self._built:
@@ -629,7 +718,7 @@ class GitLogPane(wx.Panel):
             until=self.until.GetValue().strip(),
             paths=old.paths,
             follow=old.follow,
-            refs=self._selected_ref_names(),
+            refs=self._merged_refs(),
             all_branches=self.all_branches.GetValue(),
         )
         if new == old:
@@ -638,6 +727,13 @@ class GitLogPane(wx.Panel):
             return
         err = self.controller.set_filters(new)
         self.show_filter_error(err or "")
+
+    def activate_selected(self) -> None:
+        """Enter in the list: the DIFF of the selected commit; on the "Load more" row, more."""
+        if self.list.selected_row() is None and self.list.selection >= 0:
+            self.controller.load_more()
+        else:
+            self.controller.open_commit_diff()
 
     # -- the list ----------------------------------------------------------------------
     def _on_select(self, row: LogRow | None) -> None:

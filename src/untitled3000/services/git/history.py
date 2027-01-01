@@ -346,6 +346,40 @@ def filter_refs(nodes: Sequence[RefNode], query: str) -> list[RefNode]:
     return out
 
 
+def count_leaves(nodes: Sequence[RefNode]) -> int:
+    """How many refs (leaves with a ``ref``) the nodes hold."""
+    total = 0
+    stack = list(nodes)
+    while stack:
+        n = stack.pop()
+        if n.ref is not None:
+            total += 1
+        stack.extend(n.children)
+    return total
+
+
+def cap_refs(nodes: Sequence[RefNode], limit: int) -> tuple[list[RefNode], int]:
+    """The first ``limit`` refs of the tree (in tree order; folders left empty are dropped) and
+    how many refs were left out. New nodes; the input is not changed."""
+    left = limit
+
+    def take(group: Sequence[RefNode]) -> list[RefNode]:
+        nonlocal left
+        out: list[RefNode] = []
+        for n in group:
+            if left <= 0:
+                break
+            if n.ref is not None:
+                left -= 1
+            kids = take(n.children) if n.children else []
+            if n.ref is not None or kids:
+                out.append(RefNode(n.name, n.path, n.ref, kids))
+        return out
+
+    capped = take(nodes)
+    return capped, count_leaves(nodes) - count_leaves(capped)
+
+
 FAVORITES_PATH = "favorites"
 
 

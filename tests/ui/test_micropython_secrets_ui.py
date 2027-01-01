@@ -407,6 +407,7 @@ def test_two_targets_each_sync_writes_its_own_secrets(
 
     monkeypatch.setattr(dialogs, "edit_secrets", edit)
     for name in ("esp", "pico"):
+        assert pump(lambda: not br.busy, timeout=10)
         u3k.run_command("micropython.select_target", {"name": name})
         assert pump(lambda name=name: br.active_target_name() == name)
         u3k.run_command("micropython.edit_secrets")
@@ -414,6 +415,8 @@ def test_two_targets_each_sync_writes_its_own_secrets(
     assert pump(lambda: len(store.items) == 2, timeout=5)  # one entry per target
     plans = sync_plans(u3k, monkeypatch)
     for name, path in (("esp", "/secrets.py"), ("pico", "/app/secrets.py")):
+        # the previous sync may still be finishing; switching while busy is refused
+        assert pump(lambda: not br.busy, timeout=10)
         u3k.run_command("micropython.select_target", {"name": name})
         assert pump(lambda name=name: br.active_target_name() == name)
         plans.clear()

@@ -1082,7 +1082,8 @@ or teardown calls `_drop_mount`. `MountStateEvent` reports every change; `ops.wa
 the deny list (`DENY_NAMES` at any depth, the secrets file, the sync's `IgnoreRules`) answers ENOENT
 (read) / EPERM (write) and is left out of listings; only regular files are opened (checked with
 `stat` before and `fstat` after `open`); text-mode reads end on a character boundary
-(`complete_prefix`); listing types come from `lstat`; a writable mount takes 64 MiB in total; the resolved path (`realpath`: symlinks, junctions) must
+(`complete_prefix`); listing types come from `lstat`; a writable mount takes 64 MiB in total; ignore files (`IGNORE_FILES`) are read-only and folders
+cannot be renamed (path-based denies would be bypassed); listings judge entries by the realpath too; the resolved path (`realpath`: symlinks, junctions) must
 stay inside the resolved root; read-only refuses open-for-write, remove, rename, mkdir, rmdir with
 EROFS; the root itself cannot be removed or renamed; caps: 16 MiB per file, 1024 path characters,
 32 open files. The UI side (`bridge.mount` / `unmount`, status field `mount`, context key

@@ -35,6 +35,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from untitled3000.core.ignore import IGNORE_FILES
+
 log = logging.getLogger(__name__)
 
 SYNC = 0x18  # the byte that starts a request and acknowledges it
@@ -54,9 +56,13 @@ DENY_NAMES = frozenset(
 )
 _RESERVED = frozenset(
     {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
-    | {f"COM{i}" for i in range(10)}
-    | {f"LPT{i}" for i in range(10)}
+    | {f"COM{i}" for i in [*range(10), "¹", "²", "³"]}
+    | {f"LPT{i}" for i in [*range(10), "¹", "²", "³"]}
 )
+#: Files that steer what the sync (and so the mount) hides: the board may read them, never
+#: change them (a board that could write ``!*`` into ``.gitignore`` would unhide everything
+#: at the next mount).
+_IGNORE_NAMES = frozenset(n.casefold() for n in IGNORE_FILES)
 _WINDOWS = sys.platform == "win32"  # (tests switch it to check the names anywhere)
 
 
@@ -360,6 +366,9 @@ class MountServer:
             self._refuse(board_path, "not a valid file name here (a device name or ':')")
             return -EINVAL
         local = self.root.joinpath(*parts)
+        if for_write and any(c.rstrip(". ").casefold() in _IGNORE_NAMES for c in parts):
+            self._refuse(board_path, "ignore files cannot be changed from the board", quiet=True)
+            return -EPERM
         if self._denied(parts):
             self._refuse(board_path, "this file is not shared with the board", quiet=True)
             return -EPERM if for_write else -ENOENT
@@ -399,6 +408,14 @@ class MountServer:
         if _WINDOWS and reserved_name(name):
             return None
         if self._denied((*parts, name)):
+            return None
+        try:  # a link to a folder: what it holds is judged by where it really is
+            real = Path(os.path.realpath(parent))
+            if real != self._real_root and not real.is_relative_to(self._real_root):
+                return None
+            if self._denied((*real.relative_to(self._real_root).parts, name)):
+                return None
+        except OSError, ValueError:
             return None
         try:
             mode = os.lstat(parent / name).st_mode
@@ -643,6 +660,12 @@ class MountServer:
             self._w_s32(new)
             return
         if old == self.root or new == self.root:
+            self._w_s32(-EPERM)
+            return
+        if old.is_dir() or new.is_dir():
+            # renaming a folder would move files out from under the path-based deny list
+            # (secrets file, anchored sync excludes): files only
+            self._say("folders cannot be renamed on a mounted folder (rename files only)")
             self._w_s32(-EPERM)
             return
         try:

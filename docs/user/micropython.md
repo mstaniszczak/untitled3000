@@ -316,7 +316,9 @@ the project has 2 or more targets); click it, or use *MicroPython: Unmount Proje
   generated secrets file (`micropython.secrets_file`), and everything the sync excludes
   (`sync_exclude`, the project's `exclude`, `.gitignore`). They are missing from listings and
   reading them fails with "no such file"; changing them fails with a permission error.
-  Device names on Windows (`CON`, `NUL`, `COM1` …) and files that are not regular files
+  The board can read `.gitignore` / `.ignore` / `.rgignore` but never change, delete or
+  replace them (they decide what is hidden), and it cannot rename folders (files only; a renamed
+  folder would escape the list above). Device names on Windows (`CON`, `NUL`, `COM1` …) and files that are not regular files
   (pipes, devices) are not served either. Text files are read by whole characters (a Polish
   letter is never split). A writable mount accepts at most 64 MiB of written data until you
   unmount and mount again.

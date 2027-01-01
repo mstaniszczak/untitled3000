@@ -572,3 +572,64 @@ def test_listing_types_come_from_lstat(root: Path) -> None:
     _symlink(root / "out_dir", outside)
     dev = Device(root)
     assert ("out_dir", 0x8000) in dev.listdir("/")  # type: ignore[operator]
+
+
+# ---------------------------------------------------------------------------- review round 3
+
+
+def test_a_folder_cannot_be_renamed_around_the_deny_list(root: Path) -> None:
+    (root / "conf").mkdir()
+    (root / "conf" / "secrets.py").write_text("PW = 1")
+    (root / "conf" / "app.py").write_text("x = 1")
+    (root / "sub").mkdir()
+    (root / "sub" / "keep.key").write_text("k")
+    from untitled3000.core import mpy_sync
+
+    rules = mpy_sync.make_rules(root, ["/sub/keep.key"])
+    dev = Device(root, writable=True, secrets=["conf/secrets.py"], excluded=rules.is_ignored)
+    assert dev.rename("/conf", "/c2") == -1
+    assert dev.rename("/sub", "/s2") == -1
+    assert dev.rename("/lib", "/lib2") == -1  # any folder: files only
+    assert dev.rename("/main.py", "/lib") == -1
+    assert (root / "conf" / "secrets.py").exists() and (root / "sub").is_dir()
+    assert dev.open("/c2/secrets.py") == -2 and dev.open("/s2/keep.key") == -2
+    assert dev.rename("/conf/app.py", "/conf/app2.py") == 0  # files still move
+    assert dev.rename("/conf/app2.py", "/conf/secrets.py") == -1  # … but not onto a denied name
+    assert dev.rmdir("/conf") in (-39, -41, -1, -13, -17, -5)  # not empty: the OS refuses
+    assert (root / "conf" / "secrets.py").read_text() == "PW = 1"
+
+
+@pytest.mark.parametrize(
+    "name", [".gitignore", ".ignore", ".rgignore", ".GitIgnore", ".gitignore."]
+)
+def test_ignore_files_can_be_read_but_not_changed(root: Path, name: str) -> None:
+    (root / ".gitignore").write_text("*.key\n")
+    (root / "lib" / ".gitignore").write_text("x\n")
+    dev = Device(root, writable=True)
+    for path in (f"/{name}", f"/lib/{name}"):
+        assert dev.open(path, "w") == -1
+        assert dev.open(path, "a") == -1
+        assert dev.remove(path) == -1
+        assert dev.rename("/main.py", path) == -1
+        assert dev.rename(path, "/moved") == -1
+    assert dev.mkdir(f"/{name}") == -1
+    assert (root / ".gitignore").read_bytes().strip() == b"*.key"
+    assert (root / "lib" / ".gitignore").exists() and not (root / "moved").exists()
+    if name == ".gitignore":
+        assert dev.read_all("/.gitignore") == (root / ".gitignore").read_bytes()  # reading is fine
+
+
+def test_a_link_to_a_folder_does_not_leak_denied_names(root: Path) -> None:
+    (root / "vault").mkdir()
+    (root / "vault" / "secrets.py").write_text("PW = 1")
+    (root / "vault" / "ok.py").write_text("x = 1")
+    _symlink(root / "alias", root / "vault")
+    dev = Device(root, secrets=["vault/secrets.py"])
+    assert [n for n, _ in dev.listdir("/vault")] == ["ok.py"]  # type: ignore[misc]
+    assert [n for n, _ in dev.listdir("/alias")] == ["ok.py"]  # type: ignore[misc]
+    assert dev.open("/alias/secrets.py") == -2
+
+
+def test_superscript_device_names() -> None:
+    assert mount.reserved_name("COM¹") and mount.reserved_name("lpt².txt")
+    assert not mount.reserved_name("COM¹0")

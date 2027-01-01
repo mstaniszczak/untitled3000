@@ -1493,11 +1493,20 @@ class DeviceBridge:
         self._mount_label = self.target_label()  # the target it was started for
 
         async def go(r: Resolved, s: DeviceSession) -> tuple[Path, str, bool]:
+            from untitled3000.core.mpy_secrets import normalize_device_file
+
             local = r.target.local_root(root)
             if not await asyncio.to_thread(local.is_dir):
                 raise UiError(f"the sync root {local} does not exist (micropython.sync_root)")
             writable = r.settings.mount_writable
-            return local, await s.mount(local, writable=writable), writable
+            secrets = normalize_device_file(r.target.secrets_file)
+            point = await s.mount(
+                local,
+                writable=writable,
+                secrets=[secrets] if secrets else [],
+                excludes=[*r.project_exclude, *r.target.sync_exclude],
+            )
+            return local, point, writable
 
         def done(res: tuple[Path, str, bool]) -> None:
             local, point, writable = res

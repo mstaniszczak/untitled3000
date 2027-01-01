@@ -230,6 +230,8 @@ class FakeFS:
             return sorted(names)
 
     def stat(self, p: str) -> tuple[int, ...]:
+        if p in self.mounts:  # a mount point itself is a directory (the VFS is not asked)
+            return (S_IFDIR, 0, 0, 0, 0, 0, 0, 0, 0, 0)
         m = self._mounted(p)
         if m is not None:
             return tuple(m[0].stat(m[1]))

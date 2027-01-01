@@ -307,15 +307,19 @@ def mkdir(repl: RawRepl, path: str, *, parents: bool = False) -> None:
     repl.exec(code, context=f"mkdir {p}")
 
 
-def remove(repl: RawRepl, path: str, *, recursive: bool = False) -> None:
-    """Delete a file or (empty, or with ``recursive``) directory."""
+def remove(repl: RawRepl, path: str, *, recursive: bool = False, skip: str | None = None) -> None:
+    """Delete a file or (empty, or with ``recursive``) directory. ``skip``: a board path a
+    recursive delete never enters (the mount point of a mounted folder)."""
     p = mpy_paths.normpath(path)
     if p == "/":
         raise RemoteError("OSError: refusing to delete the root directory", context="rm /")
     if recursive:
         code = (
             _OS
+            + f"_u3k_skip={skip!r}\n"
             + """def _u3k_rm(p):
+ if p==_u3k_skip:
+  return
  if _u3k_os.stat(p)[0]&0x4000:
   for _u3k_f in list(_u3k_os.ilistdir(p)):
    _u3k_rm(p.rstrip('/')+'/'+_u3k_f[0])

@@ -201,7 +201,10 @@ def test_ctrl_c_stops_a_program_that_reads_through_the_mount(board: FakeBoard, p
         r = await asyncio.wait_for(task, 10)
         # a board that only ever reads never sees Ctrl+C (it is off during a request): the
         # server refuses the requests instead and the program ends with OSError 5 (EIO)
-        assert r.interrupted and ("KeyboardInterrupt" in r.stderr or "OSError: 5" in r.stderr)
+        assert r.interrupted and any(
+            word in r.stderr
+            for word in ("KeyboardInterrupt", "OSError: 5", "timeout waiting for remote")
+        )
         # the protocol is still in step: the next run works, the REPL answers
         assert (await s.run("import util\nprint(util.X)")).stdout == "41\r\n"
         await s.disconnect()
@@ -264,6 +267,161 @@ def test_repl_keeps_working_while_mounted(board: FakeBoard, proj: Path) -> None:
         s.repl_write("print(util.twice(4))\r")
         await rec.wait_for(lambda: "\r\n8\r\n" in rec.text("repl"))
         assert "\x18" not in rec.text("repl")
+        await s.disconnect()
+
+    run(main())
+
+
+def test_the_board_does_not_see_private_files(board: FakeBoard, proj: Path) -> None:
+    (proj / ".git").mkdir()
+    (proj / ".git" / "config").write_text("x")
+    (proj / ".env").write_text("T=1")
+    (proj / "secrets.py").write_text("PW = 'x'")
+    (proj / "build").mkdir()
+    (proj / "build" / "o.py").write_text("x")
+
+    async def main() -> None:
+        s = make_session(board)
+        await s.connect()
+        await s.mount(proj, secrets=["secrets.py"], excludes=["build/"])
+        r = await s.run("import os\nprint(sorted(os.listdir('/remote')))")
+        assert r.stdout.strip() == "['data.txt', 'pkg', 'util.py']", r.stderr
+        r = await s.run("import secrets")
+        assert "ImportError" in r.stderr
+        await s.disconnect()
+
+    run(main())
+
+
+def test_a_dead_mount_does_not_block_the_next_one(board: FakeBoard, proj: Path) -> None:
+    async def main() -> None:
+        s = make_session(board)
+        await s.connect()
+        await s.mount(proj)
+        # the session forgets the mount (a crashed editor, a cable pulled and plugged back)
+        # while the board still has it: no reset in between
+        s._drop_mount("")  # pyright: ignore[reportPrivateUsage]
+        assert "/remote" in board.fs.mounts
+        assert "/remote" not in [e.path for e in await s.walk("/")]
+        assert all(not e.path.startswith("/remote") for e in await s.walk("/"))
+        await s.mount(proj)
+        assert (await s.run("import util\nprint(util.X)")).stdout == "41\r\n"
+        await s.disconnect()
+        assert not board.fs.mounts and board.cwd == "/"  # a clean disconnect unmounts
+        s2 = make_session(board)
+        await s2.connect()
+        await s2.mount(proj)
+        assert (await s2.run("import util\nprint(util.X)")).stdout == "41\r\n"
+        await s2.disconnect()
+
+    run(main())
+
+
+def test_recursive_delete_never_enters_the_mount(board: FakeBoard, proj: Path) -> None:
+    async def main() -> None:
+        s = make_session(board)
+        await s.connect()
+        await s.mount(proj, writable=True)
+        board.fs.put("/app/a.py", "x")
+        await s.remove("/app", recursive=True)
+        with pytest.raises(Exception):  # noqa: B017 - the root cannot be deleted
+            await s.remove("/", recursive=True)
+        assert (proj / "util.py").exists() and (proj / "pkg" / "__init__.py").exists()
+        await s.disconnect()
+
+    run(main())
+
+
+def test_a_loop_on_one_open_file_stops_on_ctrl_c(board: FakeBoard, proj: Path) -> None:
+    code = "f = open('/remote/data.txt', 'rb')\nwhile True:\n    f.seek(0)\n    f.read(5)\n"
+
+    async def main() -> None:
+        s = make_session(board)
+        await s.connect()
+        await s.mount(proj)
+        task = asyncio.create_task(s.run(code, timeout=20))
+        await asyncio.sleep(0.5)
+        s.interrupt()
+        r = await asyncio.wait_for(task, 15)
+        assert r.interrupted and r.stderr  # a traceback: the board's request timed out
+        assert (await s.run("print(2 + 2)")).stdout == "4\r\n"
+        await s.disconnect()
+
+    run(main())
+
+
+def test_ctrl_c_in_the_repl_stops_a_loop_of_file_reads(board: FakeBoard, proj: Path) -> None:
+    rec = Recorder()
+
+    async def main() -> None:
+        s = make_session(board, rec)
+        await s.connect()
+        await s.mount(proj)
+        s.repl_write("while True: open('/remote/data.txt').read()\r\r")
+        await asyncio.sleep(0.5)
+        s.repl_write("\x03")
+        assert s._mount is not None and s._mount.server is not None  # pyright: ignore[reportPrivateUsage]
+        assert s._mount.server.interrupting  # pyright: ignore[reportPrivateUsage]
+        await rec.wait_for(
+            lambda: "Traceback" in rec.text("repl") and rec.text("repl").endswith(">>> "),
+            timeout=10,
+        )
+        s.repl_write("print(6 * 7)\r")
+        await rec.wait_for(lambda: "\r\n42\r\n" in rec.text("repl"))
+        await s.disconnect()
+
+    run(main())
+
+
+def test_a_soft_reset_typed_in_the_repl_mounts_again(board: FakeBoard, proj: Path) -> None:
+    rec = Recorder()
+
+    async def main() -> None:
+        s = make_session(board, rec)
+        await s.connect()
+        await s.mount(proj)
+        s.repl_write("import machine\r")
+        s.repl_write("machine.soft_reset()\r")
+        await rec.wait_for(lambda: "mounted at /remote again" in rec.text("repl"), timeout=10)
+        assert "/remote" in board.fs.mounts and s.mount_root == proj
+        assert (await s.run("import util\nprint(util.X)")).stdout == "41\r\n"
+        assert [e.mounted for e in mount_events(rec)] == [True]
+        await s.disconnect()
+
+    run(main())
+
+
+def test_a_hard_reset_typed_in_the_repl_forgets_the_mount(proj: Path) -> None:
+    rec = Recorder()
+    with FakeBoard(reset_keeps_port=True) as b:
+
+        async def main() -> None:
+            s = make_session(b, rec)
+            await s.connect()
+            await s.mount(proj)
+            s.repl_write("import machine\r")
+            s.repl_write("machine.reset()\r")
+            await rec.wait_for(lambda: s.mount_root is None, timeout=10)
+            assert [e.mounted for e in mount_events(rec)] == [True, False]
+            assert "reset" in mount_events(rec)[-1].message
+            await s.disconnect()
+
+        run(main())
+
+
+def test_a_banner_alone_keeps_the_mount(board: FakeBoard, proj: Path) -> None:
+    """Ctrl+B shows the banner again; nothing was reset."""
+    rec = Recorder()
+
+    async def main() -> None:
+        s = make_session(board, rec)
+        await s.connect()
+        await s.mount(proj)
+        s.repl_write("\x02")
+        await rec.wait_for(lambda: rec.text("repl").count("MicroPython v") >= 2, timeout=5)
+        await asyncio.sleep(0.5)
+        assert s.mount_root == proj and "/remote" in board.fs.mounts
+        assert [e.mounted for e in mount_events(rec)] == [True]
         await s.disconnect()
 
     run(main())

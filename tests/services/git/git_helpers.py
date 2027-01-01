@@ -102,3 +102,32 @@ def py_apply(old: bytes, patch: bytes) -> bytes | None:
 
 
 TEXT_V1 = "".join(f"line {i}\n" for i in range(1, 21))
+
+
+def make_history(root: Path, spec: list[tuple[str, list[str], list[str]]]) -> dict[str, str]:
+    """Commits without files: ``spec`` = ``[(name, parent names, branch names)]`` in creation
+    order (parents first). Dates are fixed (one minute apart, so ``--date-order`` is stable);
+    the subject is the name. Returns ``name -> oid``. Two git processes (``fast-import``)."""
+    marks = root / ".git" / "history.marks"
+    lines: list[str] = []
+    for i, (name, parents, _) in enumerate(spec):
+        lines += [
+            f"commit refs/tmp/{name}",
+            f"mark :{i + 1}",
+            f"committer T <t@example.com> {1_700_000_000 + 60 * i} +0000",
+            f"data {len(name)}",
+            name,
+        ]
+        names = [n for n, _, _ in spec]
+        if parents:
+            lines.append(f"from :{names.index(parents[0]) + 1}")
+            lines += [f"merge :{names.index(p) + 1}" for p in parents[1:]]
+        lines.append("")
+    sh(root, "fast-import", "--quiet", f"--export-marks={marks}", input="\n".join(lines).encode())
+    by_mark = dict(ln.split() for ln in marks.read_text().splitlines())
+    marks.unlink()
+    oids = {name: by_mark[f":{i + 1}"] for i, (name, _, _) in enumerate(spec)}
+    updates = [f"delete refs/tmp/{name}" for name, _, _ in spec]
+    updates += [f"update refs/heads/{b} {oids[n]}" for n, _, branches in spec for b in branches]
+    sh(root, "update-ref", "--stdin", input="\n".join(updates).encode() + b"\n")
+    return oids

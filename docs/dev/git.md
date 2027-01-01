@@ -68,6 +68,12 @@ Every command: `git --no-pager -c core.quotepath=false -c color.ui=false
   remote, done, line)`; other lines are kept as the command's stderr (messages, errors).
 - `max_output=n`: git is stopped once more than `n` bytes of stdout came; the first ones are
   returned with `GitOutput.cut` (a listing nobody can bound in advance).
+- `runner.stream(args, cwd=…)`: an async generator of stdout chunks while git runs (one
+  process, for `log` of a long history). Same argv, environment, WSL transport, untrusted-folder
+  overrides and command-log entry as `run` (read-only, no retry); a non-zero exit at the end
+  raises `GitError` (chunks already yielded stay valid); closing it (`contextlib.aclosing`) or
+  cancelling the consumer kills git and its children (log state `cancelled`). No timeout: the
+  consumer sets the pace. Built on `CliRunner.stream` (`services/cli.py`).
 - Errors: `GitException` (base) → `GitError(argv, returncode, stdout_tail, stderr)` (+
   `.command` as typed by a user, `.summary` = first meaningful line without `fatal:`),
   `GitTimeout`, `GitNotFound`, `NotARepository`. Hook output (pre-commit, commit-msg) ends up
@@ -242,6 +248,10 @@ repo.watch() -> RepoWatch(files, dirs)        # index, HEAD, refs/, packed-refs,
 | `head_message() -> str \| None` | None before the first commit |
 | `blame(path, *, contents=None, rev=None, lines=None) -> list[BlameLine]` | `--porcelain`; `contents` = unsaved buffer (`--contents -`); `lines` = (first, last), 0-based (`-L`); [] for files not in HEAD |
 | `log(path=None, rev="HEAD", limit=100, skip=0, *, follow=False) -> list[Commit]` | `-z --format=%H%x00%P…`; [] on an unborn branch / unknown rev |
+| `log_stream(refs=(), filters=None, order="topo", limit=None, *, portion=2000)` | async generator of `list[LogRow]`: one `git log` process, see "History" below |
+| `refs() -> RefSnapshot` | branches, remote-tracking branches, tags (`for-each-ref`) + where HEAD is |
+| `resolve_commit(text) -> oid \| None` | `rev-parse --verify <text>^{commit}`; None for unknown / ambiguous / not a commit |
+| `commit_files(oid) -> list[ChangedFile]` | `show --name-status -z -M -m --first-parent`; renames carry the old path |
 | `branches(*, remotes=True) -> list[Branch]` | `for-each-ref` (`%00` separated): upstream, ahead/behind, gone, subject, date, worktree |
 | `checkout(name, *, detach=False, track=False)` | `switch`; `track` for `origin/x` → local `x` |
 | `create_branch(name, start=None, *, checkout=True)`, `delete_branch(name, *, force=False)` | |
@@ -333,6 +343,92 @@ skipped) and `resolve(text, conflict, "ours" | "theirs" | "both" | "base") -> st
 outside the block byte-identical). `show(":2", p)` / `show(":3", p)` give the full ours /
 theirs versions for a 3-way view; `stage(p)` marks the file resolved.
 
+## History (log stream, graph layout)
+
+The Git Log view's service half (`history.py`, `graph.py`; no wx).
+
+**Record format.** `GitRepo.log_stream` runs **one** `git log -z --decorate=full
+--format=%H %P %an %ae %at %cn %ce %ct %D %s` (NUL between fields and records) with
+`--topo-order` (default; keeps a branch's commits together) or `--date-order`, plus the
+arguments of the filters. `LogParser` takes chunks of any size and returns `LogRow`s — a
+`NamedTuple` (`oid, parents, author, author_email, author_time, committer, committer_email,
+committer_time, subject, refs`); `refs` are `RefLabel(kind, name, current)` from `%D`
+(`HEAD -> main`, `tag: v1`, remotes, a detached `HEAD`; full ref names tell a local
+`origin/x` from a remote one). Rows are handed out in **portions** of `PORTION` = 2000;
+paging with `--skip` would re-walk the history each time. Memory is kept small: a parent
+string is the same object as the `oid` of its own row, names / e-mails are pooled, equal
+author / committer times share one int. Measured on git/git (86,839 commits, `--all`):
+~430 bytes per row, 0.12-0.36 s to the first portion, 0.8-1.1 s for everything (cold / warm).
+A caller that stops early closes the generator (`contextlib.aclosing`); `limit` maps to
+`--max-count`.
+
+**Filters → arguments** (`LogFilters` → `log_args`, pure; `LogQuery.args`): text →
+`--grep=…` (+ `--regexp-ignore-case` unless `match_case`; `--extended-regexp` for `regex`,
+else `--fixed-strings`; they apply to `--author=` too); `--since=` / `--until=` (checked by `check_date`: a date, a time, `N unit ago`, `yesterday` …;
+anything else raises `ValueError` when the `LogFilters` is made, because git reads garbage as
+"now" and the list would silently be empty); refs → the
+selected refs after `--end-of-options`, none → `--all`; paths → `--parents … -- <paths>`
+(the parents are rewritten, so the graph joins the simplified history; `--follow` only with
+exactly one path). Values are always glued (`--opt=value`) or placed after
+`--end-of-options` / `--`, so user text is never an option. A 4–40 hex `text` sets
+`LogQuery.hash_hint`: the caller asks `repo.resolve_commit(hint)` and jumps to the commit.
+
+**Lanes** (`GraphLayout(max_lanes=24)`, `feed(rows) -> list[RowGraph]`). The classic "active
+lanes" walk, our own code: a lane is a line waiting for one commit (the parent some earlier
+row points at); a dict `oid → lane` makes every edge O(1). A commit takes the lane waiting
+for it (a tip a new one); its first parent keeps that lane and its colour; further parents
+join the lane that already waits for them (`MERGE_IN`) or open a new one (`BRANCH_OUT`).
+State survives between portions, so feeding the rows one by one gives the same layout as all
+at once. Each `RowGraph` is self-contained: `col`, `color`, `passing` (lanes behind the row;
+the same tuple object as the row above while the lanes do not change), `own` (the node's
+lower half), `top` (a line enters the node), `stub_in`; `segments = passing + own`:
+
+```
+ * M (A, B)   col 0   own: 0 straight, 0>1 branch-out
+ |\
+ * |  A       col 0   passing: 1       own: 0 straight
+ | *  B       col 1   passing: 0       own: 1>0 merge-in   (R already waits in lane 0)
+ |/
+ *    R       col 0   top, no segments
+```
+
+**Width cap, never a hidden node.** A lane has a *logical id* (a counter, also its colour)
+and, only while it is visible, a *display column* (`max_lanes` columns, a min-heap of free
+ones: the lowest is taken first). A node always sits in a real column. When a commit needs
+a column (a tip, or the commit of a collapsed lane) and none is free, the visible lane
+**touched longest ago** (an LRU: a node placed, a parent assigned, a line merged in; rows a
+lane merely passes do not count) is collapsed: it leaves in that row as a `STUB` segment
+(`Segment(col, max_lanes, colour, STUB)`) and the node takes its column. A branch-out with
+no free column is created collapsed (a stub, nobody is evicted); a merge-in to a collapsed
+lane is a stub too. The commit found in a collapsed lane gets `stub_in` (an arrow above its
+node). The overflow column `max_lanes` only holds arrows. `GraphLayout.collapses` counts
+collapse events (each ends in one `stub_in` row once the history is complete).
+The input must list every commit before its parents (`--topo-order` / `--date-order`; the
+default order does not promise it). Colour indices grow without bound; the renderer takes
+them modulo its palette.
+
+**Measured** with `bench/git_log.py <repo>` (by hand, read-only, never in pytest) on git/git
+(86,839 commits, `--all`, Windows 11, git 2.55; a hard case: 157 lanes waiting at once):
+first portion 0.2-0.3 s, whole stream (git + parse) 1.0-1.1 s, layout in portions of 2000
+0.22 s, rows ~430 bytes, layout ~310 bytes per row (a linear history shares the tuples: ~110);
+with `max_lanes` 24, 18,069 rows carry a stub (at most 9 in one row), 6,180 lanes were
+collapsed.
+
+**Refs.** `refs()` → `RefSnapshot(refs: tuple[RefInfo], head_oid, head_branch, detached)`;
+`RefInfo(full, name, kind, oid, upstream, current, symref, annotated)` (a tag's `oid` is the
+tagged commit). `group_refs(refs)` builds the tree `Local` / `Remote` (one folder per
+remote) / `Tags` by `/` prefixes (`RefNode(name, path, ref, children)`; folders first,
+case-insensitive; `origin/HEAD` aliases left out).
+
+**Changed files.** `commit_files(oid)`: `show --name-status -z -M --format= -m
+--first-parent` — a merge against its first parent, a root commit all added;
+`ChangedFile(status, path, old_path, score)`.
+
+**Refresh.** `fingerprint()` also covers `refs/remotes`, `refs/tags` and every folder below
+`refs/heads`, `refs/remotes`, `refs/tags` (at most `MAX_REF_DIRS` = 256; git replaces a ref
+file, which changes its folder's time), plus `packed-refs` and the reftable backend
+(`reftable/`, `tables.list`, git 2.45+): a fetch or a new tag changes it.
+
 ## What the UI watches
 
 `repo.watch()` lists files / directories under `.git` whose changes mean "refresh status /
@@ -389,6 +485,11 @@ GitHub checkout through git. Deselect with `-m "not wsl_integration"`.
 | `ui/git/gutter.py` | `GutterMixin`: change gutter, index base text, conflict blocks (next / accept) |
 | `ui/git/blame.py` | `BlameMixin`: inline blame of the caret line |
 | `ui/git/operations.py` | `OperationsMixin`: stage / unstage / discard, hunks and lines, commit, branches, fetch / pull / push, diff tabs |
+| `ui/git/log_controller.py` | `GitLogController` (`frame.ext.get("git_log")`): the repository and filters the Git Log shows, the load (a generation number per load; the future of an older one is cancelled, which kills its `git log`), the details of the selected commit (`commit_message` + `commit_files`), `jump_to`, refresh on `RepoHub.history_listeners` (debounced; `repo.refs()` first, the log is read again only when HEAD or a ref moved; `reload(keep=True)` swaps the new list in at the end keeping selection and scroll), remembered column widths (`<data>/git-log-columns.json`) |
+| `ui/git/log_pane.py` | `GitLogPane`: filter row, ref tree, `_Details`; built on first show |
+| `ui/git/log_list.py` | `CommitList` / `CommitListPanel`: the own-paint list and its header (below) |
+| `ui/git/log_commands.py`, `log_subsystem.py` | `git.show_log`, `git.show_history`, `git.copy_commit_hash`, `view.toggle_git_log`; the subsystem installs the pane (bottom, hidden) |
+| `services/git/logview.py` | wx-free: `LogModel`, `stream_history` (reads `log_stream` and lays the lanes out on the loop's thread), dates, badges, lane palettes, ref selection → log refs |
 | `core/hub_ops.py` | shared by the git and the forge hub: `ReloadGate` (one reload at a time, one more if asked meanwhile) and `run_operation` (finish once, then the callbacks) |
 | `ui/git/pane.py` | `GitPane` — the dockable `git` pane ("Changes"), built on first show |
 | `ui/git/model.py` | pure helpers, no wx (unit-tested in `tests/ui/test_git_model.py`): relative dates, blame text, status → tree marks (folders: most important child), sections, hunk at a line, worktree → index line mapping, change navigation, conflict block replacement |
@@ -397,6 +498,25 @@ GitHub checkout through git. Deselect with `-m "not wsl_integration"`.
 | `ui/diffview/` | the diff view's host ([diffview](diffview.md)): `DiffTab`, the git sources (working / staged / untracked / commit / compare), syntax colours, staging from rows; `git.diff_file`, `git.diff_file_staged` and the pane's file activation open it (`GitBridge.open_diff` → `diffview.open_git`); `open_text_diff` is the text fallback (`diff.web_view: false`, no web view engine) |
 | `ui/commands/diff_cmds.py` | the `diff.*` commands |
 | `ui/editor/git_decor.py` | painting only: change bars (markers 14–16, margin `MARGIN_GIT`), blame EOL annotation (style 200), conflict line backgrounds (markers 17–19, 21) |
+
+**Git Log list (`log_list.py`).** The list paints itself (`EVT_PAINT`, `AutoBufferedPaintDC`) and
+draws only the rows of the update region. The G0 spike (git/git, 87k rows) measured a stock
+`VListBox` at 26 ms per page with rows that draw nothing, an own-paint list at ~6 ms (p95
+12 ms): so **one** `GraphicsContext` per paint draws the graph column of all visible rows
+(straight lines grouped per colour into one `StrokeLineSegments`, curves into one path per
+colour, nodes last), text goes through the DC (`gc.DrawText` is 20 times slower), pens, brushes
+and fonts are made once per theme / DPI (`_Style`). The scroll window is a plain
+`wx.ScrolledWindow` with one scroll unit per row: a `VScrolledWindow` calls its Python height
+callback for every row each time the count changes (40 ms at 40 000 rows while a load keeps
+adding rows). Lane colours are the palette of `logview.py` modulo its size (a `RowGraph` colour
+is a lane counter). Selection, keys, hit-testing and the tooltip are ours; the window's name is
+the selected row's text (subject, author, date) for screen readers. `render(dc, box)` draws into
+any DC (the smoke test paints a page into a memory DC; use a 24-bit bitmap there, GDI text on a
+32-bit one has no alpha). Loads: `stream_history` runs on the AsyncRuntime, each portion (1000
+rows) is parsed and laid out there and handed over with `dispatcher.post`; the GUI thread only
+extends the model and calls `rows_added` (O(1) scrollbar update). **Load more** continues the
+same `GraphLayout` with `git log --skip=N`. Closing the pane (`on_layout_change`) cancels the
+load and marks the list stale; showing it reads again.
 
 **Startup.** Nothing git-related runs on the startup path: `GitBridge` schedules `start()`
 0.6 s after the window is created; it imports `services.git` (+ `core.line_changes`,
@@ -485,4 +605,8 @@ the same isolation as the service tests (`GIT_CONFIG_GLOBAL` = empty file,
   wrappers yet (use `repo.git(...)`).
 - Hunk patches do not carry renames or mode changes (whole-file staging does).
 - `blame` of a file not in HEAD returns [] (the UI shows nothing / "not committed").
-- `log` is minimal (no graph layout, no `--topo-order` option yet).
+- `log` is minimal (the history list uses `log_stream`, see "History").
+- The Git Log (G2) has no commit actions, favourites, ref search or date filter yet (G3 / G4);
+  a renamed file's DIFF tab shows the new path only.
+- A history with more commits than git's `--topo-order` can order without reading everything
+  (the Linux kernel: ~1.3M commits) is read to the end unless the caller sets `limit`.

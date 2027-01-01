@@ -182,17 +182,20 @@ Defaults from `src/untitled3000/data/default_settings.jsonc`. Put overrides in y
 | `git.command_log_size` | `200` | *repository.* how many recent git commands "Git: Show Git Commands" (git.show_commands) keeps (command, duration, result) |
 | `git.trust_wsl_repositories` | `true` | *repository.* when Git for Windows is used for a WSL project (git.wsl_mode "windows", or git missing in the distribution): let it work on projects inside WSL (\\wsl.localhost\<distro>\…): those files belong to the Linux user, so git refuses them as "dubious ownership"; this trusts the trusted folder that holds the repository (not the whole distribution, and nothing in a folder you have not trusted) for the editor's own git / gh / glab calls only (your global git config is not changed) |
 | `git.wsl_mode` | `"inside"` | *repository.* projects inside WSL (\\wsl.localhost\<distro>\…): "inside" = run the distribution's own git through wsl.exe (much faster than over the file share; its git config, SSH keys, credential helper and hooks apply, like in a WSL terminal), falling back to Git for Windows with a notice when git is not installed there; "windows" = always Git for Windows over \\wsl.localhost |
+| `git.log.max_commits` | `200000` | *Git Log (Git: Show Log).* how many commits the Git Log loads before it stops and shows "Load more" at the end of the list (the history is read in portions, never all at once; 200000 commits use about 100 MB) |
+| `git.log.order` | `"topo"` | *Git Log (Git: Show Log).* the order of the list: "topo" (children always above their parents; the branches stay together) or "date" (by commit date; the graph can be wider) |
+| `git.log.max_lanes` | `24` | *Git Log (Git: Show Log).* the most lanes the graph draws side by side (1 to 64); further lines end in a small arrow at the right edge of the graph column |
 
 ## `diff`
 
 | Key | Default | Description |
 |---|---|---|
-| `diff.web_view` | `true` | *repository.* show diffs (Git: Diff File, the Changes pane, Compare with Branch, a commit of a blame line) in the diff view: whole file, unified or side by side, word changes, syntax colours, staging single lines; false = as unified diff text in a read-only tab (also without a web view engine) |
-| `diff.layout` | `"unified"` | *repository.* how a new diff tab starts: "unified" (one column, removed lines above the added ones) or "split" (old file left, new file right); Diff: Toggle Layout switches a tab |
-| `diff.ignore_whitespace` | `false` | *repository.* new diff tabs hide changes that only touch whitespace or line endings (lines and hunks cannot be staged one by one then; Diff: Toggle Ignore Whitespace) |
-| `diff.word_diff` | `true` | *repository.* highlight the changed words inside a changed line |
-| `diff.minimap` | `true` | *repository.* a narrow strip at the right edge of a diff tab that shows the whole diff (added lines green, removed red, the review assist's marks on top) with a box for the visible part: click or drag to scroll; only there when the diff is longer than the page |
-| `diff.max_lines` | `50000` | *repository.* a side with more lines than this shows only the changed parts (hunks) and no syntax colours |
+| `diff.web_view` | `true` | *Git Log (Git: Show Log).* show diffs (Git: Diff File, the Changes pane, Compare with Branch, a commit of a blame line) in the diff view: whole file, unified or side by side, word changes, syntax colours, staging single lines; false = as unified diff text in a read-only tab (also without a web view engine) |
+| `diff.layout` | `"unified"` | *Git Log (Git: Show Log).* how a new diff tab starts: "unified" (one column, removed lines above the added ones) or "split" (old file left, new file right); Diff: Toggle Layout switches a tab |
+| `diff.ignore_whitespace` | `false` | *Git Log (Git: Show Log).* new diff tabs hide changes that only touch whitespace or line endings (lines and hunks cannot be staged one by one then; Diff: Toggle Ignore Whitespace) |
+| `diff.word_diff` | `true` | *Git Log (Git: Show Log).* highlight the changed words inside a changed line |
+| `diff.minimap` | `true` | *Git Log (Git: Show Log).* a narrow strip at the right edge of a diff tab that shows the whole diff (added lines green, removed red, the review assist's marks on top) with a box for the visible part: click or drag to scroll; only there when the diff is longer than the page |
+| `diff.max_lines` | `50000` | *Git Log (Git: Show Log).* a side with more lines than this shows only the changed parts (hunks) and no syntax colours |
 
 ## `review`
 

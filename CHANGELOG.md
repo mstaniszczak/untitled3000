@@ -9,6 +9,14 @@ minor versions may still change settings, commands and the plugin API.
 ## [Unreleased]
 
 ### Added
+- **Git Log** (*Git: Show Log*, `git.show_log`; *View: Toggle Git Log Pane*): a dockable pane with
+  the commit graph (lanes, merges, branch colours), the ref tree (HEAD, local, remote, tags), a
+  filter row (message or hash, regex, match case, author, all branches), the details of the
+  selected commit with its changed files (a click opens that commit's DIFF tab) and *Copy
+  Hash*. The history is read in portions off the GUI thread (`git.log.max_commits`,
+  `git.log.order`, `git.log.max_lanes`) and re-read when a ref moves. *Git: Show History*
+  (`git.show_history`, in the file tree and tab menus) narrows it to a file or folder; new
+  command `git.copy_commit_hash`.
 - **MicroPython tests without a board.** *MicroPython: Run Tests (No Board)*
   (`micropython.run_tests`), *Run Current Test File (No Board)* (`micropython.run_test_file`)
   and *Cancel Tests* (`micropython.cancel_tests`) run your `unittest` tests on the unix port
@@ -28,7 +36,7 @@ minor versions may still change settings, commands and the plugin API.
 - **Homebrew (coming soon)**: the release pipeline can keep a Homebrew tap of the signed macOS
   package in step with every final release; `brew install --cask
   mstaniszczak/untitled3000/untitled3000` will work once the tap is published (not yet for
-  0.11.1 — download the `.dmg` meanwhile).
+  0.12.0 — download the `.dmg` meanwhile).
 - Commands for a breakpoint by id, used by the Breakpoints pane's row menu (no change for the
   user): `debug.edit_breakpoint_by_id`, `debug.set_breakpoint_enabled_by_id`,
   `debug.remove_breakpoint_by_id`, `debug.go_to_breakpoint_by_id`.

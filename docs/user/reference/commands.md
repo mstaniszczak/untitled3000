@@ -296,6 +296,7 @@ Every feature is a named command. Run it from the command palette (**Ctrl+Shift+
 | `git.blame_toggle` | Git: Toggle Inline Blame |  |  | window | Show/hide who last changed the caret line, when and why (at the end of the line) in this window; the default is `git.blame_inline`. |
 | `git.checkout_branch` | Git: Switch Branch… | `Ctrl+K, Ctrl+G` | `name`: str | None = `None` | window | Switch to another branch (quick panel of local and remote branches; a remote one is checked out as a local branch tracking it). Also: click the branch in the status bar. |
 | `git.commit` | Git: Commit… |  | `message`: str | None = `None`<br>`amend`: bool = `False` | window | Commit the staged changes: shows the Changes pane with the cursor in the message box (Ctrl+Enter commits). With `message` it commits right away. |
+| `git.copy_commit_hash` | Git: Copy Commit Hash |  | `oid`: str | None = `None`<br>`short`: bool = `False` | window | Copy the hash of a commit of the Git Log (the selected one when run from the menu or palette; `oid` names one; `short: true` copies the first 7 characters). |
 | `git.create_branch` | Git: Create Branch… |  | `name`: str | None = `None` | window | Create a branch at the current commit and switch to it (asks for the name). |
 | `git.diff_file` | Git: Diff File |  | `staged`: bool = `False` | window | Open the unified diff of the active tab's file (unstaged changes: index → saved file) in a read-only tab; `staged: true` shows the staged changes instead. |
 | `git.diff_file_staged` | Git: Diff File (Staged) |  |  | window | Open the diff of the active tab's staged changes (last commit → index) in a tab. |
@@ -310,6 +311,8 @@ Every feature is a named command. Run it from the command palette (**Ctrl+Shift+
 | `git.push` | Git: Push |  |  | window | Push the current branch (the first push of a new branch sets its upstream). |
 | `git.refresh` | Git: Refresh Status |  |  | window | Re-read the repository status now (it also refreshes by itself after saves, git commands and every few seconds while the window is active). |
 | `git.show_commands` | Git: Show Git Commands |  |  | window | List the git (and gh / glab) commands the editor ran, newest first: the command, when, how long, the result and exit code; below it the first error line and where it ran (``WSL <distro> · <folder>`` inside WSL). Failed ones are marked ✗; the mouse on a row shows everything about it. Choosing one copies its command line to the clipboard (inside WSL as ``wsl.exe -d <distro> --cd <folder> …``; never the environment). |
+| `git.show_history` | Git: Show History |  | `path`: str | None = `None` | window | Open the Git Log pane narrowed to one file or folder (the active tab's, the tab or file-tree item the menu was opened on; `path`): only the commits that touched it. A single file is followed across renames. The path chip above the list removes the filter. |
+| `git.show_log` | Git: Show Log |  |  | window | Open the Git Log pane: the commit graph of the repository of the active tab (else of the project) with the ref tree on the left, filters above the list and the details of the selected commit with its changed files on the right. |
 | `git.stage_file` | Git: Stage File |  |  | window | Stage the active tab's file as saved on disk (`git add`; also marks a conflicted file resolved). |
 | `git.stage_hunk` | Git: Stage Hunk at Caret | `Ctrl+K, Ctrl+S` |  | window | Stage the change (hunk) under the caret — the saved file's version of it. |
 | `git.unstage_file` | Git: Unstage File |  |  | window | Take the active tab's file out of the index (back to the committed version; the file itself is not touched). |
@@ -594,6 +597,7 @@ Every feature is a named command. Run it from the command palette (**Ctrl+Shift+
 | `view.toggle_find_results` | View: Toggle Find Results Pane |  |  | window | Show/hide the Find Results pane. |
 | `view.toggle_fullscreen` | View: Toggle Full Screen | `F11` |  | window | Toggle full-screen mode. |
 | `view.toggle_git` | View: Toggle Changes Pane | `Ctrl+Shift+G` |  | window | Show/hide the git Changes pane: branch, merge conflicts / staged / unstaged / untracked files with their hunks, stage / unstage / discard, commit (Amend), fetch / pull / push. Dockable/floating like every pane. |
+| `view.toggle_git_log` | View: Toggle Git Log Pane |  |  | window | Show or hide the Git Log pane (dockable and floating like every pane). Showing it loads the history of the project's repository. |
 | `view.toggle_indent_guides` | View: Toggle Indent Guides |  |  | text | Show/hide indentation guides in this tab. |
 | `view.toggle_line_numbers` | View: Toggle Line Numbers |  |  | text | Show/hide line numbers in this tab. |
 | `view.toggle_minimap` | View: Toggle Minimap Pane |  |  | window | Show/hide the Minimap pane (follows the active tab; dockable/floating). |

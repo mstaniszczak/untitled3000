@@ -13,6 +13,9 @@ environment and the `wsl.exe` wrapping themselves and hand a ready `Launch` to
 - `timeout` (None = unlimited), `input` on stdin (closed afterwards), `max_output` (stdout
   cut, the program stopped, `CliResult.cut`), a custom `communicate` hook (git's
   `--progress` parsing of stderr);
+- `stream(launch)`: an async generator of stdout chunks while the program runs (git's long
+  `log`); same process and log rules, no timeout, a non-zero exit at the end raises `CliExit`,
+  closing the generator or cancelling the consumer kills the tree (record `cancelled`);
 - the command log (`CommandLog`, `log=None` = nothing recorded): a record at the start and
   one at the end with state `ok` / `failed` / `timeout` / `cancelled`, the stderr tail and
   the exit code; a `launch.wsl` run that `wsl_failure` explains is recorded as `failed`

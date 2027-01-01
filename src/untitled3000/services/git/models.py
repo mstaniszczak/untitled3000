@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import Literal, NamedTuple
 
 type EntryKind = Literal["ordinary", "renamed", "copied", "unmerged", "untracked", "ignored"]
 type ConflictKind = Literal[
@@ -255,3 +255,84 @@ class RepoWatch:
 
     files: tuple[Path, ...]  # individual files (may not exist yet)
     dirs: tuple[Path, ...]  # directory trees (refs, rebase state)
+
+
+# ---------------------------------------------------------------------------- history
+
+type RefKind = Literal["head", "branch", "remote", "tag", "other"]
+
+
+class RefLabel(NamedTuple):
+    """One ref pointing at a logged commit (``%D`` with ``--decorate=full``)."""
+
+    kind: RefKind  # "head": a detached HEAD; "other": refs/stash, refs/notes/… (name = refs/…)
+    name: str  # short: "main", "origin/main", "v1.0", "HEAD"
+    current: bool = False  # HEAD is this branch ("HEAD -> main") or the detached HEAD itself
+
+
+class LogRow(NamedTuple):
+    """One commit of the history list. A tuple on purpose: 200 000 of them stay small
+    (names, e-mails and parents are shared strings; times are plain ints)."""
+
+    oid: str
+    parents: tuple[str, ...]  # rewritten parents when the log is filtered by path
+    author: str
+    author_email: str
+    author_time: int  # unix seconds
+    committer: str
+    committer_email: str
+    committer_time: int
+    subject: str
+    refs: tuple[RefLabel, ...] = ()
+
+    @property
+    def short_oid(self) -> str:
+        return self.oid[:7]
+
+
+@dataclass(frozen=True, slots=True)
+class RefInfo:
+    """A branch, remote-tracking branch or tag (``for-each-ref``)."""
+
+    full: str  # "refs/heads/feature/x"
+    name: str  # "feature/x", "origin/main", "v1.0"
+    kind: RefKind  # "branch" | "remote" | "tag"
+    oid: str  # the commit it points at (an annotated tag: the tagged commit)
+    upstream: str = ""  # short name of the upstream of a local branch
+    current: bool = False  # the checked-out branch
+    symref: str = ""  # "origin/main" for refs/remotes/origin/HEAD (an alias, not a branch)
+    annotated: bool = False  # a tag object, not a lightweight tag
+
+    @property
+    def remote(self) -> str:
+        """``"origin"`` for ``origin/main`` (remote-tracking refs only)."""
+        return self.name.split("/", 1)[0] if self.kind == "remote" else ""
+
+
+@dataclass(frozen=True, slots=True)
+class RefSnapshot:
+    refs: tuple[RefInfo, ...]
+    head_oid: str | None  # None on an unborn branch
+    head_branch: str | None  # None: detached (or unborn without a name)
+    detached: bool
+
+
+@dataclass(slots=True)
+class RefNode:
+    """A node of the grouped ref tree (:func:`~untitled3000.services.git.history.group_refs`):
+    a folder (``ref`` None: "Local", "origin", "feature") or a leaf (``ref`` set)."""
+
+    name: str  # the part shown: "Local", "origin", "feature", "x"
+    path: str  # unique key: "local", "remote/origin", "local/feature/x"
+    ref: RefInfo | None = None
+    children: list[RefNode] = field(default_factory=list)
+
+
+@dataclass(frozen=True, slots=True)
+class ChangedFile:
+    """One file of a commit (``git show --name-status -M``)."""
+
+    status: str  # "A", "M", "D", "R", "C", "T" (the score is split off)
+    path: str  # the new path
+    old_path: str | None = None  # renames and copies
+    score: int | None = None  # similarity in percent (renames and copies)

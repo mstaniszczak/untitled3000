@@ -245,6 +245,45 @@ the folder names:
 The same applies to the git that `gh` / `glab` start. Trusting the folder (**Project:
 Trust This Folder**) lifts all of it.
 
+## History (Git Log)
+
+*Git: Show Log* (`git.show_log`, also *View: Toggle Git Log Pane*) opens the **Git Log** pane
+at the bottom (drag it to another side or out into its own window like any pane). It shows
+the commit graph of the repository of the active tab, else of the project's. With several
+repositories open the one of the active tab wins; there is no picker yet. Nothing is read
+until you open the pane, and nothing keeps running while it is closed.
+
+- **Refs** (left): `HEAD`, *Local*, *Remote* (one folder per remote) and *Tags*, grouped by
+  the `/` in their names (`feature/…`, `release/…`). The log shows the selected refs
+  (several: their union); `HEAD` is selected at first. *All branches* in the filter row shows
+  every branch whatever is selected.
+- **List** (middle): a lane graph (a circle is a commit, a hollow square a merge, each branch
+  has a colour), the message with badges for `HEAD`, local and remote branches and tags (at
+  most three and "+N"), the author and the date (relative; the exact time is in the
+  tooltip). Up / Down / PageUp / PageDown / Home / End move; **Enter** moves to the changed
+  files; the right-click menu copies the hash. Drag the column borders in the header; the
+  widths are remembered per project. When a line has no room (more than `git.log.max_lanes`
+  branches at once) it ends in a small arrow at the right edge of the graph.
+- **Filters** (above): text in the message, with *Aa* (match case) and *.\** (regular
+  expression, also for the author), an author, and path chips. A text that looks like a hash
+  (4 to 40 hex digits) jumps to that commit instead of searching the messages. A mistake
+  (a broken regular expression) is shown under the filter row.
+- **Details** (right): the hash (*Copy*), author, committer when different, parents (a
+  click selects that commit, reading on if it is not loaded yet), refs, the whole message
+  and the **changed files**. A click or Enter on a file opens its **DIFF** tab for that
+  commit (for a merge: against its first parent).
+- **Show History** (`git.show_history`; file tree, tab menu, *Git* menu): the log narrowed to
+  one file or folder. A single file is followed across renames. The path chip above the
+  list removes the filter. Show History starts from the whole history of that path: a text,
+  author or ref filter typed earlier is cleared (the repository's other filters are not
+  kept for it).
+- **Refresh**: when a commit, checkout, fetch, tag or branch change moves a ref (also one
+  made in a terminal) the list is read again in the background; the selected commit and the
+  scroll position stay.
+- **Limits**: the history is read in portions, so the list is usable at once. At
+  `git.log.max_commits` (200000) it stops; the last row, *Load more commits…*, reads on.
+  `git.log.order` chooses `"topo"` (default) or `"date"` order.
+
 ## Settings
 
 All under `git` (see the [settings reference](reference/settings.md)): `enabled`, `path`,
@@ -256,5 +295,7 @@ The diff view: `diff.web_view`, `diff.layout`, `diff.ignore_whitespace`, `diff.w
 
 ## Not yet (later milestones)
 
-History / log view, stash, tags, rebase / cherry-pick and a 3-way merge view
-are not part of the editor yet. Submodules are shown but not managed.
+Stash, tag management, rebase and a 3-way merge view are not part of the editor yet. The
+Git Log shows and filters history but does not change it: checkout, branch / tag here,
+cherry-pick, revert, reset and compare with local (from the commit menu), favourite
+branches, a ref search box and a date filter come later. Submodules are shown but not managed.

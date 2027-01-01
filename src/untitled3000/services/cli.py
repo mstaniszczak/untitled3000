@@ -15,6 +15,8 @@ the same lives here:
   ``ok`` / ``failed`` / ``timeout`` / ``cancelled``) with credentials removed
   (:func:`redact`): ``https://user:secret@host``, ``--token x``, ``Authorization: Bearer x``,
   well-known token prefixes;
+* :meth:`CliRunner.stream`: the same for a program whose stdout is read while it runs
+  (``git log`` of a large history), cancellable by closing the iterator;
 * typed failures the caller maps to its own errors: :class:`CliTimeout`, :class:`CliNotFound`
   (``FileNotFoundError``), :class:`CliStartError` (any other ``OSError``);
 * :func:`wsl_failure`: did ``wsl.exe`` itself fail (the program never started)?
@@ -28,7 +30,7 @@ import asyncio
 import contextlib
 import re
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -60,6 +62,7 @@ _TOKEN_RE = re.compile(
 _SECRET_OPTIONS = frozenset({"--token", "--password", "--with-token"})
 MAX_ARG = 4096  # characters of one logged argument (the rest is cut, marked "…")
 MAX_STDERR = 4000  # characters of stderr looked at (the log keeps fewer)
+STREAM_STDERR_BYTES = 1 << 20  # bytes of stderr kept while a program is streamed
 
 
 def redact(text: str) -> str:
@@ -114,6 +117,15 @@ class CliStartError(CliError):
     def __init__(self, cause: OSError | ValueError) -> None:
         self.cause = cause
         super().__init__(str(cause))
+
+
+class CliExit(CliError):
+    """A streamed program ended with a non-zero exit code (:meth:`CliRunner.stream`)."""
+
+    def __init__(self, returncode: int, stderr: bytes) -> None:
+        self.returncode = returncode
+        self.stderr = stderr
+        super().__init__(f"exit code {returncode}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -280,3 +292,58 @@ class CliRunner:
                 stderr=err.decode("utf-8", "replace"),
             )
         return result
+
+    async def stream(self, launch: Launch, *, write: bool = False) -> AsyncGenerator[bytes]:
+        """Run ``launch`` and yield its stdout in chunks as they arrive. At the end a
+        non-zero exit raises :class:`CliExit` (with the stderr kept so far, at most
+        :data:`STREAM_STDERR_BYTES`); a start failure raises :class:`CliNotFound` /
+        :class:`CliStartError`. Closing the iterator early (``aclose()``, leaving
+        ``contextlib.aclosing``) or cancelling the consuming task kills the process tree
+        and records ``cancelled``; any other exception thrown into it ends the record as ``failed``.
+        There is no timeout here: the caller owns it (wrap the consuming code in
+        ``asyncio.timeout`` if it needs one).
+        Callers that stop early must close the iterator (use ``contextlib.aclosing``)."""
+        rec = self._start(launch, write, None)
+        t0 = time.perf_counter()
+        rc = 0
+        err = b""
+        try:
+            async with process.running(launch.argv, cwd=launch.cwd, env=launch.env) as proc:
+                assert proc.stdout is not None and proc.stderr is not None
+                err_task = asyncio.ensure_future(
+                    process.read_capped(proc.stderr, STREAM_STDERR_BYTES)
+                )
+                try:
+                    while chunk := await proc.stdout.read(process.CHUNK_SIZE):
+                        yield chunk
+                    rc = proc.returncode if proc.returncode is not None else await proc.wait()
+                    err = await err_task
+                finally:
+                    err_task.cancel()
+        except asyncio.CancelledError, GeneratorExit:
+            self._finish(rec, "cancelled", t0)
+            raise
+        except FileNotFoundError as e:
+            self._finish(rec, "failed", t0, stderr=str(e))
+            raise CliNotFound(e) from e
+        except OSError as e:
+            self._finish(rec, "failed", t0, stderr=str(e))
+            raise CliStartError(e) from e
+        except ValueError as e:
+            self._finish(rec, "failed", t0, stderr=str(e))
+            raise CliStartError(e) from e
+        except BaseException as e:  # anything thrown into the generator: the record ends too
+            with contextlib.suppress(Exception):
+                self._finish(rec, "failed", t0, stderr=f"{type(e).__name__}: {e}")
+            raise
+        reason = wsl_failure(CliResult(rc, b"", err, 0.0)) if launch.wsl is not None else None
+        text = err.decode("utf-8", "replace")
+        self._finish(
+            rec,
+            "ok" if rc == 0 and reason is None else "failed",
+            t0,
+            returncode=rc,
+            stderr=reason or text,
+        )
+        if rc != 0:
+            raise CliExit(rc, err)

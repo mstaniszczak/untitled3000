@@ -304,6 +304,8 @@ def test_tree_menu_entries(u3k, tmp_path: Path) -> None:
         "Find in Folder…",
         "Refresh Folder",
         "-",
+        "Git: Show History",
+        "-",
         "Copy Path",
         "Reveal in Explorer",
     ]
@@ -315,6 +317,7 @@ def test_tree_menu_entries(u3k, tmp_path: Path) -> None:
         "Rename…",
         "Delete File…",
         "-",
+        "Git: Show History",
         "Local History: Show File History",
         "-",
         "Copy Path",

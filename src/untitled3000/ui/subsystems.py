@@ -37,6 +37,7 @@ SUBSYSTEMS: tuple[str, ...] = (
     "untitled3000.ui.agent_changes.subsystem",  # hooks into the terminal and the bridge
     "untitled3000.ui.reviewed.subsystem",  # the reviewed state's status field, context keys
     "untitled3000.ui.coverage_run.subsystem",  # Review: Run Tests with Coverage
+    "untitled3000.ui.git.log_subsystem",  # the Git Log pane (history graph)
     "untitled3000.ui.plugins.subsystem",  # plugins: context keys, status fields (API 1.1.0)
 )
 

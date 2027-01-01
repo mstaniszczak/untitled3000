@@ -15,25 +15,39 @@ explicitly: ``rev-parse --show-toplevel --git-dir --git-common-dir`` (:func:`dis
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import os
 import secrets
-from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import AsyncGenerator, Collection, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 from untitled3000.core.git_safety import config_env
 from untitled3000.core.gitdiff import FileDiff, apply_to_bytes, build_patch, parse_diff
 from untitled3000.core.jsonstore import atomic_write_bytes
 from untitled3000.core.wsl import host_path
 from untitled3000.services.git.errors import GitError, NotARepository
+from untitled3000.services.git.history import (
+    LOG_STREAM_FORMAT,
+    PORTION,
+    REF_FORMAT,
+    LogFilters,
+    LogParser,
+    log_args,
+    parse_name_status,
+    parse_refs,
+)
 from untitled3000.services.git.models import (
     BlameLine,
     Branch,
+    ChangedFile,
     Commit,
+    LogRow,
     MergeState,
     OperationKind,
     PushResult,
+    RefSnapshot,
     Remote,
     RepoWatch,
     Status,
@@ -64,6 +78,10 @@ type Paths = PathArg | Sequence[PathArg] | None
 #: placed before revision / branch / remote values: a value starting with ``-`` (from a
 #: remote's branch name, a forge, a typed name) is then never read as an option (git 2.24+)
 EOO = "--end-of-options"
+
+MAX_REF_DIRS = (
+    256  # ref folders ``fingerprint`` looks at (a repository with more: the rest is polled)
+)
 
 
 class RepoLocation(NamedTuple):
@@ -181,7 +199,8 @@ class GitRepo:
         changes arrive as tree events (``ui/git/hub.py``). Blocking: one ``stat`` per path."""
         w = self.watch()
         out: list[tuple[int, int] | None] = []
-        for p in (*w.files, *w.dirs, self.common_dir / "refs" / "heads"):
+        reftable = self.common_dir / "reftable"  # the reftable ref backend (git 2.45+)
+        for p in (*w.files, *w.dirs, *self._ref_dirs(), reftable, reftable / "tables.list"):
             try:
                 st = os.stat(p)
             except OSError:
@@ -189,6 +208,24 @@ class GitRepo:
             else:
                 out.append((st.st_mtime_ns, st.st_size))
         return tuple(out)
+
+    def _ref_dirs(self) -> list[Path]:
+        """``refs/heads``, ``refs/remotes``, ``refs/tags`` and the folders below them (a
+        branch ``feature/x`` or a remote's ``origin/main`` is a file in a subfolder, whose
+        modification time changes when git replaces the file). At most
+        :data:`MAX_REF_DIRS` folders."""
+        base = self.common_dir / "refs"
+        found: list[Path] = []
+        todo = [base / "heads", base / "remotes", base / "tags"]
+        while todo and len(found) < MAX_REF_DIRS:
+            d = todo.pop()
+            found.append(d)
+            try:
+                with os.scandir(d) as it:
+                    todo += [Path(e.path) for e in it if e.is_dir(follow_symlinks=False)]
+            except OSError:
+                pass
+        return found
 
     def _specs(self, paths: Paths) -> list[str]:
         if paths is None:
@@ -596,6 +633,115 @@ class GitRepo:
                 return []
             raise
         return parse_log(out.stdout)
+
+    async def log_stream(
+        self,
+        refs: Sequence[str] = (),
+        filters: LogFilters | None = None,
+        order: Literal["topo", "date"] = "topo",
+        limit: int | None = None,
+        *,
+        portion: int = PORTION,
+        skip: int = 0,
+    ) -> AsyncGenerator[list[LogRow]]:
+        """The history as portions of up to ``portion`` rows (newest first, every commit before
+        its parents), read from **one** ``git log`` process while it runs. ``refs`` (or
+        ``filters.refs``) are the starting points, none = ``--all``; ``filters`` narrow the
+        list (:func:`~untitled3000.services.git.history.log_args`); ``order`` is
+        ``--topo-order`` or ``--date-order``; ``limit`` stops after that many commits; ``skip``
+        leaves out the first commits (continuing a list cut at ``limit``: the order is the same
+        while no ref moved).
+
+        Closing the iterator (``contextlib.aclosing``) or cancelling the consumer kills git.
+        Errors raise :class:`GitError` (portions already yielded stay valid); an unborn
+        branch gives no rows. Paths of ``filters`` may be absolute or repository-relative."""
+        f = filters or LogFilters()
+        if refs:
+            f = dataclasses.replace(f, refs=tuple(refs))
+        if f.paths:
+            f = dataclasses.replace(f, paths=tuple(self._specs(f.paths)))
+        query = log_args(f)
+        args = ["log", "-z", f"--format={LOG_STREAM_FORMAT}", "--decorate=full"]
+        args.append("--date-order" if order == "date" else "--topo-order")
+        if skip > 0:
+            args.append(f"--skip={skip}")
+        if limit is not None:
+            args.append(f"--max-count={limit}")
+        args += query.args
+        parser = LogParser()
+        pending: list[LogRow] = []
+        size = max(1, portion)
+        try:
+            async with contextlib.aclosing(self.runner.stream(args, cwd=self.root)) as chunks:
+                async for chunk in chunks:
+                    pending += parser.feed(chunk)
+                    while len(pending) >= size:
+                        yield pending[:size]
+                        del pending[:size]
+        except GitError as e:
+            if "does not have any commits" in e.stderr or "ambiguous argument 'HEAD'" in e.stderr:
+                return  # an unborn branch
+            raise
+        pending += parser.finish()
+        while pending:
+            yield pending[:size]
+            del pending[:size]
+
+    async def resolve_commit(self, text: str) -> str | None:
+        """The full id of the commit ``text`` (a full or abbreviated hash, any revision)
+        names; None when there is none or it is ambiguous."""
+        text = text.strip()
+        if not text:
+            return None
+        out = await self.git(
+            "rev-parse", "--verify", "--quiet", EOO, f"{text}^{{commit}}", ok=(0, 1, 128)
+        )
+        if out.returncode != 0:
+            return None
+        oid = out.text.strip()
+        return oid or None
+
+    async def commit_message(self, oid: str) -> str:
+        """The full message of a commit (subject and body, trailing newlines removed)."""
+        out = await self.git("log", "-1", "--format=%B", EOO, oid)
+        return out.text.rstrip("\n")
+
+    async def refs(self) -> RefSnapshot:
+        """Local branches, remote-tracking branches and tags with the commit they point at,
+        plus where HEAD is."""
+        listing, head, sym = await asyncio.gather(
+            self.git(
+                "for-each-ref", f"--format={REF_FORMAT}", "refs/heads", "refs/remotes", "refs/tags"
+            ),
+            self.git("rev-parse", "--verify", "--quiet", "HEAD", ok=(0, 1)),
+            self.git("symbolic-ref", "--quiet", "HEAD", ok=(0, 1)),
+        )
+        head_oid = head.text.strip() or None if head.returncode == 0 else None
+        branch: str | None = None
+        if sym.returncode == 0:
+            branch = sym.text.strip().removeprefix("refs/heads/") or None
+        return RefSnapshot(
+            tuple(parse_refs(listing.stdout)),
+            head_oid,
+            branch,
+            detached=sym.returncode != 0 and head_oid is not None,
+        )
+
+    async def commit_files(self, oid: str) -> list[ChangedFile]:
+        """Files a commit changed (``git show --name-status -z -M``): for a merge against its
+        first parent, for a root commit everything is added. Renames carry the old path."""
+        out = await self.git(
+            "show",
+            "--name-status",
+            "-z",
+            "-M",
+            "--format=",
+            "-m",
+            "--first-parent",
+            EOO,
+            oid,
+        )
+        return parse_name_status(out.stdout)
 
     # ------------------------------------------------------------------ branches
 
